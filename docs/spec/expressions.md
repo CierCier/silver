@@ -63,8 +63,10 @@ signed left operand and shifts in zeros for an unsigned one.
 
 **`expr.logic`** `!`, `&&` and `||` work on `bool` only.
 
-**`expr.compare`** Comparisons give a `bool`. `==` and `!=` between two references, or
-two pointers, compare addresses. A struct can be compared only if it defines the
+**`expr.compare`** Comparisons give a `bool`. Floating-point equality departs
+from IEEE 754: `NaN == NaN` is `true` and `NaN != NaN` is `false`, so `!=` is
+always the negation of `==`. `==` and `!=` between two references, or two
+pointers, compare addresses. A struct can be compared only if it defines the
 operator.
 
 **`expr.auto-deref`** An operator reads a reference to a number, `char` or `bool` as

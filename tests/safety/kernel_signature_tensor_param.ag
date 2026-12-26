@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: #[kernel] parameters take Input<T, D> to read a tensor or Output<T, D> to write one
+//
+// Kernel parameters must use Input<T, D> or Output<T, D>, never Tensor<T, D>.
+import std.kernel;
+
+#[kernel]
+f32 bad_tensor(Kernel<1> k, Tensor<f32, 1> src) {
+    return 0.0;
+}
+
+i32 main() { return 0; }

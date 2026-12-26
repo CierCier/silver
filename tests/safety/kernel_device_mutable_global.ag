@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: mutable global
+//
+// Kernels cannot read or write mutable host globals.
+import std.kernel;
+
+i32 g = 1;
+
+#[kernel]
+i32 read_global(Kernel<1> k, Input<i32, 1> src) {
+    return src[k] + g;
+}
+
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<i32, 1>.zeros({ 2 });
+    let y = read_global(&dev, &x);
+    return y[0];
+}

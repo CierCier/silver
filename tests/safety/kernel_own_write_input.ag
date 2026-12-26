@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: cannot write to read-only Input parameter 'src'
+//
+// Input views are read-only inside kernels.
+import std.kernel;
+
+#[kernel]
+void write_input(Kernel<1> k, Input<f32, 1> src, Output<f32, 1> dst) {
+    src[k] = 1.0;
+    dst[k] = 0.0;
+}
+
+i32 main() { return 0; }

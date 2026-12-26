@@ -38,6 +38,7 @@ prove type checking, code generation, or runtime behavior.
 | Macros, attributes, cfg, and static values | [cfg](bootstrap/stage0/agc/src/cfg.rs), [macro expansion](bootstrap/stage0/agc/src/semantic/macro_expand.rs) | [JSON serialization](tests/json_test.ag), [formatting](tests/fmt_test.ag) |
 | Ownership and borrowing | [borrow checker](bootstrap/stage0/agc/src/semantic/borrow_check/mod.rs), [move checker](bootstrap/stage0/agc/src/semantic/move_check.rs) | [container cleanup](tests/collection_drop_glue_test.ag), [Box](tests/box_test.ag), [owner transfers](tests/memory_stress.ag) |
 | Threads and channels | [Send check](bootstrap/stage0/agc/src/semantic/send_check.rs), [borrowed launch](bootstrap/stage0/agc/src/semantic/scoped_launch.rs), [`shared` and `lock`](bootstrap/stage0/agc/src/sync_sugar.rs), [channels](std/channel.ag), [Arc](std/mem/arc.ag) | [borrowed launch](tests/scoped_launch_test.ag), [`shared` and `lock`](tests/shared_lock_test.ag), [channels](tests/channel_test.ag), [bounded channels](tests/channel_bounded_test.ag), [Arc](tests/arc_test.ag) |
+| Compute kernels | [kernel lowering](bootstrap/stage0/agc/src/semantic/kernels.rs), [NVPTX codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/nvptx.rs), [device math](bootstrap/stage0/agc/src/codegen/llvm_ir/nvptx_math.rs) | [std.kernel](std/kernel.ag), [CUDA backend](std/kernel/cuda.ag), [kernel guide](docs/kernels.md) |
 | Result and optional values | [Optional](std/optional.ag), [Result](std/result.ag), [syscall errors](std/sys/result.ag) | [structured errors](tests/structured_error_test.ag), [Result cleanup](tests/unwrap_or_err_drop_test.ag) |
 | Allocation, formatting, FFI, and assembly | [allocator](std/mem/alloc.ag), [display](std/display.ag), [codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/generate.rs) | [allocation](tests/allocation_bounds_test.ag), [display](tests/display_test.ag), [Rust FFI](tests/rust_ffi_test.ag), [syscalls](tests/syscall_wrapper_test.ag) |
 
@@ -1993,6 +1994,40 @@ All futex-based primitives are seq_cst by default.
 - The runtime entry (`std.sys.entry`) is imported automatically and provides
   `_start`; every binary links statically against the pure-Silver runtime —
   there is no libc, and `--dynamic-runtime` no longer exists.
+
+### Compute kernels
+
+Mark a top-level function with `#[kernel]` to define an SPMD compute kernel
+that executes across every coordinate of a `D`-dimensional index space
+(`D >= 1`) on CPU (`std.kernel`) or CUDA (`std.kernel.cuda`). The first
+parameter is `Kernel<D>`; the remaining parameters are `Input<T, R>` gather
+views, `Output<T, D>` views, and pointer-free `Copy` uniforms.
+
+```silver
+import std.kernel;
+
+#[kernel]
+f32 scale<const i64 D>(Kernel<D> k, Input<f32, D> src, f32 gain) {
+    return src[k] * gain;
+}
+
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<f32, 2>.full({ 2, 3 }, 4.0);
+    let y = scale(&dev, &x, 0.5);        // aborts with a shape report on failure
+    let r = try_scale(&dev, &x, 0.5);    // Result<Tensor<f32, 2>, KernelError>
+    return y[{ 0, 0 }] == 2.0 && r.is_ok() ? 0 : 1;
+}
+```
+
+A compute kernel either returns one element (producing a new `Tensor<T, D>`) or
+returns `void` and writes through `Output<T, D>` parameters (`dst[k] = value`).
+Writes follow an owner-computes discipline (each invocation writes only its own
+`k`, with no scatter), views cannot escape or expose `.data`, and device
+portability is checked at compile time even on CPU. See
+[the compute kernel specification](docs/spec/kernels.md) for the rules and
+[the kernel guide](docs/kernels.md) for tensors, CUDA, transforms, reductions,
+arithmetic, and linear algebra.
 
 ---
 

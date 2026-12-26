@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: Output.set must write through invocation parameter 'k'
+//
+// An invocation may write only to its own grid position.
+import std.kernel;
+
+#[kernel]
+void race_write(Kernel<1> k, Output<f32, 1> dst) {
+    dst[{ 0 }] = 1.0;
+}
+
+i32 main() { return 0; }

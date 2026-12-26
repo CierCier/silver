@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: implements Drop
+//
+// Owning Drop types cannot be passed as kernel uniforms.
+import std.kernel;
+
+struct Owned { i32 n; }
+impl Drop for Owned { void drop(*self) {} }
+
+#[kernel]
+i32 bad_drop(Kernel<1> k, Input<i32, 1> src, Owned o) {
+    return src[k] + o.n;
+}
+
+i32 main() { return 0; }

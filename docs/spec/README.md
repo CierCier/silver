@@ -13,6 +13,7 @@ teaches the same language with longer examples.
 | [Ownership and borrowing](ownership.md) | `own`, `borrow`, `init` | Copies, moves, destruction, references |
 | [Safety](safety.md) | `safe` | Traps, inferred unsafe code, undefined behaviour |
 | [Threads](threads.md) | `thread` | Tasks, `shared`, `lock`, what may cross threads |
+| [Compute kernels](kernels.md) | `kernel` | `#[kernel]`, SPMD grids, tensors, device rules, memory coherence |
 | [Grammar](grammar.md) | | The syntax in one place |
 
 These documents are part of the specification for their own subject:

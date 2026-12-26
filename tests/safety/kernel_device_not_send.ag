@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: is not Send
+//
+// Device handles cannot be moved across launch threads.
+import std.kernel;
+
+void use_dev(Device d) {
+    str _k = d.kind();
+}
+
+i32 main() {
+    let d = Device.cpu();
+    let t = launch use_dev(move d);
+    wait t;
+    return 0;
+}

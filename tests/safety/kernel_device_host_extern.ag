@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: unsupported host or external function
+//
+// Kernels cannot call host-only external functions.
+import std.kernel;
+
+extern "C" i32 puts(str s);
+
+#[kernel]
+i32 call_host(Kernel<1> k, Input<i32, 1> src) {
+    return src[k] + puts("hi");
+}
+
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<i32, 1>.zeros({ 2 });
+    let y = call_host(&dev, &x);
+    return y[0];
+}

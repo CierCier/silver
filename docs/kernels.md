@@ -1,6 +1,8 @@
-# Data-Parallel Kernels (`std.kernel`, `std.kernel.cuda`)
+# Compute Kernels (`std.kernel`, `std.kernel.cuda`)
 
-Silver supports rank-generic data-parallel kernels written with `#[kernel]` and executed on either multi-threaded CPU (`std.kernel`) or NVIDIA CUDA GPUs (`std.kernel.cuda`).
+Silver supports rank-generic SPMD compute kernels written with `#[kernel]` and executed on either multi-threaded CPU (`std.kernel`) or NVIDIA CUDA GPUs (`std.kernel.cuda`).
+
+The normative language rules are in the [compute kernel specification](spec/kernels.md) (with current compiler deviations in [open questions](spec/open-questions.md)). This guide covers usage and the standard-library API.
 
 > [!NOTE]
 > `#[kernel]` lowering and NVPTX PTX code generation run in the compiler's LLVM backend (`bootstrap/stage0/agc/src/codegen`).
