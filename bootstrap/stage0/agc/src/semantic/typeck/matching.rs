@@ -237,7 +237,7 @@ impl TypeChecker {
             ast::PatternKind::Identifier(_) | ast::PatternKind::Move(_) => std::slice::from_ref(data),
             ast::PatternKind::Tuple(bindings) => bindings.as_slice(),
             _ => {
-                self.error("data pattern in match must bind identifiers", data.span);
+                self.error(msg::PAYLOAD_PATTERN, data.span);
                 &[]
             }
         };
@@ -249,7 +249,11 @@ impl TypeChecker {
             let (binding, is_move) = match &sub.kind {
                 ast::PatternKind::Identifier(binding) => (binding, any_move),
                 ast::PatternKind::Move(binding) => (binding, true),
-                _ => continue,
+                ast::PatternKind::Wildcard => continue,
+                _ => {
+                    self.error(msg::PAYLOAD_PATTERN, sub.span);
+                    continue;
+                }
             };
             if locked && matches!(sub.kind, ast::PatternKind::Move(_)) {
                 self.error(msg::move_out_of_lock(&binding.name), sub.span);

@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: a payload pattern must be a name, `_` or `[...]`
+enum Pairs { Pair(f64, i32); Empty; }
+i32 main() {
+    let value = Pairs.Pair(3.0, 2);
+    return match value { Pair(-1.5, x): 10 + x, _: 20 };
+}

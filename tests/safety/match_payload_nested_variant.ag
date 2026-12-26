@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: a payload pattern must be a name, `_` or `[...]`
+import std.optional;
+enum Pairs { Pair(Optional<i32>, i32); Empty; }
+i32 main() {
+    let value = Pairs.Pair(None, 2);
+    return match value { Pair(Some(n), x): n + x, _: 20 };
+}
