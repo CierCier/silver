@@ -4,8 +4,10 @@
 a `Task<T>`, where `T` is the result type of `f`. By-value arguments move or copy
 into the thread.
 
-**`thread.wait`** `wait t` waits for the thread, gives its result, and consumes `t`. The
-same task cannot be waited for twice.
+**`thread.wait`** `wait t` waits for the thread, gives its result, and takes the task
+out of `t`, as `move t` does. The same task cannot be waited for twice, whether `t` is
+a variable, a field or an element. A global keeps its value (`own.global`), so it
+cannot be waited for: keep the task in a global `Vec` and wait for `pop()`.
 
 ```silver error="use of moved value 't'"
 i32 work(i32 n) { return n * 2; }
@@ -15,6 +17,17 @@ i32 main() {
     return wait t;
 }
 ```
+
+```silver error="a global keeps its value"
+i32 work(i32 n) { return n * 2; }
+Task<i32> shared;
+i32 main() {
+    shared = launch work(4);
+    return wait shared;
+}
+```
+
+Tests: `wait_*`
 
 **`thread.start`** A launch can fail to start a thread. `t.started()` says whether it
 did. Waiting for a task that did not start traps.

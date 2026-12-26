@@ -2848,67 +2848,7 @@ impl MoveChecker {
                 self.require(&Place::new(&ident.name), ident.span, state, var_types);
             }
             ast::ExpressionKind::Move(inner) => {
-                self.reject_locked_move(inner, var_types);
-                self.reject_borrowed_payload_consume(inner, var_types);
-                self.reject_reference_move(inner, true);
-                self.reject_global_move(inner, state, var_types);
-                if self.reject_container_element_move(inner, var_types)
-                    || self.reject_rvalue_drop_field_move(inner)
-                {
-                    self.check_expr(inner, state, scopes, var_types);
-                    return;
-                }
-                self.check_place_operands(inner, state, scopes, var_types);
-                if let Some(place) = place_from_expr(inner)
-                    && place.projections.iter().any(Projection::is_element)
-                {
-                    self.require(&place, inner.span, state, var_types);
-                    match state.get_mut(&place.local) {
-                        Some(var) => var.mark_place_moved(
-                            &place,
-                            inner.span,
-                            msg::NOTE_VALUE_EXPLICITLY_MOVED,
-                        ),
-                        None => self.check_expr(inner, state, scopes, var_types),
-                    }
-                    return;
-                }
-                let Some((root_name, path)) = expr_root_and_path(inner)
-                    .filter(|(root, path)| self.is_path_tracked(root, path, var_types))
-                else {
-                    self.check_expr(inner, state, scopes, var_types);
-                    return;
-                };
-                if path.is_empty() {
-                    if let Some(var) = state.get(&root_name) {
-                        if var.whole.is_none()
-                            && let Some((_, emptied)) = var.parts.first().cloned()
-                        {
-                            self.error_with_note(
-                                msg::cannot_move_partially_moved_value(&root_name),
-                                inner.span,
-                                Some(emptied.span),
-                                emptied.reason,
-                            );
-                        } else {
-                            self.require(&Place::new(&root_name), inner.span, state, var_types);
-                        }
-                    }
-                    if let Some(var) = state.get_mut(&root_name) {
-                        var.mark_moved(inner.span, msg::NOTE_VALUE_EXPLICITLY_MOVED);
-                    }
-                } else {
-                    if self.reject_partial_move_from_drop_ancestor(
-                        &root_name, &path, inner.span, var_types,
-                    ) {
-                        return;
-                    }
-                    let place = place_from_root_and_path(&root_name, &path);
-                    self.require(&place, inner.span, state, var_types);
-                    if let Some(var) = state.get_mut(&root_name) {
-                        var.mark_place_moved(&place, inner.span, msg::NOTE_VALUE_EXPLICITLY_MOVED);
-                    }
-                }
+                self.move_out(inner, msg::NOTE_VALUE_EXPLICITLY_MOVED, state, scopes, var_types);
             }
             ast::ExpressionKind::MethodCall {
                 receiver,
@@ -3000,17 +2940,15 @@ impl MoveChecker {
             }
             ast::ExpressionKind::Wait(inner) => {
                 // `wait t` consumes the Task handle: a second `wait t` is a
-                // use of a moved value. Non-identifier tasks (e.g. `wait
-                // tasks[0]`) cannot be tracked per-element in v1.
-                self.reject_borrowed_payload_consume(inner, var_types);
-                match inner.kind.as_ref() {
-                    ast::ExpressionKind::Identifier(ident) => {
-                        self.require(&Place::new(&ident.name), ident.span, state, var_types);
-                        if let Some(var) = state.get_mut(&ident.name) {
-                            var.mark_moved(inner.span, msg::NOTE_TASK_HANDLE_CONSUMED);
-                        }
+                // use of a moved value.
+                if let Some(place) = place_from_expr(inner) {
+                    if self.is_global(&place, var_types) {
+                        self.error(msg::global_task_cannot_be_waited_for(&place), inner.span);
+                        return;
                     }
-                    _ => self.check_expr(inner, state, scopes, var_types),
+                    self.move_out(inner, msg::NOTE_TASK_HANDLE_CONSUMED, state, scopes, var_types);
+                } else {
+                    self.check_expr(inner, state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::FieldAccess { object, .. } => {
@@ -3407,6 +3345,74 @@ impl MoveChecker {
                 }
             }
             ast::ExpressionKind::Literal(_) | ast::ExpressionKind::TypeName(_) => {}
+        }
+    }
+
+    /// Takes the value out of the place `inner`, as `move` and `wait` do.
+    fn move_out(
+        &mut self,
+        inner: &ast::Expression,
+        note: &'static str,
+        state: &mut State,
+        scopes: &mut Vec<Vec<ScopeEntry>>,
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) {
+        self.reject_locked_move(inner, var_types);
+        self.reject_borrowed_payload_consume(inner, var_types);
+        self.reject_reference_move(inner, true);
+        self.reject_global_move(inner, state, var_types);
+        if self.reject_container_element_move(inner, var_types)
+            || self.reject_rvalue_drop_field_move(inner)
+        {
+            self.check_expr(inner, state, scopes, var_types);
+            return;
+        }
+        self.check_place_operands(inner, state, scopes, var_types);
+        if let Some(place) = place_from_expr(inner)
+            && place.projections.iter().any(Projection::is_element)
+        {
+            self.require(&place, inner.span, state, var_types);
+            match state.get_mut(&place.local) {
+                Some(var) => var.mark_place_moved(&place, inner.span, note),
+                None => self.check_expr(inner, state, scopes, var_types),
+            }
+            return;
+        }
+        let Some((root_name, path)) = expr_root_and_path(inner)
+            .filter(|(root, path)| self.is_path_tracked(root, path, var_types))
+        else {
+            self.check_expr(inner, state, scopes, var_types);
+            return;
+        };
+        if path.is_empty() {
+            if let Some(var) = state.get(&root_name) {
+                if var.whole.is_none()
+                    && let Some((_, emptied)) = var.parts.first().cloned()
+                {
+                    self.error_with_note(
+                        msg::cannot_move_partially_moved_value(&root_name),
+                        inner.span,
+                        Some(emptied.span),
+                        emptied.reason,
+                    );
+                } else {
+                    self.require(&Place::new(&root_name), inner.span, state, var_types);
+                }
+            }
+            if let Some(var) = state.get_mut(&root_name) {
+                var.mark_moved(inner.span, note);
+            }
+        } else {
+            if self.reject_partial_move_from_drop_ancestor(
+                &root_name, &path, inner.span, var_types,
+            ) {
+                return;
+            }
+            let place = place_from_root_and_path(&root_name, &path);
+            self.require(&place, inner.span, state, var_types);
+            if let Some(var) = state.get_mut(&root_name) {
+                var.mark_place_moved(&place, inner.span, note);
+            }
         }
     }
 

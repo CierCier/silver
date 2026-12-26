@@ -355,6 +355,10 @@ pub fn use_before_initialized(name: &str, part: &str) -> String {
     format!("use of '{name}' before '{part}' is initialized")
 }
 
+pub fn global_task_cannot_be_waited_for(place: &impl Display) -> String {
+    format!("`wait` takes the task out of '{place}', but a global keeps its value; keep the task in a local, or in a `Vec` and wait for `pop()`")
+}
+
 pub fn use_of_uninitialized_value(name: &str) -> String {
     format!("use of uninitialized value '{name}'")
 }

@@ -1732,7 +1732,9 @@ i64 r = wait t;          // join, move out the result, consume the handle
 defer wait t;            // join on every exit path of the scope
 ```
 
-A second `wait` on the same handle is a move error.
+A second `wait` on the same handle is a move error, whether a variable, a field or
+an array element holds it. A global keeps its value, so keep shared tasks in a
+global `Vec<Task<T>>` and `wait` for what `pop()` returns.
 
 `launch` fails when the 64-slot thread registry is full or the OS cannot
 create the thread. `t.started()` reports whether the thread was created
