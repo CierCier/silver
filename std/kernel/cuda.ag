@@ -6,12 +6,14 @@
 // `cuCtxPopCurrent_v2` calls so resident tensors safely release VRAM even if
 // they outlive the `CudaDevice` or drop on another thread.
 
-import std.atomic;
 import std.kernel;
-import std.mem.alloc;
-import std.mem.memory;
 import std.result;
 import std.string;
+
+if (@cfg(os.linux)) {
+import std.atomic;
+import std.mem.alloc;
+import std.mem.memory;
 import std.sys.raw.process;
 
 #[link("c")]
@@ -27,7 +29,10 @@ private const i64 LM_ID_NEWLM = -1;
 private const i32 RTLD_DI_LMID = 1;
 private const i64 CUDA_BLOCK_SIZE = 256;
 private const i64 CUDA_MAX_GRID_X = 65535;
-private const i64 CUDA_MAX_ARGS_BYTES = 4096;
+// Total CUDA parameter bank is 4,096 bytes for `args` (padded to 8-byte
+// alignment) plus the 8-byte `i64 count` parameter.
+private const i64 CUDA_MAX_PARAM_BYTES = 4096;
+private const i64 CUDA_MAX_ARGS_BYTES = CUDA_MAX_PARAM_BYTES - 8;
 
 private type CuSyncFn = i32();
 
@@ -893,4 +898,62 @@ impl CudaDevice {
         }
         return 0;
     }
+}
+} else {
+/// An opened CUDA GPU handle. On targets without a supported CUDA driver,
+/// `CudaDevice.count()` returns 0, `open()` returns `KernelError.Device`, and
+/// `auto()` / `open_or_cpu()` fall back to `Device.cpu()`.
+struct CudaDevice {
+    private Device dev;
+}
+
+impl CudaDevice {
+    /// Returns 0 on targets without CUDA driver support.
+    i64 count() {
+        return 0;
+    }
+
+    /// Falls back to `Device.cpu()` on targets without CUDA driver support.
+    Device open_or_cpu(i64 _ordinal) {
+        return Device.cpu();
+    }
+
+    /// Falls back to `Device.cpu()` on targets without CUDA driver support.
+    Device auto() {
+        return Device.cpu();
+    }
+
+    /// Rejects out-of-range ordinals with `InvalidSize` and returns
+    /// `KernelError.Device` on targets without CUDA driver support.
+    Result<CudaDevice, KernelError> open(i64 ordinal) {
+        if (ordinal < 0 || ordinal > 2147483647) {
+            return Result<CudaDevice, KernelError>.Err(
+                KernelError.InvalidSize("invalid CUDA device ordinal")
+            );
+        }
+        return Result<CudaDevice, KernelError>.Err(
+            KernelError.Device("CUDA is not available on this target")
+        );
+    }
+
+    /// Borrows the underlying `Device`.
+    &Device device(&self) {
+        return &self.dev;
+    }
+
+    /// Consumes this handle and returns the owning move-only `Device`.
+    Device into_device(self) {
+        return move self.dev;
+    }
+
+    /// Device name placeholder.
+    String name(&self) {
+        return String.from_str("unavailable CUDA device");
+    }
+
+    /// Total GPU VRAM in bytes.
+    i64 total_memory(&self) {
+        return 0;
+    }
+}
 }

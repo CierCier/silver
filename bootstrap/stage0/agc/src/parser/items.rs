@@ -143,10 +143,16 @@ impl<'t> Parser<'t> {
             else {
                 break;
             };
-            if !matches!(item.kind, ast::ItemKind::CfgIf(_)) {
+            if matches!(item.kind, ast::ItemKind::CfgIf(_))
+                || item.attributes.iter().any(|attr| attr.name.name == "cfg")
+            {
+                let mut item = item;
+                item.attributes.extend(program_attributes);
+                items.push(item);
+            } else {
                 attributes.extend(program_attributes);
+                items.push(item);
             }
-            items.push(item);
         }
         let span = match (items.first(), items.last()) {
             (Some(first), Some(last)) => Span::new(first.span.start, last.span.end),
@@ -369,7 +375,10 @@ impl<'t> Parser<'t> {
             Ok(if p.eat(&Token::Semicolon) {
                 None
             } else {
-                p.item()?.map(|(item, _)| item)
+                p.item()?.map(|(mut item, program_attributes)| {
+                    item.attributes.extend(program_attributes);
+                    item
+                })
             })
         })?;
         Ok(items.into_iter().flatten().collect())

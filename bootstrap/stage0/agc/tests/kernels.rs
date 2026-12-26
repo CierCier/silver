@@ -2263,6 +2263,19 @@ i32 main() {
     }
     if (drive_once(&cuda, 7) != 0) { return 33; }
 
+    // 10. Runtime argument-pack budget accounts for alignment padding + 8-byte count.
+    u8[4096] big_args;
+    KernelLaunch over_budget;
+    over_budget.module = ".version 8.0";
+    over_budget.entry = "dummy";
+    over_budget.args = (void*)&big_args[0];
+    over_budget.args_bytes = 4089;
+    over_budget.count = 1;
+    over_budget.buffers = (KernelBuffer*)0;
+    over_budget.buffer_count = 0;
+    Result<i64, KernelError> r_over = cuda.device().run(&over_budget);
+    if (!r_over.is_err() || err_tag(r_over.unwrap_err()) != 2) { return 34; }
+
     return 0;
 }
 "#;
@@ -2667,6 +2680,25 @@ fn kernels_compile_for_wasi_without_threads() {
         !build.status.success() && stderr.contains("cannot access mutable global 'counter'"),
         "{stderr}"
     );
+
+    // `kernel.cuda-portability`: `std.kernel.cuda` compiles cleanly on non-Linux targets.
+    project.write(
+        "main.ag",
+        "import std.kernel;\nimport std.kernel.cuda;\n\
+         #[kernel]\nf32 twice(Kernel<1> k, Input<f32, 1> x) { return x[k] * 2.0; }\n\
+         i32 main() {\n\
+             if (CudaDevice.count() != 0) { return 1; }\n\
+             if (!CudaDevice.open(0).is_err()) { return 2; }\n\
+             let dev = CudaDevice.auto();\n\
+             let x = Tensor<f32, 1>.full({ 4 }, 3.0);\n\
+             let y = twice(&dev, &x);\n\
+             return y[0] == 6.0 ? 0 : 3;\n\
+         }\n",
+    );
+    for target in ["wasm32-wasip1", "x86_64-pc-windows-msvc"] {
+        let (build, _) = project.build(&["--target", target, "-c"]);
+        assert_success(&build, target);
+    }
 }
 
 #[test]

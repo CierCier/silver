@@ -315,10 +315,10 @@ impl Facts {
 
 impl Frontend {
     fn run(&mut self, input: &Path, loader: &ModuleLoader, options: &FrontendOptions) -> Phase {
-        self.link_libs = collect_program_link_libraries(&self.program)
-            .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.lower_imports(input, loader, options)?;
         let cfg_set = self.configure(loader)?;
+        self.link_libs = collect_program_link_libraries(&self.program)
+            .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.expand_macros()?;
         self.select_tests(options);
         semantic::kernels::lower(&mut self.program)

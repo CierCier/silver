@@ -264,16 +264,9 @@ i32 main() {
 }
 ```
 
-**`D30`** `kernel.cuda-portability`: `std.kernel.cuda` fails to compile on
-non-Linux targets (macOS, Windows, WASI) and requires Linux glibc `dlmopen`.
-
 **`D31`** `kernel.full-overwrite`: exhaustive `if`/`else` or `match` writes to
 `dst[k]` are not yet recognized as full overwrites; only straight-line
 top-level `dst[k] = expr;` before any `return` qualifies.
-
-**`D32`** `kernel.arg-limit`: `std.kernel.cuda`'s runtime launch check accepts
-`args_bytes <= 4096` without accounting for alignment padding and the 8-byte
-invocation count.
 
 **`D33`** `kernel.internal-macros`: `@kernel_module()` and `@kernel_entry(...)`
 are accepted in user code instead of rejected outside lowered `#[kernel]`
