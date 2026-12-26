@@ -244,9 +244,10 @@ i32 main() {
 
 Tests: `kernel_device_*`
 
-**`kernel.math`** The 76 `f32` and `f64` functions in `std.math` (arithmetic,
+**`kernel.math`** The `f32` and `f64` functions in `std.math` (arithmetic,
 remainders, rounding, powers and logarithms, trigonometry, inverse trigonometry,
-and hyperbolic functions) are valid inside `#[kernel]` functions on both CPU and
+hyperbolic functions, and floating-point classification predicates `is_nan`,
+`is_inf`, `is_finite`) are valid inside `#[kernel]` functions on both CPU and
 GPU. CPU execution calls the host math library and GPU execution uses
 self-contained device implementations; transcendental results may differ in the
 last few ULPs between devices.
@@ -421,3 +422,62 @@ str m = @kernel_module();
 ```
 
 Tests: `kernel_internal_macro_*`
+
+## Hierarchical SPMD, shared memory and accumulators
+
+**`kernel.group`** A `#[kernel]` may take `Group<D, { S0, ... }>` as its first
+parameter in place of `Kernel<D>` to express hierarchical SPMD over workgroups
+of static or const-generic extent `{ S0, ... }` (each extent `>= 1`, total lanes
+within target limits). A `Group` kernel iterates all lanes of the workgroup with
+`for l in g.lanes() { ... }` and only lanes inside the output grid with
+`for l in g.items() { ... }`. Output elements are written at `dst[l]` inside
+`items()`, while `GroupOutput<T, D>` receives one value per workgroup via
+`dst[g] = value` at group scope.
+
+**`kernel.local`** Inside a `Group` kernel, `Local<T, D, { S0, ... }>` declares
+workgroup-local shared memory of element type `T{Copy}` and static or
+const-generic extent. Phases (`lanes()` and `items()`) cannot nest, cannot exit
+early with `return` or `break`, and cannot mutate variables declared outside
+the phase. Within one phase, a `Local` is either accessed exclusively at `[l]`
+or read via gather, and every `Local` must be proven initialized by a `lanes()`
+phase before any gather read. Implicit workgroup barriers separate consecutive
+phases and guard any phase that overwrites a `Local` read at group scope. Group
+collectives (`sum`, `min`, `max` on `Local`) reduce across all lanes without
+exposing hardware warp width; lowering uses native subgroup/warp shuffles and
+shared memory where available.
+
+**`kernel.uniformity`** Group-scope control flow (`if`, `while`, `for`, `match`)
+enclosing any phase, collective, or implicit barrier must depend only on
+group-uniform values (uniform parameters, `Group` coordinates and extents,
+`Input`/`Output` shapes, and group-scope locals). The compiler checks uniformity
+statically and rejects divergent group control flow at compile time.
+
+**`kernel.accum`** `Accum<T, D>` is a write-only commutative accumulator view
+exposing `add`, `min`, and `max` at any in-bounds coordinate (returning `void`,
+with no read access). Integer accumulations are deterministic across runs and
+devices; floating-point `add` accumulation order is unspecified and may differ
+in rounding. Updates execute atomically on CPU and lower to native device
+atomic instructions where supported.
+
+## Asynchronous queues and compute backends
+
+**`kernel.queue`** Launches through `&Device` remain synchronous. Calling
+`queue()` on a `Device` creates an opt-in, move-only, in-order `Queue`
+borrowing `&Device` whose `device()` view accepts ordinary `<name>` and
+`try_<name>` calls without separate generated wrappers. On a queued device,
+`try_<name>` returns `Ok` once pre-launch checks (shapes, aliasing,
+capabilities, allocation) succeed and work is enqueued; device execution faults
+surface on `finish()` (and host reads of pending outputs wait for the last
+writer first). Dropping a `Tensor` while in flight defers releasing device
+memory until pending launches retire; dropping a `Queue` waits for pending work
+and poisons outputs if an unreported fault occurred.
+
+**`kernel.backends`** Device code is embedded in a backend-neutral binary
+`KernelModule` / `KernelImage` table carrying per-target images (such as PTX and
+per-entry Vulkan SPIR-V) and required capability flags. A backend that cannot
+run a kernel's required capabilities (for example `f64` on a device lacking
+`shaderFloat64`) returns `KernelError.Unsupported(str)`. `std.kernel.gpu`
+provides automatic discovery (`GpuDevice.auto()`, `GpuDevice.open()`,
+`GpuDevice.list()`), preferring native CUDA over Vulkan compute over CPU,
+skipping software rasterizers and devices lacking required capabilities, and
+deduplicating devices by hardware UUID.
