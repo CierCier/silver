@@ -337,8 +337,78 @@ impl<T> Box2<T> { Box2<T> of(T v) { Box2<T> b = { .v = v }; return b; } }""",
 }
 
 
+MUL = """import std.io;
+T mul<T>(T a, T b) { return a * b; }
+T identity<T>(T a) { return a; }"""
+PRODUCT = 'mul(100000, 100000)'
+PRINT = ' @println("{}", y); return 0;'
+VEC = """import std.mem;
+i32 read(&Vec<i64> xs) { return (i32)xs.len; }"""
+ROUTES = """i32 route(i32 v) { return 4; }
+i32 route(i64 v) { return 8; }"""
+CHOOSE = TAG + """
+i32 inspect(&Tag<i32> v) { return 4; }
+i64 inspect(&Tag<i64> v) { return 8; }"""
+COLLECTION = """import std.mem;
+i32 f(i32 x) { return 1; }
+i32 f(i64 x) { return 2; }
+void need(&Vec<i64> xs) {}"""
+BODY = {
+    "push_32": (COLLECTION, 'i32 n = 1; let v = Vec<i32>.new(); v.push(n); return f(v[0]);', 1),
+    "push_64": (COLLECTION, 'i32 n = 1; let v = Vec<i64>.new(); v.push(n); i32 r = f(v[0]); need(&v); return r;', 2),
+    "push_open": (COLLECTION, 'i32 n = 1; let v = Vec.new(); v.push(n); i32 r = f(v[0]); need(&v); return r;',
+        "check:no matching overload for 'push'"),
+    "direct_product": (MUL, 'i64 y = 100000 * 100000;' + PRINT, (0, '10000000000')),
+    "nested_product": (MUL, f'i64 y = identity({PRODUCT});' + PRINT, (0, '1410065408')),
+    "local_product": (MUL, f'let p = {PRODUCT}; i64 y = p;' + PRINT, (0, '1410065408')),
+    "local_chain": (MUL, f'let p = {PRODUCT}; let q = identity(p); i64 y = q;' + PRINT, (0, '1410065408')),
+    "local_explicit": (MUL, 'let p = mul<i64>(100000, 100000); i64 y = identity(p);' + PRINT, (0, '10000000000')),
+    "shared_rev": (MUL, f'let p = {PRODUCT}; i32 z = p; i64 y = p;' + PRINT, (0, '1410065408')),
+    "local_shared": (MUL, f'let p = {PRODUCT}; i64 y = p; i32 z = p;' + PRINT, (0, '1410065408')),
+    "local_route": (MUL + '\n' + ROUTES, f'let p = {PRODUCT}; i32 r = route(p); i64 y = p; return r;', 4),
+    "local_route_rev": (MUL + '\n' + ROUTES, f'let p = {PRODUCT}; i64 y = p; return route(p);', 4),
+    "typed_route": (MUL + '\n' + ROUTES, 'i32 p = 5; i64 y = p; return route(p);', 4),
+    "route_result": (CHOOSE, 'let x = make(); i32 y = inspect(&x); return y;', "check:no matching overload for 'inspect'"),
+    "route_anchor": (CHOOSE + '\nvoid need(&Tag<i64> t) {}', 'let x = make(); i64 y = inspect(&x); need(&x); return (i32)y;', "check:no matching overload for 'inspect'"),
+    "route_control": (CHOOSE, 'let x = make<i64>(); i64 y = inspect(&x); return (i32)y;', 8),
+    "vec_inferred": (VEC, 'let v = Vec.new(); v.push(42); return read(&v);', "check:no matching overload for 'push'"),
+    "vec_push": ('import std.mem;', 'let v = Vec.new(); v.push(42); return (i32)v.len;', "check:no matching overload for 'push'"),
+    "vec_control": (VEC, 'let v = Vec<i64>.new(); v.push(42); return read(&v);', 1),
+    "local_clash": (CHOOSE + '\nvoid small(&Tag<i32> x) {}\nvoid big(&Tag<i64> x) {}',
+        'let v = make(); small(&v); big(&v); return 0;', "check:no matching overload for 'small'"),
+    "branch_writes": (VEC + '\ni32 test(bool c) { let v = Vec.new(); if (c) { v.push(42); } else { i64 n = 9; v.push(n); } return read(&v); }', 'return test(false);', "check:no matching overload for 'push'"),
+    "inferred_lambda": ('i64 apply(i64(i64) f) { return f(3); }', 'let f = (x) => x + 1; return (i32)apply(f);', "check:cannot infer lambda parameter 'x'"),
+    "lambda_control": ('i64 apply(i64(i64) f) { return f(3); }', 'let f = (i64 x) => x + 1; return (i32)apply(f);', 4),
+    "later_write": (ROUTES, 'let x = 1; i64 n = 2; x = n; return route(x);', 'check:assignment type mismatch: i32 = i64'),
+    "late_narrow": (ROUTES, 'i32 n = 1; let x = n; i64 w = 2; x = w; return route(x);', 'check:assignment type mismatch: i32 = i64'),
+    "capture_write": ('', 'let n = 2; let f = () => n; n = 7; return (i32)f();', "check:cannot assign to 'n' because it is borrowed"),
+    "exact_limit": (MUL, 'u8 y = 200 + 100;' + PRINT, 'check:constant expression evaluates to 300'),
+    "generic_limit": (MUL + '\nT add<T>(T x, T y) { return x + y; }', 'u8 y = add(200, 100);' + PRINT, 'check:type mismatch: expected u8, found i32'),
+    "explicit_limit": (MUL + '\nT add<T>(T x, T y) { return x + y; }', 'u8 y = add<u8>(200, 100);' + PRINT, (0, '44')),
+    "prefix": (MUL, 'let t = mul(100, 100); i64 y = t;' + PRINT, (0, '10000')),
+    "prefix_low": (MUL, 'let t = mul(100, 100); i64 y = t; u8 low = t;' + PRINT,
+        'check:implicit conversion from i32 to u8'),
+    "prefix_control": (MUL, 'let t = mul<u8>(100, 100); i64 y = t; u8 low = t;' + PRINT, (0, '16')),
+    "prefix_rev": (MUL, 'let t = mul(100, 100); u8 low = t; i64 y = t;' + PRINT,
+        'check:implicit conversion from i32 to u8'),
+    "print_first": (MUL, f'let t = {PRODUCT}; @println("{{}}", t); i64 y = t;' + PRINT,
+        (0, '1410065408\n1410065408')),
+    "integer_division": ('import std.io;', 'let n = 3; let h = n / 2; f64 y = h;' + PRINT, (0, '1')),
+    "cycle_default": (
+        'i32 pick(i32 a) { return a; }\ni64 pick(i64 a) { return a; }',
+        'let a = 5; let b = pick(a); a = b; return (i32)@size(b);', 4,
+    ),
+    "branch_a": (MUL + '\nvoid test(bool c) { let t = mul(100, 100); if (c) { i64 x = t; } else { u8 x = t; } }',
+        'test(false); return 0;', 'check:implicit conversion from i32 to u8'),
+    "branch_b": (MUL + '\nvoid test(bool c) { let t = mul(100, 100); if (c) { u8 x = t; } else { i64 x = t; } }',
+        'test(false); return 0;', 'check:implicit conversion from i32 to u8'),
+}
+
+ALL_CASES = CASES | REPLY | BODY
+
+
 def observe(compiler, case, folder):
-    declarations, body, expected = (CASES if case in CASES else REPLY)[case]
+    declarations, body, expected = ALL_CASES[case]
     folder.mkdir()
     source = folder / "probe.ag"
     source.write_text(f"{declarations}\ni32 main() {{ {body} }}\n")
@@ -387,14 +457,16 @@ def main():
     parser.add_argument("--compiler", default="target/debug/agc")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--reply", action="store_true", help="run the additional cross-review probes")
-    group.add_argument("--case", choices=sorted(CASES | REPLY), action="append")
+    group.add_argument("--body", action="store_true", help="run the whole-body context probes")
+    group.add_argument("--case", choices=sorted(ALL_CASES), action="append")
     args = parser.parse_args()
     folder = args.out.resolve()
     folder.mkdir()
     version = subprocess.check_output([args.compiler, "--version"], text=True)
     (folder / "version.txt").write_text(version)
     print(version.strip())
-    cases = args.case or sorted(REPLY if args.reply else CASES)
+    suite = BODY if args.body else REPLY if args.reply else CASES
+    cases = args.case or sorted(suite)
     results = [observe(args.compiler, name, folder / name) for name in dict.fromkeys(cases)]
     print(f"{sum(results)}/{len(results)} observations match the historical snapshot")
     return int(not all(results))

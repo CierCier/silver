@@ -1,6 +1,7 @@
 # How Silver can infer and preserve generic arguments
 
-Start with the [comparison and corrections](inference-review.md). This is
+Start with the [contextual inference proposal](inference-context.md) and
+the [earlier comparison](inference-review.md). This is
 the original hypothesis. [Codex](inference-codex.md) and
 [Opus 5.6](inference-opus.md) both revised it after testing.
 

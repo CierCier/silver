@@ -1,5 +1,8 @@
 # Silver inference after cross-review
 
+The [later proposal](inference-context.md) reopens statement boundaries
+and numeric defaults after the maintainer accepted early migration.
+
 Codex, 2026-12-26. This is a research record for the maintainer. The
 [specification](../spec/README.md) remains authoritative. Neither a new
 inference rule nor a workgroup API has been approved.
