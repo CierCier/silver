@@ -57,13 +57,68 @@ struct KernelSpec {
     span: Span,
 }
 
+fn is_std_kernel_file(file: u32) -> bool {
+    crate::lexer::source_file(file).is_some_and(|sf| {
+        let normalized = sf.path.replace('\\', "/");
+        normalized == "std/kernel.ag"
+            || normalized.ends_with("/std/kernel.ag")
+            || normalized.contains("std/kernel.ag#const")
+    })
+}
+
 /// Lowers every `#[kernel]` item in `program` into its body helper, argument
 /// pack struct, device entry wrapper, and the host functions `<name>` and
 /// `try_<name>`.
 pub fn lower(program: &mut Program) -> Result<(), TypeError> {
-    let mut out = Vec::with_capacity(program.items.len());
-    let mut names = HashSet::default();
-    for item in std::mem::take(&mut program.items) {
+    let items = std::mem::take(&mut program.items);
+    // Collect non-kernel top-level function names and local type definitions
+    // that shadow `std.kernel.{Kernel, Input, Output}` per file so lowering
+    // catches collisions with clear diagnostics before emitting `try_<name>`.
+    let mut ordinary_fns: HashSet<(u32, String)> = HashSet::default();
+    let mut local_view_shadows: HashMap<(u32, String), Span> = HashMap::default();
+    for item in &items {
+        if attributes::kernel_attribute(&item.attributes).is_some() {
+            continue;
+        }
+        let file = item.span.file;
+        match &item.kind {
+            ItemKind::Function(f) => {
+                ordinary_fns.insert((file, f.name.name.clone()));
+            }
+            ItemKind::ExternFunction(f) => {
+                ordinary_fns.insert((file, f.name.name.clone()));
+            }
+            ItemKind::ExternBlock(b) => {
+                for f in &b.functions {
+                    ordinary_fns.insert((file, f.name.name.clone()));
+                }
+            }
+            ItemKind::Struct(s)
+                if !is_std_kernel_file(file)
+                    && matches!(s.name.name.as_str(), "Kernel" | "Input" | "Output") =>
+            {
+                local_view_shadows.insert((file, s.name.name.clone()), s.name.span);
+            }
+            ItemKind::Enum(e)
+                if !is_std_kernel_file(file)
+                    && matches!(e.name.name.as_str(), "Kernel" | "Input" | "Output") =>
+            {
+                local_view_shadows.insert((file, e.name.name.clone()), e.name.span);
+            }
+            ItemKind::TypeAlias(a)
+                if !is_std_kernel_file(file)
+                    && matches!(a.name.name.as_str(), "Kernel" | "Input" | "Output") =>
+            {
+                local_view_shadows.insert((file, a.name.name.clone()), a.name.span);
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::with_capacity(items.len());
+    let mut kernel_names: HashSet<(u32, String)> = HashSet::default();
+    let mut generated_try_names: HashMap<(u32, String), String> = HashMap::default();
+    for item in items {
         let Some(attr) = attributes::kernel_attribute(&item.attributes).cloned() else {
             out.push(item);
             continue;
@@ -77,13 +132,63 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
                 "#[kernel] can only be applied to top-level functions",
             ));
         };
+        let file = func.name.span.file;
         let name = &func.name;
-        if !names.insert(name.name.clone()) {
+        let try_name = format!("try_{}", name.name);
+        if !kernel_names.insert((file, name.name.clone())) {
             return Err(err(
                 name.span,
                 format!("#[kernel] '{0}' is already defined; kernels cannot be overloaded", name.name),
             ));
         }
+        if let Some(owner) = generated_try_names.get(&(file, name.name.clone())) {
+            return Err(err(
+                name.span,
+                format!(
+                    "#[kernel] '{}' conflicts with '{}' generated for #[kernel] '{}'",
+                    name.name, name.name, owner
+                ),
+            ));
+        }
+        if kernel_names.contains(&(file, try_name.clone())) {
+            return Err(err(
+                name.span,
+                format!(
+                    "#[kernel] '{}' generates '{}', which conflicts with #[kernel] '{}'",
+                    name.name, try_name, try_name
+                ),
+            ));
+        }
+        if ordinary_fns.contains(&(file, name.name.clone())) {
+            return Err(err(
+                name.span,
+                format!(
+                    "#[kernel] '{0}' conflicts with another function named '{0}'; kernels cannot be overloaded",
+                    name.name
+                ),
+            ));
+        }
+        if ordinary_fns.contains(&(file, try_name.clone())) {
+            return Err(err(
+                name.span,
+                format!(
+                    "#[kernel] '{}' generates '{}', which conflicts with existing function '{}'",
+                    name.name, try_name, try_name
+                ),
+            ));
+        }
+        for view in ["Kernel", "Input", "Output"] {
+            if local_view_shadows.contains_key(&(file, view.to_string())) {
+                return Err(err(
+                    name.span,
+                    format!(
+                        "#[kernel] '{}' cannot use local type '{}' in place of std.kernel.{}",
+                        name.name, view, view
+                    ),
+                ));
+            }
+        }
+        generated_try_names.insert((file, try_name), name.name.clone());
         let spec = validate_kernel(func, item.visibility, item.attributes, item.span)?;
         emit_kernel(spec, &mut out);
     }

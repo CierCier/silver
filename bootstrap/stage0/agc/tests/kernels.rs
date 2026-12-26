@@ -1832,6 +1832,30 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }\n#[kernel]\nf32 bad(Kernel<2> k, Input<f32, 2> x) { return x[k]; }",
             "'bad' is already defined; kernels cannot be overloaded",
         ),
+        (
+            "i32 bad(i32 x) { return x; }\n#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }",
+            "conflicts with another function named 'bad'",
+        ),
+        (
+            "i32 try_bad(i32 x) { return x; }\n#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }",
+            "generates 'try_bad', which conflicts with existing function 'try_bad'",
+        ),
+        (
+            "#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }\n#[kernel]\nf32 try_bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }",
+            "conflicts with 'try_bad' generated for #[kernel] 'bad'",
+        ),
+        (
+            "#[kernel]\nf32 try_bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }\n#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }",
+            "generates 'try_bad', which conflicts with #[kernel] 'try_bad'",
+        ),
+        (
+            "struct Kernel<const i64 D> { i64 x; }\n#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }",
+            "cannot use local type 'Kernel' in place of std.kernel.Kernel",
+        ),
+        (
+            "struct Input<T, const i64 D> { T x; }\n#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }",
+            "cannot use local type 'Input' in place of std.kernel.Input",
+        ),
     ] {
         let source = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
         project.rejects(&source, expected, decl);
