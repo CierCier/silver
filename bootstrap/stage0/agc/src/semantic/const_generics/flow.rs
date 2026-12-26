@@ -170,39 +170,65 @@ impl Env {
     }
 }
 
-fn tag_pattern(pattern: &mut Pattern, expansion: u32) {
-    pattern.span.expansion = expansion;
-    match &mut pattern.kind {
-        PatternKind::Identifier(id) | PatternKind::Move(id) => {
-            id.span.expansion = expansion;
+impl Engine {
+    /// Gives a node of the specialization `tag` an expansion id of its own.
+    /// Nodes copied by different macro calls stay apart, and tagging a node
+    /// again changes nothing.
+    pub(super) fn tag(&mut self, span: &mut Span, tag: u32) {
+        let old = span.expansion;
+        if tag == 0 || old == tag || self.retagged.contains(&(tag, old)) {
+            return;
         }
-        PatternKind::Tuple(items) => {
-            for item in items {
-                tag_pattern(item, expansion);
+        span.expansion = if old == 0 {
+            tag
+        } else if let Some(id) = self.retags.get(&(tag, old)) {
+            *id
+        } else {
+            let id = self.next_expansion();
+            self.retags.insert((tag, old), id);
+            self.retagged.insert((tag, id));
+            id
+        };
+    }
+
+    /// An expansion id that no macro call or specialization has.
+    pub(super) fn next_expansion(&mut self) -> u32 {
+        self.generation += 1;
+        u32::MAX - self.generation
+    }
+
+    fn tag_pattern(&mut self, pattern: &mut Pattern, tag: u32) {
+        self.tag(&mut pattern.span, tag);
+        match &mut pattern.kind {
+            PatternKind::Identifier(id) | PatternKind::Move(id) => {
+                self.tag(&mut id.span, tag);
             }
-        }
-        PatternKind::Struct { fields, .. } => {
-            for field in fields {
-                field.name.span.expansion = expansion;
-                if let Some(p) = &mut field.pattern {
-                    tag_pattern(p, expansion);
+            PatternKind::Tuple(items) => {
+                for item in items {
+                    self.tag_pattern(item, tag);
                 }
             }
-        }
-        PatternKind::Enum { data, .. } => {
-            if let Some(p) = data {
-                tag_pattern(p, expansion);
+            PatternKind::Struct { fields, .. } => {
+                for field in fields {
+                    self.tag(&mut field.name.span, tag);
+                    if let Some(p) = &mut field.pattern {
+                        self.tag_pattern(p, tag);
+                    }
+                }
             }
+            PatternKind::Enum { data, .. } => {
+                if let Some(p) = data {
+                    self.tag_pattern(p, tag);
+                }
+            }
+            PatternKind::Range { start, end, .. } => {
+                self.tag(&mut start.span, tag);
+                self.tag(&mut end.span, tag);
+            }
+            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
         }
-        PatternKind::Range { start, end, .. } => {
-            start.span.expansion = expansion;
-            end.span.expansion = expansion;
-        }
-        PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
     }
-}
 
-impl Engine {
     // Aggregate expressions need a typed initializer and addressable storage
     // for field access, indexing, borrows and ordinary cleanup.
     pub(super) fn body(&mut self, b: &mut Block, env: &mut Env) -> Result<()> {
@@ -221,9 +247,7 @@ impl Engine {
                 continue;
             }
             let mut span = b.span;
-            if env.expansion != 0 {
-                span.expansion = env.expansion;
-            }
+            self.tag(&mut span, env.expansion);
             // Generated storage is not a source binding the linter may report.
             self.read((span.file, span.start));
             let pattern = Pattern {
@@ -251,15 +275,11 @@ impl Engine {
     }
 
     pub(super) fn block(&mut self, b: &mut Block, env: &mut Env) -> Result<()> {
-        if env.expansion != 0 {
-            b.span.expansion = env.expansion;
-        }
+        self.tag(&mut b.span, env.expansion);
         let mut restore = vec![];
         let mut deferred = vec![];
         for st in &mut b.statements {
-            if env.expansion != 0 {
-                st.span.expansion = env.expansion;
-            }
+            self.tag(&mut st.span, env.expansion);
             match &mut st.kind {
                 S::Let(l) => restore.extend(self.declare(l, env)?),
                 S::Defer(_) => {
@@ -281,9 +301,7 @@ impl Engine {
         Ok(())
     }
     fn statement(&mut self, st: &mut Statement, env: &mut Env) -> Result<()> {
-        if env.expansion != 0 {
-            st.span.expansion = env.expansion;
-        }
+        self.tag(&mut st.span, env.expansion);
         match &mut st.kind {
             S::Let(l) => {
                 self.declare(l, env)?;
@@ -311,9 +329,7 @@ impl Engine {
     /// Analyze the initializer before hiding outer entries, because it still
     /// names them.
     fn declare(&mut self, l: &mut LetStatement, env: &mut Env) -> Result<Saved> {
-        if env.expansion != 0 {
-            tag_pattern(&mut l.pattern, env.expansion);
-        }
+        self.tag_pattern(&mut l.pattern, env.expansion);
         if let Some(t) = &mut l.type_annotation {
             self.resolve(t, env)?
         }
@@ -400,9 +416,7 @@ impl Engine {
     }
 
     pub(super) fn expression(&mut self, x: &mut Expression, env: &mut Env) -> Result<Option<Type>> {
-        if env.expansion != 0 {
-            x.span.expansion = env.expansion
-        }
+        self.tag(&mut x.span, env.expansion);
         if let Some(seen) = &mut self.captured_writes
             && let Some(n) = written(x)
         {
@@ -411,9 +425,7 @@ impl Engine {
         let s = x.span;
         match x.kind.as_mut() {
             E::Identifier(id) => {
-                if env.expansion != 0 {
-                    id.span.expansion = env.expansion;
-                }
+                self.tag(&mut id.span, env.expansion);
                 if env.constants.contains(&id.name)
                     && let Some(v) = env.values.get(&id.name)
                 {
@@ -663,9 +675,7 @@ impl Engine {
                 body,
                 ..
             } => {
-                if env.expansion != 0 {
-                    binding.span.expansion = env.expansion;
-                }
+                self.tag(&mut binding.span, env.expansion);
                 self.expression(iterable, env)?;
                 env.forget(&writes([&*body], []));
                 let mut local = env.clone();
@@ -678,9 +688,7 @@ impl Engine {
                 let mut prior = env.clone();
                 let mut merged = None;
                 for arm in arms {
-                    if env.expansion != 0 {
-                        tag_pattern(&mut arm.pattern, env.expansion);
-                    }
+                    self.tag_pattern(&mut arm.pattern, env.expansion);
                     let mut branch = prior.clone();
                     let mut names = vec![];
                     pattern_names(&arm.pattern, &mut names);

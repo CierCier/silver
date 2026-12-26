@@ -303,6 +303,10 @@ struct Engine {
     /// its name resolved to, so a lambda's own locals are not captures.
     captured_writes: Option<Vec<(String, Option<Span>)>>,
     generation: u32,
+    /// The id that replaced each (specialization tag, macro expansion id).
+    retags: Map<(u32, u32), u32>,
+    /// The (tag, id) pairs that `retags` handed out.
+    retagged: Set<(u32, u32)>,
     lowered: Lowered,
     array_signatures: Set<(String, Vec<String>)>,
 }
@@ -362,6 +366,8 @@ impl Engine {
             nested_fields: 0,
             captured_writes: None,
             generation: 0,
+            retags: Map::default(),
+            retagged: Set::default(),
             lowered: Lowered::default(),
             array_signatures: Set::default(),
         }
@@ -985,9 +991,7 @@ impl Engine {
         env: &mut Env,
     ) -> Result<()> {
         for p in ps {
-            if env.expansion != 0 {
-                p.name.span.expansion = env.expansion;
-            }
+            self.tag(&mut p.name.span, env.expansion);
             self.resolve(&mut p.param_type, env)?;
             env.locals
                 .insert(p.name.name.clone(), Some(p.param_type.clone()));
@@ -1194,9 +1198,10 @@ pub fn lower(
                 // Inherited defaults wait for the impl's bounds as its own
                 // body does, with a distinct expansion tag so span-keyed
                 // analyses never collide across specialized trait impls.
-                let mut copy_env = Env::default();
-                engine.generation += 1;
-                copy_env.expansion = u32::MAX - engine.generation;
+                let copy_env = Env {
+                    expansion: engine.next_expansion(),
+                    ..Env::default()
+                };
                 if !engine.lower_conditioned(&mut copies, copy_env)? {
                     continue;
                 }

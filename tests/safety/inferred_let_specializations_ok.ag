@@ -37,6 +37,17 @@ macro copy_through(x) {
     return tmp;
 }
 
+// Expands one macro at different types in a single specialization.
+i64 copies<const i64 N>(Big big, Small small) {
+    let b = @copy_through(big);
+    let s = @copy_through(small);
+    let f = @copy_through(@copy_through(2.5));
+    if (b.a != 11 || b.b != 22 || b.c != 33 || s.v != 7 || f != 2.5) {
+        return 0;
+    }
+    return N;
+}
+
 i32 main() {
     // 1. Const-generic function specialized with different-sized structs.
     Big big = { .a = 11, .b = 22, .c = 33 };
@@ -76,6 +87,11 @@ i32 main() {
     }
     if (mv.dim(0) != 2 || mv[0] != 6.0 || mv[1] != 6.0) {
         return 5;
+    }
+
+    // 5. One macro expanded twice inside each specialization.
+    if (copies<1>(big, small) != 1 || copies<2>(big, small) != 2) {
+        return 6;
     }
     return 0;
 }
