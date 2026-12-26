@@ -71,7 +71,21 @@ Tests: `const_*`
 without one is all zero bytes, if its type has such a value (`init.no-zero`). Constants can refer to each other in any order,
 but not in a cycle.
 
-**`decl.static`** A `static` local keeps its value between calls.
+**`decl.static`** A `static` local keeps its value between calls. Without an
+initializer, it starts zero-initialized when its type has a zero value
+(`init.no-zero`).
+
+```silver prints="1 2"
+i32 next() {
+    static i32 n;
+    n += 1;
+    return n;
+}
+i32 main() {
+    @println("{} {}", next(), next());
+    return 0;
+}
+```
 
 ## Structs and enums
 
