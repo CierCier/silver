@@ -39,12 +39,14 @@ How that gives borrowing:
   immutable variable cannot be turned into a mutable one.
 
 The library alone has a hole: reading `ref.value` gives a first-class value that can be bound
-again. Section 2.2 closes it with macros that inspect the syntax of the argument. So the
-result depends on two layers: types, and a syntactic check.
+again, or kept in an ordinary variable first. Section 2.2 closes it with macros that inspect
+the syntax of the argument, and by overriding how Scala creates and assigns variables. So the
+result depends on two layers: types, and syntactic checks.
 
 ## Borrowing (section 3)
 
-A borrow is a call with a second-class parameter. The paper's example is a function that tries
+A borrow is a call with a second-class parameter, or an inner scope with a second-class
+local. The paper's example is a function that tries
 to store its parameter in a field, which is an error once the parameter is second-class.
 
 ## Limits

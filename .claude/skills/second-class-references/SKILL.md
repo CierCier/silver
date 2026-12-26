@@ -29,7 +29,8 @@ their strength.
    second-class value is second-class too, and then rules 2 and 3 hold for it.
 5. **First-class becomes second-class, never the reverse.**
 6. **`&` may be bound again, `&mut` may not.** While the new name is in scope, the old
-   one is not a source for a second mutable name.
+   one is not a source for a second mutable name. A name that is second-class itself, such as
+   a parameter, may stand for the old one. That is how the paper lends.
 7. **There is no way around it by copying the value out.** The paper needs a second
    layer of checks for this. In Silver that means raw pointers: `&x` to `T*` and
    back gives a reference with no history.
@@ -114,8 +115,9 @@ A text search over the 134 files of `std/` (not a type-checked survey) found:
 
 - **3 structs with a reference or slice field**: `RevIter` in `std/iter.ag`,
   `SliceIter` in `std/slice.ag`, and `HttpRequest` in `std/net/http.ag`, with 4 slices.
-- **24 functions that return a view.** 23 take it from their receiver. The other is
-  `Slice.from_raw`, which makes it from a pointer.
+- **24 functions that return a view.** 20 take it from a `&self` or `&mut self` receiver, and
+  3 in `std/net/http.ag` from a raw `*self`. The other is `Slice.from_raw`, which makes it
+  from a pointer.
 
 The search does not see generic types. Iterator adapters hold another iterator and a
 closure, so they hold a borrow whenever those do.
@@ -123,7 +125,9 @@ closure, so they hold a borrow whenever those do.
 What follows from this, as evidence for `Q9` and not as a decision:
 
 - "Never return a reference" breaks all 24. "Return it if it comes from a parameter"
-  keeps 23, and is what `borrow.result` says already.
+  keeps 20, and is what `borrow.result` says already. The 3 with `*self` need a `&self`
+  receiver, or a rule for it: the compiler follows them today, but `borrow.result` names
+  reference parameters only.
 - "Never store a reference" touches few structs by name, but also every adapter chain. It
   needs an exception for a struct that is itself second-class, which is how the paper
   treats a closure.

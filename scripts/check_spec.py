@@ -148,6 +148,7 @@ def program(code):
 
 def check(block, agc, workdir, timeout):
     """What is wrong with a block, or None."""
+    workdir = Path(tempfile.mkdtemp(dir=workdir))  # two paths can give the same stem
     stem = re.sub(r"\W+", "_", block.where)
     source, exe = workdir / f"{stem}.ag", workdir / (stem + (".exe" if IS_WINDOWS else ""))
     source.write_text(program(block.code), encoding="utf-8")

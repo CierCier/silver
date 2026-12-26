@@ -134,12 +134,13 @@ void grow(&mut Vec<i64> v) { v.push(2); }
 i64 f(&mut Vec<i64> v) {
     [i64] s = v.as_slice();
     grow(v);
-    return s.len();
+    return s[0];
 }
 i32 main() {
     Vec<i64> v;
     v.push(1);
-    return (i32)(f(&mut v) - 1);
+    i64 _used = f(&mut v);
+    return 0;
 }
 ```
 
@@ -149,6 +150,17 @@ Vec<i64> v;
 v.push(1);
 &mut Vec<i64> x = &mut v;
 &i64 first = x.get_ref(0);
+x.push(2);
+i64 _used = *first;
+```
+
+```silver accepted
+import std.mem.vec;
+Vec<i64> v;
+v.push(1);
+&mut Vec<i64> x = &mut v;
+&mut Vec<i64> y = &mut *x;
+&i64 first = y.get_ref(0);
 x.push(2);
 i64 _used = *first;
 ```
@@ -170,14 +182,14 @@ i32 a = 1;
 ```
 
 With enough pushes to move the buffer, AddressSanitizer reports a
-heap-use-after-free for the first two, and for a view made through a reborrow.
+heap-use-after-free for the first three.
 [#222](https://github.com/CierCier/silver/issues/222) describes the first one for
 the archived compiler. The explicit forms are right: `grow(&mut *v)` on a parameter
 and `grow(&mut v)` on a local are both rejected.
 
 Fix them together: treat every use of a `&mut` value as a reborrow, and let a local
 reference find its place through its roots, as a parameter does. A special case for
-call arguments leaves the other three open.
+call arguments leaves the others open.
 
 ### Struct and tuple literals
 

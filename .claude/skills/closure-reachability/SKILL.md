@@ -28,7 +28,8 @@ compiler does was checked at `4fe4933`.
 ## Rules to follow
 
 1. **A closure's borrows are the union of its captures.** A read captures `&`, a write
-   captures `&mut`, and `move` takes the value.
+   captures `&mut`, and `move x` takes the value if its type has to be moved. If the type
+   copies, `move x` still captures `&`, so `x` stays borrowed.
 2. **The borrow lasts as long as the closure can be called**, not as long as its body runs.
 3. **A call uses the captures and the arguments together.** An argument may overlap a
    capture only if both uses are reads.
@@ -39,8 +40,9 @@ compiler does was checked at `4fe4933`.
 6. **"Untracked", "fresh" and "unknown" are three answers.** Silver records all three
    as "no roots". That is right only for the first.
 7. **Moving a value ends every alias of it**, also through a closure.
-8. **Two threads may share what both only read.** Any write to something both can reach
-   is an error (`borrow.exclusive`, `thread.borrow`).
+8. **Two threads may share what both only read.** A write to something both can reach is
+   an error (`borrow.exclusive`, `thread.borrow`), unless it goes through a lock
+   (`thread.shared`, `thread.lock`).
 
 ## What works
 
