@@ -1,0 +1,20 @@
+// safety: run-pass
+//
+// `conv.implicit`: the value of an atomic update converts like any argument, so
+// a narrower signed value keeps its sign.
+import std.atomic;
+i32 main() {
+    i64 total = 10;
+    i32 step = -3;
+    __atomic_fetch_add_i64(&total, step, ATOMIC_RELAXED);
+    if (total != 7) { return 1; }
+    __atomic_store_i64(&total, step, ATOMIC_RELAXED);
+    if (total != -3) { return 2; }
+    i32 lower = -8;
+    i64 before = __atomic_fetch_min_i64(&total, lower, ATOMIC_RELAXED);
+    if (before != -3 || total != -8) { return 3; }
+    u64 wide = 1;
+    u32 top = (u32)4294967295;
+    __atomic_fetch_max_u64(&wide, top, ATOMIC_RELAXED);
+    return wide == 4294967295 ? 0 : 4;
+}

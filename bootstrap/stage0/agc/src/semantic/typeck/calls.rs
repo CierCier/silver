@@ -437,16 +437,10 @@ impl TypeChecker {
     ) -> Option<Type> {
         use ast::PrimitiveType as P;
         let order = Type::Primitive(P::I32);
-        let (params, result): (Vec<Type>, Type) = match name.strip_prefix("__atomic_")? {
-            "fence" => (vec![order], Type::Unit),
-            body => {
-                let (op, width) = body.rsplit_once('_')?;
-                let element = Type::Primitive(match width {
-                    "i8" => P::I8,
-                    "i32" => P::I32,
-                    "i64" => P::I64,
-                    _ => return None,
-                });
+        let (params, result): (Vec<Type>, Type) = match crate::intrinsics::atomic_intrinsic(name)? {
+            (_, None) => (vec![order], Type::Unit),
+            (op, Some(element)) => {
+                let element = Type::Primitive(element);
                 let address = Type::Pointer {
                     is_mutable: true,
                     is_volatile: false,
@@ -455,12 +449,11 @@ impl TypeChecker {
                 match op {
                     "load" => (vec![address, order], element),
                     "store" => (vec![address, element, order], Type::Unit),
-                    "exchange" | "fetch_add" | "fetch_sub" => (vec![address, element.clone(), order], element),
                     "cmpxchg" => (
                         vec![address, element.clone(), element, order.clone(), order],
                         Type::Primitive(P::Bool),
                     ),
-                    _ => return None,
+                    _ => (vec![address, element.clone(), order], element),
                 }
             }
         };

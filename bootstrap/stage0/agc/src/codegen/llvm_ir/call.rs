@@ -1,7 +1,7 @@
 use inkwell::attributes::AttributeLoc;
 use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{
-    BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
+    AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
     InstructionOpcode, InstructionValue,
 };
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
@@ -1589,8 +1589,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// `Ok(Some(None))` for a successfully emitted void intrinsic; and
     /// `Ok(Some(Some(v)))` for a value-producing intrinsic.
     ///
-    /// The element width is encoded in the name suffix (`_i8`/`_i32`/`_i64`),
-    /// since Silver emits opaque LLVM pointers and the pointee type is not
+    /// The element type is encoded in the name suffix (`_i8` to `_f64`), since Silver emits opaque LLVM pointers and the pointee type is not
     /// recoverable from the pointer value. The ordering argument must be an
     /// integer literal: LLVM requires a constant ordering in the instruction.
     fn try_emit_atomic_intrinsic(
@@ -1600,42 +1599,36 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         allow_void: bool,
         span: &Span,
     ) -> CodegenResult<Option<Option<BasicValueEnum<'ctx>>>> {
-        let Some(body) = name.strip_prefix("__atomic_") else {
+        use ast::PrimitiveType as P;
+        let Some((op, element)) = crate::intrinsics::atomic_intrinsic(name) else {
             return Ok(None);
         };
-        // The name is `<operation>_i<width>`, or `fence`.
-        let (op, width) = match body.rsplit_once("_i") {
-            Some((op, width)) => {
-                const SIZED: [&str; 6] = [
-                    "load",
-                    "store",
-                    "exchange",
-                    "fetch_add",
-                    "fetch_sub",
-                    "cmpxchg",
-                ];
-                match (SIZED.contains(&op), width) {
-                    (true, "8") => (op, 8),
-                    (true, "32") => (op, 32),
-                    (true, "64") => (op, 64),
-                    _ => return Ok(None),
-                }
-            }
-            None if body == "fence" => ("fence", 0),
-            None => return Ok(None),
-        };
-        let int_ty = match width {
-            8 => Some(self.context.i8_type()),
-            32 => Some(self.context.i32_type()),
-            64 => Some(self.context.i64_type()),
-            _ => None,
-        };
+        let element_ty = element.clone().map(|primitive| ast::Type {
+            kind: Box::new(ast::TypeKind::Primitive(primitive)),
+            span: *span,
+        });
 
-        // Emit all argument values; arity/type correctness is enforced by typeck.
-        let mut values: Vec<BasicValueEnum<'ctx>> = arguments
-            .iter()
-            .map(|a| self.emit_expression_value(a))
-            .collect::<CodegenResult<_>>()?;
+        // Arity and types are checked by typeck. A value operand converts to
+        // the type that the suffix names, as an ordinary argument would.
+        let operands = match op {
+            "store" | "exchange" | "fetch_add" | "fetch_sub" | "fetch_min" | "fetch_max" => 1..2,
+            "cmpxchg" => 1..3,
+            _ => 0..0,
+        };
+        let mut values: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().enumerate() {
+            values.push(match &element_ty {
+                Some(ty) if operands.contains(&index) => self.emit_expression_value_for_expected(argument, ty)?,
+                // An ordering must be a constant, so a named one folds here. A
+                // load of it would reference a global of another module.
+                _ if let ast::ExpressionKind::Identifier(constant) = argument.kind.as_ref()
+                    && let Some(order) = self.global_const_values.get(&constant.name) =>
+                {
+                    self.context.i32_type().const_int(*order as u64, false).as_basic_value_enum()
+                }
+                _ => self.emit_expression_value(argument)?,
+            });
+        }
 
         if op != "fence"
             && arguments
@@ -1651,17 +1644,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // `order` (and the two cmpxchg orders) must be compile-time constants.
         // Accept an integer literal or a reference to an immutable global
         // constant that holds a single integer literal (e.g. `seq_cst`).
-        let order_of = |consts: &rustc_hash::FxHashMap<String, i128>,
-                        idx: usize|
-         -> CodegenResult<AtomicOrdering> {
-            let int = values[idx].into_int_value();
-            let mut value = int.get_zero_extended_constant();
-            if value.is_none()
-                && let ast::ExpressionKind::Identifier(ident) = &arguments[idx].kind.as_ref()
-            {
-                value = consts.get(&ident.name).copied().map(|v| v as u64);
-            }
-            let Some(value) = value else {
+        let order_of = |idx: usize| -> CodegenResult<AtomicOrdering> {
+            let Some(value) = values[idx].into_int_value().get_zero_extended_constant() else {
                 return Err(CodegenError::with_span(
                     format!(
                         "atomic intrinsic '{}': ordering must be a literal constant",
@@ -1695,30 +1679,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ))
         };
 
-        // Silver integer literals default to i64, so a value argument must be
-        // coerced to the width named in the intrinsic suffix (truncate when
-        // wider, zero-extend when narrower) before it can drive an atomic op.
-        let coerce = |v: BasicValueEnum<'ctx>, ty: inkwell::types::IntType<'ctx>| {
-            let int = v.into_int_value();
-            let from = int.get_type().get_bit_width();
-            let to = ty.get_bit_width();
-            let coerced = if from == to {
-                int
-            } else if from > to {
-                self.builder.build_int_truncate(int, ty, "atomic.trunc")?
-            } else {
-                self.builder.build_int_z_extend(int, ty, "atomic.zext")?
-            };
-            Ok::<_, CodegenError>(coerced)
-        };
-        let elem_ty = || int_ty.expect("elemental atomic op carries a width");
-
         match op {
             "load" => {
                 let addr = values[0].into_pointer_value();
-                let ordering = order_of(&self.global_const_values, 1)?;
-                let int_ty = int_ty.expect("load carries an element width");
-                let value = self.builder.build_load(int_ty, addr, "atomic.load")?;
+                let ordering = order_of(1)?;
+                let loaded = self.lower_basic_type(&element_ty.expect("load names its element"))?;
+                let value = self.builder.build_load(loaded, addr, "atomic.load")?;
                 value
                     .as_instruction_value()
                     .expect("load produces an instruction")
@@ -1730,32 +1696,58 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return void_err();
                 }
                 let addr = values[0].into_pointer_value();
-                let val = coerce(values[1], elem_ty())?;
-                let ordering = order_of(&self.global_const_values, 2)?;
+                let ordering = order_of(2)?;
                 self.builder
-                    .build_store(addr, val)?
+                    .build_store(addr, values[1])?
                     .set_atomic_ordering(ordering)?;
                 Ok(Some(None))
             }
-            "exchange" | "fetch_add" | "fetch_sub" => {
+            "exchange" | "fetch_add" | "fetch_sub" | "fetch_min" | "fetch_max" => {
                 let addr = values[0].into_pointer_value();
-                let val = coerce(values[1], elem_ty())?;
-                let ordering = order_of(&self.global_const_values, 2)?;
+                let ordering = order_of(2)?;
+                let is_float = matches!(element, Some(P::F32 | P::F64));
+                let is_unsigned = matches!(element, Some(P::U32 | P::U64));
                 let rmw = match op {
                     "exchange" => AtomicRMWBinOp::Xchg,
+                    "fetch_add" if is_float => AtomicRMWBinOp::FAdd,
                     "fetch_add" => AtomicRMWBinOp::Add,
                     "fetch_sub" => AtomicRMWBinOp::Sub,
+                    // Unlike `fmin` and `fmax`, these propagate NaN and order
+                    // the zeros, so no result depends on the update order.
+                    "fetch_min" if is_float => AtomicRMWBinOp::FMinimum,
+                    "fetch_min" if is_unsigned => AtomicRMWBinOp::UMin,
+                    "fetch_min" => AtomicRMWBinOp::Min,
+                    "fetch_max" if is_float => AtomicRMWBinOp::FMaximum,
+                    "fetch_max" if is_unsigned => AtomicRMWBinOp::UMax,
+                    "fetch_max" => AtomicRMWBinOp::Max,
                     _ => unreachable!(),
                 };
-                let result = self.builder.build_atomicrmw(rmw, addr, val, ordering)?;
-                Ok(Some(Some(result.as_basic_value_enum())))
+                let result = match values[1] {
+                    // inkwell only builds integer `atomicrmw` instructions.
+                    // SAFETY: the builder is positioned, and `addr` and `value`
+                    // are live values of its function.
+                    BasicValueEnum::FloatValue(value) => unsafe {
+                        BasicValueEnum::new(llvm_sys::core::LLVMBuildAtomicRMW(
+                            self.builder.as_mut_ptr(),
+                            rmw.into(),
+                            addr.as_value_ref(),
+                            value.as_value_ref(),
+                            ordering.into(),
+                            0,
+                        ))
+                    },
+                    value => {
+                        self.builder.build_atomicrmw(rmw, addr, value.into_int_value(), ordering)?.as_basic_value_enum()
+                    }
+                };
+                Ok(Some(Some(result)))
             }
             "cmpxchg" => {
                 let addr = values[0].into_pointer_value();
-                let expected = coerce(values[1], elem_ty())?;
-                let desired = coerce(values[2], elem_ty())?;
-                let success = order_of(&self.global_const_values, 3)?;
-                let failure = order_of(&self.global_const_values, 4)?;
+                let expected = values[1].into_int_value();
+                let desired = values[2].into_int_value();
+                let success = order_of(3)?;
+                let failure = order_of(4)?;
                 let pair = self
                     .builder
                     .build_cmpxchg(addr, expected, desired, success, failure)?;
@@ -1768,7 +1760,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if !allow_void {
                     return void_err();
                 }
-                let ordering = order_of(&self.global_const_values, 0)?;
+                let ordering = order_of(0)?;
                 if !matches!(
                     ordering,
                     AtomicOrdering::Acquire
