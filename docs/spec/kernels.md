@@ -25,6 +25,16 @@ Tests: `kernel_item_*`
 `Output<T, D>` has rank `D >= 1`. A rank of `0` or less is an error. Scalar
 results use a one-element vector `Tensor<T, 1>`.
 
+```silver error="rank must be at least 1"
+import std.kernel;
+i32 main() {
+    let t = Tensor<f32, 0>.zeros({});
+    return 0;
+}
+```
+
+Tests: `kernel_rank_*`
+
 **`kernel.signature`** A `#[kernel]` function's first parameter must be
 `Kernel<D>`. Every other parameter is an `Input<T, R>` of any rank `R >= 1`, an
 `Output<T, D>` whose rank matches `Kernel<D>`, or a uniform value

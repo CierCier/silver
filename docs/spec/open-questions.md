@@ -229,10 +229,6 @@ i32 next() { static i32 n; n += 1; return n; }
 i32 main() { return next() - 1; }
 ```
 
-**`D26`** `kernel.rank`: `Tensor<T, 0>` and `Kernel<0>` fail with cascading
-`cannot index into zero-size array` errors inside `std/kernel.ag` instead of a
-single rank diagnostic.
-
 **`D27`** `kernel.generic`: a `#[kernel]` with type parameters and a fixed rank
 (no `const` rank parameter) is rejected.
 

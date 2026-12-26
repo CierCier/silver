@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: 'Tensor' rank must be at least 1, found 0
+//
+// `kernel.rank`: zero-rank tensors are rejected with a single rank diagnostic.
+import std.kernel;
+
+i32 main() {
+    let t = Tensor<f32, 0>.zeros({});
+    return 0;
+}
