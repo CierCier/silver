@@ -25,6 +25,10 @@ below its leading imports.
 
     python3 scripts/check_spec.py                 # target/debug/agc
     python3 scripts/check_spec.py --release own   # only blocks under own.* rules
+    python3 scripts/check_spec.py --notes DIR     # notes that cite the spec, not the spec
+
+Notes define no rules. Their blocks, links and rule IDs are checked the same way,
+except that a dotted name counts as a rule ID only if a chapter uses its prefix.
 """
 
 import argparse
@@ -64,10 +68,22 @@ class Block:
     code: str
 
 
-def read_spec(problems):
-    """The rules, and the code blocks, of every chapter."""
+def read_spec(problems, notes=None):
+    """The rules of every chapter, and the code blocks of the chapters or the notes."""
+    rules, blocks = read_files(sorted(SPEC.glob("*.md")), problems, {})
+    if notes is None:
+        return rules, blocks
+    paths = sorted(notes.rglob("*.md"))
+    if not paths:
+        problems.append(f"{notes}: no Markdown files")
+    return rules, read_files(paths, problems, rules)[1]
+
+
+def read_files(paths, problems, known):
+    """The rules and code blocks of `paths`, which may cite the `known` rules."""
     rules, blocks, mentions = {}, [], []
-    for path in sorted(SPEC.glob("*.md")):
+    prefixes = {name.split(".")[0] for name in known}
+    for path in paths:
         rule, fence = "", None
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             where = f"{path.relative_to(ROOT)}:{number}"
@@ -87,8 +103,9 @@ def read_spec(problems):
             found = RULE.match(line)
             if found:
                 rule = found[1]
-                if rule in rules:
-                    problems.append(f"{where}: rule `{rule}` is already defined at {rules[rule]}")
+                if rule in rules or rule in known:
+                    defined = rules.get(rule) or known[rule]
+                    problems.append(f"{where}: rule `{rule}` is already defined at {defined}")
                 rules[rule] = where
             mentions += [(where, name) for name in MENTION.findall(line)]
             for target in map("".join, LINK.findall(line)):
@@ -101,7 +118,10 @@ def read_spec(problems):
         if fence is not None:
             problems.append(f"{fence[0]}: code block is not closed")
     for where, name in mentions:
-        if name.split(".")[0] not in NOT_RULES and name not in rules:
+        prefix = name.split(".")[0]
+        if prefix in NOT_RULES or (known and prefix not in prefixes):
+            continue
+        if name not in rules and name not in known:
             problems.append(f"{where}: rule `{name}` does not exist")
     return rules, blocks
 
@@ -164,13 +184,14 @@ def main():
     parser = argparse.ArgumentParser(description="Check docs/spec against the compiler")
     parser.add_argument("filters", nargs="*", help="check only blocks under rules that start with one of these")
     parser.add_argument("--compiler", type=Path, help="compiler under test (default: the Cargo build)")
+    parser.add_argument("--notes", type=Path, help="check the Markdown files in this directory of the repository, not the spec")
     parser.add_argument("--release", action="store_true", help="use the release Cargo build")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--timeout", type=int, default=120, help="seconds for each build or run")
     args = parser.parse_args()
 
     problems = []
-    rules, blocks = read_spec(problems)
+    rules, blocks = read_spec(problems, args.notes and args.notes.resolve())
     checked = [
         block for block in blocks
         if block.mode != "ignore" and (not args.filters or block.rule.startswith(tuple(args.filters)))
