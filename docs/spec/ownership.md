@@ -300,7 +300,7 @@ initializes it. The parts not assigned are zero bytes.
 
 **`init.no-zero`** Zero bytes are not a value of a reference, of an enum without a variant
 numbered 0, or of a type that has to hold one of these. `init.in-place` applies to such a
-type only through a raw pointer, and each such part has to be assigned by itself
+type only through a raw pointer, and every path has to assign each such part by itself
 before it is read. Writing `a[i]` with a computed `i` does not count. A global, a
 `static`, `{}` or an array initializer that would leave one of them zero is an
 error.

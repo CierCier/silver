@@ -10,7 +10,25 @@ bool parse(i32 from, i32* out) { *out = from; return from > 0; }
 bool bump(&mut i32 out) { *out = 7; return true; }
 void fill(u8* out, i32 count) { for i in 0..count { out[i] = (u8)i; } }
 
+struct Lent { &i32 at; i32 size; }
+enum Tag { Used = 3; }
+Tag tags[2] = { [1] = (Tag)3, [0] = (Tag)3 };
+
+// Every path writes the reference, in different ways.
+i32 written_on_each_path(bool first) {
+    i32 n = 5;
+    Lent parts;
+    if (first) { parts.at = &n; } else { parts.size = 1; parts.at = &n; }
+    Lent whole;
+    if (first) { whole.at = &n; } else { whole = { .at = &n, .size = 0 }; }
+    Lent left;
+    if (first) { left.at = &n; } else { return 15; }
+    return *parts.at + *whole.at + *left.at;
+}
+
 i32 main() {
+    if (written_on_each_path(true) + written_on_each_path(false) != 30) { return 90; }
+    if (tags[0] != tags[1]) { return 91; }
     // An address, an array passed as a pointer, and a slice can be written to.
     u8 bytes[4];
     fill(bytes, 4);

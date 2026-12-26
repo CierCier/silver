@@ -30,6 +30,17 @@ struct Emptied {
     maybe: bool,
 }
 
+/// A part written after its variable was declared without a value.
+#[derive(Debug, Clone, PartialEq)]
+struct Written {
+    place: Place,
+    /// Written on only some of the paths that reach here.
+    maybe: bool,
+    /// Written through a computed index, which stands for the whole array. A
+    /// loop that fills an array may run no pass, so this counts on every path.
+    computed: bool,
+}
+
 /// Per-variable moved-ness of the whole value and of its parts.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VarState {
@@ -44,9 +55,9 @@ pub struct VarState {
     /// other parts keep the zero value of declared storage, so it counts as
     /// assigned even where another path left it untouched.
     zero_filled: bool,
-    /// The parts written since then. Arrays of owned elements are not
-    /// zero-filled: each element must be among these.
-    written: Vec<Place>,
+    /// The parts written since then. Arrays of owned elements and types
+    /// without a zero value are not zero-filled: every path must write them.
+    written: Vec<Written>,
 }
 
 impl VarState {
@@ -69,10 +80,25 @@ impl VarState {
                 ..VarState::default()
             };
         }
-        let place = place.before_computed_index();
-        if self.zero_filled && !self.written.contains(&place) {
-            self.written.push(place);
+        if !self.zero_filled {
+            return;
         }
+        let computed = place.projections.contains(&Projection::Index);
+        let place = place.before_computed_index();
+        match self.written.iter_mut().find(|w| w.place == place && w.computed == computed) {
+            Some(written) => written.maybe = false,
+            None => self.written.push(Written { place, maybe: false, computed }),
+        }
+    }
+
+    /// The parts that count as written on every path.
+    fn surely_written(&self) -> impl Iterator<Item = &Place> {
+        self.written.iter().filter(|w| !w.maybe || w.computed).map(|w| &w.place)
+    }
+
+    /// Whether every path that reaches here wrote all of `place`.
+    fn wrote(&self, place: &Place) -> bool {
+        self.whole.is_none() && (!self.zero_filled || self.surely_written().any(|w| w.is_prefix_of(place)))
     }
 
     /// Whether the value is empty only because it was declared without one.
@@ -130,7 +156,7 @@ impl VarState {
 
     /// Whether `place` still holds only the zero value of declared storage.
     fn never_wrote(&self, place: &Place) -> bool {
-        self.zero_filled && !self.written.iter().any(|w| w.overlaps(place))
+        self.zero_filled && !self.written.iter().any(|w| w.place.overlaps(place))
     }
 
     fn merge_with(&mut self, other: &VarState) {
@@ -138,9 +164,11 @@ impl VarState {
         // other parts zeroed, and so does a path that never touched it.
         if self.is_unassigned() && other.whole.is_none() && other.zero_filled {
             *self = other.clone();
+            self.written.iter_mut().for_each(|written| written.maybe = true);
             return;
         }
         if other.is_unassigned() && self.whole.is_none() && self.zero_filled {
+            self.written.iter_mut().for_each(|written| written.maybe = true);
             return;
         }
         // A part moved on one path is only possibly moved, unless the other
@@ -158,12 +186,17 @@ impl VarState {
                 None => self.parts.push((place.clone(), Emptied { maybe, ..*theirs })),
             }
         }
-        self.zero_filled |= other.zero_filled;
-        for place in &other.written {
-            if !self.written.contains(place) {
-                self.written.push(place.clone());
+        let mut written = self.written.clone();
+        for mine in &mut written {
+            mine.maybe |= !other.wrote(&mine.place);
+        }
+        for theirs in &other.written {
+            if !written.iter().any(|w| w.place == theirs.place && w.computed == theirs.computed) {
+                written.push(Written { maybe: theirs.maybe || !self.wrote(&theirs.place), ..theirs.clone() });
             }
         }
+        self.written = written;
+        self.zero_filled |= other.zero_filled;
         match (self.whole, other.whole) {
             (Some(mine), Some(theirs)) => {
                 let maybe = mine.maybe || theirs.maybe;
@@ -375,8 +408,9 @@ pub(super) struct Facts {
     pub(super) struct_fields: FxHashMap<String, StructInfo>,
     /// Payload types of each tuple variant, by (enum, variant).
     pub(super) variant_payloads: FxHashMap<(String, String), Vec<ast::Type>>,
-    /// Each enum's variant whose tag is 0, which zeroed storage holds.
-    zero_variants: FxHashMap<String, Option<String>>,
+    /// The payload types of each enum's variant whose tag is 0, which zeroed
+    /// storage holds.
+    zero_variants: FxHashMap<String, Option<Vec<ast::Type>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -412,7 +446,12 @@ impl Facts {
                     next = value.saturating_add(1);
                     value == 0
                 });
-                self.zero_variants.insert(name.clone(), zero.map(|variant| variant.name.name.clone()));
+                let payload = zero.map(|variant| match &variant.data {
+                    ast::EnumVariantData::Unit => Vec::new(),
+                    ast::EnumVariantData::Tuple(types) => types.clone(),
+                    ast::EnumVariantData::Struct(named) => named.iter().map(|f| f.field_type.clone()).collect(),
+                });
+                self.zero_variants.insert(name.clone(), payload);
                 let mut fields = Vec::new();
                 for variant in &enumeration.variants {
                     match &variant.data {
@@ -508,7 +547,11 @@ impl Facts {
                 ExportKind::Enum => {
                     self.opaque_owners.insert(export.name.clone());
                     let zero = export.enum_variants.iter().find(|variant| variant.value == 0);
-                    self.zero_variants.insert(export.name.clone(), zero.map(|variant| variant.name.clone()));
+                    let payload = zero.map(|variant| {
+                        let named = variant.payload_fields.iter().map(|field| &field.type_key);
+                        variant.payload_types.iter().chain(named).filter_map(|key| parse(key)).collect()
+                    });
+                    self.zero_variants.insert(export.name.clone(), payload);
                     let mut fields = Vec::new();
                     for variant in &export.enum_variants {
                         let payloads: Option<Vec<ast::Type>> =
@@ -658,14 +701,10 @@ impl Facts {
                 let Some(info) = self.struct_fields.get(&owner).filter(|_| !enclosing.contains(&owner)) else {
                     return true;
                 };
-                let payload;
                 let stored: Vec<&ast::Type> = match zero {
                     None => info.fields.iter().map(|(_, field)| field).collect(),
                     Some(None) => return false,
-                    Some(Some(variant)) => {
-                        payload = self.variant_payloads.get(&(owner.clone(), variant.clone()));
-                        payload.into_iter().flatten().collect()
-                    }
+                    Some(Some(payload)) => payload.iter().collect(),
                 };
                 let substitutions = MoveChecker::generic_substitutions(ty, info);
                 enclosing.push(owner);
@@ -863,13 +902,14 @@ pub fn analyze_program_with_imports(
     };
     for item in &program.items {
         match &item.kind {
-            ast::ItemKind::GlobalVariable(global)
-                if global.initializer.is_none()
-                    && !checker.facts.has_zero_value(&global.var_type, &mut Vec::new()) =>
-            {
-                let ty = crate::types::Type::from_ast(&global.var_type);
-                checker.error(msg::needs_an_initializer(&global.name.name, &ty), global.name.span);
-            }
+            ast::ItemKind::GlobalVariable(global) => match &global.initializer {
+                Some(initializer) => checker.check_constant(initializer, &global.var_type),
+                None if checker.facts.has_zero_value(&global.var_type, &mut Vec::new()) => {}
+                None => {
+                    let ty = crate::types::Type::from_ast(&global.var_type);
+                    checker.error(msg::needs_an_initializer(&global.name.name, &ty), global.name.span);
+                }
+            },
             ast::ItemKind::Function(func) => {
                 checker.check_function(&func.parameters, func.return_type.as_ref(), &func.body);
             }
@@ -1773,10 +1813,15 @@ impl MoveChecker {
         let Some(root) = var_types.get(&place.local) else {
             return;
         };
-        if let Some((gap, elements)) = self.unwritten(&var.written, &used, root) {
+        let written: Vec<Place> = var.surely_written().cloned().collect();
+        if let Some((gap, elements)) = self.unwritten(&written, &used, root) {
             let name = used.to_string();
             let message = if gap == used && !elements {
-                msg::use_of_uninitialized_value(&name)
+                if var.never_wrote(&gap) {
+                    msg::use_of_uninitialized_value(&name)
+                } else {
+                    msg::use_of_possibly_uninitialized_value(&name)
+                }
             } else {
                 let elements = if elements { "[...]" } else { "" };
                 msg::use_before_initialized(&name, &format!("{gap}{elements}"))
@@ -1788,7 +1833,7 @@ impl MoveChecker {
     /// The first part of `place` that holds no value: it belongs to an array of
     /// owned elements, which is not zero-filled, or zero is not a value of its
     /// type. With the gap, whether it stands for the array's unwritten elements. `root` is the type of the
-    /// local and `written` what was assigned in it.
+    /// local and `written` what every path assigned in it.
     fn unwritten(
         &self,
         written: &[Place],
@@ -3537,7 +3582,9 @@ impl MoveChecker {
             }
             ast::ExpressionKind::Initializer { items } => {
                 let ty = expr.ty.get();
-                self.reject_missing_elements(expr, items);
+                if let Some(ty) = &ty {
+                    self.reject_missing_elements(expr.span, items, ty);
+                }
                 for (position, item) in items.iter().enumerate() {
                     let (value, part) = match item {
                         ast::InitializerItem::Positional(value) => (value, Part::Position(position)),
@@ -3598,10 +3645,7 @@ impl MoveChecker {
 
     /// Rejects an initializer whose missing elements or fields would be zero
     /// when their type has no zero value.
-    fn reject_missing_elements(&mut self, initializer: &ast::Expression, items: &[ast::InitializerItem]) {
-        let Some(ty) = initializer.ty.get() else {
-            return;
-        };
+    fn reject_missing_elements(&mut self, span: Span, items: &[ast::InitializerItem], ty: &ast::Type) {
         let complete = match ty.kind.as_ref() {
             ast::TypeKind::Array(array) => {
                 let mut next = 0;
@@ -3621,8 +3665,28 @@ impl MoveChecker {
             // Codegen reports a struct with only some of its fields.
             _ => !items.is_empty(),
         };
-        if !complete && !self.facts.has_zero_value(&ty, &mut Vec::new()) {
-            self.error(msg::initializer_leaves_no_value(&crate::types::Type::from_ast(&ty)), initializer.span);
+        if !complete && !self.facts.has_zero_value(ty, &mut Vec::new()) {
+            self.error(msg::initializer_leaves_no_value(&crate::types::Type::from_ast(ty)), span);
+        }
+    }
+
+    /// Checks the initializer of a global of type `ty`, at every depth. A
+    /// constant takes no value from a variable, so nothing else can go wrong.
+    fn check_constant(&mut self, constant: &ast::Expression, ty: &ast::Type) {
+        let ast::ExpressionKind::Initializer { items } = constant.kind.as_ref() else {
+            return;
+        };
+        self.reject_missing_elements(constant.span, items, ty);
+        for (position, item) in items.iter().enumerate() {
+            let (value, part) = match item {
+                ast::InitializerItem::Positional(value) | ast::InitializerItem::Index { value, .. } => {
+                    (value, Part::Position(position))
+                }
+                ast::InitializerItem::Field { name, value } => (value, Part::Field(&name.name)),
+            };
+            if let Some(ty) = self.stored_type(ty, part) {
+                self.check_constant(value, &ty);
+            }
         }
     }
 
