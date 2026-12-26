@@ -313,10 +313,14 @@ fn binary(left: Value, op: &B, right: Value, span: Span) -> Result<Value> {
             };
             L::Integer(val.ok_or_else(|| error(span, msg::RANGE))?)
         }
+        (L::Float(a), L::Float(b)) if matches!(op, B::Equal | B::NotEqual) => {
+            let eq = (a == b) || (a.is_nan() && b.is_nan());
+            return literal(&L::Bool(eq == (*op == B::Equal)), span, None);
+        }
         (L::Float(a), L::Float(b))
             if matches!(
                 op,
-                B::Equal | B::NotEqual | B::Less | B::Greater | B::GreaterEqual | B::LessEqual
+                B::Less | B::Greater | B::GreaterEqual | B::LessEqual
             ) =>
         {
             return comparison(*a, *b, op, span);

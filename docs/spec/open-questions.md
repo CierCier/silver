@@ -286,11 +286,3 @@ dispatchers.
 ```silver accepted
 str m = @kernel_module();
 ```
-
-**`D34`** `expr.compare`: floating-point `==` lowers to `fcmp oeq` (and `!=` to
-`fcmp one`), so `NaN == NaN` evaluates to `false` instead of `true`.
-
-```silver wrong="false"
-f64 nan = 0.0 / 0.0;
-@println("{}", nan == nan);
-```

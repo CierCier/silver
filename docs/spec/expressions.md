@@ -69,6 +69,13 @@ always the negation of `==`. `==` and `!=` between two references, or two
 pointers, compare addresses. A struct can be compared only if it defines the
 operator.
 
+```silver prints="true false false true true"
+f64 nan = 0.0 / 0.0;
+@println("{} {} {} {} {}", nan == nan, nan != nan, nan == 1.0, nan != 1.0, -0.0 == 0.0);
+```
+
+Tests: `float_nan_equality_ok`
+
 **`expr.auto-deref`** An operator reads a reference to a number, `char` or `bool` as
 its value, so `x % 2 == 0` works on an `&i64`. The exception is `expr.compare`
 between two references. Raw pointers are never read this way. A `.` reads through

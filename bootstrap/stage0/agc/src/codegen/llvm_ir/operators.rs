@@ -1352,13 +1352,52 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Ok(value.as_basic_value_enum())
             }
             (BasicValueEnum::FloatValue(lhs), BasicValueEnum::FloatValue(rhs)) => {
-                let pred = match operator {
-                    ast::BinaryOperator::Equal => FloatPredicate::OEQ,
-                    ast::BinaryOperator::NotEqual => FloatPredicate::ONE,
-                    ast::BinaryOperator::Less => FloatPredicate::OLT,
-                    ast::BinaryOperator::Greater => FloatPredicate::OGT,
-                    ast::BinaryOperator::LessEqual => FloatPredicate::OLE,
-                    ast::BinaryOperator::GreaterEqual => FloatPredicate::OGE,
+                let value = match operator {
+                    ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual => {
+                        // `expr.compare`: floating-point equality is reflexive
+                        // (NaN == NaN is true, NaN != NaN is false) and != is !(==).
+                        let oeq = self.builder.build_float_compare(
+                            FloatPredicate::OEQ,
+                            *lhs,
+                            *rhs,
+                            "fcmp.oeq",
+                        )?;
+                        let lhs_nan = self.builder.build_float_compare(
+                            FloatPredicate::UNO,
+                            *lhs,
+                            *lhs,
+                            "fcmp.lnan",
+                        )?;
+                        let rhs_nan = self.builder.build_float_compare(
+                            FloatPredicate::UNO,
+                            *rhs,
+                            *rhs,
+                            "fcmp.rnan",
+                        )?;
+                        let both_nan = self.builder.build_and(lhs_nan, rhs_nan, "fcmp.bothnan")?;
+                        let eq = self.builder.build_or(oeq, both_nan, "fcmp.eq")?;
+                        if *operator == ast::BinaryOperator::NotEqual {
+                            self.builder.build_not(eq, "fcmp.ne")?
+                        } else {
+                            eq
+                        }
+                    }
+                    ast::BinaryOperator::Less => {
+                        self.builder
+                            .build_float_compare(FloatPredicate::OLT, *lhs, *rhs, "fcmp")?
+                    }
+                    ast::BinaryOperator::Greater => {
+                        self.builder
+                            .build_float_compare(FloatPredicate::OGT, *lhs, *rhs, "fcmp")?
+                    }
+                    ast::BinaryOperator::LessEqual => {
+                        self.builder
+                            .build_float_compare(FloatPredicate::OLE, *lhs, *rhs, "fcmp")?
+                    }
+                    ast::BinaryOperator::GreaterEqual => {
+                        self.builder
+                            .build_float_compare(FloatPredicate::OGE, *lhs, *rhs, "fcmp")?
+                    }
                     _ => {
                         return Err(CodegenError::with_span(
                             "unsupported float comparison",
@@ -1366,7 +1405,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         ));
                     }
                 };
-                let value = self.builder.build_float_compare(pred, *lhs, *rhs, "fcmp")?;
                 Ok(value.as_basic_value_enum())
             }
             (BasicValueEnum::PointerValue(lhs), BasicValueEnum::PointerValue(rhs)) => {
@@ -1442,7 +1480,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             BasicValueEnum::FloatValue(v) => {
                 let zero = v.get_type().const_zero();
                 self.builder
-                    .build_float_compare(FloatPredicate::ONE, *v, zero, "tobool")
+                    .build_float_compare(FloatPredicate::UNE, *v, zero, "tobool")
                     .map_err(|e| CodegenError::new(format!("float-to-bool failed: {e}")))
             }
             _ => Err(CodegenError::with_span(
