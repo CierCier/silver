@@ -241,12 +241,17 @@ winner, the rank calculation or a previously fixed local.
 ### 4. Decide what stays open across statements
 
 Allow open slots to travel through fresh local aliases, destructuring,
-same-kind built-in arithmetic on open literals and the same parameter of
-a uniquely selected signature. For example, in `identity(mul(…))` the
-outer slot can supply the inner expectation. A conversion between already
-known types ends this link. A generic argument absent from the result
-has to close at the call unless it remains linked to accessible storage,
-as with `Vec<E>.push`. A callee body supplies no caller constraints.
+same-kind built-in arithmetic on open literals, and **any uniquely
+selected generic call** whose open parameter remains linked to a
+surviving local, receiver, or result. For example, in `A = genericcall();
+B = genericCall2(A); C = takestype_T(B);`, the concrete type flows back
+through `B`, `genericCall2`, `A`, and `genericcall`. The same holds when
+`void touch<U>(U x)` is called on a live local `t`: `U` stays linked to
+`t`'s slot rather than forcing an early default. A conversion between
+already known types ends this link. A generic argument absent from the
+result and linked to no surviving local or receiver (such as
+`ignore(make())`) has to close at the call. A callee body supplies no
+caller constraints.
 
 - **Storage and writes.** A typed initializer fixes storage. Assignment
   into an open slot contributes a source. A write into fixed storage
@@ -261,11 +266,12 @@ as with `Vec<E>.push`. A callee body supplies no caller constraints.
   distinct overloads on an indexed read.
 - **Observations.** Close the relevant slots before a type-dependent
   overload, unknown-head lookup, concrete dispatch, type query, cast,
-  formatting, external ABI call, explicit const evaluation or other use
-  outside the forwarding list. An explicit expected parameter can supply
-  the type at that use. Resolve an exact borrow from its referent, or
-  require closure if it escapes. Do not use an assignment's value before
-  its evaluation point.
+  formatting, external ABI call, explicit const evaluation, or an
+  unattached generic argument that escapes no surviving local, receiver,
+  or result. An explicit expected parameter can supply the type at that
+  use. Resolve an exact borrow from its referent, or require closure if
+  it escapes. Do not use an assignment's value before its evaluation
+  point.
 - **Defaulted arithmetic.** If an observation forced a literal default
   for a computed integer or floating value from arithmetic or a generic
   call, retain that provenance on its open aliases when closing them.
@@ -530,9 +536,9 @@ in that fragment. They cannot prove the full algorithm correct.
    keys. Update the spec, examples, compiler and suites together. Report
    corpus impact and unresolved examples before enabling each stage.
 
-My recommendation is to approve the direction as one model and evaluate
-these stages separately. Opus would omit cross-statement literal
-propagation if measured disruption is high. I would retain it as the goal
-because it preserves a single-use extracted product. The widening guard
-and restricted lookahead are the most important policy choices to audit.
-No changes to accepted Silver programs are made by this report.
+**Maintainer decision (2026-12-26):** Adopted as Silver's target
+inference model, including keeping slots open through any uniquely
+selected generic call, the widening-after-default guard, and
+straight-line lookahead for empty slots. All compiler work targets `agc`
+only. No changes to accepted Silver programs are made by this document
+itself.
