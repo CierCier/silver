@@ -978,6 +978,40 @@ void cond_write<const i64 D>(Kernel<D> k, Output<f32, D> dst, f32 val) {
 }
 
 #[kernel]
+void branch_full_write(Kernel<1> k, Output<f32, 1> dst) {
+    if (k.row() == 0) {
+        dst[k] = 1.0;
+    } else {
+        dst[k] = 2.0;
+    }
+}
+
+#[kernel]
+void early_ret_after_write(Kernel<1> k, Output<f32, 1> dst) {
+    if (k.row() == 0) {
+        dst[k] = 3.0;
+        return;
+    }
+    dst[k] = 4.0;
+}
+
+#[kernel]
+void match_full_write(Kernel<1> k, Output<f32, 1> dst) {
+    match k.row() {
+        0 : dst[k] = 5.0,
+        _ : dst[k] = 6.0,
+    }
+}
+
+#[kernel]
+void match_partial_write(Kernel<1> k, Output<f32, 1> dst) {
+    match k.row() {
+        0 : dst[k] = 7.0,
+        _ : {},
+    }
+}
+
+#[kernel]
 void split_scale<const i64 D>(
     Kernel<D> k,
     Input<f32, D> src,
@@ -1366,6 +1400,32 @@ i32 main() {
         if (dirty_cond.get({ 0 }) != 77.0 || dirty_cond.get({ 1 }) != 20.0 || dirty_cond.get({ 3 }) != 40.0) {
             return 23;
         }
+
+        // `kernel.full-overwrite` (D31): exhaustive if/else, early return after
+        // write, and exhaustive match elide GPU downloads; partial match downloads.
+        Tensor<f32, 1> dirty_br = Tensor<f32, 1>.new({ 4 });
+        sb[0].buf = dirty_br.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 46; }
+        if (try_branch_full_write(&cpu, &mut dirty_br).is_err()) { return 47; }
+        if (dirty_br.downloads() != 0 || dirty_br.get({ 0 }) != 1.0 || dirty_br.get({ 3 }) != 2.0) { return 48; }
+
+        Tensor<f32, 1> dirty_er = Tensor<f32, 1>.new({ 4 });
+        sb[0].buf = dirty_er.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 49; }
+        if (try_early_ret_after_write(&cpu, &mut dirty_er).is_err()) { return 50; }
+        if (dirty_er.downloads() != 0 || dirty_er.get({ 0 }) != 3.0 || dirty_er.get({ 2 }) != 4.0) { return 51; }
+
+        Tensor<f32, 1> dirty_mf = Tensor<f32, 1>.new({ 4 });
+        sb[0].buf = dirty_mf.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 52; }
+        if (try_match_full_write(&cpu, &mut dirty_mf).is_err()) { return 53; }
+        if (dirty_mf.downloads() != 0 || dirty_mf.get({ 0 }) != 5.0 || dirty_mf.get({ 1 }) != 6.0) { return 54; }
+
+        Tensor<f32, 1> dirty_mp = Tensor<f32, 1>.new({ 4 });
+        sb[0].buf = dirty_mp.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 55; }
+        if (try_match_partial_write(&cpu, &mut dirty_mp).is_err()) { return 56; }
+        if (dirty_mp.downloads() != 1 || dirty_mp.get({ 0 }) != 7.0 || dirty_mp.get({ 1 }) != 20.0) { return 57; }
 
         // Finding 3: nested returning match inside array initializer MUST NOT be full_overwrite!
         Tensor<f32, 1> dirty_nested = Tensor<f32, 1>.new({ 4 });
