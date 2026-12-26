@@ -32,6 +32,8 @@ const RESULT_NAME: &str = "__agk_result";
 enum KernelParamKind {
     Input { elem: Type, rank: Type },
     Output { elem: Type, rank: Type, full_overwrite: bool },
+    /// `op` is the position in `ACCUM_UPDATES` of the one update it takes.
+    Accum { elem: Type, rank: Type, op: usize },
     Uniform { ty: Type },
 }
 
@@ -72,7 +74,7 @@ fn is_std_kernel_file(file: u32) -> bool {
 pub fn lower(program: &mut Program) -> Result<(), TypeError> {
     let items = std::mem::take(&mut program.items);
     // Collect non-kernel top-level function names and local type definitions
-    // that shadow `std.kernel.{Kernel, Input, Output}` per file so lowering
+    // that shadow `std.kernel.{Kernel, Input, Output, Accum}` per file so lowering
     // catches collisions with clear diagnostics before emitting `try_<name>`.
     let mut ordinary_fns: HashSet<(u32, String)> = HashSet::default();
     let mut local_view_shadows: HashMap<(u32, String), Span> = HashMap::default();
@@ -95,19 +97,19 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
             }
             ItemKind::Struct(s)
                 if !is_std_kernel_file(file)
-                    && matches!(s.name.name.as_str(), "Kernel" | "Input" | "Output") =>
+                    && matches!(s.name.name.as_str(), "Kernel" | "Input" | "Output" | "Accum") =>
             {
                 local_view_shadows.insert((file, s.name.name.clone()), s.name.span);
             }
             ItemKind::Enum(e)
                 if !is_std_kernel_file(file)
-                    && matches!(e.name.name.as_str(), "Kernel" | "Input" | "Output") =>
+                    && matches!(e.name.name.as_str(), "Kernel" | "Input" | "Output" | "Accum") =>
             {
                 local_view_shadows.insert((file, e.name.name.clone()), e.name.span);
             }
             ItemKind::TypeAlias(a)
                 if !is_std_kernel_file(file)
-                    && matches!(a.name.name.as_str(), "Kernel" | "Input" | "Output") =>
+                    && matches!(a.name.name.as_str(), "Kernel" | "Input" | "Output" | "Accum") =>
             {
                 local_view_shadows.insert((file, a.name.name.clone()), a.name.span);
             }
@@ -177,7 +179,7 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
                 ),
             ));
         }
-        for view in ["Kernel", "Input", "Output"] {
+        for view in ["Kernel", "Input", "Output", "Accum"] {
             if local_view_shadows.contains_key(&(file, view.to_string())) {
                 return Err(err(
                     name.span,
@@ -261,6 +263,7 @@ fn validate_kernel(
     let mut output_names: Vec<String> = Vec::new();
     let mut input_names: HashSet<String> = HashSet::default();
     let mut output_set: HashSet<String> = HashSet::default();
+    let mut accum_names: HashSet<String> = HashSet::default();
 
     for param in func.parameters.into_iter().skip(1) {
         if param.name.name.starts_with("__agk_") {
@@ -300,11 +303,33 @@ fn validate_kernel(
                 },
                 span: param.span,
             });
+        } else if let Some(args) = match_named_generics(&param.param_type, "Accum", 2) {
+            let elem = args[0].clone();
+            let rank = args[1].clone();
+            // A name may be a type parameter, which `Accumulate` checks later.
+            let supported = match elem.kind.as_ref() {
+                TypeKind::Primitive(p) => {
+                    use PrimitiveType as P;
+                    matches!(p, P::I32 | P::I64 | P::U32 | P::U64 | P::F32 | P::F64)
+                }
+                TypeKind::Named(_) | TypeKind::Generic(_) => true,
+                _ => false,
+            };
+            if !supported {
+                return Err(err(elem.span, "#[kernel] Accum elements must be i32, i64, u32, u64, f32 or f64"));
+            }
+            accum_names.insert(param.name.name.clone());
+            params.push(KernelParam {
+                name: param.name,
+                orig_type: param.param_type,
+                kind: KernelParamKind::Accum { elem, rank, op: 0 },
+                span: param.span,
+            });
         } else {
             if match_named_generics(&param.param_type, "Tensor", 2).is_some() {
                 return Err(err(
                     param.param_type.span,
-                    "#[kernel] parameters take Input<T, D> to read a tensor or Output<T, D> to write one; pass the Tensor when calling the kernel",
+                    "#[kernel] parameters take Input<T, D> to read a tensor, Output<T, D> to write one or Accum<T, D> to accumulate into one; pass the Tensor when calling the kernel",
                 ));
             }
             validate_uniform_type(&param.param_type)?;
@@ -323,10 +348,18 @@ fn validate_kernel(
         matches!(&p.kind, KernelParamKind::Input { rank, .. } if type_structural_key(rank) == rank_key)
     });
     match &returns {
+        None if output_names.is_empty() && !accum_names.is_empty() => {
+            if !has_grid_input {
+                return Err(err(
+                    func.name.span,
+                    "#[kernel] without an Output<T, D> takes its grid from an Input<T, D> of rank D, and has none",
+                ));
+            }
+        }
         None if output_names.is_empty() => {
             return Err(err(
                 func.name.span,
-                "#[kernel] must return its element, as in 'f32 name(...)', or write to an Output<T, D> parameter",
+                "#[kernel] must return its element, as in 'f32 name(...)', or write to an Output<T, D> or Accum<T, D> parameter",
             ));
         }
         Some(ret) if !output_names.is_empty() => {
@@ -342,7 +375,7 @@ fn validate_kernel(
             ));
         }
         Some(ret) => {
-            if ["Tensor", "Input", "Output"]
+            if ["Tensor", "Input", "Output", "Accum"]
                 .iter()
                 .any(|name| match_named_generics(ret, name, 2).is_some())
             {
@@ -356,15 +389,20 @@ fn validate_kernel(
         None => {}
     }
 
-    rewrite_index_sugar(&mut func.body, &grid_param.name, &input_names, &output_set, false)?;
+    let views = Views {
+        grid_param: &grid_param.name,
+        inputs: &input_names,
+        outputs: &output_set,
+        accums: &accum_names,
+    };
+    rewrite_index_sugar(&mut func.body, views, false)?;
 
     // Validate invocation-owned writes and raw-access restrictions, and collect
     // which outputs are read or escaped anywhere in the body.
     let mut body_check = BodyCheck {
-        grid_param: &grid_param.name,
-        inputs: &input_names,
-        outputs: &output_set,
+        views,
         output_reads_or_escapes: HashSet::default(),
+        accum_ops: HashMap::default(),
         error: None,
     };
     body_check.block(&func.body);
@@ -377,6 +415,9 @@ fn validate_kernel(
     // `out.get(...)` anywhere in the body, qualifies.
     let unconditional_sets = collect_unconditional_sets(&func.body, &grid_param.name, &output_set);
     for p in &mut params {
+        if let KernelParamKind::Accum { op, .. } = &mut p.kind {
+            *op = body_check.accum_ops.get(&p.name.name).copied().unwrap_or(0);
+        }
         if let KernelParamKind::Output { full_overwrite, .. } = &mut p.kind {
             *full_overwrite = unconditional_sets.contains(&p.name.name)
                 && !body_check.output_reads_or_escapes.contains(&p.name.name);
@@ -384,12 +425,12 @@ fn validate_kernel(
     }
 
     // A helper can still change the body's `k` or a view's shape through a
-    // borrow that only type checking sees, so outputs are reached through
-    // copies that the body cannot name.
-    rewrite_index_sugar(&mut func.body, &grid_param.name, &input_names, &output_set, true)?;
+    // borrow that only type checking sees, so outputs and accumulators
+    // are reached through copies that the body cannot name.
+    rewrite_index_sugar(&mut func.body, views, true)?;
     let outputs = params
         .iter()
-        .filter(|p| matches!(p.kind, KernelParamKind::Output { .. }))
+        .filter(|p| matches!(p.kind, KernelParamKind::Output { .. } | KernelParamKind::Accum { .. }))
         .map(|p| (&p.name.name, &p.orig_type));
     let copies: Vec<Statement> = std::iter::once((&grid_param.name, &first_type))
         .chain(outputs)
@@ -500,18 +541,30 @@ fn expr_structural_key(expr: &Expression) -> String {
     }
 }
 
+/// The names of a kernel's invocation and view parameters.
+#[derive(Clone, Copy)]
+struct Views<'a> {
+    grid_param: &'a str,
+    inputs: &'a HashSet<String>,
+    outputs: &'a HashSet<String>,
+    accums: &'a HashSet<String>,
+}
+
+/// The updates an `Accum` offers. `std.kernel` numbers them in this order, as
+/// `KERNEL_ACCUM_ADD` to `KERNEL_ACCUM_MAX`.
+const ACCUM_UPDATES: [&str; 3] = ["add", "min", "max"];
+
 /// Rewrites `view[idx]` sugar into the `Input`/`Output` accessor calls it
 /// stands for. Runs before `BodyCheck`, so ownership checks and the
 /// full-overwrite proof see one form only.
 struct IndexSugar<'a> {
-    grid_param: &'a str,
-    inputs: &'a HashSet<String>,
-    outputs: &'a HashSet<String>,
+    views: Views<'a>,
     /// Local bindings in scope, innermost last. An index on a shadowed view
     /// name stays as written.
     locals: Vec<String>,
-    /// Second pass, after `BodyCheck`: point every `out.set(k, ..)` and
-    /// `out.get(k)` at the copies made on entry to the body.
+    /// Second pass, after `BodyCheck`: point every `out.set(k, ..)`,
+    /// `out.get(k)` and accumulator update at the copies made on entry to the
+    /// body.
     owned_writes: bool,
     /// The first rejected write.
     error: Option<TypeError>,
@@ -528,7 +581,7 @@ impl IndexSugar<'_> {
     fn view_name<'e>(&self, object: &'e Expression) -> Option<&'e Identifier> {
         match object.kind.as_ref() {
             ExpressionKind::Identifier(id)
-                if (self.inputs.contains(&id.name) || self.outputs.contains(&id.name))
+                if (self.views.inputs.contains(&id.name) || self.views.outputs.contains(&id.name))
                     && !self.locals.contains(&id.name) =>
             {
                 Some(id)
@@ -540,8 +593,8 @@ impl IndexSugar<'_> {
     /// Whether this is `src[k]`. `Input.get` takes a coordinate, unlike
     /// `Output.get`, and stage0 cannot overload it for brace initializers.
     fn is_input_at_invocation(&self, view: &Expression, index: &Expression) -> bool {
-        matches!(view.kind.as_ref(), ExpressionKind::Identifier(id) if self.inputs.contains(&id.name))
-            && matches!(index.kind.as_ref(), ExpressionKind::Identifier(id) if id.name == self.grid_param)
+        matches!(view.kind.as_ref(), ExpressionKind::Identifier(id) if self.views.inputs.contains(&id.name))
+            && matches!(index.kind.as_ref(), ExpressionKind::Identifier(id) if id.name == self.views.grid_param)
     }
 
     /// The `Input` parameter whose element `place` names (`src[i]`, `src[i].x`).
@@ -550,7 +603,7 @@ impl IndexSugar<'_> {
             place = match place.kind.as_ref() {
                 ExpressionKind::Index { object, .. } => {
                     if let Some(id) = self.view_name(object) {
-                        return self.inputs.contains(&id.name).then_some(id);
+                        return self.views.inputs.contains(&id.name).then_some(id);
                     }
                     object
                 }
@@ -682,13 +735,18 @@ impl VisitMut for IndexSugar<'_> {
                 self.place(receiver);
                 arguments.iter_mut().for_each(|argument| self.expression(argument));
                 if self.owned_writes
-                    && matches!(method.name.as_str(), "set" | "get")
                     && let ExpressionKind::Identifier(view) = receiver.kind.as_mut()
-                    && self.outputs.contains(&view.name)
-                    && let Some(ExpressionKind::Identifier(k)) = arguments.first_mut().map(|a| a.kind.as_mut())
                 {
-                    view.name = owned_name(&view.name);
-                    k.name = owned_name(&k.name);
+                    let name = method.name.as_str();
+                    if self.views.accums.contains(&view.name) && ACCUM_UPDATES.contains(&name) {
+                        view.name = owned_name(&view.name);
+                    } else if self.views.outputs.contains(&view.name)
+                        && matches!(name, "set" | "get")
+                        && let Some(ExpressionKind::Identifier(k)) = arguments.first_mut().map(|a| a.kind.as_mut())
+                    {
+                        view.name = owned_name(&view.name);
+                        k.name = owned_name(&k.name);
+                    }
                 }
             }
             ExpressionKind::For { .. } => {
@@ -723,12 +781,10 @@ impl VisitMut for IndexSugar<'_> {
 /// redirects output accesses through their private copies.
 fn rewrite_index_sugar(
     body: &mut Block,
-    grid_param: &str,
-    inputs: &HashSet<String>,
-    outputs: &HashSet<String>,
+    views: Views,
     owned_writes: bool,
 ) -> Result<(), TypeError> {
-    let mut sugar = IndexSugar { grid_param, inputs, outputs, locals: Vec::new(), owned_writes, error: None };
+    let mut sugar = IndexSugar { views, locals: Vec::new(), owned_writes, error: None };
     sugar.block(body);
     sugar.error.map_or(Ok(()), Err)
 }
@@ -786,12 +842,18 @@ fn gap_span(left: Span, right: Span, whole: Span) -> Span {
 }
 
 struct BodyCheck<'a> {
-    grid_param: &'a str,
-    inputs: &'a HashSet<String>,
-    outputs: &'a HashSet<String>,
+    views: Views<'a>,
     output_reads_or_escapes: HashSet<String>,
+    /// The update each accumulator takes, as a position in `ACCUM_UPDATES`.
+    accum_ops: HashMap<String, usize>,
     /// The first violation in the body.
     error: Option<TypeError>,
+}
+
+fn accum_usage(name: &str) -> String {
+    format!(
+        "#[kernel] Accum '{name}' can only be used with .add(pos, value), .min(pos, value), .max(pos, value), .len(), .dim(axis), .ndim(), or .shape"
+    )
 }
 
 /// The methods of the invocation parameter.
@@ -802,7 +864,10 @@ const INVOCATION_METHODS: [&str; 20] = [
 
 impl BodyCheck<'_> {
     fn is_protected_name(&self, name: &str) -> bool {
-        name == self.grid_param || self.inputs.contains(name) || self.outputs.contains(name)
+        name == self.views.grid_param
+            || self.views.inputs.contains(name)
+            || self.views.outputs.contains(name)
+            || self.views.accums.contains(name)
     }
 
     /// The protected parameter that `place` is, or is a projection of.
@@ -853,15 +918,32 @@ impl BodyCheck<'_> {
             let message = format!("#[kernel] unsupported method '.{name}' on {kind} '{}'", id.name);
             Err(err(method.span, message))
         };
-        if id.name == self.grid_param {
+        if id.name == self.views.grid_param {
             if !INVOCATION_METHODS.contains(&name) {
                 return unsupported("invocation parameter");
             }
-        } else if self.inputs.contains(&id.name) {
+        } else if self.views.inputs.contains(&id.name) {
             if !matches!(name, "get" | "at" | "contains" | "len" | "dim" | "ndim") {
                 return unsupported("Input");
             }
-        } else if self.outputs.contains(&id.name) {
+        } else if self.views.accums.contains(&id.name) {
+            if let Some(op) = ACCUM_UPDATES.iter().position(|update| *update == name) {
+                if arguments.len() != 2 {
+                    return Err(err(method.span, format!("Accum.{name} expects (position, value)")));
+                }
+                // The result of mixed updates would depend on their order.
+                let first = *self.accum_ops.entry(id.name.clone()).or_insert(op);
+                if first != op {
+                    let message = format!(
+                        "#[kernel] Accum '{}' takes one kind of update, and already uses .{}; use a second Accum for .{name}",
+                        id.name, ACCUM_UPDATES[first]
+                    );
+                    return Err(err(method.span, message));
+                }
+            } else if !matches!(name, "len" | "dim" | "ndim") {
+                return unsupported("Accum");
+            }
+        } else if self.views.outputs.contains(&id.name) {
             match name {
                 "set" | "get" => {
                     let (arity, usage, verb) = match name {
@@ -873,12 +955,12 @@ impl BodyCheck<'_> {
                     }
                     let is_own_k = matches!(
                         arguments[0].kind.as_ref(),
-                        ExpressionKind::Identifier(arg) if arg.name == self.grid_param
+                        ExpressionKind::Identifier(arg) if arg.name == self.views.grid_param
                     );
                     if !is_own_k {
                         let message = format!(
                             "#[kernel] Output.{name} must {verb} through invocation parameter '{}'",
-                            self.grid_param
+                            self.views.grid_param
                         );
                         return Err(err(arguments[0].span, message));
                     }
@@ -906,17 +988,23 @@ impl BodyCheck<'_> {
         if let Some(target) = modified
             && let Some(root) = self.protected_root(target)
         {
+            if self.views.accums.contains(root) {
+                return Err(err(target.span, accum_usage(root)));
+            }
             return Err(err(target.span, format!("#[kernel] parameter '{root}' cannot be modified")));
         }
         match expr.kind.as_ref() {
-            ExpressionKind::Identifier(id) if self.outputs.contains(&id.name) => {
+            ExpressionKind::Identifier(id) if self.views.accums.contains(&id.name) => {
+                return Err(err(id.span, accum_usage(&id.name)));
+            }
+            ExpressionKind::Identifier(id) if self.views.outputs.contains(&id.name) => {
                 let message = format!(
                     "#[kernel] Output '{0}' can only be used with [{1}], .set({1}, value), .get({1}), .len(), .dim(axis), .ndim(), or .shape",
-                    id.name, self.grid_param
+                    id.name, self.views.grid_param
                 );
                 return Err(err(id.span, message));
             }
-            ExpressionKind::Identifier(id) if self.inputs.contains(&id.name) => {
+            ExpressionKind::Identifier(id) if self.views.inputs.contains(&id.name) => {
                 let message = format!(
                     "#[kernel] Input '{}' can only be used with [pos], .get(pos), .contains(pos), .len(), .dim(axis), .ndim(), or .shape",
                     id.name
@@ -925,10 +1013,12 @@ impl BodyCheck<'_> {
             }
             ExpressionKind::FieldAccess { object, field } => {
                 if let ExpressionKind::Identifier(id) = object.kind.as_ref() {
-                    let kind = if self.outputs.contains(&id.name) {
+                    let kind = if self.views.outputs.contains(&id.name) {
                         Some("Output")
+                    } else if self.views.accums.contains(&id.name) {
+                        Some("Accum")
                     } else {
-                        self.inputs.contains(&id.name).then_some("Input")
+                        self.views.inputs.contains(&id.name).then_some("Input")
                     };
                     if let Some(kind) = kind {
                         if field.name == "shape" {
@@ -1591,7 +1681,7 @@ fn dispatch_params(spec: &KernelSpec) -> (Vec<Parameter>, Vec<Expression>) {
             KernelParamKind::Input { elem, rank } => {
                 ref_type(tensor_type(elem, rank, base), false, syn_span(base))
             }
-            KernelParamKind::Output { elem, rank, .. } => {
+            KernelParamKind::Output { elem, rank, .. } | KernelParamKind::Accum { elem, rank, .. } => {
                 ref_type(tensor_type(elem, rank, base), true, syn_span(base))
             }
             KernelParamKind::Uniform { ty } => ty.clone(),
@@ -1600,6 +1690,19 @@ fn dispatch_params(spec: &KernelSpec) -> (Vec<Parameter>, Vec<Expression>) {
         arguments.push(id_expr(&p.name.name, base));
     }
     (parameters, arguments)
+}
+
+/// The inputs of the grid's rank, which define the grid of a kernel without an
+/// `Output` parameter.
+fn grid_inputs(spec: &KernelSpec) -> Vec<&str> {
+    let rank_key = type_structural_key(&spec.rank);
+    spec.params
+        .iter()
+        .filter(|p| {
+            matches!(&p.kind, KernelParamKind::Input { rank, .. } if type_structural_key(rank) == rank_key)
+        })
+        .map(|p| p.name.name.as_str())
+        .collect()
 }
 
 /// `try_<name>` of a kernel that returns its element: allocates the result over
@@ -1613,15 +1716,7 @@ fn emit_value_dispatcher(
     let base = spec.span;
     let tensor_ty = || tensor_type(elem, &spec.rank, base);
     let result_ty = || result_type(tensor_ty(), base);
-    let rank_key = type_structural_key(&spec.rank);
-    let grid_inputs: Vec<&str> = spec
-        .params
-        .iter()
-        .filter(|p| {
-            matches!(&p.kind, KernelParamKind::Input { rank, .. } if type_structural_key(rank) == rank_key)
-        })
-        .map(|p| p.name.name.as_str())
-        .collect();
+    let grid_inputs = grid_inputs(spec);
     let first = grid_inputs[0];
     let mut stmts: Vec<Statement> = grid_inputs[1..]
         .iter()
@@ -1706,6 +1801,7 @@ fn emit_loud_wrapper(spec: &KernelSpec, try_name: &Identifier, elem: Option<&Typ
         let role = match &p.kind {
             KernelParamKind::Input { .. } => "Input",
             KernelParamKind::Output { .. } => "Output",
+            KernelParamKind::Accum { .. } => "Accum",
             KernelParamKind::Uniform { .. } => continue,
         };
         let describe = method_call(
@@ -1773,12 +1869,13 @@ fn emit_kernel_items(
         match kind {
             KernelParamKind::Input { .. } => format!("__agk_in_{idx}"),
             KernelParamKind::Output { .. } => format!("__agk_out_{idx}"),
+            KernelParamKind::Accum { .. } => format!("__agk_acc_{idx}"),
             KernelParamKind::Uniform { .. } => format!("__agk_u_{idx}"),
         }
     };
 
     // 2. Argument block struct: `struct __kernel_args_<name>`.
-    // Fields use `__agk_in_`, `__agk_out_`, and `__agk_u_` names so user
+    // Fields use `__agk_in_`, `__agk_out_`, `__agk_acc_`, and `__agk_u_` names so user
     // parameters can never collide and typeck knows each parameter's exact kind.
     let field = |name: String, field_type: Type, span: Span| Field {
         name: ident(name, syn_span(base)),
@@ -1812,7 +1909,11 @@ fn emit_kernel_items(
     ));
     for (idx, p) in spec.params.iter().enumerate() {
         let fname = param_field_name(idx, &p.kind);
-        entry_call_args.push(field_access(id_expr("__agk_a", base), &fname, base));
+        let mut view = field_access(id_expr("__agk_a", base), &fname, base);
+        if matches!(p.kind, KernelParamKind::Accum { .. }) {
+            view = method_call(view, "device_lane", vec![], base);
+        }
+        entry_call_args.push(view);
     }
     let entry_call = fn_call(&body_name, g_args.clone(), entry_call_args, base);
     let entry_params = vec![
@@ -1841,7 +1942,12 @@ fn emit_kernel_items(
     }
 
     let mut stmts: Vec<Statement> = Vec::new();
-    let out0_name = output_params[0].1.name.name.as_str();
+    // Outputs define the grid; without one, the inputs of its rank do.
+    let grid_tensors: Vec<&str> = if output_params.is_empty() {
+        grid_inputs(&spec)
+    } else {
+        output_params.iter().map(|(_, p)| p.name.name.as_str()).collect()
+    };
 
     // Enforce `Copy` on every uniform parameter (rejects owning types like
     // `String` or `Vec<T>` that would be copied and dropped per invocation).
@@ -1857,16 +1963,17 @@ fn emit_kernel_items(
         }
     }
 
-    // Shape-match checks across all outputs BEFORE any empty-grid early return.
-    for (_, out_p) in output_params.iter().skip(1) {
-        stmts.push(shape_check(out0_name, &out_p.name.name, &spec.rank, result_i64_ty(), base));
+    // Shape-match checks across the grid's tensors BEFORE any empty-grid early
+    // return.
+    for other in &grid_tensors[1..] {
+        stmts.push(shape_check(grid_tensors[0], other, &spec.rank, result_i64_ty(), base));
     }
 
-    // Kernel<D> __agk_grid = Kernel<D>.grid(out0.shape());
+    // Kernel<D> __agk_grid = Kernel<D>.grid(<first grid tensor>.shape());
     let grid_init = method_call(
         expr(ExpressionKind::TypeName(kernel_ty()), syn_span(base)),
         "grid",
-        vec![method_call(id_expr(out0_name, base), "shape", vec![], base)],
+        vec![method_call(id_expr(grid_tensors[0], base), "shape", vec![], base)],
         base,
     );
     stmts.push(let_stmt("__agk_grid", kernel_ty(), Some(grid_init), base));
@@ -1884,6 +1991,7 @@ fn emit_kernel_items(
     let fill_slot = |stmts: &mut Vec<Statement>, table: &str, index: usize, p: &KernelParam, slot| {
         let (is_out, full_ov) = match &p.kind {
             KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
+            KernelParamKind::Accum { .. } => (true, false),
             _ => (false, false),
         };
         let buffer = method_call(id_expr(&p.name.name, base), "kernel_buf", vec![], base);
@@ -1951,6 +2059,7 @@ fn emit_kernel_items(
             KernelParamKind::Output { full_overwrite, .. } => {
                 ("cpu_output", vec![bool_expr(*full_overwrite, base)])
             }
+            KernelParamKind::Accum { .. } => ("cpu_accum", vec![]),
             KernelParamKind::Uniform { .. } => {
                 cpu_stmts.push(assign_stmt(
                     field_access(id_expr("__agk_args", base), &fname, base),
@@ -1976,7 +2085,7 @@ fn emit_kernel_items(
             base,
         ));
     };
-    // Pass 1: inputs, partial outputs, and uniforms.
+    // Pass 1: inputs, partial outputs, accumulators, and uniforms.
     for (idx, p) in spec.params.iter().enumerate() {
         if !matches!(p.kind, KernelParamKind::Output { full_overwrite: true, .. }) {
             emit_cpu_param_prep(idx, p, &mut cpu_stmts);
@@ -1992,11 +2101,29 @@ fn emit_kernel_items(
     // Non-capturing worker lambda for `kernel_cpu_parallel`. It locates its
     // first element once and steps from there, which avoids a division per axis
     // for every element.
+    // Accumulators go through a view of the worker's own, merged afterwards.
+    let mut worker_views: Vec<Statement> = Vec::new();
+    let mut merges: Vec<Statement> = Vec::new();
     let mut loop_body_args = Vec::with_capacity(spec.params.len() + 1);
     loop_body_args.push(id_expr("__agk_k", base));
     for (idx, p) in spec.params.iter().enumerate() {
         let fname = param_field_name(idx, &p.kind);
-        loop_body_args.push(field_access(id_expr("__agk_a", base), &fname, base));
+        let view = || field_access(id_expr("__agk_a", base), &fname, base);
+        let KernelParamKind::Accum { op, .. } = &p.kind else {
+            loop_body_args.push(view());
+            continue;
+        };
+        let local = format!("__agk_view_{idx}");
+        let op = || int_expr(*op as i128, base);
+        let bound = |name: &str| id_expr(name, base);
+        let invocations = binary(bound("__agk_end"), BinaryOperator::Subtract, bound("__agk_start"), base);
+        let grid = field_access(bound("__agk_a"), "__agk_grid", base);
+        let count = method_call(grid, "count", vec![], base);
+        let own = method_call(view(), "worker_view", vec![invocations, count, op()], base);
+        worker_views.push(let_stmt(&local, p.orig_type.clone(), Some(own), base));
+        let merge = method_call(view(), "merge_worker", vec![id_expr(&local, base), op()], base);
+        merges.push(expr_stmt(merge, base));
+        loop_body_args.push(id_expr(&local, base));
     }
     let index = || id_expr("__agk_i", base);
     let i64_ty = || prim_type(PrimitiveType::I64, syn_span(base));
@@ -2026,7 +2153,7 @@ fn emit_kernel_items(
                 lambda_param("__agk_end", i64_ty()),
             ],
             body: Block {
-                statements: vec![
+                statements: [vec![
                     let_stmt(
                         "__agk_a",
                         ptr_type(args_ty(), syn_span(base)),
@@ -2048,8 +2175,7 @@ fn emit_kernel_items(
                         )),
                         base,
                     ),
-                    loop_stmt,
-                ],
+                ], worker_views, vec![loop_stmt], merges].concat(),
                 span: syn_span(base),
             },
         },
@@ -2086,6 +2212,9 @@ fn emit_kernel_items(
             }
             KernelParamKind::Output { .. } => {
                 method_call(id_expr(&p.name.name, base), "device_output", vec![], base)
+            }
+            KernelParamKind::Accum { .. } => {
+                method_call(id_expr(&p.name.name, base), "device_accum", vec![], base)
             }
             KernelParamKind::Uniform { .. } => id_expr(&p.name.name, base),
         };

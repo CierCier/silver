@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: does not implement `Accumulate`
+//
+// `kernel.accum`: a struct has no atomic update.
+import std.kernel;
+struct Pair { i64 a; i64 b; }
+#[kernel]
+void bad(Kernel<1> k, Input<Pair, 1> src, Accum<Pair, 1> to) {
+    to.add({ 0 }, src[k]);
+}
+
+i32 main() { return 0; }

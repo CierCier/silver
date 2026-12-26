@@ -2011,7 +2011,8 @@ Mark a top-level function with `#[kernel]` to define an SPMD compute kernel
 that executes across every coordinate of a `D`-dimensional index space
 (`D >= 1`) on CPU (`std.kernel`) or CUDA (`std.kernel.cuda`). The first
 parameter is `Kernel<D>`; the remaining parameters are `Input<T, R>` gather
-views, `Output<T, D>` views, and pointer-free `Copy` uniforms.
+views, `Output<T, D>` views, `Accum<T, R>` accumulators, and pointer-free `Copy`
+uniforms.
 
 ```silver
 import std.kernel;
@@ -2033,7 +2034,8 @@ i32 main() {
 A compute kernel either returns one element (producing a new `Tensor<T, D>`) or
 returns `void` and writes through `Output<T, D>` parameters (`dst[k] = value`).
 Writes follow an owner-computes discipline (each invocation writes only its own
-`k`, with no scatter), views cannot escape or expose `.data`, and device
+`k`). An `Accum<T, R>` takes `add`, `min` or `max` at any position instead, as in
+`bins.add({ src[k] }, 1)`. Views cannot escape or expose `.data`, and device
 portability is checked at compile time even on CPU. See
 [the compute kernel specification](docs/spec/kernels.md) for the rules and
 [the kernel guide](docs/kernels.md) for tensors, CUDA, transforms, reductions,

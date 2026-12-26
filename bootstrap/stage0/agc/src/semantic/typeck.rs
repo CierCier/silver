@@ -3791,12 +3791,13 @@ impl TypeChecker {
                     let concrete_field = field_ty.substitute(&mapping);
                     let check_ty = if field_name.starts_with("__agk_in_")
                         || field_name.starts_with("__agk_out_")
+                        || field_name.starts_with("__agk_acc_")
                     {
                         match self.extract_kernel_view_element(&concrete_field) {
                             Some(elem) => elem,
                             None => {
                                 self.error(
-                                    "#[kernel] view parameter did not resolve to Input<T, D> or Output<T, D>",
+                                    "#[kernel] view parameter did not resolve to Input<T, D>, Output<T, D> or Accum<T, D>",
                                     span,
                                 );
                                 continue;
@@ -3826,10 +3827,8 @@ impl TypeChecker {
             return None;
         };
         let name = path.last()?;
-        let is_view = name == "Input"
-            || name == "Output"
-            || name.starts_with("Input__const_")
-            || name.starts_with("Output__const_");
+        let base = name.split("__const_").next().unwrap_or(name);
+        let is_view = matches!(base, "Input" | "Output" | "Accum");
         if !is_view {
             return None;
         }

@@ -5915,9 +5915,15 @@ class NativeLsp(unittest.TestCase):
             "void copy_into<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst) {\n"
             "    dst[k] = src[k];\n"
             "}\n"
+            "#[kernel]\n"
+            "void total(Kernel<1> k, Input<f32, 1> src, Accum<f64, 1> sum) {\n"
+            "    sum.add({ 0 }, src[k]);\n"
+            "}\n"
             "i32 main() {\n"
             "    let dev = Device.cpu();\n"
             "    let x = Tensor<f32, 1>.zeros({ 4 });\n"
+            "    let sum = Tensor<f64, 1>.zeros({ 1 });\n"
+            "    total(&dev, &x, &mut sum);\n"
             "    let y = scale(&dev, &x, 2.0);\n"
             "    let r = try_scale(&dev, &x, 2.0);\n"
             "    let out = Tensor<f32, 1>.zeros({ 4 });\n"
@@ -5936,6 +5942,8 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("Result<Tensor<f32, 1>, KernelError> try_scale(&Device dev, &Tensor<f32, 1> src, f32 factor)", hover_try)
         hover_try_void = session.result("textDocument/hover", self.at(uri, text, "try_copy_into(&dev"))["contents"]["value"]
         self.assertIn("Result<i64, KernelError> try_copy_into<const i64 D>(&Device dev, &Tensor<f32, D> src, &mut Tensor<f32, D> dst)", hover_try_void)
+        hover_accum = session.result("textDocument/hover", self.at(uri, text, "total(&dev"))["contents"]["value"]
+        self.assertIn("#[kernel] void total(&Device dev, &Tensor<f32, 1> src, &mut Tensor<f64, 1> sum)", hover_accum)
         # Hover inside the kernel body keeps the device parameter types.
         hover_k = session.result("textDocument/hover", self.at(uri, text, "k] *"))["contents"]["value"]
         self.assertIn("Kernel<1> k", hover_k)

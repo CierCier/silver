@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: unsupported method '.get' on Accum 'to'
+//
+// `kernel.accum`: a read would see a partial result.
+import std.kernel;
+#[kernel]
+void bad(Kernel<1> k, Input<i64, 1> src, Accum<i64, 1> to) {
+    to.add({ 0 }, to.get({ 0 }));
+}
+
+i32 main() { return 0; }

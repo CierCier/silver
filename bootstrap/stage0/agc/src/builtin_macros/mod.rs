@@ -248,6 +248,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     for (field_name, field_ty) in args_fields {
                         if !field_name.starts_with("__agk_in_")
                             && !field_name.starts_with("__agk_out_")
+                            && !field_name.starts_with("__agk_acc_")
                         {
                             continue;
                         }

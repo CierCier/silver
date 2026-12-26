@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: Accum 'to' takes one kind of update, and already uses .add
+//
+// `kernel.accum`: mixed updates would depend on their order.
+import std.kernel;
+#[kernel]
+void bad(Kernel<1> k, Input<i64, 1> src, Accum<i64, 1> to) {
+    to.add({ 0 }, src[k]);
+    if (src[k] > 3) { to.min({ 1 }, src[k]); }
+}
+
+i32 main() { return 0; }

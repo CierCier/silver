@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: must return its element, as in 'f32 name(...)', or write to an Output<T, D> parameter
+// error: must return its element, as in 'f32 name(...)', or write to an Output<T, D> or Accum<T, D> parameter
 //
 // A void kernel must have at least one Output<T, D> parameter.
 import std.kernel;
