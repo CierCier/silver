@@ -20,10 +20,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 | `Q8` | Is `1..5` in a pattern inclusive? | The parser reads `..` as inclusive and `...` as exclusive, the reverse of what `for` does. The checker then rejects both. | Exclusive, the same as in `for`. |
 | `Q9` | How does Silver become memory safe? ([#137](https://github.com/CierCier/silver/issues/137)) | Borrow checks within one function, with the known gaps in [#110](https://github.com/CierCier/silver/issues/110). | See the issue. |
 | `Q10` | What does 1.0 promise? | Nothing is written down. | The model under "At 1.0" in [Changing Silver](changing-silver.md). |
-| `Q11` | How should compute kernels express hierarchical SPMD (workgroups, shared memory, workgroup barriers, warp/subgroup primitives, and device atomics)? | `#[kernel]` takes no arguments and uses flat element-level owner-computes SPMD. | Research hierarchical SPMD and tile designs before changing [Compute kernels](kernels.md). |
-| `Q12` | How should asynchronous compute launches (command queues/streams and events) work? | Launches synchronize before returning. | Research stream/event lifetimes and memory coherence before extending [Compute kernels](kernels.md). |
-| `Q13` | How should non-CUDA compute backends (Vulkan compute, OpenCL, Metal) and automatic device discovery work? | Only CPU (`std.kernel`) and CUDA (`std.kernel.cuda`) exist. | Research backend compilation targets and capability discovery before changing the spec. |
-| `Q14` | Should `match` support floating-point patterns such as `nan` and finite value arms? | `match` does not match on `nan` or floating-point variants. | Decide pattern syntax (e.g. `nan` vs value bindings) and exhaustiveness rules before extending `match.pattern`. |
 
 ## Deviations
 
@@ -195,3 +191,23 @@ i32 main() {
     return a[i].n;
 }
 ```
+
+**`D35`** `kernel.math`: `std.math` does not yet provide `is_nan`, `is_inf`, or
+`is_finite` predicates for `f32` and `f64`.
+
+**`D36`** `match.pattern`: negative numeric literals (`-1`, `-1.5`) and
+floating-point `nan` / `inf` / `-inf` arm patterns are not yet implemented.
+
+**`D37`** `kernel.accum`: `Accum<T, D>` commutative atomic views are not yet
+implemented.
+
+**`D38`** `kernel.group`, `kernel.local`, `kernel.uniformity`: phase-structured
+`Group<D, S>`, `Local<T, D, S>`, `GroupOutput<T, D>`, group collectives, and
+compile-time uniformity analysis are not yet implemented.
+
+**`D39`** `kernel.queue`: opt-in asynchronous `Queue` execution is not yet
+implemented.
+
+**`D40`** `kernel.backends`: backend-neutral `KernelModule` payloads,
+`KernelError.Unsupported(str)`, Vulkan compute (`std.kernel.vulkan`), and
+`std.kernel.gpu` discovery are not yet implemented.
