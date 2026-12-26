@@ -393,3 +393,9 @@ targets without a supported CUDA driver, `CudaDevice.count()` returns `0`,
 **`kernel.internal-macros`** `@kernel_module()` and `@kernel_entry(...)` are
 compiler-internal primitives reserved for `#[kernel]` lowering and are not part
 of the public user API. User code cannot call them directly.
+
+```silver error="compiler-internal"
+str m = @kernel_module();
+```
+
+Tests: `kernel_internal_macro_*`
