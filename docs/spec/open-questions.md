@@ -23,15 +23,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
 ## Deviations
 
-**`D1`** `match.exhaustive`: a `match` on a number or `bool` with a missing case is
-accepted. If its value is used, the program crashes when it gets there
-([#126](https://github.com/CierCier/silver/issues/126)).
-
-```silver accepted
-i32 name(i32 n) { return match n { 1: 10, 2: 20 }; }
-i32 main() { return name(7); }
-```
-
 **`D2`** `init.before-use`: only types that move are checked. A number reads as zero. A
 reference reads as null, and using it crashes
 ([#127](https://github.com/CierCier/silver/issues/127)).

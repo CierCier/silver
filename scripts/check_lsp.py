@@ -5866,6 +5866,14 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("        A : {}, // first\n        B(_, _) : {},\n        C : {},\n    }\n", fixed)
         self.assert_checks_clean(uri, fixed, 2)
 
+    def test_quickfix_adds_the_missing_bool_arm(self):
+        text = "void f(bool b) {\n    match b {\n        true : {}\n    }\n}\ni32 main() { return 0; }\n"
+        uri = self.open(text)
+        self.session.published(uri, 1)
+        fixed = self.offered(uri, text, "match", "quickfix")["Add missing match arms"]
+        self.assertIn("        true : {},\n        false : {},\n    }\n", fixed)
+        self.assert_checks_clean(uri, fixed, 2)
+
     def test_rewrite_adds_the_trait_methods_an_impl_lacks(self):
         text = ("trait Shape<T> {\n    void grow(&mut self, T by);\n    void reset(&mut self);\n"
                 "    i32 sides(&self) { return 4; }\n}\n"

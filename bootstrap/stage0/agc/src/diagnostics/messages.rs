@@ -225,6 +225,11 @@ pub fn non_exhaustive_match(ty: &str, missing: &[&str]) -> String {
     format!("non-exhaustive match on '{ty}': no arm covers {missing}; add the missing arms or a '_' arm")
 }
 
+/// For a type with too many values to list.
+pub fn match_needs_catch_all(ty: &impl Display) -> String {
+    format!("non-exhaustive match on '{ty}': the arms do not cover every value; add a '_' arm")
+}
+
 /// `value` is the code point, negated for `-'c'`.
 pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) -> String {
     if value < 0 {
