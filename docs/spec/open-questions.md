@@ -23,7 +23,7 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 | `Q11` | How should compute kernels express hierarchical SPMD (workgroups, shared memory, workgroup barriers, warp/subgroup primitives, and device atomics)? | `#[kernel]` takes no arguments and uses flat element-level owner-computes SPMD. | Research hierarchical SPMD and tile designs before changing [Compute kernels](kernels.md). |
 | `Q12` | How should asynchronous compute launches (command queues/streams and events) work? | Launches synchronize before returning. | Research stream/event lifetimes and memory coherence before extending [Compute kernels](kernels.md). |
 | `Q13` | How should non-CUDA compute backends (Vulkan compute, OpenCL, Metal) and automatic device discovery work? | Only CPU (`std.kernel`) and CUDA (`std.kernel.cuda`) exist. | Research backend compilation targets and capability discovery before changing the spec. |
-| `Q14` | How should floating-point `NaN` behave under `==`, `!=`, and `match`? | `==` lowers to `fcmp oeq` and `!=` to `fcmp one`, so both `NaN == NaN` and `NaN != NaN` evaluate to `false`. | Settle whether floats use reflexive equality (`NaN == NaN` is `true`, `NaN != NaN` is `false`) or IEEE `!=` (`UNE`), and whether `match` handles `nan` directly. |
+| `Q14` | Should `match` support floating-point patterns such as `nan` and finite value arms? | `match` does not match on `nan` or floating-point variants. | Decide pattern syntax (e.g. `nan` vs value bindings) and exhaustiveness rules before extending `match.pattern`. |
 
 ## Deviations
 
@@ -285,4 +285,12 @@ dispatchers.
 
 ```silver accepted
 str m = @kernel_module();
+```
+
+**`D34`** `expr.compare`: floating-point `==` lowers to `fcmp oeq` (and `!=` to
+`fcmp one`), so `NaN == NaN` evaluates to `false` instead of `true`.
+
+```silver wrong="false"
+f64 nan = 0.0 / 0.0;
+@println("{}", nan == nan);
 ```
