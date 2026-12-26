@@ -192,9 +192,6 @@ i32 main() {
 }
 ```
 
-**`D35`** `kernel.math`: `std.math` does not yet provide `is_nan`, `is_inf`, or
-`is_finite` predicates for `f32` and `f64`.
-
 **`D36`** `match.pattern`: negative numeric literals (`-1`, `-1.5`) and
 floating-point `nan` / `inf` / `-inf` arm patterns are not yet implemented.
 
