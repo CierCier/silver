@@ -64,6 +64,9 @@ pub struct Decl {
     pub is_private: bool,
     /// A `const`, which nothing can assign.
     pub is_constant: bool,
+    /// Generated wrapper (such as `try_<name>` for a `#[kernel]`) that shares
+    /// its source span with another declaration.
+    pub is_synthetic: bool,
     /// Where a local, parameter or type parameter can be named.
     pub scope: Option<Bytes>,
 }
@@ -185,9 +188,9 @@ impl FileIndex {
         locals.into_iter()
     }
 
-    /// The declarations that are not local to a scope.
+    /// The declarations that are not local to a scope or compiler-synthesized.
     pub fn outer(&self) -> impl Iterator<Item = &Decl> {
-        self.decls.iter().filter(|decl| decl.scope.is_none())
+        self.decls.iter().filter(|decl| decl.scope.is_none() && !decl.is_synthetic)
     }
 
     /// `outer`, in the order of their names in the source.
@@ -222,6 +225,22 @@ fn container_name(ty: &ast::Type) -> String {
 
 fn bytes(span: Span) -> Bytes {
     (span.start, span.end)
+}
+
+fn named_generic_args<'a>(ty: &'a ast::Type, name: &str, arity: usize) -> Option<&'a [ast::Type]> {
+    match ty.kind.as_ref() {
+        TypeKind::Named(named) => {
+            if named.path.last().is_some_and(|seg| seg.name == name) {
+                named.generics.as_deref().filter(|args| args.len() == arity)
+            } else {
+                None
+            }
+        }
+        TypeKind::Generic(generic) if generic.name.name == name && generic.args.len() == arity => {
+            Some(&generic.args)
+        }
+        _ => None,
+    }
 }
 
 struct Walker<'a> {
@@ -285,6 +304,7 @@ impl Walker<'_> {
             has_receiver: false,
             is_private: false,
             is_constant: kind == DeclKind::Constant,
+            is_synthetic: false,
             scope: None,
         });
         self.name(name.span, &name.name, Role::Declaration(decl));
@@ -376,6 +396,9 @@ impl Walker<'_> {
                     function.return_type.as_ref(),
                     Some(&function.body),
                 );
+                if agc::attributes::kernel_attribute(&item.attributes).is_some() {
+                    self.index_kernel(decl, function, span);
+                }
             }
             ItemKind::Macro(definition) => {
                 let signature = self.signature(start, definition.body.span.start.max(start));
@@ -474,10 +497,111 @@ impl Walker<'_> {
             && !matches!(item.kind, ItemKind::CfgIf(_) | ItemKind::Impl(_) | ItemKind::ExternBlock(_))
         {
             let doc = self.doc(item.span.start);
-            let decl = &mut self.index.decls[first_decl];
-            decl.doc = doc;
-            decl.is_private = item.visibility == ast::Visibility::Private;
+            let is_private = item.visibility == ast::Visibility::Private;
+            for index in first_decl..self.index.decls.len() {
+                let decl = &mut self.index.decls[index];
+                if decl.container.is_none() && (index == first_decl || decl.is_synthetic) {
+                    decl.doc = doc.clone();
+                    decl.is_private = is_private;
+                }
+            }
         }
+    }
+
+    /// Rewrites a `#[kernel]` declaration's exposed signature/parameters to its
+    /// host launch form and synthesizes the companion `try_<name>` declaration.
+    fn index_kernel(&mut self, decl: usize, function: &ast::FunctionItem, span: Bytes) {
+        let Some(first) = function.parameters.first() else {
+            return;
+        };
+        let Some(rank_args) = named_generic_args(&first.param_type, "Kernel", 1) else {
+            return;
+        };
+        let rank_text = self.written(rank_args[0].span);
+        let generics_text = if function.generics.is_some() {
+            let after_name = function.name.span.end;
+            let header_end = function.body.span.start.max(after_name);
+            let slice = self.text.slice((after_name, header_end));
+            slice
+                .find('(')
+                .map(|open| slice[..open].trim().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let mut host_params = Vec::with_capacity(function.parameters.len());
+        let mut host_param_names = Vec::with_capacity(function.parameters.len());
+        host_params.push("&Device dev".to_string());
+        host_param_names.push("dev".to_string());
+        for parameter in function.parameters.iter().skip(1) {
+            let param_text = if let Some(args) = named_generic_args(&parameter.param_type, "Input", 2) {
+                format!(
+                    "&Tensor<{}, {}> {}",
+                    self.written(args[0].span),
+                    self.written(args[1].span),
+                    parameter.name.name
+                )
+            } else if let Some(args) = named_generic_args(&parameter.param_type, "Output", 2) {
+                format!(
+                    "&mut Tensor<{}, {}> {}",
+                    self.written(args[0].span),
+                    self.written(args[1].span),
+                    parameter.name.name
+                )
+            } else {
+                format!(
+                    "{} {}",
+                    self.written(parameter.param_type.span),
+                    parameter.name.name
+                )
+            };
+            host_params.push(param_text);
+            host_param_names.push(parameter.name.name.clone());
+        }
+
+        let returns_elem = function
+            .return_type
+            .as_ref()
+            .filter(|ret| !matches!(ret.kind.as_ref(), TypeKind::Primitive(ast::PrimitiveType::Void)));
+        let (loud_ret, try_ret) = match returns_elem {
+            Some(elem) => {
+                let tensor = format!("Tensor<{}, {rank_text}>", self.written(elem.span));
+                (tensor.clone(), format!("Result<{tensor}, KernelError>"))
+            }
+            None => ("void".to_string(), "Result<i64, KernelError>".to_string()),
+        };
+
+        let name = &function.name.name;
+        let param_list = host_params.join(", ");
+        let loud_sig = format!("#[kernel] {loud_ret} {name}{generics_text}({param_list})");
+        let try_name = format!("try_{name}");
+        let try_sig = format!("{try_ret} {try_name}{generics_text}({param_list})");
+
+        let record = &mut self.index.decls[decl];
+        record.signature = loud_sig;
+        record.parameters = host_params.clone();
+        record.parameter_names = host_param_names.clone();
+
+        self.index.decls.push(Decl {
+            name: try_name,
+            kind: DeclKind::Function,
+            name_span: bytes(function.name.span),
+            span,
+            container: None,
+            trait_name: None,
+            signature: try_sig,
+            doc: None,
+            type_text: None,
+            initializer: None,
+            parameters: host_params,
+            parameter_names: host_param_names,
+            has_receiver: false,
+            is_private: false,
+            is_constant: false,
+            is_synthetic: true,
+            scope: None,
+        });
     }
 
     fn field(&mut self, field: &ast::Field, container: &str) {

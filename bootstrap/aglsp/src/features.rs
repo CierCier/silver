@@ -416,6 +416,11 @@ fn renamed(resolver: &Resolver, offset: usize) -> Result<(Bytes, Renamed), Failu
     if text == "self" {
         return Err(refuse("`self` cannot be renamed"));
     }
+    if first.decl().is_synthetic {
+        return Err(Failure::Refused(format!(
+            "generated wrapper `{text}` cannot be renamed directly; rename the `#[kernel]` function instead"
+        )));
+    }
     // A trait's method is renamed in the trait and every implementation.
     let targets = family(resolver.snapshot, resolver, targets);
     // An open or requested file counts even outside the workspace folders.
