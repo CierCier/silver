@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: '-inf' pattern is only valid when matching on 'f32' or 'f64'
+//
+// `match.pattern`: the rejection names the pattern for enum scrutinees too.
+enum Color { Red; Green; }
+i32 main() {
+    Color value = Color.Red;
+    return match value { -inf: 10, _: 20 };
+}

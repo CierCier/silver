@@ -385,6 +385,9 @@ impl Analyzer {
                 }
             }
             ast::PatternKind::Literal(_)
+            | ast::PatternKind::NegativeInteger(_)
+            | ast::PatternKind::Nan
+            | ast::PatternKind::Inf { .. }
             | ast::PatternKind::Wildcard
             | ast::PatternKind::Range { .. } => {}
         }

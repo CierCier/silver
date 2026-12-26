@@ -1,0 +1,60 @@
+// safety: run-pass
+//
+// `match.pattern`: `nan`, `inf`, `-inf` and negative literals match by value.
+enum Reading { Value(f64); Missing; }
+
+i32 kind64(f64 x) {
+    return match x { nan: 1, -inf: 2, inf: 3, 0.0: 4, -1.5: 5, v, v < 0.0: 6, _: 7 };
+}
+
+i32 kind32(f32 x) {
+    return match x { nan: 1, -inf: 2, inf: 3, -0.0: 4, -1.1: 5, _: 7 };
+}
+
+i32 signed8(i8 x) { return match x { -128: 1, -1: 2, -0: 3, 127: 4, _: 5 }; }
+i32 signed64(i64 x) { return match x { -9223372036854775808: 1, -1: 2, _: 3 }; }
+i32 signed128(i128 x) {
+    return match x {
+        -170141183460469231731687303715884105728: 1,
+        -18446744073709551617: 2,
+        -1: 3,
+        _: 4,
+    };
+}
+
+T pick<T{Copy}>(f64 x, T a, T b) { return match x { nan: a, _: b }; }
+
+i32 main() {
+    f64 zero = 0.0;
+    f64 nan = zero / zero;
+    f64 inf = 1.0 / zero;
+    // Outside a pattern, `nan` and `inf` are ordinary names.
+    if (kind64(nan) != 1 || kind64(-nan) != 1) { return 1; }
+    if (kind64(-inf) != 2 || kind64(inf) != 3) { return 2; }
+    if (kind64(0.0) != 4 || kind64(-0.0) != 4) { return 3; }
+    if (kind64(-1.5) != 5 || kind64(-2.0) != 6 || kind64(1.5) != 7) { return 4; }
+
+    if (kind32((f32)nan) != 1 || kind32((f32)-inf) != 2 || kind32((f32)inf) != 3) { return 5; }
+    if (kind32((f32)0.0) != 4 || kind32((f32)-1.1) != 5 || kind32((f32)1.1) != 7) { return 6; }
+
+    if (signed8(-128) != 1 || signed8(-1) != 2 || signed8(0) != 3) { return 7; }
+    if (signed8(127) != 4 || signed8(1) != 5) { return 8; }
+    if (signed64(-9223372036854775808) != 1 || signed64(-1) != 2 || signed64(1) != 3) { return 9; }
+    i128 low = -9223372036854775808;
+    i128 wide = low + low - 1;
+    i128 minimum = wide + 1;
+    for i in 0..63 { minimum = minimum * 2; }
+    if (signed128(minimum) != 1 || signed128(wide) != 2) { return 10; }
+    if (signed128(-1) != 3 || signed128(1) != 4) { return 11; }
+
+    if (pick(nan, 1, 2) != 1 || pick(inf, 1, 2) != 2) { return 12; }
+
+    // Inside a variant, `nan` is still a name for the payload.
+    Reading reading = Reading.Value(2.5);
+    f64 payload = match reading { Value(nan): nan, Missing: 0.0 };
+    if (payload != 2.5) { return 13; }
+
+    if let nan = zero / zero { } else { return 14; }
+    if let -inf = inf { return 15; }
+    return 0;
+}

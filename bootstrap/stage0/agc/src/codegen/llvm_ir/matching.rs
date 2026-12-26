@@ -76,6 +76,48 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .build_conditional_branch(matched, arm_bb, next_bb)?;
                     false
                 }
+                ast::PatternKind::NegativeInteger(value) => {
+                    let matched = self.emit_match_negative_int_test(&scrutinee, *value, arm, label)?;
+                    self.builder
+                        .build_conditional_branch(matched, arm_bb, next_bb)?;
+                    false
+                }
+                ast::PatternKind::Nan => {
+                    let BasicValueEnum::FloatValue(value) = scrutinee.value else {
+                        return Err(CodegenError::with_span(
+                            "'nan' pattern requires a floating-point scrutinee",
+                            arm.pattern.span,
+                        ));
+                    };
+                    let matched = self.builder.build_float_compare(
+                        FloatPredicate::UNO,
+                        value,
+                        value,
+                        &format!("{label}.nan"),
+                    )?;
+                    self.builder
+                        .build_conditional_branch(matched, arm_bb, next_bb)?;
+                    false
+                }
+                ast::PatternKind::Inf { negative } => {
+                    let BasicValueEnum::FloatValue(value) = scrutinee.value else {
+                        return Err(CodegenError::with_span(
+                            "'inf' pattern requires a floating-point scrutinee",
+                            arm.pattern.span,
+                        ));
+                    };
+                    let inf = if *negative { f64::NEG_INFINITY } else { f64::INFINITY };
+                    let expected = value.get_type().const_float(inf);
+                    let matched = self.builder.build_float_compare(
+                        FloatPredicate::OEQ,
+                        value,
+                        expected,
+                        &format!("{label}.inf"),
+                    )?;
+                    self.builder
+                        .build_conditional_branch(matched, arm_bb, next_bb)?;
+                    false
+                }
                 ast::PatternKind::Enum { .. } => {
                     self.emit_match_enum_arm(&mut scrutinee, arm, arm_bb, next_bb)?;
                     false
@@ -120,6 +162,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         Ok((end_bb, test_bb))
+    }
+
+    fn emit_match_negative_int_test(
+        &mut self,
+        scrutinee: &Scrutinee<'_, 'ctx>,
+        literal: i128,
+        arm: &ast::MatchArm,
+        label: &str,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let BasicValueEnum::IntValue(value) = scrutinee.value else {
+            return Err(CodegenError::with_span(
+                "negative integer pattern requires an integer scrutinee",
+                arm.pattern.span,
+            ));
+        };
+        let int_ty = value.get_type();
+        let expected = if int_ty.get_bit_width() > 64 {
+            let bits = literal as u128;
+            int_ty.const_int_arbitrary_precision(&[bits as u64, (bits >> 64) as u64])
+        } else {
+            int_ty.const_int(literal as i64 as u64, true)
+        };
+        let name = format!("{label}.neg_int");
+        Ok(self
+            .builder
+            .build_int_compare(IntPredicate::EQ, value, expected, &name)?)
     }
 
     fn emit_match_literal_test(

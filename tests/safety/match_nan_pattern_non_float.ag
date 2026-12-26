@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: 'nan' pattern is only valid when matching on 'f32' or 'f64', found 'i32'
+//
+// `match.pattern`: `nan` never binds a name, so an integer match cannot treat it as a catch-all.
+i32 main() {
+    i32 value = 1;
+    return match value { nan: 10, _: 20 };
+}

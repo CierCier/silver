@@ -198,7 +198,7 @@ fn tag_pattern(pattern: &mut Pattern, expansion: u32) {
             start.span.expansion = expansion;
             end.span.expansion = expansion;
         }
-        PatternKind::Literal(_) | PatternKind::Wildcard => {}
+        PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
     }
 }
 

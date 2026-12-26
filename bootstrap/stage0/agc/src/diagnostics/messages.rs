@@ -952,6 +952,14 @@ pub fn pattern_does_not_fit(value: &str, ty: impl Display) -> String {
     format!("integer pattern {value} does not fit the scrutinee type {ty}")
 }
 
+pub fn float_pattern_on_non_float(pattern: &str, ty: impl Display) -> String {
+    format!("'{pattern}' pattern is only valid when matching on 'f32' or 'f64', found '{ty}'")
+}
+
+pub fn float_pattern_overflows(ty: impl Display) -> String {
+    format!("floating-point pattern literal overflows '{ty}'; use 'inf' or '-inf' to match infinity")
+}
+
 pub fn argument_value_does_not_fit(position: usize, value: i128, ty: impl Display) -> String {
     format!("; argument {position} is {value}, which does not fit in type {ty}")
 }

@@ -192,9 +192,6 @@ i32 main() {
 }
 ```
 
-**`D36`** `match.pattern`: negative numeric literals (`-1`, `-1.5`) and
-floating-point `nan` / `inf` / `-inf` arm patterns are not yet implemented.
-
 **`D37`** `kernel.accum`: `Accum<T, D>` commutative atomic views are not yet
 implemented.
 
