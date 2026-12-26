@@ -680,6 +680,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 let mut lhs = self.emit_expression_value(left)?;
                 let mut rhs = self.emit_expression_value(right)?;
+                // `&x` is a raw pointer here (`&buf[0] + n`), except next to a
+                // reference, which it matches as a reference.
+                let carrier = self.reference_type().as_basic_type_enum();
+                match (lhs.get_type() == carrier, rhs.get_type() == carrier) {
+                    (true, false) if is_address_of(left) => lhs = self.reference_data(lhs, left.span)?.into(),
+                    (false, true) if is_address_of(right) => rhs = self.reference_data(rhs, right.span)?.into(),
+                    _ => {}
+                }
                 // A float literal takes the other operand's type, as the
                 // checker typed it: `f32 x * 3.0` is an f32.
                 if let (BasicTypeEnum::FloatType(l), BasicTypeEnum::FloatType(r)) = (lhs.get_type(), rhs.get_type())
@@ -828,6 +836,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Unary { .. }
         ) {
             return None;
+        }
+        // `&x` is an address, not a value to read through; `&r` of a
+        // reference reborrows it.
+        if let ast::ExpressionKind::Reference { expression, .. } = operand.kind.as_ref() {
+            return self.auto_deref_operand(expression);
         }
         let ty = self.resolve_receiver_type(operand)?;
         let ast::TypeKind::Reference(reference) = ty.kind.as_ref() else {
@@ -1086,13 +1099,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let (BasicValueEnum::PointerValue(ptr), BasicValueEnum::IntValue(offset)) =
                 (lhs, rhs)
             {
-                return self.emit_pointer_arith(*ptr, *offset, operator, left_ast);
+                let offset = self.pointer_offset(right_ast, *offset)?;
+                return self.emit_pointer_arith(*ptr, offset, operator, left_ast);
             }
             if *operator == ast::BinaryOperator::Add
                 && let (BasicValueEnum::IntValue(offset), BasicValueEnum::PointerValue(ptr)) =
                     (lhs, rhs)
             {
-                return self.emit_pointer_arith(*ptr, *offset, operator, right_ast);
+                let offset = self.pointer_offset(left_ast, *offset)?;
+                return self.emit_pointer_arith(*ptr, offset, operator, right_ast);
             }
         }
         match (lhs, rhs) {
@@ -1211,6 +1226,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// `value` of the integer `expr` as an i64 element count. LLVM reads a
+    /// narrower index as signed, so a `u8` of 200 has to be widened first.
+    pub(crate) fn pointer_offset(
+        &mut self,
+        expr: &ast::Expression,
+        value: inkwell::values::IntValue<'ctx>,
+    ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
+        let i64_ty = self.context.i64_type();
+        if value.get_type().get_bit_width() > 64 {
+            return Ok(self.builder.build_int_truncate(value, i64_ty, "ptr.count")?);
+        }
+        let unsigned = self.expression_is_unsigned(expr);
+        self.widen_int_value(value, i64_ty, unsigned, &expr.span)
+    }
+
     /// Lower pointer arithmetic `ptr +/- offset` (scaled by the pointee
     /// size). The pointer expression's type drives the element width; `str`
     /// steps in bytes.
@@ -1223,7 +1253,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let element_ty = self.pointer_arith_element_type(pointer_expr)?;
         let index = if *operator == ast::BinaryOperator::Subtract {
-            offset.const_neg()
+            self.builder.build_int_neg(offset, "ptr.back")?
         } else {
             offset
         };
@@ -2678,4 +2708,8 @@ fn type_is_unsigned(ty: &ast::Type) -> bool {
                 | ast::PrimitiveType::U128
         )
     )
+}
+
+fn is_address_of(expression: &ast::Expression) -> bool {
+    matches!(expression.kind.as_ref(), ast::ExpressionKind::Reference { .. })
 }
