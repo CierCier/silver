@@ -355,6 +355,7 @@ impl Frontend {
         let mut checker = TypeChecker::new().with_imported_modules(&self.imported_modules);
         checker.const_obligations = const_generics.obligations;
         checker.const_conditions = const_generics.conditions;
+        checker.const_safe_type_args = const_generics.safe_type_args;
         checker.target_triple = loader.target.clone().unwrap_or_default();
         let checked = self.check_types(&mut checker, options);
         if !name_errors.is_empty() {

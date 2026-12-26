@@ -232,17 +232,3 @@ i32 main() { return next() - 1; }
 **`D28`** `kernel.device`: calling a non-generic helper function imported from
 another module fails NVPTX codegen under cached builds; `--no-cache` is
 currently required.
-
-**`D29`** `kernel.tensor-send`: `Tensor<T, D>` is not yet `Send` because its
-internal `KernelBuf*` field lacks synchronization and `#[safe]`.
-
-```silver rejected="is not Send"
-import std.kernel;
-void drop_tensor(Tensor<f32, 1> t) { }
-i32 main() {
-    let t = Tensor<f32, 1>.zeros({ 4 });
-    let task = launch drop_tensor(move t);
-    wait task;
-    return 0;
-}
-```

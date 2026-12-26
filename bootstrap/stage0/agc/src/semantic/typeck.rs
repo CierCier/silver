@@ -201,6 +201,7 @@ pub struct IterationType {
 pub struct TypeChecker {
     pub(crate) const_obligations: Vec<super::const_generics::Obligation>,
     pub(crate) const_conditions: Vec<super::const_generics::Condition>,
+    pub(crate) const_safe_type_args: HashMap<String, Vec<Type>>,
     /// Const specializations whose bounds fail, by self-type span and owner.
     /// They register no methods, are not checked, and are dropped after
     /// checking, as a generic impl whose bounds fail is never instantiated.
@@ -2229,6 +2230,11 @@ impl TypeChecker {
                 return Some(DefView::Struct {
                     thread_safe: def.thread_safe,
                     type_params: def.type_params.clone(),
+                    specialized_type_args: self
+                        .const_safe_type_args
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_default(),
                     fields: def
                         .fields
                         .iter()

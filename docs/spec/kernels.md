@@ -386,10 +386,26 @@ sticky fatal device faults on the handle.
 
 Tests: `kernel_device_not_send`
 
-**`kernel.tensor-send`** `Tensor<T, D>` is `Send` (`thread.send`). An owned
-tensor may move across `launch` threads with synchronized residency state, and
-dropping a GPU-resident tensor on a foreign thread releases its device memory
-safely without blocking behind unrelated launches.
+**`kernel.tensor-send`** `Tensor<T, D>` is `Send` when `T` is `Send`
+(`thread.send`). An owned tensor may move across `launch` threads with
+synchronized residency state, a shared `&Tensor<T, D>` may be read concurrently
+across threads, and dropping a GPU-resident tensor on a foreign thread releases
+its device memory safely without blocking behind unrelated launches.
+
+```silver prints="6"
+import std.kernel;
+f32 sum_on_worker(Tensor<f32, 1> t) {
+    return t[0] + t[1] + t[2];
+}
+i32 main() {
+    let t = Tensor<f32, 1>.full({ 3 }, 2.0);
+    let task = launch sum_on_worker(move t);
+    @println("{}", wait task);
+    return 0;
+}
+```
+
+Tests: `kernel_tensor_send_*`
 
 **`kernel.cuda-portability`** `std.kernel.cuda` compiles on every target. On
 targets without a supported CUDA driver, `CudaDevice.count()` returns `0`,

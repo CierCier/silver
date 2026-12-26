@@ -1,0 +1,48 @@
+// safety: run-pass
+//
+// Tensor<T, D> is Send when T is Send: owned tensors move across launch and
+// shared &Tensor<T, D> reads synchronize lazy host allocation across threads.
+import std.kernel;
+
+i64 sum_owned(Tensor<i64, 1> t) {
+    i64 total = 0;
+    for (i64 i = 0; i < t.len(); i += 1) {
+        total += t[i];
+    }
+    return total;
+}
+
+i64 sum_borrowed(&Tensor<i64, 1> t) {
+    i64 total = 0;
+    for (i64 i = 0; i < t.len(); i += 1) {
+        total += t[i];
+    }
+    return total;
+}
+
+i32 main() {
+    let owned = Tensor<i64, 1>.full({ 8 }, 5);
+    let moved = launch sum_owned(move owned);
+    if (wait moved != 40) {
+        return 1;
+    }
+
+    // Concurrent reads on a lazy Zero tensor race on host allocation without
+    // KernelBuf synchronization.
+    let zero = Tensor<i64, 1>.zeros({ 256 });
+    let z0 = launch sum_borrowed(&zero);
+    let z1 = launch sum_borrowed(&zero);
+    let z2 = launch sum_borrowed(&zero);
+    let z3 = launch sum_borrowed(&zero);
+    if (wait z0 != 0 || wait z1 != 0 || wait z2 != 0 || wait z3 != 0) {
+        return 2;
+    }
+
+    let filled = Tensor<i64, 1>.full({ 16 }, 3);
+    let f0 = launch sum_borrowed(&filled);
+    let f1 = launch sum_borrowed(&filled);
+    if (wait f0 != 48 || wait f1 != 48) {
+        return 3;
+    }
+    return 0;
+}
