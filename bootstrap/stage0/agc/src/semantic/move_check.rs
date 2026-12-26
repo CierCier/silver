@@ -3652,10 +3652,10 @@ impl MoveChecker {
                 let mut filled = FxHashSet::default();
                 for item in items {
                     if let ast::InitializerItem::Index { index, .. } = item {
-                        next = match index.kind.as_ref() {
-                            ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => *value,
-                            _ => continue,
+                        let Some(index) = super::typeck::TypeChecker::literal_integer_value(index) else {
+                            continue;
                         };
+                        next = index;
                     }
                     filled.insert(next);
                     next += 1;

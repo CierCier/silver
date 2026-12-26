@@ -12,7 +12,7 @@ void fill(u8* out, i32 count) { for i in 0..count { out[i] = (u8)i; } }
 
 struct Lent { &i32 at; i32 size; }
 enum Tag { Used = 3; }
-Tag tags[2] = { [1] = (Tag)3, [0] = (Tag)3 };
+Tag tags[2] = { [1] = (Tag)3, [+0] = (Tag)3 };
 
 // Every path writes the reference, in different ways.
 i32 written_on_each_path(bool first) {
