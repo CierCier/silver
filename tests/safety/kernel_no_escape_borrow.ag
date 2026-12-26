@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: cannot take address of or borrow parameter 'k'
+//
+// The invocation parameter cannot be borrowed.
+import std.kernel;
+
+#[kernel]
+void borrow_k(Kernel<1> k, Output<f32, 1> dst) {
+    let p = &k;
+    dst[k] = (f32)p.row();
+}
+
+i32 main() { return 0; }

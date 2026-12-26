@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: must return its element, as in 'f32 name(...)', or write to an Output<T, D> parameter
+//
+// A void kernel must have at least one Output<T, D> parameter.
+import std.kernel;
+
+#[kernel]
+void empty_kernel(Kernel<1> k, Input<f32, 1> src) {
+    f32 _x = src[k];
+}
+
+i32 main() { return 0; }

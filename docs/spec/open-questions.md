@@ -20,6 +20,9 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 | `Q8` | Is `1..5` in a pattern inclusive? | The parser reads `..` as inclusive and `...` as exclusive, the reverse of what `for` does. The checker then rejects both. | Exclusive, the same as in `for`. |
 | `Q9` | How does Silver become memory safe? ([#137](https://github.com/CierCier/silver/issues/137)) | Borrow checks within one function, with the known gaps in [#110](https://github.com/CierCier/silver/issues/110). | See the issue. |
 | `Q10` | What does 1.0 promise? | Nothing is written down. | The model under "At 1.0" in [Changing Silver](changing-silver.md). |
+| `Q11` | How should compute kernels express hierarchical SPMD (workgroups, shared memory, workgroup barriers, warp/subgroup primitives, and device atomics)? | `#[kernel]` takes no arguments and uses flat element-level owner-computes SPMD. | Research hierarchical SPMD and tile designs before changing [Compute kernels](kernels.md). |
+| `Q12` | How should asynchronous compute launches (command queues/streams and events) work? | Launches synchronize before returning. | Research stream/event lifetimes and memory coherence before extending [Compute kernels](kernels.md). |
+| `Q13` | How should non-CUDA compute backends (Vulkan compute, OpenCL, Metal) and automatic device discovery work? | Only CPU (`std.kernel`) and CUDA (`std.kernel.cuda`) exist. | Research backend compilation targets and capability discovery before changing the spec. |
 
 ## Deviations
 
@@ -223,4 +226,70 @@ i32 main() {
 ```silver rejected="invalid LLVM IR"
 i32 next() { static i32 n; n += 1; return n; }
 i32 main() { return next() - 1; }
+```
+
+**`D26`** `expr.compare`: floating-point `!=` lowers to an ordered comparison
+(`fcmp one`), so `NaN != NaN` evaluates to `false` instead of `true`.
+
+```silver wrong="false"
+f64 nan = 0.0 / 0.0;
+@println("{}", nan != nan);
+```
+
+**`D27`** `kernel.rank`: `Tensor<T, 0>` and `Kernel<0>` fail with cascading
+`cannot index into zero-size array` errors inside `std/kernel.ag` instead of a
+single rank diagnostic.
+
+**`D28`** `kernel.generic`: a `#[kernel]` with type parameters and a fixed rank
+(no `const` rank parameter) is rejected.
+
+```silver rejected="requires a const rank parameter"
+import std.kernel;
+#[kernel]
+T scale1d<T{Copy}>(Kernel<1> k, Input<T, 1> src, T s) {
+    return src[k] * s;
+}
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<f32, 1>.full({ 2 }, 3.0);
+    let y = scale1d(&dev, &x, 2.0);
+    return y[0] == 6.0 ? 0 : 1;
+}
+```
+
+**`D29`** `kernel.device`: calling a non-generic helper function imported from
+another module fails NVPTX codegen under cached builds; `--no-cache` is
+currently required.
+
+**`D30`** `kernel.tensor-send`: `Tensor<T, D>` is not yet `Send` because its
+internal `KernelBuf*` field lacks synchronization and `#[safe]`.
+
+```silver rejected="is not Send"
+import std.kernel;
+void drop_tensor(Tensor<f32, 1> t) { }
+i32 main() {
+    let t = Tensor<f32, 1>.zeros({ 4 });
+    let task = launch drop_tensor(move t);
+    wait task;
+    return 0;
+}
+```
+
+**`D31`** `kernel.cuda-portability`: `std.kernel.cuda` fails to compile on
+non-Linux targets (macOS, Windows, WASI) and requires Linux glibc `dlmopen`.
+
+**`D32`** `kernel.full-overwrite`: exhaustive `if`/`else` or `match` writes to
+`dst[k]` are not yet recognized as full overwrites; only straight-line
+top-level `dst[k] = expr;` before any `return` qualifies.
+
+**`D33`** `kernel.arg-limit`: `std.kernel.cuda`'s runtime launch check accepts
+`args_bytes <= 4096` without accounting for alignment padding and the 8-byte
+invocation count.
+
+**`D34`** `kernel.internal-macros`: `@kernel_module()` and `@kernel_entry(...)`
+are accepted in user code instead of rejected outside lowered `#[kernel]`
+dispatchers.
+
+```silver accepted
+str m = @kernel_module();
 ```

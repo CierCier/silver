@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: takes its grid from an Input<T, D> of rank D
+//
+// A value-returning kernel needs at least one Input of the grid's rank D.
+import std.kernel;
+
+#[kernel]
+f32 no_grid(Kernel<2> k, Input<f32, 1> src) {
+    return src[{ k.row() }];
+}
+
+i32 main() { return 0; }

@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: Input 'src' can only be used with
+//
+// Kernel views cannot escape to helper functions.
+import std.kernel;
+
+f32 peek(Input<f32, 1> v) { return v.get({ 0 }); }
+
+#[kernel]
+f32 escape_view(Kernel<1> k, Input<f32, 1> src) {
+    return peek(src);
+}
+
+i32 main() { return 0; }

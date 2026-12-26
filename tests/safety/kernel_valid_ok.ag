@@ -1,0 +1,17 @@
+// safety: compile-pass
+// no-warning: unsafe operation
+//
+// A valid rank-generic kernel compiles cleanly without inferred-unsafe warnings.
+import std.kernel;
+
+#[kernel]
+f32 scale<const i64 D>(Kernel<D> k, Input<f32, D> src, f32 gain) {
+    return src[k] * gain;
+}
+
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<f32, 2>.full({ 2, 3 }, 4.0);
+    let y = scale(&dev, &x, 0.5);
+    return y[{ 0, 0 }] == 2.0 ? 0 : 1;
+}

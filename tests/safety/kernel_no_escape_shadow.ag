@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: local binding 'k' cannot shadow kernel invocation or view parameter
+//
+// Shadowing the invocation parameter could redirect output writes.
+import std.kernel;
+
+#[kernel]
+void shadow_k(Kernel<1> k, Output<f32, 1> dst) {
+    let k = Kernel<1>.grid({ 1 });
+    dst[k] = 1.0;
+}
+
+i32 main() { return 0; }

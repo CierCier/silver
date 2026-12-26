@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: #[kernel] can only be applied to top-level functions
+//
+// #[kernel] cannot be attached to a struct declaration.
+#[kernel]
+struct NotAKernel { i32 x; }
+
+i32 main() { return 0; }

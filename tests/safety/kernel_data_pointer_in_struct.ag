@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: raw pointer types cannot be passed as kernel elements or uniforms
+//
+// Structs containing raw pointers cannot cross into a kernel.
+import std.kernel;
+
+struct HasPtr { i32* p; }
+
+#[kernel]
+i32 bad_ptr(Kernel<1> k, Input<i32, 1> src, HasPtr h) {
+    return src[k];
+}
+
+i32 main() { return 0; }

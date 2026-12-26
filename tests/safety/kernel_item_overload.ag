@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: already defined; kernels cannot be overloaded
+//
+// Two #[kernel] functions in the same module cannot share a name.
+import std.kernel;
+
+#[kernel]
+f32 dup(Kernel<1> k, Input<f32, 1> src) { return src[k]; }
+
+#[kernel]
+i32 dup(Kernel<1> k, Input<i32, 1> src) { return src[k]; }
+
+i32 main() { return 0; }

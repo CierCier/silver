@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: #[kernel] bodies cannot contain lambdas
+//
+// Lambdas are forbidden inside kernel bodies.
+import std.kernel;
+
+#[kernel]
+i32 has_lambda(Kernel<1> k, Input<i32, 1> src) {
+    let f = (i32 x) => x + 1;
+    return f(src[k]);
+}
+
+i32 main() { return 0; }

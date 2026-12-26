@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: #[kernel] Output rank must match Kernel<D>
+//
+// An Output parameter must have the same rank D as the Kernel<D> grid.
+import std.kernel;
+
+#[kernel]
+void bad_rank(Kernel<2> k, Output<f32, 1> dst) {
+    dst[k] = 0.0;
+}
+
+i32 main() { return 0; }

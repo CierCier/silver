@@ -1,0 +1,23 @@
+// safety: compile-fail
+// error: exceeds the 4096-byte CUDA parameter limit
+//
+// A kernel argument pack must fit within the 4,096-byte device parameter budget.
+import std.kernel;
+
+struct BigUniform {
+    i64[520] words;
+}
+
+#[kernel]
+i64 too_big(Kernel<1> k, Input<i64, 1> src, BigUniform u) {
+    return src[k] + u.words[0];
+}
+
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<i64, 1>.zeros({ 2 });
+    BigUniform u;
+    u.words[0] = 1;
+    let y = too_big(&dev, &x, u);
+    return y[0] == 1 ? 0 : 1;
+}
