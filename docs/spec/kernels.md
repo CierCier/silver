@@ -72,17 +72,23 @@ Tests: `kernel_form_*`
 parameters, or both, including type-only generics with a fixed rank. Type and
 rank arguments are inferred from the caller's tensors and uniforms.
 
-```silver prints="6"
+```silver prints="6 10"
 import std.kernel;
 #[kernel]
 f32 scale<const i64 D>(Kernel<D> k, Input<f32, D> src, f32 gain) {
+    return src[k] * gain;
+}
+#[kernel]
+T scale1d<T{Copy}>(Kernel<1> k, Input<T, 1> src, T gain) {
     return src[k] * gain;
 }
 i32 main() {
     let dev = Device.cpu();
     let x = Tensor<f32, 2>.full({ 2, 2 }, 3.0);
     let y = scale(&dev, &x, 2.0);
-    @println("{}", y[{ 1, 1 }]);
+    let v = Tensor<i64, 1>.full({ 2 }, 5);
+    let w = scale1d(&dev, &v, 2);
+    @println("{} {}", y[{ 1, 1 }], w[0]);
     return 0;
 }
 ```

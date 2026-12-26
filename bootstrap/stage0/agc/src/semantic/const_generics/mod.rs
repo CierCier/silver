@@ -272,6 +272,13 @@ struct Engine {
     fields: Map<String, Vec<Field>>,
     enums: Map<String, EnumItem>,
     shapes: Map<String, Vec<G>>,
+    /// Struct/enum templates specialized by `const_generics` (including
+    /// type-only generic data that embed const-generic types or kernel args).
+    const_data_names: Set<String>,
+    /// Function templates specialized by `const_generics` (including type-only
+    /// generic functions whose signature or body instantiates a const template),
+    /// keyed by declaration span so unrelated overloads of the same name stay ordinary.
+    const_fn_spans: Set<Span>,
     data: Map<String, Item>,
     functions: Map<String, Vec<Template>>,
     /// Names of functions that need no specialization, so a call that no
@@ -336,6 +343,8 @@ impl Engine {
             fields: Map::default(),
             enums: Map::default(),
             shapes: Map::from_iter([("Array".into(), array)]),
+            const_data_names: Set::default(),
+            const_fn_spans: Set::default(),
             data: Map::default(),
             functions: Map::default(),
             ordinary_functions: Set::default(),
@@ -568,12 +577,151 @@ impl Engine {
         }
     }
 
+    /// Identifies type-only generic structs, enums, and functions that must be
+    /// specialized by `const_generics` because they instantiate a const-generic
+    /// type (or lowered kernel argument block) with an open type parameter.
+    fn collect_const_dependents(&mut self, imported: &[Item], own: &[Item]) {
+        use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
+
+        for (name, ps) in &self.shapes {
+            if name != "Array" && ps.iter().any(|p| matches!(p, G::Const { .. })) {
+                self.const_data_names.insert(name.clone());
+            }
+        }
+        for item in imported.iter().chain(own.iter()) {
+            if let ItemKind::Struct(d) = &item.kind
+                && d.generics.is_some()
+                && d.name.name.starts_with("__kernel_args_")
+            {
+                self.const_data_names.insert(d.name.name.clone());
+            }
+        }
+
+        struct UsesConst<'a> {
+            data: &'a Set<String>,
+            fns: &'a Set<String>,
+            env: Env,
+            found: bool,
+        }
+        impl<'e> Visit<'e> for UsesConst<'_> {
+            fn ty(&mut self, ty: &'e Type) {
+                if self.found {
+                    return;
+                }
+                if let K::Named(n) = ty.kind.as_ref()
+                    && n.path.len() == 1
+                    && self.data.contains(&n.path[0].name)
+                    && n.generics.iter().flatten().any(|a| resolve::names_open(a, &self.env))
+                {
+                    self.found = true;
+                    return;
+                }
+                walk_type(self, ty);
+            }
+            fn expression(&mut self, expr: &'e Expression) {
+                if self.found {
+                    return;
+                }
+                if let E::Call { function, .. } = expr.kind.as_ref()
+                    && let E::TypeName(ty) = function.kind.as_ref()
+                    && let K::Named(n) = ty.kind.as_ref()
+                    && n.path.len() == 1
+                    && self.fns.contains(&n.path[0].name)
+                    && n.generics.iter().flatten().any(|a| resolve::names_open(a, &self.env))
+                {
+                    self.found = true;
+                    return;
+                }
+                walk_expression(self, expr);
+            }
+        }
+
+        let empty_fns = Set::default();
+        loop {
+            let before = self.const_data_names.len();
+            for item in imported.iter().chain(own.iter()) {
+                let (name, generics) = match &item.kind {
+                    ItemKind::Struct(d) => (&d.name.name, d.generics.as_ref()),
+                    ItemKind::Enum(d) => (&d.name.name, d.generics.as_ref()),
+                    _ => continue,
+                };
+                if self.const_data_names.contains(name) {
+                    continue;
+                }
+                let Some(generics) = generics else { continue };
+                let mut env = Env::default();
+                env.open_types(Some(generics));
+                if env.open.is_empty() {
+                    continue;
+                }
+                let mut probe = UsesConst {
+                    data: &self.const_data_names,
+                    fns: &empty_fns,
+                    env,
+                    found: false,
+                };
+                walk_item(&mut probe, item);
+                if probe.found {
+                    self.const_data_names.insert(name.clone());
+                }
+            }
+            if self.const_data_names.len() == before {
+                break;
+            }
+        }
+
+        let mut const_fn_names = Set::default();
+        for item in imported.iter().chain(own.iter()) {
+            if let ItemKind::Function(f) = &item.kind
+                && has_const(&f.generics)
+            {
+                const_fn_names.insert(f.name.name.clone());
+                self.const_fn_spans.insert(f.name.span);
+            }
+        }
+        loop {
+            let before = self.const_fn_spans.len();
+            for item in imported.iter().chain(own.iter()) {
+                let ItemKind::Function(f) = &item.kind else { continue };
+                if self.const_fn_spans.contains(&f.name.span) {
+                    continue;
+                }
+                let Some(generics) = f.generics.as_ref() else { continue };
+                let mut env = Env::default();
+                env.open_types(Some(generics));
+                if env.open.is_empty() {
+                    continue;
+                }
+                let mut probe = UsesConst {
+                    data: &self.const_data_names,
+                    fns: &const_fn_names,
+                    env,
+                    found: false,
+                };
+                walk_item(&mut probe, item);
+                if probe.found {
+                    const_fn_names.insert(f.name.name.clone());
+                    self.const_fn_spans.insert(f.name.span);
+                }
+            }
+            if self.const_fn_spans.len() == before {
+                break;
+            }
+        }
+    }
+
     fn register(&mut self, mut item: Item, ordinary: &mut Vec<Item>) -> Result<bool> {
         // Specialization removes the template before the analyzer's
         // duplicate check can see it.
         let declared = match &item.kind {
-            ItemKind::Struct(d) => Some((&d.name, has_const(&d.generics))),
-            ItemKind::Enum(d) => Some((&d.name, has_const(&d.generics))),
+            ItemKind::Struct(d) => Some((
+                &d.name,
+                has_const(&d.generics) || self.const_data_names.contains(&d.name.name),
+            )),
+            ItemKind::Enum(d) => Some((
+                &d.name,
+                has_const(&d.generics) || self.const_data_names.contains(&d.name.name),
+            )),
             _ => None,
         };
         if let Some((name, template)) = declared
@@ -616,10 +764,14 @@ impl Engine {
             }
         }
         match &mut item.kind {
-            ItemKind::Struct(d) if has_const(&d.generics) => {
+            ItemKind::Struct(d)
+                if has_const(&d.generics) || self.const_data_names.contains(&d.name.name) =>
+            {
                 self.data.insert(d.name.name.clone(), item);
             }
-            ItemKind::Enum(d) if has_const(&d.generics) => {
+            ItemKind::Enum(d)
+                if has_const(&d.generics) || self.const_data_names.contains(&d.name.name) =>
+            {
                 self.data.insert(d.name.name.clone(), item);
             }
             ItemKind::Impl(d)
@@ -641,7 +793,10 @@ impl Engine {
             ItemKind::Function(f) => {
                 let explicit = params(&f.generics).len();
                 self.expand_parameters(&mut f.parameters, &mut f.generics)?;
-                if !has_const(&f.generics) && explicit == params(&f.generics).len() {
+                if !has_const(&f.generics)
+                    && explicit == params(&f.generics).len()
+                    && !self.const_fn_spans.contains(&f.name.span)
+                {
                     self.ordinary_functions.insert(f.name.name.clone());
                     ordinary.push(item);
                     return Ok(false);
@@ -919,6 +1074,7 @@ pub fn lower(
     }
     engine.register_shapes(&imported);
     engine.register_shapes(&program.items);
+    engine.collect_const_dependents(&imported, &program.items);
     let mut ordinary = vec![];
     let mut private = Set::default();
     let mut published = vec![];

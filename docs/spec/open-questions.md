@@ -229,23 +229,6 @@ i32 next() { static i32 n; n += 1; return n; }
 i32 main() { return next() - 1; }
 ```
 
-**`D27`** `kernel.generic`: a `#[kernel]` with type parameters and a fixed rank
-(no `const` rank parameter) is rejected.
-
-```silver rejected="requires a const rank parameter"
-import std.kernel;
-#[kernel]
-T scale1d<T{Copy}>(Kernel<1> k, Input<T, 1> src, T s) {
-    return src[k] * s;
-}
-i32 main() {
-    let dev = Device.cpu();
-    let x = Tensor<f32, 1>.full({ 2 }, 3.0);
-    let y = scale1d(&dev, &x, 2.0);
-    return y[0] == 6.0 ? 0 : 1;
-}
-```
-
 **`D28`** `kernel.device`: calling a non-generic helper function imported from
 another module fails NVPTX codegen under cached builds; `--no-cache` is
 currently required.
