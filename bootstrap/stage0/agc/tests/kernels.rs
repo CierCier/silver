@@ -3915,3 +3915,125 @@ i32 main() {
         "expected unsupported external function diagnostic, got: {err}"
     );
 }
+
+#[test]
+fn kernel_math_float_classification_predicates() {
+    let project = KernelProject::new("math-float-predicates");
+    project.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import std.kernel.cuda;
+import std.math;
+
+#[kernel]
+i32 classify_f64(Kernel<1> k, Input<f64, 1> src) {
+    f64 v = src[k];
+    i32 bits = 0;
+    if (is_nan(v)) { bits = bits | 1; }
+    if (is_inf(v)) { bits = bits | 2; }
+    if (is_finite(v)) { bits = bits | 4; }
+    return bits;
+}
+
+#[kernel]
+i32 classify_f32(Kernel<1> k, Input<f32, 1> src) {
+    f32 v = src[k];
+    i32 bits = 0;
+    if (is_nan(v)) { bits = bits | 1; }
+    if (is_inf(v)) { bits = bits | 2; }
+    if (is_finite(v)) { bits = bits | 4; }
+    return bits;
+}
+
+i32 check_results(&Tensor<i32, 1> out) {
+    // 0: 0.0 (finite=4), 1: -0.0 (finite=4), 2: 1.5 (finite=4),
+    // 3: subnormal (finite=4), 4: +inf (inf=2), 5: -inf (inf=2),
+    // 6: +nan (nan=1), 7: -nan (nan=1)
+    if (out[0] != 4 || out[1] != 4 || out[2] != 4 || out[3] != 4) { return 1; }
+    if (out[4] != 2 || out[5] != 2) { return 2; }
+    if (out[6] != 1 || out[7] != 1) { return 3; }
+    return 0;
+}
+
+i32 main() {
+    // Host literal & typed checks
+    f64 z64 = 0.0;
+    f64 p_inf64 = 1.0 / z64;
+    f64 n_inf64 = -1.0 / z64;
+    f64 nan64 = z64 / z64;
+    f64 n_nan64 = -nan64;
+
+    if (is_nan(0.0) || is_inf(0.0) || !is_finite(0.0)) { return 10; }
+    if (!is_nan(nan64) || is_inf(nan64) || is_finite(nan64)) { return 11; }
+    if (!is_nan(n_nan64) || is_inf(n_nan64) || is_finite(n_nan64)) { return 12; }
+    if (is_nan(p_inf64) || !is_inf(p_inf64) || is_finite(p_inf64)) { return 13; }
+    if (is_nan(n_inf64) || !is_inf(n_inf64) || is_finite(n_inf64)) { return 14; }
+    f64 sub64 = exp(-715.0);
+    f64 big64 = exp(700.0);
+    if (!is_finite(-0.0) || !is_finite(sub64) || !is_finite(big64)) { return 15; }
+
+    f32 z32 = 0.0;
+    f32 p_inf32 = (f32)1.0 / z32;
+    f32 n_inf32 = (f32)(-1.0) / z32;
+    f32 nan32 = z32 / z32;
+    f32 n_nan32 = -nan32;
+    f32 sub32 = expf((f32)(-95.0));
+    f32 big32 = expf((f32)85.0);
+
+    if (!is_nan(nan32) || is_inf(nan32) || is_finite(nan32)) { return 20; }
+    if (!is_nan(n_nan32) || is_inf(n_nan32) || is_finite(n_nan32)) { return 21; }
+    if (is_nan(p_inf32) || !is_inf(p_inf32) || is_finite(p_inf32)) { return 22; }
+    if (is_nan(n_inf32) || !is_inf(n_inf32) || is_finite(n_inf32)) { return 23; }
+    if (!is_finite((f32)(-0.0)) || !is_finite(sub32) || !is_finite(big32)) { return 24; }
+
+    let x64 = Tensor<f64, 1>.zeros({ 8 });
+    x64[0] = 0.0;
+    x64[1] = -0.0;
+    x64[2] = 1.5;
+    x64[3] = sub64;
+    x64[4] = p_inf64;
+    x64[5] = n_inf64;
+    x64[6] = nan64;
+    x64[7] = n_nan64;
+
+    let x32 = Tensor<f32, 1>.zeros({ 8 });
+    x32[0] = (f32)0.0;
+    x32[1] = (f32)(-0.0);
+    x32[2] = (f32)1.5;
+    x32[3] = sub32;
+    x32[4] = p_inf32;
+    x32[5] = n_inf32;
+    x32[6] = nan32;
+    x32[7] = n_nan32;
+
+    let cpu = Device.cpu();
+    let cpu64 = classify_f64(&cpu, &x64);
+    let cpu32 = classify_f32(&cpu, &x32);
+    if (check_results(&cpu64) != 0) { return 30; }
+    if (check_results(&cpu32) != 0) { return 31; }
+
+    if (CudaDevice.count() > 0) {
+        let cuda = CudaDevice.open(0).unwrap();
+        let gpu64 = classify_f64(cuda.device(), &x64);
+        let gpu32 = classify_f32(cuda.device(), &x32);
+        if (check_results(&gpu64) != 0) { return 40; }
+        if (check_results(&gpu32) != 0) { return 41; }
+    }
+    return 0;
+}
+"#,
+    );
+
+    // Uncached -O0
+    let (build, _) = project.build(&[]);
+    assert_success(&build, "uncached -O0 build failed");
+    let run = project.run(&[]);
+    assert_success(&run, "uncached -O0 run failed");
+
+    // Cached -O2 (verifies LLVM optimization preserves IEEE NaN/Inf classification)
+    let build_opt = project.agc(&["build", "main.ag", "-O2", "--no-progress", "-o", "app"]);
+    assert_success(&build_opt, "cached -O2 build failed");
+    let run_opt = project.run(&[]);
+    assert_success(&run_opt, "cached -O2 run failed");
+}

@@ -213,3 +213,39 @@ extern "C" {
     /// libm `copysignf`: f32 magnitude of `x` with the sign of `y`.
     f32 copysignf(f32 x, f32 y);
 }
+
+// Floating-point classification predicates (pure Silver; valid on CPU and GPU).
+
+/// Returns `true` when `x` is NaN (quiet or signaling, any sign or payload).
+bool is_nan(f64 x) {
+    return !(x <= x);
+}
+
+/// Returns `true` when `x` is NaN (quiet or signaling, any sign or payload).
+bool is_nan(f32 x) {
+    return !(x <= x);
+}
+
+/// Returns `true` when `x` is positive or negative infinity.
+bool is_inf(f64 x) {
+    f64 d = x - x;
+    return (x <= x) && !(d <= d);
+}
+
+/// Returns `true` when `x` is positive or negative infinity.
+bool is_inf(f32 x) {
+    f32 d = x - x;
+    return (x <= x) && !(d <= d);
+}
+
+/// Returns `true` when `x` is finite (neither NaN nor infinite).
+bool is_finite(f64 x) {
+    f64 d = x - x;
+    return d <= d;
+}
+
+/// Returns `true` when `x` is finite (neither NaN nor infinite).
+bool is_finite(f32 x) {
+    f32 d = x - x;
+    return d <= d;
+}
