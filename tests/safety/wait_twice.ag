@@ -1,0 +1,52 @@
+// safety: compile-fail
+// error: use of moved value 'local'
+// error: use of moved value 'holder.task'
+// error: use of moved value 'tasks[0]'
+// error: use of possibly moved value 'looped'
+// error: `wait` takes the task out of 'shared'
+// error: `wait` takes the task out of 'group.task'
+// error: cannot move an element out of 'Vec<Task<i32>>' by indexing
+// error: cannot take a 'Task<i32>' out of a shared reference
+// error: '*lent' is taken out of a reference
+//
+// `wait` takes the task out of the place that holds it, wherever that is.
+import std.mem.vec;
+
+i32 work(i32 n) { return n * 2; }
+struct Holder { Task<i32> task; }
+
+Task<i32> shared;
+Holder group;
+
+i32 view(&Task<i32> lent) { return wait *lent; }
+i32 borrow(&mut Task<i32> lent) { return wait *lent; }
+
+i32 main() {
+    Task<i32> local = launch work(1);
+    i32 sum = wait local;
+    sum += wait local;
+
+    Holder holder = { .task = launch work(2) };
+    sum += wait holder.task;
+    sum += wait holder.task;
+
+    Task<i32> tasks[2];
+    tasks[0] = launch work(3);
+    tasks[1] = launch work(4);
+    sum += wait tasks[0];
+    sum += wait tasks[0];
+    sum += wait tasks[1];
+
+    Task<i32> looped = launch work(5);
+    for i in 0..2 { sum += wait looped; }
+
+    shared = launch work(6);
+    sum += wait shared;
+    group.task = launch work(7);
+    sum += wait group.task;
+
+    Vec<Task<i32>> list;
+    list.push(launch work(8));
+    sum += wait list[0];
+    return sum;
+}

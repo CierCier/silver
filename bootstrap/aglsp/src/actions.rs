@@ -102,7 +102,7 @@ fn did_you_mean(file: &SourceFile, problem: &Problem) -> Fix {
     Some((format!("Change to '{suggestion}'"), vec![replace(file, name.span, suggestion)]))
 }
 
-/// An empty arm for each variant a `match` leaves out.
+/// An empty arm for each variant or `bool` a `match` leaves out.
 fn missing_arms(resolver: &Resolver, problem: &Problem) -> Fix {
     let rest = problem.message.strip_prefix("non-exhaustive match on '")?;
     let (owner, rest) = rest.split_once("': no arm covers ")?;
@@ -114,8 +114,10 @@ fn missing_arms(resolver: &Resolver, problem: &Problem) -> Fix {
     let (newline, outer) = (file.text.newline(), indentation(content, close));
     let mut arms = String::new();
     for variant in missing.split(", ").map(|name| name.trim_matches('\'')) {
-        let members = resolver.members(owner, variant);
-        let payload = members.first()?.decl().parameters.len();
+        let payload = match owner {
+            "bool" => 0,
+            _ => resolver.members(owner, variant).first()?.decl().parameters.len(),
+        };
         let bindings =
             if payload == 0 { String::new() } else { format!("({})", vec!["_"; payload].join(", ")) };
         arms.push_str(&format!("{newline}{outer}    {variant}{bindings} : {{}},"));

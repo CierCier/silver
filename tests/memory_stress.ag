@@ -1240,7 +1240,10 @@ Optional<OwnedLeaf> some_owned_leaf(i32 id, i64 size) {
 
 void match_move_through_mut(&mut Optional<OwnedLeaf> slot) {
     match *slot {
-        Some(move leaf): { keep_leaf_id(move leaf); },
+        Some(move leaf): {
+            keep_leaf_id(move leaf);
+            *slot = Optional<OwnedLeaf>.None;
+        },
         None: {},
     };
 }

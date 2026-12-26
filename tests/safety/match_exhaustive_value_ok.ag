@@ -1,0 +1,25 @@
+// safety: run-pass
+// Both `bool` values, or a catch-all, cover everything. An arm always runs, so
+// a variable that every arm assigns has a value after the match.
+enum Color { Red; Green; }
+
+i32 code(&Color color, bool bright) {
+    i32 base;
+    match *color {
+        Red: { base = 1; },
+        Green: { base = 2; },
+    };
+    i32 extra;
+    match bright {
+        true: { extra = 10; },
+        false: { extra = 20; },
+    };
+    return base + extra;
+}
+
+i32 main() {
+    Color red = Color.Red;
+    Color green = Color.Green;
+    if (code(&red, true) != 11 || code(&green, false) != 22) { return 1; }
+    return match 7 { 1: 1, n, n > 100: 2, _: 0 };
+}

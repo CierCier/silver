@@ -17,8 +17,11 @@ void number(i64 _value) {}
 struct Sink { i64 n; }
 impl Sink { void make(i64 _value) {} }
 
-// An explicit move leaves the caller's place empty.
-void moved(&mut Owner view) { take(move *view); }
+// An explicit move is fine once the caller's place has a value again.
+void moved(&mut Owner view) {
+    take(move *view);
+    *view = { .id = 6 };
+}
 // A method makes the second owner.
 void copied(&Owner view) { take(view.twin()); }
 // A user-defined cast only reads the value.
@@ -39,7 +42,7 @@ i32 main() {
         moved(&mut a);
         if (dropped != 1) { return 1; }
     }
-    if (dropped != 1) { return 2; }
+    if (dropped != 16) { return 2; }
     dropped = 0;
     {
         Owner b = { .id = 2 };

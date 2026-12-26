@@ -180,9 +180,7 @@ patterns for ranges, negative numbers or alternatives.
 
 **`match.exhaustive`** The arms must cover every value. An arm with a guard does not
 count. An enum is covered when every variant is, and a `bool` when `true` and
-`false` are. For `str`, numbers and other types, one arm must be `_` or a name. For
-a number or a `bool`, the compiler does not check this yet (`D1` in
-[Open questions](open-questions.md)).
+`false` are. For `str`, numbers and other types, one arm must be `_` or a name.
 
 ```silver error="no arm covers 'Blue'"
 enum Color { Red; Green; Blue; }
@@ -190,6 +188,11 @@ i32 main() {
     Color c = Color.Red;
     return match c { Red: 0, Green: 1 };
 }
+```
+
+```silver error="add a '_' arm"
+i32 name(i32 n) { return match n { 1: 10, 2: 20 }; }
+i32 main() { return name(7); }
 ```
 
 **`match.move`** Naming a payload borrows or copies it. `Variant(move a)` takes it

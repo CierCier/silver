@@ -23,24 +23,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
 ## Deviations
 
-**`D1`** `match.exhaustive`: a `match` on a number or `bool` with a missing case is
-accepted. If its value is used, the program crashes when it gets there
-([#126](https://github.com/CierCier/silver/issues/126)).
-
-```silver accepted
-i32 name(i32 n) { return match n { 1: 10, 2: 20 }; }
-i32 main() { return name(7); }
-```
-
-**`D2`** `init.before-use`: only types that move are checked. A number reads as zero. A
-reference reads as null, and using it crashes
-([#127](https://github.com/CierCier/silver/issues/127)).
-
-```silver accepted
-&i32 r;
-@println("{}", *r);
-```
-
 **`D3`** `decl.visibility`: `private` has no effect. Another file can read a private
 field and call a private function.
 
@@ -203,19 +185,42 @@ library, but a variable cannot be called either.
 i32 Vec = 1;
 ```
 
-**`D22`** `own.path`: after a function empties a place through a `&mut` reference with
-`move *r`, its caller can still use the place. A value that was moved on this way is
-then used, or destroyed, a second time.
+**`D23`** `own.refill`: a `*self` method that destroys a field by hand, with
+`self.x.drop()`, is accepted, and the owner destroys the field again. The `drop`
+methods in `std` do this to fields whose `drop` can run twice, against `own.drop`.
+
+```silver wrong="drop drop"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { @print("drop "); } }
+struct Pair { D d; }
+impl Pair { void clear(*self) { self.d.drop(); } }
+i32 main() {
+    Pair p = { .d = { .n = 1 } };
+    p.clear();
+    return 0;
+}
+```
+
+**`D24`** `own.element`: after `move a[i]`, assigning `a[j]` makes every element usable,
+although `j` may be another index.
 
 ```silver accepted
 struct D { i32 n; }
 impl Drop for D { void drop(*self) { } }
 void eat(D d) { }
-void take(&mut D r) { eat(move *r); }
 i32 main() {
-    D d = { .n = 1 };
-    take(&mut d);
-    @println("{}", d.n);
-    return 0;
+    D a[2] = { { .n = 1 }, { .n = 2 } };
+    i32 i = 0;
+    i32 j = 1;
+    eat(move a[i]);
+    a[j] = { .n = 3 };
+    return a[i].n;
 }
+```
+
+**`D25`** `decl.static`: a `static` local without an initializer does not compile.
+
+```silver rejected="invalid LLVM IR"
+i32 next() { static i32 n; n += 1; return n; }
+i32 main() { return next() - 1; }
 ```

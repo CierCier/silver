@@ -863,7 +863,7 @@ Silver uses **C-style syntax**: type before name. An initializer-less binding
 declares the variable with its annotated type.
 ```silver
 i32 x = 42;           // C-style declaration (idiomatic)
-f64 y;                // uninitialized (allowed; drop-flag caveats apply)
+f64 y;                // no value yet: assign it before reading it
 ```
 
 **Inferred bindings**: `let name = expr;` declares a local whose type is
@@ -1669,15 +1669,19 @@ on every path before it is read or moved, unless part of it is assigned: the
 unassigned fields of a value built field by field keep their zero value. A
 whole array of owned elements needs every element assigned before it, or a
 struct that holds it, is read or moved; a read of another field of that struct
-is unaffected. A
-method that takes `*self` or `&mut self`, and `&mut x` or `&x` passed to a `T*`
-parameter, may initialize the storage in place, so `Vec<i64> v; v.push(1);`
-is accepted. Such a borrow of a value that was moved out is still rejected.
+is unaffected. The same goes for a reference, which cannot be null, and for an
+enum without a variant numbered 0. A global or `static` of such a type needs an
+initializer. A
+method that takes `*self` or `&mut self`, `&mut x`, and `&x` or an array passed
+as a `T*`, may initialize the storage in place, so `Vec<i64> v; v.push(1);`
+and `u8 buf[64]; read(fd, buf, 64);` are accepted. Such a borrow of a value that
+was moved out is still rejected.
 
 A reference does not own its value, so a bare `*view` or `view.field` that owns
 a resource cannot be passed by value, stored, returned or matched with a `move`
 binding: the owner would drop it again. Through `&mut`, `move *view` takes the
-value and leaves the owner's place empty; through `&`, clone it or pass the
+value, and every path has to assign `*view` again before the function returns.
+To take a value for good, use a by-value parameter. Through `&`, clone it or pass the
 reference on. A user-defined cast of an argument only reads the value. Raw
 pointers are not checked.
 
@@ -1732,7 +1736,9 @@ i64 r = wait t;          // join, move out the result, consume the handle
 defer wait t;            // join on every exit path of the scope
 ```
 
-A second `wait` on the same handle is a move error.
+A second `wait` on the same handle is a move error, whether a variable, a field or
+an array element holds it. A global keeps its value, so keep shared tasks in a
+global `Vec<Task<T>>` and `wait` for what `pop()` returns.
 
 `launch` fails when the 64-slot thread registry is full or the OS cannot
 create the thread. `t.started()` reports whether the thread was created

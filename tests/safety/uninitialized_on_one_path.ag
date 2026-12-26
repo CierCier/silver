@@ -1,0 +1,43 @@
+// safety: compile-fail
+// error: use of possibly uninitialized value 'other.at'
+// error: use of possibly uninitialized value 'skipped.at'
+// error: use of possibly uninitialized value 'looped.at'
+// error: use of possibly uninitialized value 'owned[0]'
+// error: uninitialized_on_one_path.ag:21:22: this initializer leaves out part of a 'Array<Tag, 2>'
+// error: uninitialized_on_one_path.ag:22:24: this initializer leaves out part of a 'Array<Tag, 2>'
+// error: 'held' needs an initializer
+//
+// A part counts as written only if every path wrote it, and a global has to give
+// each part a value too.
+struct View { &i32 at; i32 size; }
+struct Owned { i32 n; }
+impl Drop for Owned { void drop(*self) { } }
+enum Tag { Used = 3; }
+struct Tags { Tag all[2]; }
+enum Holder { Held { &i32 at; }; }
+
+Holder held;
+Tag tags[2] = { (Tag)3, (Tag)3 };
+Tag missing_tag[2] = { [0] = (Tag)3 };
+Tags nested = { .all = { [1] = (Tag)3 } };
+
+i32 branches(bool first) {
+    i32 n = 5;
+    View other;
+    if (first) { other.at = &n; } else { other.size = 1; }
+    View skipped;
+    if (first) { skipped.at = &n; skipped.size = 2; }
+    View looped;
+    looped.size = 0;
+    while (looped.size < 1) { looped.at = &n; looped.size += 1; }
+    return *other.at + *skipped.at + *looped.at;
+}
+
+i32 elements(bool first) {
+    Owned owned[2];
+    if (first) { owned[0] = { .n = 1 }; } else { owned[1] = { .n = 2 }; }
+    Owned taken = move owned[0];
+    return taken.n;
+}
+
+i32 main() { return branches(false) + elements(false); }

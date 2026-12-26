@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: non-exhaustive match on 'bool': no arm covers 'false'
+// error: non-exhaustive match on 'bool': no arm covers 'true'
+// error: non-exhaustive match on 'i32': the arms do not cover every value; add a '_' arm
+// error: non-exhaustive match on 'u8': the arms do not cover every value
+// error: non-exhaustive match on 'char': the arms do not cover every value
+// error: non-exhaustive match on 'f64': the arms do not cover every value
+// error: non-exhaustive match on '[i32, i32]': the arms do not cover every value
+//
+// A guarded arm does not count, and a statement needs every case too.
+i32 flag(bool b) { return match b { true: 1 }; }
+i32 guarded(bool b, bool c) { return match b { true, c: 1, false: 2 }; }
+i32 number(i32 n) { return match n { 1: 10, other, other > 5: 20 }; }
+void statement(u8 n) { match n { 1: {} }; }
+i32 letter(char c) { return match c { 'a': 1 }; }
+i32 real(f64 x) { return match x { 1.0: 1 }; }
+i32 pair([i32, i32] p) { return match p { whole, false: whole[0] }; }
+
+i32 main() { return 0; }

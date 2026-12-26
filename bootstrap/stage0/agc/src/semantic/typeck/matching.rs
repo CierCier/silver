@@ -114,6 +114,26 @@ impl TypeChecker {
                     expression.span,
                 );
             }
+            // The strings were checked with their patterns, above.
+            Scrutinee::Value(P::Bool) if !catches_all => {
+                let missing: Vec<&str> = [(true, "true"), (false, "false")]
+                    .into_iter()
+                    .filter(|(value, _)| {
+                        !arms.iter().any(|arm| {
+                            arm.guard.is_none()
+                                && matches!(&arm.pattern.kind,
+                                    ast::PatternKind::Literal(ast::Literal::Bool(covered)) if covered == value)
+                        })
+                    })
+                    .map(|(_, name)| name)
+                    .collect();
+                if !missing.is_empty() {
+                    self.error(msg::non_exhaustive_match("bool", &missing), expr.span);
+                }
+            }
+            Scrutinee::Value(_) | Scrutinee::Tuple if !catches_all && string_pattern.is_none() => {
+                self.error(msg::match_needs_catch_all(&scrutinee_ty), expr.span);
+            }
             _ => {}
         }
 

@@ -225,6 +225,11 @@ pub fn non_exhaustive_match(ty: &str, missing: &[&str]) -> String {
     format!("non-exhaustive match on '{ty}': no arm covers {missing}; add the missing arms or a '_' arm")
 }
 
+/// For a type with too many values to list.
+pub fn match_needs_catch_all(ty: &impl Display) -> String {
+    format!("non-exhaustive match on '{ty}': the arms do not cover every value; add a '_' arm")
+}
+
 /// `value` is the code point, negated for `-'c'`.
 pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) -> String {
     if value < 0 {
@@ -348,6 +353,28 @@ pub fn cannot_move_partially_moved_value(name: &str) -> String {
 
 pub fn use_before_initialized(name: &str, part: &str) -> String {
     format!("use of '{name}' before '{part}' is initialized")
+}
+
+/// `name` is a global or a `static`, which nothing assigns before it is read.
+pub fn needs_an_initializer(name: &str, ty: &impl Display) -> String {
+    format!("'{name}' needs an initializer: without one it is all zero bytes, which '{ty}' has no value for")
+}
+
+pub fn reference_left_empty(place: &str) -> String {
+    format!(
+        "'{place}' is taken out of a reference, and some path leaves it empty while its owner still uses it; assign '{place}' again on every path, or take the value itself as a parameter"
+    )
+}
+
+pub const MOVE_THROUGH_UNNAMED_REFERENCE: &str =
+    "cannot take a value out of a reference that no variable holds, because nothing could put one back; store the reference in a variable first";
+
+pub fn global_task_cannot_be_waited_for(place: &impl Display) -> String {
+    format!("`wait` takes the task out of '{place}', but a global keeps its value; keep the task in a local, or in a `Vec` and wait for `pop()`")
+}
+
+pub fn initializer_leaves_no_value(ty: &impl Display) -> String {
+    format!("this initializer leaves out part of a '{ty}': the rest would be zero bytes, which it has no value for")
 }
 
 pub fn use_of_uninitialized_value(name: &str) -> String {

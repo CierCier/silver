@@ -1,0 +1,70 @@
+// safety: compile-fail
+// error: '*always' is taken out of a reference, and some path leaves it empty
+// error: '*sometimes' is taken out of a reference, and some path leaves it empty
+// error: '*early' is taken out of a reference, and some path leaves it empty
+// error: '*broken' is taken out of a reference, and some path leaves it empty
+// error: '*rebound' is taken out of a reference, and some path leaves it empty
+// error: '*matched' is taken out of a reference, and some path leaves it empty
+// error: '*dropped' is taken out of a reference, and some path leaves it empty
+// error: '*generic' is taken out of a reference, and some path leaves it empty
+// error: 'part.owner' is taken out of a reference, and some path leaves it empty
+// error: 'self.owner' is taken out of a reference, and some path leaves it empty
+// error: 'self.second' is taken out of a reference, and some path leaves it empty
+// error: use of moved value '*read'
+// error: cannot take a value out of a reference that no variable holds
+//
+// The owner of what a reference refers to goes on using it, and cannot know
+// that it was taken. So each path has to put a value back.
+import std.optional;
+
+struct Owner { i32 id; }
+impl Drop for Owner { void drop(*self) {} }
+struct Pair { Owner owner; Owner second; }
+struct Holder { &mut Owner held; }
+
+void take(Owner _value) {}
+Owner make(i32 id) { return { .id = id }; }
+
+void f_always(&mut Owner always) { take(move *always); }
+void f_sometimes(&mut Owner sometimes, bool c) { if (c) { take(move *sometimes); } }
+void f_early(&mut Owner early, bool c) {
+    take(move *early);
+    if (c) { return; }
+    *early = make(1);
+}
+void f_broken(&mut Owner broken) {
+    for i in 0..3 {
+        take(move *broken);
+        if (i == 1) { break; }
+        *broken = make(i);
+    }
+}
+void f_rebound(&mut Owner other) {
+    Owner local = make(1);
+    &mut Owner rebound = &mut local;
+    take(move *rebound);
+    rebound = other;
+}
+void f_matched(&mut Optional<Owner> matched) {
+    match *matched { Some(move value): take(move value), None: {} };
+}
+void f_dropped(&mut Owner dropped) { dropped.drop(); }
+void f_generic<T>(&mut T generic) { T _value = move *generic; }
+void f_part(&mut Pair part) { take(move part.owner); }
+void f_read(&mut Owner read) {
+    take(move *read);
+    i32 id = read.id;
+    *read = make(id);
+}
+void f_holder(Holder holder) { take(move *holder.held); }
+
+impl Pair {
+    void by_reference(&mut self) { take(move self.owner); }
+    void by_pointer(*self) { take(move self.second); }
+}
+
+i32 main() {
+    Owner owner = make(1);
+    f_generic(&mut owner);
+    return 0;
+}

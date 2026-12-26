@@ -32,6 +32,7 @@ struct BorrowedVecSlot { Vec<DropSpy> item; }
 
 void transfer_borrowed_item(&mut BorrowedDropSlot target, &mut BorrowedDropSlot source) {
     target.item = move source.item;
+    source.item = new_drop_spy(25);
 }
 
 void initialize_borrowed_item(&mut PartialDropParent parent) {
@@ -274,11 +275,10 @@ impl Drop for Viewed {
 }
 struct Views { Viewed first; Viewed second; }
 Viewed viewed(i64 id) { return { .id = id }; }
-void drop_viewed(&mut Viewed value) { value.drop(); }
 
 void consume(Inner _value) {}
 void number(i64 _n) {}
-void drop_borrowed(&mut Outer value) { value.drop(); }
+void replace_borrowed(&mut Outer value) { value.drop(); *value = outer(5); }
 i64 length(String text) { return text.len(); }
 void call<F{void(Inner)}>(F run, i64 id) {
     Inner value = { .id = id };
@@ -406,15 +406,15 @@ void test_owners_and_temporaries() {
     expect(912, "and is not dropped again");
     {
         Outer value = outer(1);
-        drop_borrowed(&mut value);
+        replace_borrowed(&mut value);
         expect(912, "a borrowed value drops its fields at once");
     }
-    expect(0, "and its owner does not drop it again");
+    expect(956, "and its owner drops only the replacement");
 
     {
         Viewed* viewed = (Viewed*)malloc(8);
         viewed.id = 8;
-        drop_viewed(&mut *viewed);
+        viewed.drop();
         free((void*)viewed);
     }
     expect(8, "a destructor that takes a reference gets one");
@@ -549,7 +549,7 @@ i32 main() {
         transfer_borrowed_item(&mut target, &mut source);
         assert_eq_i64(1, g_drops, "old target drops after ownership transfer");
     }
-    assert_eq_i64(2, g_drops, "moved source does not drop twice");
+    assert_eq_i64(3, g_drops, "moved source does not drop twice");
 
     test_start("borrowed lambda moves update the original owner's cleanup state");
     g_drops = 0;
@@ -558,7 +558,11 @@ i32 main() {
         slot.item = Vec<DropSpy>.new();
         slot.item.push(new_drop_spy(19));
         Vec<DropSpy>(&mut BorrowedVecSlot) take =
-            (&mut borrowed) => move borrowed.item;
+            (&mut borrowed) => {
+                Vec<DropSpy> taken = move borrowed.item;
+                borrowed.item = Vec<DropSpy>.new();
+                return move taken;
+            };
         Vec<DropSpy> received = take(&mut slot);
         assert_eq_i64(1, received.len(), "lambda returns the borrowed field");
         received.drop();
