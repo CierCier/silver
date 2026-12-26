@@ -73,6 +73,9 @@ guide with examples.
 - `std/`: the standard library, in Silver.
 - Safety and soundness rules go in `bootstrap/stage0/agc/src/semantic/`, each
   with a case in `tests/safety/`.
+- `.claude/skills/`: working notes from papers on borrowing, closures and unsafe
+  code, with checked examples. Read the matching one before changing the borrow
+  checker or a std type with raw pointers. `docs/spec/` decides where they differ.
 - The compiler and language server written in Silver are archived in
   `CierCier/silver-stage1` and `CierCier/silver-aglsp`. Don't add to them.
 
