@@ -185,19 +185,18 @@ library, but a variable cannot be called either.
 i32 Vec = 1;
 ```
 
-**`D22`** `own.path`: after a function empties a place through a `&mut` reference with
-`move *r`, its caller can still use the place. A value that was moved on this way is
-then used, or destroyed, a second time.
+**`D23`** `own.refill`: a `*self` method that destroys a field by hand, with
+`self.x.drop()`, is accepted, and the owner destroys the field again. The `drop`
+methods in `std` do this to fields whose `drop` can run twice, against `own.drop`.
 
-```silver accepted
+```silver wrong="drop drop"
 struct D { i32 n; }
-impl Drop for D { void drop(*self) { } }
-void eat(D d) { }
-void take(&mut D r) { eat(move *r); }
+impl Drop for D { void drop(*self) { @print("drop "); } }
+struct Pair { D d; }
+impl Pair { void clear(*self) { self.d.drop(); } }
 i32 main() {
-    D d = { .n = 1 };
-    take(&mut d);
-    @println("{}", d.n);
+    Pair p = { .d = { .n = 1 } };
+    p.clear();
     return 0;
 }
 ```

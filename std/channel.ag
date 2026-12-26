@@ -218,7 +218,7 @@ impl<T> Channel<T> {
     void destroy(&mut self) {
         self.mu.lock();
         self.discard_received();
-        self.queue.drop();
+        self.queue = Vec<T>.new();
         self.capacity = 0;
         self.closed = true;
         self.mu.unlock();

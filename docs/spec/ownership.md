@@ -39,8 +39,8 @@ String b = move a;
 **`own.move-reference`** A reference does not own what it refers to, so the owner
 still destroys it. Storing or passing a bare `*r`, or a field reached through `r`, is
 an error if the value has to be moved. `move *r` takes the value through a `&mut`
-reference and leaves the owner's place empty (`D22` in [Open
-questions](open-questions.md)). Through a `&` reference it is an error.
+reference that a variable holds, and `own.refill` says what has to follow. Through a
+`&` reference it is an error.
 
 ```silver error="cannot take a 'String' out of a shared reference"
 import std.string;
@@ -54,6 +54,38 @@ i32 main() {
 ```
 
 Tests: `shared_reference_move`, `mut_reference_bare_move`, `reference_move_ok`
+
+**`own.refill`** The owner goes on using a value that it lent. So after `move *r`,
+`move r.x`, `wait *r` or `r.drop()`, every path has to assign the place again before
+the function returns, `r` leaves its scope, or `r` is made to refer to something else.
+Until then the place is empty (`own.path`). The same holds for `move self.x` in a
+`*self` method. The `drop` of an enum is the exception (`own.drop`).
+
+```silver error="is taken out of a reference, and some path leaves it empty"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { } }
+void eat(D d) { }
+void take(&mut D r) { eat(move *r); }
+i32 main() { return 0; }
+```
+
+```silver prints="1 2"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { } }
+D replace(&mut D r, D next) {
+    D old = move *r;
+    *r = move next;
+    return old;
+}
+i32 main() {
+    D d = { .n = 1 };
+    D old = replace(&mut d, { .n = 2 });
+    @println("{} {}", old.n, d.n);
+    return 0;
+}
+```
+
+Tests: `reference_left_empty`, `reference_refilled_ok`
 
 **`own.move-convert`** Converting a value on its own (`conv.implicit`), as in
 `str view = text`, only reads it. The value stays with its owner.

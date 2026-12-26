@@ -1,0 +1,77 @@
+// safety: run-pass
+// A value can be taken out of a reference if every path puts one back.
+import std.optional;
+
+i32 dropped;
+
+struct Owner { i32 id; }
+impl Drop for Owner { void drop(*self) { dropped = dropped * 10 + self.id; } }
+struct Pair { Owner owner; i32 id; }
+
+Owner make(i32 id) { return { .id = id }; }
+
+void swap(&mut Owner a, &mut Owner b) {
+    Owner old = move *a;
+    *a = move *b;
+    *b = move old;
+}
+T exchange<T>(&mut T place, T next) {
+    T old = move *place;
+    *place = move next;
+    return move old;
+}
+Optional<Owner> take(&mut Optional<Owner> place) {
+    return match *place {
+        Some(move value): {
+            *place = Optional<Owner>.None;
+            Some(move value);
+        },
+        None: Optional<Owner>.None,
+    };
+}
+void branches(&mut Owner place, i32 id) {
+    Owner old = move *place;
+    if (id == 0) {
+        *place = move old;
+        return;
+    }
+    *place = make(id);
+}
+impl Pair {
+    void by_reference(&mut self) { Owner _old = move self.owner; self.owner = make(4); }
+    void by_pointer(*self) { Owner _old = move self.owner; self.owner = make(5); }
+}
+// An enum's own `drop` destroys the payload, and nothing does so after it.
+enum Slot { Full(Owner); Empty; }
+impl Drop for Slot {
+    void drop(*self) { match *self { Full(move value): { Owner _last = move value; }, Empty: {} }; }
+}
+
+i32 main() {
+    {
+        Owner a = make(1);
+        Owner b = make(2);
+        swap(&mut a, &mut b);
+        if (a.id != 2 || b.id != 1 || dropped != 0) { return 1; }
+        branches(&mut a, 0);
+        branches(&mut a, 3);
+    }
+    if (dropped != 213) { return 2; }
+    dropped = 0;
+    {
+        Pair pair = { .owner = make(3), .id = 1 };
+        pair.by_reference();
+        pair.by_pointer();
+        Owner old = exchange(&mut pair.owner, make(6));
+        if (old.id != 5 || exchange(&mut pair.id, 2) != 1) { return 3; }
+    }
+    if (dropped != 3456) { return 4; }
+    dropped = 0;
+    {
+        Optional<Owner> place = Some(make(7));
+        Optional<Owner> taken = take(&mut place);
+        if (place.is_some() || taken.is_none()) { return 5; }
+        Slot _slot = Slot.Full(make(8));
+    }
+    return dropped == 87 ? 0 : 6;
+}

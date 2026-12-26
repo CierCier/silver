@@ -256,7 +256,8 @@ fn place_from_root_and_path(root: &str, path: &str) -> Place {
 }
 
 /// Builds `Place` from expr (`Identifier`/`FieldAccess`/`Index`/`*p`). A
-/// computed index is opaque: it may name any element.
+/// computed index is opaque: it may name any element. `*r` and `r.x` name
+/// places by the reference `r`, whose state is that of the value it refers to.
 fn place_from_expr(expr: &ast::Expression) -> Option<Place> {
     match expr.kind.as_ref() {
         ast::ExpressionKind::Identifier(ident) => Some(Place::new(ident.name.clone())),
@@ -278,11 +279,7 @@ fn place_from_expr(expr: &ast::Expression) -> Option<Place> {
         ast::ExpressionKind::Unary {
             operator: ast::UnaryOperator::Dereference,
             operand,
-        } => {
-            let mut base = place_from_expr(operand)?;
-            base.push_projection(Projection::Deref);
-            Some(base)
-        }
+        } => place_from_expr(operand),
         _ => None,
     }
 }
@@ -859,6 +856,7 @@ pub fn analyze_program_with_imports(
         locked_bindings: FxHashMap::default(),
         borrowed_payloads: FxHashSet::default(),
         cast_operand: None,
+        destroys_enum: false,
         loops: Vec::new(),
         defers: Vec::new(),
         bare_moves: FxHashMap::default(),
@@ -876,6 +874,10 @@ pub fn analyze_program_with_imports(
                 checker.check_function(&func.parameters, func.return_type.as_ref(), &func.body);
             }
             ast::ItemKind::Impl(imp) => {
+                checker.destroys_enum = imp
+                    .trait_ref
+                    .as_ref()
+                    .is_some_and(|t| t.path.last().is_some_and(|segment| segment.name == "Drop"));
                 for member in &imp.items {
                     match member {
                         ast::ImplItemKind::Function(func) => {
@@ -932,6 +934,8 @@ struct MoveChecker {
     /// The parameter of the user-defined cast being checked. The value stays
     /// with its owner, so it is in `borrowed_payloads` too.
     cast_operand: Option<String>,
+    /// The body may be the `drop` of an enum, which destroys the payload itself.
+    destroys_enum: bool,
     /// Enclosing loops of the statement being checked, innermost last.
     loops: Vec<LoopFrame>,
     /// Registered `defer` statements with the scope depth that owns them.
@@ -984,6 +988,8 @@ impl OwnerLayouts {
             locked_bindings: FxHashMap::default(),
             borrowed_payloads: FxHashSet::default(),
             cast_operand: None,
+            // An instance of a generic body does not say what it implements.
+            destroys_enum: true,
             loops: Vec::new(),
             defers: Vec::new(),
             bare_moves: FxHashMap::default(),
@@ -1551,6 +1557,9 @@ impl MoveChecker {
     ) {
         for argument in arguments {
             let ast::ExpressionKind::Reference { expression, .. } = argument.kind.as_ref() else {
+                if is_plain_place(argument) && self.is_indirect(argument, var_types) {
+                    self.check_expr(argument, state, scopes, var_types);
+                }
                 continue;
             };
             if is_plain_place(expression) {
@@ -1729,7 +1738,10 @@ impl MoveChecker {
             return;
         };
         if let Some(emptied) = var.whole {
-            let message = use_of_empty_value(var, emptied, &place.local);
+            let lent = !var.unassigned
+                && var_types.get(&place.local).is_some_and(|ty| self.lends_owned_value(&place.local, ty));
+            let name = if lent { format!("*{}", place.local) } else { place.local.clone() };
+            let message = use_of_empty_value(var, emptied, &name);
             // The first use without a value says it all.
             if var.unassigned && self.errors.iter().any(|error| error.note_span == Some(emptied.span) && error.message == message) {
                 return;
@@ -1990,6 +2002,9 @@ impl MoveChecker {
         }
         self.borrowed_payloads.extend(self.cast_operand.clone());
         self.check_block(body, &mut state, &mut scopes, &mut var_types);
+        if !block_terminates(body, &var_types) {
+            self.require_refilled(0, &state, &scopes, &var_types);
+        }
         self.functions
             .insert(id, std::mem::take(&mut self.current_plan));
     }
@@ -2343,6 +2358,9 @@ impl MoveChecker {
                 // An untracked binding shadows any outer state of the same
                 // name, such as a moved-from scrutinee; the scope restores it.
                 state.remove(name);
+                if self.lends_owned_value(name, ty) {
+                    state.insert(name.to_string(), VarState::default());
+                }
             }
             var_types.insert(name.to_string(), ty.clone());
             scopes.last_mut().expect("scope stack is non-empty").push((
@@ -2363,6 +2381,113 @@ impl MoveChecker {
                 old_locked,
                 old_borrowed,
             ));
+        }
+    }
+
+    /// Whether the variable `name` lends a value that the function can take out:
+    /// a `&mut` reference, or the `self` of a `*self` method. The owner still
+    /// uses the value, so the function has to put one back.
+    fn lends_owned_value(&self, name: &str, ty: &ast::Type) -> bool {
+        let value = match ty.kind.as_ref() {
+            ast::TypeKind::Reference(reference) if reference.is_mutable => &reference.inner,
+            ast::TypeKind::Pointer(pointer) if name == "self" => &pointer.inner,
+            _ => return false,
+        };
+        let destroyed = name == "self"
+            && self.destroys_enum
+            && self.facts.zero_variants.contains_key(&Facts::owner_key(value));
+        !destroyed && self.facts.is_tracked(value)
+    }
+
+    /// Reports each value that this path took out of a reference and did not
+    /// replace, among the variables declared in the scopes below `depth`.
+    fn require_refilled(
+        &mut self,
+        depth: usize,
+        state: &State,
+        scopes: &[Vec<ScopeEntry>],
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
+        let mut visible = FxHashMap::default();
+        for scope in scopes.iter().skip(depth).rev() {
+            for (name, old_state, old_type, ..) in scope.iter().rev() {
+                let (var, ty) = visible
+                    .remove(name)
+                    .unwrap_or_else(|| (state.get(name).cloned(), var_types.get(name).cloned()));
+                if let (Some(var), Some(ty)) = (var, ty) {
+                    self.require_value_back(name, &var, &ty);
+                }
+                visible.insert(name.clone(), (old_state.clone(), old_type.clone()));
+            }
+        }
+    }
+
+    fn require_value_back(&mut self, name: &str, var: &VarState, ty: &ast::Type) {
+        if !self.lends_owned_value(name, ty) || var.is_unassigned() {
+            return;
+        }
+        let whole = var.whole.map(|emptied| (format!("*{name}"), emptied));
+        let parts = var.parts.iter().map(|(part, emptied)| (part.to_string(), *emptied));
+        for (place, emptied) in whole.into_iter().chain(parts) {
+            self.error(msg::reference_left_empty(&place), emptied.span);
+        }
+    }
+
+    /// Records that the value of the place `expr` was taken. If the place lies
+    /// behind a reference, that has to be a variable, whose state then shows
+    /// whether a value was put back. Returns false for any other place.
+    fn empty_referent(
+        &mut self,
+        expr: &ast::Expression,
+        note: &'static str,
+        state: &mut State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) -> bool {
+        let Some(base) = self.indirection(expr, var_types) else {
+            return false;
+        };
+        if !expr.ty.get().is_none_or(|ty| self.facts.is_tracked(&ty)) {
+            return false;
+        }
+        if let ast::ExpressionKind::Identifier(name) = base.kind.as_ref()
+            && var_types.get(&name.name).is_some_and(|ty| self.lends_owned_value(&name.name, ty))
+        {
+            if let (Some(place), Some(var)) = (place_from_expr(expr), state.get_mut(&name.name)) {
+                var.empty(&place, expr.span, note);
+            }
+            return true;
+        }
+        let reference = !matches!(base.kind.as_ref(), ast::ExpressionKind::Identifier(_))
+            && self.place_type(base, var_types).is_some_and(
+                |ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(reference) if reference.is_mutable),
+            );
+        if reference {
+            self.error(msg::MOVE_THROUGH_UNNAMED_REFERENCE, expr.span);
+        }
+        reference
+    }
+
+    /// `r.drop()` destroys the value that the reference `r` refers to. A field
+    /// that a `*self` method destroys by hand is not checked (`D23` in
+    /// docs/spec/open-questions.md).
+    fn empty_dropped(&mut self, receiver: &ast::Expression, state: &mut State, var_types: &FxHashMap<String, ast::Type>) {
+        let note = msg::NOTE_VALUE_CONSUMED_BY_METHOD;
+        let base = self.indirection(receiver, var_types).unwrap_or(receiver);
+        let Some(ty) = self.place_type(base, var_types) else {
+            return;
+        };
+        if !matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
+            return;
+        }
+        match receiver.kind.as_ref() {
+            ast::ExpressionKind::Identifier(name) if self.lends_owned_value(&name.name, &ty) => {
+                if let Some(var) = state.get_mut(&name.name) {
+                    var.mark_moved(receiver.span, note);
+                }
+            }
+            _ => {
+                self.empty_referent(receiver, note, state, var_types);
+            }
         }
     }
 
@@ -2525,6 +2650,7 @@ impl MoveChecker {
             for (_, deferred) in pending.iter().rev() {
                 self.check_statement(deferred, state, scopes, var_types);
             }
+            self.require_refilled(depth - 1, state, scopes, var_types);
         }
         self.pop_scope(state, scopes, var_types);
     }
@@ -2646,6 +2772,7 @@ impl MoveChecker {
                     self.check_return_value(expr, state, scopes, var_types);
                 }
                 self.check_exit_defers(0, state, scopes, var_types);
+                self.require_refilled(0, state, scopes, var_types);
             }
             ast::StatementKind::Break(value) => {
                 if let Some(value) = value {
@@ -2870,6 +2997,7 @@ impl MoveChecker {
             return;
         };
         self.check_exit_defers(depth, state, scopes, var_types);
+        self.require_refilled(depth, state, scopes, var_types);
         // The exit sees the bindings that scopes inside the loop shadowed.
         let mut exit = state.clone();
         for scope in scopes.iter().skip(depth).rev() {
@@ -2935,6 +3063,9 @@ impl MoveChecker {
                         scopes,
                         var_types,
                     );
+                    if method.name == "drop" {
+                        self.empty_dropped(receiver, state, var_types);
+                    }
                 } else {
                     // A receiver that is a reference or pointer is read.
                     if !self.binds_shared_reference(expr.span, 0) && !self.is_indirect(receiver, var_types) {
@@ -3064,9 +3195,20 @@ impl MoveChecker {
                     // Evaluate RHS first (in case it uses or moves resources).
                     self.transfer_value(right, left.ty.get().as_ref(), state, scopes, var_types);
                     self.check_place_operands(left, state, scopes, var_types);
+                    if let ast::ExpressionKind::Identifier(name) = left.kind.as_ref()
+                        && let (Some(var), Some(ty)) = (state.get(&name.name), var_types.get(&name.name))
+                    {
+                        // It refers to another value from here on.
+                        self.require_value_back(&name.name, &var.clone(), ty);
+                    }
                     if let Some(base) = self.indirection(left, var_types).filter(|base| is_plain_place(base)) {
-                        self.check_expr(base, state, scopes, var_types);
-                        return;
+                        let lends = matches!(base.kind.as_ref(), ast::ExpressionKind::Identifier(name)
+                            if var_types.get(&name.name).is_some_and(|ty| self.lends_owned_value(&name.name, ty))
+                                && state.get(&name.name).is_some_and(|var| !var.unassigned));
+                        if !lends {
+                            self.check_expr(base, state, scopes, var_types);
+                            return;
+                        }
                     }
 
                     match place_from_expr(left) {
@@ -3302,7 +3444,9 @@ impl MoveChecker {
                     let indexed = place_from_expr(expression)
                         .filter(|place| place.projections.iter().any(Projection::is_element));
                     if has_move && !container_move {
-                        if let Some(place) = indexed {
+                        let note = msg::NOTE_VALUE_MOVED_HERE;
+                        if self.empty_referent(expression, note, &mut arm_state, var_types) {
+                        } else if let Some(place) = indexed {
                             // An element place is index-insensitive, like `move v[i]`.
                             if let Some(var) = self.owned_state(&place.local, &mut arm_state, var_types) {
                                 let note = msg::NOTE_VALUE_MOVED_HERE;
@@ -3383,6 +3527,9 @@ impl MoveChecker {
                     self.declare(&parameter.name, parameter.type_annotation.as_ref(), state, scopes, var_types);
                 }
                 self.check_block(body, state, scopes, var_types);
+                if !block_terminates(body, var_types) {
+                    self.require_refilled(0, state, scopes, var_types);
+                }
                 self.pop_scope(state, scopes, var_types);
                 state.extend(unassigned);
                 self.defers = defers;
@@ -3532,6 +3679,12 @@ impl MoveChecker {
         {
             self.check_expr(inner, state, scopes, var_types);
             return;
+        }
+        if self.indirection(inner, var_types).is_some() {
+            self.check_expr(inner, state, scopes, var_types);
+            if self.empty_referent(inner, note, state, var_types) {
+                return;
+            }
         }
         self.check_place_operands(inner, state, scopes, var_types);
         if let Some(place) = place_from_expr(inner)

@@ -1680,7 +1680,8 @@ was moved out is still rejected.
 A reference does not own its value, so a bare `*view` or `view.field` that owns
 a resource cannot be passed by value, stored, returned or matched with a `move`
 binding: the owner would drop it again. Through `&mut`, `move *view` takes the
-value and leaves the owner's place empty; through `&`, clone it or pass the
+value, and every path has to assign `*view` again before the function returns.
+To take a value for good, use a by-value parameter. Through `&`, clone it or pass the
 reference on. A user-defined cast of an argument only reads the value. Raw
 pointers are not checked.
 

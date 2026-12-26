@@ -360,6 +360,15 @@ pub fn needs_an_initializer(name: &str, ty: &impl Display) -> String {
     format!("'{name}' needs an initializer: without one it is all zero bytes, which '{ty}' has no value for")
 }
 
+pub fn reference_left_empty(place: &str) -> String {
+    format!(
+        "'{place}' is taken out of a reference, and some path leaves it empty while its owner still uses it; assign '{place}' again on every path, or take the value itself as a parameter"
+    )
+}
+
+pub const MOVE_THROUGH_UNNAMED_REFERENCE: &str =
+    "cannot take a value out of a reference that no variable holds, because nothing could put one back; store the reference in a variable first";
+
 pub fn global_task_cannot_be_waited_for(place: &impl Display) -> String {
     format!("`wait` takes the task out of '{place}', but a global keeps its value; keep the task in a local, or in a `Vec` and wait for `pop()`")
 }

@@ -7,6 +7,7 @@
 // error: `wait` takes the task out of 'group.task'
 // error: cannot move an element out of 'Vec<Task<i32>>' by indexing
 // error: cannot take a 'Task<i32>' out of a shared reference
+// error: '*lent' is taken out of a reference
 //
 // `wait` takes the task out of the place that holds it, wherever that is.
 import std.mem.vec;
@@ -18,6 +19,7 @@ Task<i32> shared;
 Holder group;
 
 i32 view(&Task<i32> lent) { return wait *lent; }
+i32 borrow(&mut Task<i32> lent) { return wait *lent; }
 
 i32 main() {
     Task<i32> local = launch work(1);
