@@ -103,9 +103,10 @@ def read_files(paths, problems, known):
             found = RULE.match(line)
             if found:
                 rule = found[1]
-                if rule in rules or rule in known:
-                    defined = rules.get(rule) or known[rule]
-                    problems.append(f"{where}: rule `{rule}` is already defined at {defined}")
+                if known:
+                    problems.append(f"{where}: notes cannot define rule `{rule}`")
+                elif rule in rules:
+                    problems.append(f"{where}: rule `{rule}` is already defined at {rules[rule]}")
                 rules[rule] = where
             mentions += [(where, name) for name in MENTION.findall(line)]
             for target in map("".join, LINK.findall(line)):
@@ -121,7 +122,7 @@ def read_files(paths, problems, known):
         prefix = name.split(".")[0]
         if prefix in NOT_RULES or (known and prefix not in prefixes):
             continue
-        if name not in rules and name not in known:
+        if name not in (known or rules):
             problems.append(f"{where}: rule `{name}` does not exist")
     return rules, blocks
 
@@ -189,9 +190,14 @@ def main():
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--timeout", type=int, default=120, help="seconds for each build or run")
     args = parser.parse_args()
+    notes = args.notes and args.notes.resolve()
+    if notes and not notes.is_relative_to(ROOT):
+        parser.error(f"--notes must be inside {ROOT}")
+    if notes and args.filters:
+        parser.error("--notes takes no filters: its blocks belong to no rule")
 
     problems = []
-    rules, blocks = read_spec(problems, args.notes and args.notes.resolve())
+    rules, blocks = read_spec(problems, notes)
     checked = [
         block for block in blocks
         if block.mode != "ignore" and (not args.filters or block.rule.startswith(tuple(args.filters)))
