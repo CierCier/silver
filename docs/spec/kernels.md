@@ -4,7 +4,8 @@ A `#[kernel]` function is an SPMD (Single Program, Multiple Data) compute kernel
 that executes one body across every coordinate of an `N`-dimensional index space
 (grid) on CPU or GPU, using the types in `std.kernel`. Writes follow an
 owner-computes model: each invocation may gather from any coordinate of an
-`Input` view, and writes only to its own coordinate of an `Output` view.
+`Input` view, and writes only to its own coordinate of an `Output` view. An
+`Accum` view takes order-independent updates at any coordinate.
 
 ## Declarations and signatures
 
@@ -21,8 +22,8 @@ i32 main() { return 0; }
 
 Tests: `kernel_item_*`
 
-**`kernel.rank`** Every `Kernel<D>`, `Tensor<T, D>`, `Input<T, D>` and
-`Output<T, D>` has rank `D >= 1`. A rank of `0` or less is an error. Scalar
+**`kernel.rank`** Every `Kernel<D>`, `Tensor<T, D>`, `Input<T, D>`,
+`Output<T, D>` and `Accum<T, D>` has rank `D >= 1`. A rank of `0` or less is an error. Scalar
 results use a one-element vector `Tensor<T, 1>`.
 
 ```silver error="rank must be at least 1"
@@ -37,8 +38,8 @@ Tests: `kernel_rank_*`
 
 **`kernel.signature`** A `#[kernel]` function's first parameter must be
 `Kernel<D>`. Every other parameter is an `Input<T, R>` of any rank `R >= 1`, an
-`Output<T, D>` whose rank matches `Kernel<D>`, or a uniform value
-(`kernel.data`). Passing `Tensor<T, D>` as a kernel parameter is an error.
+`Output<T, D>` whose rank matches `Kernel<D>`, an `Accum<T, R>` of any rank
+`R >= 1`, or a uniform value (`kernel.data`). Passing `Tensor<T, D>` as a kernel parameter is an error.
 Parameter names starting with `__agk_` are reserved.
 
 ```silver error="first parameter must be Kernel<D>"
@@ -50,11 +51,12 @@ i32 main() { return 0; }
 
 Tests: `kernel_signature_*`
 
-**`kernel.form`** A kernel either returns an element value or returns `void` and
-writes to one or more `Output<T, D>` parameters, never both and never neither. A
-value-returning kernel returns a valid kernel data type (`kernel.data`)—not
-`Tensor`, `Input` or `Output`—and must have at least one `Input` parameter of
-rank `D` to define its grid.
+**`kernel.form`** A kernel returns an element value, or returns `void` and writes
+to one or more `Output<T, D>` or `Accum<T, R>` parameters. A value-returning
+kernel cannot have an `Output` parameter but may have `Accum` parameters. It
+returns a valid kernel data type (`kernel.data`)—not `Tensor`, `Input`, `Output`
+or `Accum`. A kernel without an `Output` parameter must have at least one `Input`
+parameter of rank `D` to define its grid.
 
 ```silver error="either returns its element or writes to Output<T, D>"
 import std.kernel;
@@ -96,8 +98,8 @@ i32 main() {
 **`kernel.dispatch`** A `#[kernel]` function named `f` defines two callable host
 functions in its module: `f` and `try_f`. Both take `&Device` first, followed by
 the remaining parameters in declaration order: each `Input<T, R>` becomes
-`&Tensor<T, R>`, each `Output<T, D>` becomes `&mut Tensor<T, D>`, and each
-uniform keeps its type. A `void` kernel's `try_f` returns
+`&Tensor<T, R>`, each `Output<T, D>` or `Accum<T, D>` becomes
+`&mut Tensor<T, D>`, and each uniform keeps its type. A `void` kernel's `try_f` returns
 `Result<i64, KernelError>` (the invocation count) and `f` returns `void`. A
 value-returning kernel's `try_f` returns `Result<Tensor<T, D>, KernelError>` and
 `f` returns `Tensor<T, D>`. On failure, `f` prints the error and each tensor's
@@ -185,8 +187,8 @@ i32 main() { return 0; }
 
 Tests: `kernel_own_write_*`
 
-**`kernel.no-escape`** Neither the `Kernel<D>` parameter nor any `Input` or
-`Output` parameter may be mutated, shadowed by a local binding or pattern,
+**`kernel.no-escape`** Neither the `Kernel<D>` parameter nor any `Input`,
+`Output` or `Accum` parameter may be mutated, shadowed by a local binding or pattern,
 borrowed (`&` or `&mut`), sliced, accessed through `.data`, called with methods
 on its projections (such as `.shape` or `.position`), or copied or passed out as
 a view to another function. A helper function called from a kernel cannot
@@ -297,8 +299,8 @@ Tests: `kernel_arg_limit`
 ## Execution, memory coherence and errors
 
 **`kernel.grid`** For a `void` kernel, every `Output` argument must have the
-same shape. For a value-returning kernel, every `Input` argument of rank `D`
-must have the same shape. A mismatch returns `KernelError.ShapeMismatch` before
+same shape. For a kernel without an `Output` parameter, every `Input` argument
+of rank `D` must have the same shape. A mismatch returns `KernelError.ShapeMismatch` before
 running any invocation. An empty grid (element count `0`) succeeds after shape
 and aliasing checks and returns `Ok(0)` (or an empty `Tensor<T, D>`).
 
@@ -324,7 +326,7 @@ i32 main() {
 ```
 
 **`kernel.alias`** One launch cannot bind the same underlying tensor buffer as
-two `Output` arguments or as both an `Input` and an `Output`. In safe code,
+two `Output` or `Accum` arguments, or as an `Input` and either of them. In safe code,
 `borrow.exclusive` rejects overlapping borrows statically; when aliased
 references reach a launch through raw pointers or `Device.run`, the launch
 returns `KernelError.AliasedBuffer` without modifying any buffer. Binding one
@@ -452,12 +454,50 @@ group-uniform values (uniform parameters, `Group` coordinates and extents,
 `Input`/`Output` shapes, and group-scope locals). The compiler checks uniformity
 statically and rejects divergent group control flow at compile time.
 
-**`kernel.accum`** `Accum<T, D>` is a write-only commutative accumulator view
-exposing `add`, `min`, and `max` at any in-bounds coordinate (returning `void`,
-with no read access). Integer accumulations are deterministic across runs and
-devices; floating-point `add` accumulation order is unspecified and may differ
-in rounding. Updates execute atomically on CPU and lower to native device
-atomic instructions where supported.
+**`kernel.accum`** `Accum<T, D>` is an accumulating view. Its element type is
+`i32`, `i64`, `u32`, `u64`, `f32` or `f64`. `add(pos, value)`, `min(pos, value)`
+and `max(pos, value)` update the element at any in-bounds position (a position
+outside the shape traps, `kernel.trap`) and return `void`. It also has `.len()`,
+`.dim(axis)`, `.ndim()` and `.shape`, but its elements cannot be read. A launch
+accumulates into the tensor's existing contents.
+
+Concurrent updates never lose one another. A kernel applies only one of `add`,
+`min` and `max` to each `Accum`, so the result does not depend on the order of the
+invocations, with one exception: the order of floating-point additions is
+unspecified, and their rounding may differ between runs and devices. Integer
+additions wrap (`expr.arith`). For `min` and `max`, a NaN on either side gives
+NaN, and `-0.0` is less than `0.0`.
+
+```silver prints="[3, 1, 2]"
+import std.kernel;
+#[kernel]
+void histogram(Kernel<1> k, Input<i32, 1> src, Accum<i64, 1> bins) {
+    bins.add({ src[k] }, 1);
+}
+i32 main() {
+    let dev = Device.cpu();
+    let src = Tensor<i32, 1>.zeros({ 6 });
+    src[1] = 2;
+    src[3] = 1;
+    src[4] = 2;
+    let bins = Tensor<i64, 1>.zeros({ 3 });
+    histogram(&dev, &src, &mut bins);
+    @println("{}", bins);
+    return 0;
+}
+```
+
+```silver error="takes one kind of update"
+import std.kernel;
+#[kernel]
+void mixed(Kernel<1> k, Input<i32, 1> src, Accum<i32, 1> out) {
+    out.add({ 0 }, src[k]);
+    out.max({ 0 }, src[k]);
+}
+i32 main() { return 0; }
+```
+
+Tests: `kernel_accum_*`
 
 ## Asynchronous queues and compute backends
 

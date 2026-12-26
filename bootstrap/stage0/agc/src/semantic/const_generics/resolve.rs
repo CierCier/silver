@@ -2,11 +2,12 @@
 use super::*;
 
 /// Returns the const-rank argument index for `std.kernel`'s rank-indexed types
-/// (`Kernel<D>`, `Tensor<T, D>`, `Input<T, D>`, `Output<T, D>`).
+/// (`Kernel<D>`, `Tensor<T, D>`, `Input<T, D>`, `Output<T, D>`,
+/// `Accum<T, D>`).
 fn kernel_rank_arg_index(name: &str, file: u32) -> Option<usize> {
     let idx = match name {
         "Kernel" => 0,
-        "Tensor" | "Input" | "Output" => 1,
+        "Tensor" | "Input" | "Output" | "Accum" => 1,
         _ => return None,
     };
     let source = crate::lexer::source_file(file)?;

@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: takes its grid from an Input<T, D> of rank D
+//
+// `kernel.accum`: an accumulator does not define the grid.
+import std.kernel;
+#[kernel]
+void bad(Kernel<2> k, Input<i64, 1> src, Accum<i64, 2> to) {
+    to.add(k.position, src[{ 0 }]);
+}
+
+i32 main() { return 0; }

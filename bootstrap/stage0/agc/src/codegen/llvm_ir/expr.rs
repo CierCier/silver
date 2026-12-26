@@ -851,13 +851,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             })
         });
-        global.set_linkage(if owns_definition && internal {
+        let kept = attributes.iter().any(|attr| attr.name.name == "volatile");
+        // Another object defines a constant that this module does not own. Its
+        // value is still visible here, for the optimizer and for device code,
+        // which cannot link to a host object.
+        let copies_value =
+            !owns_definition && !item.is_mutable && !item.is_volatile && !kept && item.initializer.is_some();
+        global.set_linkage(if copies_value {
+            Linkage::AvailableExternally
+        } else if owns_definition && internal {
             Linkage::Internal
         } else {
             Linkage::External
         });
         global.set_constant(!item.is_mutable);
-        if owns_definition {
+        if owns_definition || copies_value {
             let initializer = if let Some(init) = &item.initializer {
                 self.emit_const_value_for_type(init, &item.var_type)?
             } else {
@@ -868,7 +876,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if item.is_volatile {
             self.volatile_globals.insert(item.name.name.clone());
         }
-        if attributes.iter().any(|attr| attr.name.name == "volatile") {
+        if kept {
             // #[volatile] — never dead-strip this global: listed in
             // @llvm.used so globaldce keeps it even when internal and
             // unreferenced.

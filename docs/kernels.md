@@ -69,6 +69,22 @@ void matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
 }
 ```
 
+### Accumulating at any position
+
+An `Accum<T, D>` parameter takes updates at positions other than `k`, such as the bins of a histogram. The caller passes `&mut Tensor`, and the launch adds to what the tensor already holds.
+
+```silver
+#[kernel]
+void histogram(Kernel<1> k, Input<u32, 1> src, Accum<i64, 1> bins, Accum<u32, 1> largest) {
+    bins.add({ src[k] % 256 }, 1);
+    largest.max({ 0 }, src[k]);
+}
+```
+
+`add`, `min` and `max` are the updates, and each `Accum` takes one kind per kernel. Elements are `i32`, `i64`, `u32`, `u64`, `f32` or `f64`, and a kernel cannot read them. Without an `Output`, the grid is the shape of the inputs of rank `D`. A kernel that returns its element can have an `Accum` too.
+
+Results do not depend on scheduling, except that a floating-point sum may round differently from run to run. On a CPU, each worker accumulates into its own copy when the tensor has at most a quarter as many elements as the worker has invocations, and the copies are merged at the end. Larger tensors, and GPUs, use atomic updates. On a GPU, many invocations updating the same few elements wait for each other, and floating-point `min` and `max` are slower than the other updates.
+
 ### Failed launches
 
 Each kernel gets two host functions:
@@ -91,7 +107,7 @@ When an invocation reads outside an `Input`, a CPU device prints the index and s
 The compiler enforces race-freedom and device portability statically:
 
 - **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), every compound assignment such as `dst[k] += value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods.
-- **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
+- **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Accum` supports `add`, `min`, `max` and the shape methods. `Input`, `Output` and `Accum` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
 - **Pointer-free data.** Tensor element types `T` and uniform parameters must be recursively pointer-free, non-`Drop` `Copy` types (no raw pointers, references, slices, `str`, function pointers, or owning containers).
 - **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Pure non-generic helper functions and methods imported from other modules link into device code in both cached and `--no-cache` builds.
 - **GPU target.** Emitted PTX targets `sm_75` (PTX 6.3, Turing and newer GPUs via `libcuda` JIT).

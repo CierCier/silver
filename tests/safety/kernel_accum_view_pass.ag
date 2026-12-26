@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: Accum 'to' can only be used with .add(pos, value)
+//
+// `kernel.accum`: the view cannot leave the kernel body.
+import std.kernel;
+void helper(Accum<i64, 1> to) { to.min({ 0 }, 1); }
+#[kernel]
+void bad(Kernel<1> k, Input<i64, 1> src, Accum<i64, 1> to) {
+    to.add({ 0 }, src[k]);
+    helper(to);
+}
+
+i32 main() { return 0; }

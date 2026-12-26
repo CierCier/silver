@@ -359,6 +359,279 @@ impl<T{Copy}, const i64 D> Output<T, D> {
     }
 }
 
+/// The update that an `Accum` applies, as passed to `Accumulate`.
+const i64 KERNEL_ACCUM_ADD = 0;
+const i64 KERNEL_ACCUM_MIN = 1;
+const i64 KERNEL_ACCUM_MAX = 2;
+
+/// A CPU worker accumulates into its own copy of an `Accum` with at most one
+/// element per this many invocations. Larger ones cost more to merge than the
+/// atomic updates they save.
+const i64 KERNEL_ACCUM_PRIVATE_RATIO = 4;
+/// Keeps two workers' copies off the same cache lines.
+const i64 KERNEL_ACCUM_ALIGN = 128;
+
+/// An element type that an `Accum` can update.
+trait Accumulate {
+    /// The value that leaves any element unchanged under `op`.
+    Self accumulate_identity(i64 op);
+    /// Applies `op` with this value to `*target`. When `shared` is set, other
+    /// invocations may update `*target` at the same time, and the update is
+    /// atomic. It is relaxed: it orders no other access.
+    void accumulate(&self, Self* target, i64 op, bool shared);
+}
+
+/// Whether `value` replaces `current` as a minimum. NaN replaces every number
+/// and stays, and `-0.0` replaces `0.0`, as in the atomic update.
+#[inline(always)]
+private bool kernel_f32_below(f32 value, f32 current) {
+    if (value < current) {
+        return true;
+    }
+    if (value == current) {
+        return value == (f32)0.0 && (f32)1.0 / value < (f32)0.0;
+    }
+    return !(value <= value) && current <= current;
+}
+
+/// Whether `value` replaces `current` as a minimum. NaN replaces every number
+/// and stays, and `-0.0` replaces `0.0`, as in the atomic update.
+#[inline(always)]
+private bool kernel_f64_below(f64 value, f64 current) {
+    if (value < current) {
+        return true;
+    }
+    if (value == current) {
+        return value == (f64)0.0 && (f64)1.0 / value < (f64)0.0;
+    }
+    return !(value <= value) && current <= current;
+}
+
+impl Accumulate for i32 {
+    i32 accumulate_identity(i64 op) {
+        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? 2147483647 : -2147483648);
+    }
+
+    #[inline(always)]
+    void accumulate(&self, i32* target, i64 op, bool shared) {
+        if (op == KERNEL_ACCUM_ADD) {
+            if (shared) { __atomic_fetch_add_i32(target, *self, ATOMIC_RELAXED); }
+            else { *target += *self; }
+        } else if (op == KERNEL_ACCUM_MIN) {
+            if (shared) { __atomic_fetch_min_i32(target, *self, ATOMIC_RELAXED); }
+            else if (*self < *target) { *target = *self; }
+        } else {
+            if (shared) { __atomic_fetch_max_i32(target, *self, ATOMIC_RELAXED); }
+            else if (*self > *target) { *target = *self; }
+        }
+    }
+}
+
+impl Accumulate for i64 {
+    i64 accumulate_identity(i64 op) {
+        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? 9223372036854775807 : -9223372036854775808);
+    }
+
+    #[inline(always)]
+    void accumulate(&self, i64* target, i64 op, bool shared) {
+        if (op == KERNEL_ACCUM_ADD) {
+            if (shared) { __atomic_fetch_add_i64(target, *self, ATOMIC_RELAXED); }
+            else { *target += *self; }
+        } else if (op == KERNEL_ACCUM_MIN) {
+            if (shared) { __atomic_fetch_min_i64(target, *self, ATOMIC_RELAXED); }
+            else if (*self < *target) { *target = *self; }
+        } else {
+            if (shared) { __atomic_fetch_max_i64(target, *self, ATOMIC_RELAXED); }
+            else if (*self > *target) { *target = *self; }
+        }
+    }
+}
+
+impl Accumulate for u32 {
+    u32 accumulate_identity(i64 op) {
+        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? (u32)4294967295 : 0);
+    }
+
+    #[inline(always)]
+    void accumulate(&self, u32* target, i64 op, bool shared) {
+        if (op == KERNEL_ACCUM_ADD) {
+            if (shared) { __atomic_fetch_add_u32(target, *self, ATOMIC_RELAXED); }
+            else { *target += *self; }
+        } else if (op == KERNEL_ACCUM_MIN) {
+            if (shared) { __atomic_fetch_min_u32(target, *self, ATOMIC_RELAXED); }
+            else if (*self < *target) { *target = *self; }
+        } else {
+            if (shared) { __atomic_fetch_max_u32(target, *self, ATOMIC_RELAXED); }
+            else if (*self > *target) { *target = *self; }
+        }
+    }
+}
+
+impl Accumulate for u64 {
+    u64 accumulate_identity(i64 op) {
+        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? (u64)18446744073709551615 : 0);
+    }
+
+    #[inline(always)]
+    void accumulate(&self, u64* target, i64 op, bool shared) {
+        if (op == KERNEL_ACCUM_ADD) {
+            if (shared) { __atomic_fetch_add_u64(target, *self, ATOMIC_RELAXED); }
+            else { *target += *self; }
+        } else if (op == KERNEL_ACCUM_MIN) {
+            if (shared) { __atomic_fetch_min_u64(target, *self, ATOMIC_RELAXED); }
+            else if (*self < *target) { *target = *self; }
+        } else {
+            if (shared) { __atomic_fetch_max_u64(target, *self, ATOMIC_RELAXED); }
+            else if (*self > *target) { *target = *self; }
+        }
+    }
+}
+
+impl Accumulate for f32 {
+    f32 accumulate_identity(i64 op) {
+        return op == KERNEL_ACCUM_ADD ? (f32)(-0.0) : (op == KERNEL_ACCUM_MIN ? (f32)(1.0 / 0.0) : (f32)(-1.0 / 0.0));
+    }
+
+    #[inline(always)]
+    void accumulate(&self, f32* target, i64 op, bool shared) {
+        if (op == KERNEL_ACCUM_ADD) {
+            if (shared) { __atomic_fetch_add_f32(target, *self, ATOMIC_RELAXED); }
+            else { *target += *self; }
+        } else if (op == KERNEL_ACCUM_MIN) {
+            if (shared) { __atomic_fetch_min_f32(target, *self, ATOMIC_RELAXED); }
+            else if (kernel_f32_below(*self, *target)) { *target = *self; }
+        } else {
+            if (shared) { __atomic_fetch_max_f32(target, *self, ATOMIC_RELAXED); }
+            else if (kernel_f32_below(-*self, -*target)) { *target = *self; }
+        }
+    }
+}
+
+impl Accumulate for f64 {
+    f64 accumulate_identity(i64 op) {
+        return op == KERNEL_ACCUM_ADD ? -0.0 : (op == KERNEL_ACCUM_MIN ? 1.0 / 0.0 : -1.0 / 0.0);
+    }
+
+    #[inline(always)]
+    void accumulate(&self, f64* target, i64 op, bool shared) {
+        if (op == KERNEL_ACCUM_ADD) {
+            if (shared) { __atomic_fetch_add_f64(target, *self, ATOMIC_RELAXED); }
+            else { *target += *self; }
+        } else if (op == KERNEL_ACCUM_MIN) {
+            if (shared) { __atomic_fetch_min_f64(target, *self, ATOMIC_RELAXED); }
+            else if (kernel_f64_below(*self, *target)) { *target = *self; }
+        } else {
+            if (shared) { __atomic_fetch_max_f64(target, *self, ATOMIC_RELAXED); }
+            else if (kernel_f64_below(-*self, -*target)) { *target = *self; }
+        }
+    }
+}
+
+/// Accumulating view of a tensor inside a kernel. Any invocation may update any
+/// element, and none can read one. A kernel applies one kind of update to each
+/// `Accum`, so the result does not depend on the order of the invocations,
+/// except for the rounding of floating-point sums.
+struct Accum<T{Copy, Accumulate}, const i64 D> {
+    T* data;
+    i64[D] shape;
+    /// Whether other threads or device lanes update the same elements.
+    bool shared;
+}
+
+impl<T{Copy, Accumulate}, const i64 D> Accum<T, D> {
+    /// Size of an axis. Aborts outside `[0, D)`.
+    #[inline(always)]
+    i64 dim(&self, i64 axis) {
+        if (axis < 0 || axis >= D) {
+            abort();
+        }
+        return self.shape[axis];
+    }
+
+    /// Number of axes.
+    #[inline(always)]
+    i64 ndim(&self) {
+        return D;
+    }
+
+    /// Number of elements.
+    #[inline(always)]
+    i64 len(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// Adds `value` to the element at `position`. Integers wrap. Aborts outside
+    /// the shape.
+    #[inline(always)]
+    void add(&self, i64[D] position, T value) {
+        value.accumulate(&self.data[kernel_offset(self.shape, position)], KERNEL_ACCUM_ADD, self.shared);
+    }
+
+    /// Lowers the element at `position` to `value` if that is smaller. A NaN
+    /// on either side gives NaN, and `-0.0` is smaller than `0.0`. Aborts outside the
+    /// shape.
+    #[inline(always)]
+    void min(&self, i64[D] position, T value) {
+        value.accumulate(&self.data[kernel_offset(self.shape, position)], KERNEL_ACCUM_MIN, self.shared);
+    }
+
+    /// Raises the element at `position` to `value` if that is larger. A NaN
+    /// on either side gives NaN, and `-0.0` is smaller than `0.0`. Aborts outside the
+    /// shape.
+    #[inline(always)]
+    void max(&self, i64[D] position, T value) {
+        value.accumulate(&self.data[kernel_offset(self.shape, position)], KERNEL_ACCUM_MAX, self.shared);
+    }
+
+    /// The view that device lanes update. It is always shared, which a constant
+    /// tells the optimizer.
+    #[inline(always)]
+    Accum<T, D> device_lane(&self) {
+        Accum<T, D> view = *self;
+        view.shared = true;
+        return view;
+    }
+
+    /// The view that a CPU worker running `invocations` of the grid's `count`
+    /// updates with `op`. A lone worker updates the tensor itself. Other
+    /// workers get a copy that starts at the identity, if it is small enough
+    /// to be worth merging, and share the tensor otherwise.
+    Accum<T, D> worker_view(&self, i64 invocations, i64 count, i64 op) {
+        Accum<T, D> view = *self;
+        if (invocations == count) {
+            view.shared = false;
+            return view;
+        }
+        i64 n = self.len();
+        if (n == 0 || n > invocations / KERNEL_ACCUM_PRIVATE_RATIO) {
+            return view;
+        }
+        T* copy = (T*)silver_rt_alloc(n * @size(T), KERNEL_ACCUM_ALIGN);
+        if (copy == (T*)0) {
+            return view;
+        }
+        T identity = T.accumulate_identity(op);
+        for (i64 i = 0; i < n; i += 1) {
+            copy[i] = identity;
+        }
+        view.data = copy;
+        view.shared = false;
+        return view;
+    }
+
+    /// Merges a worker's own copy into this view and frees it.
+    void merge_worker(&self, Accum<T, D> view, i64 op) {
+        if (view.data == self.data) {
+            return;
+        }
+        i64 n = self.len();
+        for (i64 i = 0; i < n; i += 1) {
+            view.data[i].accumulate(&self.data[i], op, true);
+        }
+        silver_rt_dealloc((u8*)view.data, n * @size(T), KERNEL_ACCUM_ALIGN);
+    }
+}
+
 /// Persistent host/device coherence block owned by a `Tensor`.
 /// Kept behind a pointer so `&Tensor` reads and GPU input uploads can update
 /// residency state cleanly without exposing raw mutable pointers to callers.
@@ -1058,6 +1331,31 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
     /// Device-side output placeholder for GPU launches (0 host allocation/sync).
     Output<T, D> device_output(&mut self) {
         return self.output_at((void*)0);
+    }
+}
+
+impl<T{Copy, Accumulate}, const i64 D> Tensor<T, D> {
+    private Accum<T, D> accum_at(&self, void* data) {
+        Accum<T, D> view;
+        view.data = (T*)data;
+        view.shape = self.dims;
+        view.shared = true;
+        return view;
+    }
+
+    /// Fallible CPU accumulator view for generated `#[kernel]` dispatchers. An
+    /// accumulator keeps the tensor's contents, so device bytes sync first.
+    Result<Accum<T, D>, KernelError> cpu_accum(&mut self) {
+        Result<void*, KernelError> r = kernel_buf_host_write_prep_ptr(self.buf, false);
+        if (r.is_err()) {
+            return Result<Accum<T, D>, KernelError>.Err(r.unwrap_err());
+        }
+        return Result<Accum<T, D>, KernelError>.Ok(self.accum_at(r.unwrap()));
+    }
+
+    /// Device-side accumulator placeholder for GPU launches.
+    Accum<T, D> device_accum(&mut self) {
+        return self.accum_at((void*)0);
     }
 }
 

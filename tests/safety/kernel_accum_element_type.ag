@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: Accum elements must be i32, i64, u32, u64, f32 or f64
+//
+// `kernel.accum`: devices update no other type atomically.
+import std.kernel;
+#[kernel]
+void bad(Kernel<1> k, Input<i8, 1> src, Accum<i8, 1> to) {
+    to.add({ 0 }, src[k]);
+}
+
+i32 main() { return 0; }

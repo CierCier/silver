@@ -542,7 +542,9 @@ impl Walker<'_> {
                     self.written(args[1].span),
                     parameter.name.name
                 )
-            } else if let Some(args) = named_generic_args(&parameter.param_type, "Output", 2) {
+            } else if let Some(args) = named_generic_args(&parameter.param_type, "Output", 2)
+                .or_else(|| named_generic_args(&parameter.param_type, "Accum", 2))
+            {
                 format!(
                     "&mut Tensor<{}, {}> {}",
                     self.written(args[0].span),

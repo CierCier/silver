@@ -1,0 +1,16 @@
+// safety: run-trap
+// exit: 134
+//
+// `kernel.accum`: an update outside the shape traps instead of writing.
+import std.kernel;
+#[kernel]
+void spill(Kernel<1> k, Input<i64, 1> src, Accum<i64, 1> to) {
+    to.add({ src[k] }, 1);
+}
+i32 main() {
+    let dev = Device.cpu_serial();
+    let src = Tensor<i64, 1>.full({ 4 }, 3);
+    let to = Tensor<i64, 1>.zeros({ 3 });
+    spill(&dev, &src, &mut to);
+    return 0;
+}

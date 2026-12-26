@@ -4037,3 +4037,171 @@ i32 main() {
     let run_opt = project.run(&[]);
     assert_success(&run_opt, "cached -O2 run failed");
 }
+
+#[test]
+fn accumulators_keep_every_concurrent_update() {
+    let project = KernelProject::new("accum");
+    // The kernels live in their own module, so cached builds specialize them
+    // from its interface.
+    project.write(
+        "accums.ag",
+        r#"
+import std.kernel;
+
+#[kernel]
+void histogram(Kernel<1> k, Input<u32, 1> src, Accum<i64, 1> bins) {
+    bins.add({ src[k] }, 1);
+}
+
+#[kernel]
+void total<T{Copy, Accumulate}, const i64 D>(Kernel<D> k, Input<T, D> src, Accum<T, 1> to) {
+    to.add({ 0 }, src[k]);
+}
+
+#[kernel]
+void extent<T{Copy, Accumulate}>(Kernel<1> k, Input<T, 1> src, Accum<T, 1> low, Accum<T, 1> high) {
+    low.min({ 0 }, src[k]);
+    high.max({ 0 }, src[k]);
+}
+
+#[kernel]
+f32 doubled(Kernel<2> k, Input<f32, 2> src, Accum<f64, 2> rows) {
+    rows.add({ k.row(), 0 }, src[k]);
+    return src[k] * 2.0;
+}
+
+#[kernel]
+void pairs(Kernel<1> k, Input<i64, 1> a, Input<i64, 1> b, Accum<i64, 1> to) {
+    to.add({ 0 }, a[k] * b[k]);
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import std.kernel.cuda;
+import accums;
+
+bool one<T{Copy, Numeric}>(&Tensor<T, 1> t, T expected) { return t[0] == expected; }
+
+// Every value but `odd` repeats, so workers contend for the single element.
+bool extremes<T{Copy, Accumulate, Numeric}>(&Device dev, T most, T odd, T start, T low, T high) {
+    let src = Tensor<T, 1>.full({ 5000 }, most);
+    src[4321] = odd;
+    let lowest = Tensor<T, 1>.full({ 1 }, start);
+    let highest = Tensor<T, 1>.full({ 1 }, start);
+    extent(dev, &src, &mut lowest, &mut highest);
+    return one(&lowest, low) && one(&highest, high);
+}
+
+i32 check(&Device dev) {
+    // Few bins (private copies on a CPU) and more bins than invocations.
+    i64 sizes[2] = { 7, 20000 };
+    for (i64 s = 0; s < 2; s += 1) {
+        let src = Tensor<u32, 1>.zeros({ 10000 });
+        for (i64 i = 0; i < 10000; i += 1) { src[i] = (u32)(i % 7); }
+        let bins = Tensor<i64, 1>.zeros({ sizes[s] });
+        bins[6] = 5;
+        histogram(dev, &src, &mut bins);
+        histogram(dev, &src, &mut bins);
+        // A GPU keeps the bins resident between launches.
+        if (!dev.is_cpu() && (bins.uploads() != 1 || bins.downloads() != 0)) { return 1; }
+        i64 seen = 0;
+        for (i64 b = 0; b < sizes[s]; b += 1) { seen += bins[b]; }
+        if (seen != 20005 || bins[0] != 2858 || bins[6] != 2861) { return 2; }
+    }
+
+    let ones = Tensor<i32, 2>.full({ 100, 100 }, -3);
+    let sum = Tensor<i32, 1>.full({ 1 }, 7);
+    total(dev, &ones, &mut sum);
+    if (sum[0] != -29993) { return 3; }
+    // Integer sums wrap.
+    let big = Tensor<u32, 1>.full({ 1200 }, (u32)4000000000);
+    let wrapped = Tensor<u32, 1>.zeros({ 1 });
+    total(dev, &big, &mut wrapped);
+    if (wrapped[0] != (u32)2521530368) { return 4; }
+    let halves = Tensor<f32, 1>.full({ 4096 }, (f32)0.5);
+    let half_sum = Tensor<f32, 1>.zeros({ 1 });
+    total(dev, &halves, &mut half_sum);
+    if (half_sum[0] != (f32)2048.0) { return 5; }
+
+    f64 zero = 0.0;
+    f64 nan = zero / zero;
+    f64 inf = 1.0 / zero;
+    if (!extremes<i32>(dev, -5, 7, 1, -5, 7)) { return 10; }
+    if (!extremes<i64>(dev, -5000000000, 7, 1, -5000000000, 7)) { return 11; }
+    if (!extremes<u32>(dev, 5, (u32)4294967295, 6, 5, (u32)4294967295)) { return 12; }
+    if (!extremes<u64>(dev, 5, (u64)18446744073709551615, 6, 5, (u64)18446744073709551615)) { return 13; }
+    if (!extremes<f32>(dev, (f32)1.5, (f32)-2.25, (f32)0.5, (f32)-2.25, (f32)1.5)) { return 14; }
+    if (!extremes<f64>(dev, 1.5, -inf, 0.5, -inf, 1.5)) { return 15; }
+    // NaN wins from either side, once or repeatedly.
+    if (!extremes<f64>(dev, 1.0, nan, 0.0, nan, nan)) { return 16; }
+    if (!extremes<f64>(dev, 1.0, 2.0, nan, nan, nan)) { return 17; }
+    if (!extremes<f32>(dev, (f32)1.0, (f32)nan, (f32)0.0, (f32)nan, (f32)nan)) { return 18; }
+    // The zeros are ordered, although they compare equal.
+    let zeros = Tensor<f64, 1>.zeros({ 5000 });
+    zeros[17] = -0.0;
+    let low = Tensor<f64, 1>.zeros({ 1 });
+    let high = Tensor<f64, 1>.full({ 1 }, -0.0);
+    extent(dev, &zeros, &mut low, &mut high);
+    if (1.0 / low[0] != -inf || 1.0 / high[0] != inf) { return 19; }
+
+    // Alongside a returned element.
+    let grid = Tensor<f32, 2>.full({ 3, 1000 }, (f32)0.25);
+    let rows = Tensor<f64, 2>.zeros({ 3, 1 });
+    let twice = doubled(dev, &grid, &mut rows);
+    if (twice[{ 2, 999 }] != (f32)0.5 || rows[{ 0, 0 }] != 250.0 || rows[{ 2, 0 }] != 250.0) { return 20; }
+
+    // Without an output, the inputs define the grid.
+    let a = Tensor<i64, 1>.full({ 600 }, 2);
+    let b = Tensor<i64, 1>.full({ 600 }, 3);
+    let c = Tensor<i64, 1>.full({ 601 }, 3);
+    let dot = Tensor<i64, 1>.zeros({ 1 });
+    if (try_pairs(dev, &a, &b, &mut dot).unwrap() != 600 || dot[0] != 3600) { return 21; }
+    match try_pairs(dev, &a, &c, &mut dot) {
+        Err(e): match e { ShapeMismatch: {}, _: { return 22; }, },
+        Ok(_n): { return 23; },
+    };
+    Tensor<i64, 1>* alias = &a;
+    match try_pairs(dev, &a, &b, &mut *alias) {
+        Err(e): match e { AliasedBuffer: {}, _: { return 24; }, },
+        Ok(_n): { return 25; },
+    };
+    let none = Tensor<i64, 1>.zeros({ 0 });
+    if (try_pairs(dev, &none, &none, &mut dot).unwrap() != 0 || dot[0] != 3600) { return 26; }
+    return 0;
+}
+
+i32 main() {
+    let serial = Device.cpu_serial();
+    i32 failed = check(&serial);
+    if (failed != 0) { return failed; }
+    let threads = Device.cpu_threads(8);
+    failed = check(&threads);
+    if (failed != 0) { return 50 + failed; }
+    if (CudaDevice.count() > 0) {
+        let cuda = CudaDevice.open(0).unwrap();
+        failed = check(cuda.device());
+        if (failed != 0) { return 100 + failed; }
+    }
+    return 0;
+}
+"#,
+    );
+
+    let (build, _) = project.build(&["--leak-check"]);
+    assert_success(&build, "uncached accumulator build failed");
+    assert_success(&project.run(&[]), "uncached accumulators failed");
+
+    let build = project.agc(&["build", "main.ag", "-O2", "--no-progress", "-o", "app"]);
+    assert_success(&build, "cached -O2 accumulator build failed");
+    assert_success(&project.run(&[]), "cached -O2 accumulators failed");
+
+    // Every update except a floating-point `min` or `max` is one instruction.
+    let app = std::fs::read(project.root.join("app")).unwrap();
+    let app = String::from_utf8_lossy(&app);
+    for instruction in ["atom.global.add.u64", "atom.global.add.f32", "atom.global.min.s32", "atom.global.max.u64"] {
+        assert!(app.contains(instruction), "PTX lacks {instruction}");
+    }
+}

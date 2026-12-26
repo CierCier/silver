@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: Accum 'to' can only be used with .add(pos, value)
+//
+// `kernel.accum`: a plain write at any position would race.
+import std.kernel;
+#[kernel]
+void bad(Kernel<1> k, Input<i64, 1> src, Accum<i64, 1> to) {
+    to[{ 0 }] += src[k];
+}
+
+i32 main() { return 0; }

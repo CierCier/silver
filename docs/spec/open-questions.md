@@ -192,9 +192,6 @@ i32 main() {
 }
 ```
 
-**`D37`** `kernel.accum`: `Accum<T, D>` commutative atomic views are not yet
-implemented.
-
 **`D38`** `kernel.group`, `kernel.local`, `kernel.uniformity`: phase-structured
 `Group<D, S>`, `Local<T, D, S>`, `GroupOutput<T, D>`, group collectives, and
 compile-time uniformity analysis are not yet implemented.
