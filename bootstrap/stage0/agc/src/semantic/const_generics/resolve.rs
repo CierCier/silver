@@ -654,6 +654,8 @@ impl Engine {
                         .push(super::super::monomorph::monomorph_instance_attr())
                 }
             }
+            self.generation += 1;
+            scope.expansion = u32::MAX - self.generation;
             self.pending.push((item, scope));
         }
         Ok(())

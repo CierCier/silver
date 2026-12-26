@@ -1,0 +1,81 @@
+// safety: run-pass
+//
+// Inferred `let` bindings inside const-generic functions, const-generic impl
+// methods, and user macros must keep distinct types across specializations and
+// expansions instead of colliding on source span.
+import std.kernel;
+import std.kernel.linalg;
+
+struct Big {
+    i64 a;
+    i64 b;
+    i64 c;
+}
+
+struct Small {
+    i32 v;
+}
+
+struct Holder<T{Copy}, const i64 N> {
+    T[N] items;
+}
+
+impl<T{Copy}, const i64 N> Holder<T, N> {
+    T first_copy(&self) {
+        let copy = self.items[0];
+        return copy;
+    }
+}
+
+T roundtrip<T{Copy}, const i64 N>(T x) {
+    let local = x;
+    return local;
+}
+
+macro copy_through(x) {
+    let tmp = x;
+    return tmp;
+}
+
+i32 main() {
+    // 1. Const-generic function specialized with different-sized structs.
+    Big big = { .a = 11, .b = 22, .c = 33 };
+    Small small = { .v = 7 };
+    let b1 = roundtrip<Big, 2>(big);
+    let s1 = roundtrip<Small, 1>(small);
+    if (b1.a != 11 || b1.b != 22 || b1.c != 33 || s1.v != 7) {
+        return 1;
+    }
+
+    // 2. Const-generic impl method specialized with different-sized structs.
+    Holder<Big, 2> hb = { .items = { big, big } };
+    Holder<Small, 1> hs = { .items = { small } };
+    let fb = hb.first_copy();
+    let fs = hs.first_copy();
+    if (fb.a != 11 || fb.b != 22 || fb.c != 33 || fs.v != 7) {
+        return 2;
+    }
+
+    // 3. User macro with inferred `let` expanded at two different struct types.
+    let mb = @copy_through(big);
+    let ms = @copy_through(small);
+    if (mb.a != 11 || mb.b != 22 || mb.c != 33 || ms.v != 7) {
+        return 3;
+    }
+
+    // 4. Imported std.kernel.linalg.matmul specialized for (2, 2) and (2, 1)
+    //    using `let result = Tensor<T, out_rank>.new(shape);`.
+    let dev = Device.cpu();
+    let a = Tensor<f32, 2>.full({ 2, 3 }, 1.0);
+    let b = Tensor<f32, 2>.full({ 3, 2 }, 2.0);
+    let v = Tensor<f32, 1>.full({ 3 }, 2.0);
+    let c = matmul(&dev, &a, &b);
+    let mv = matmul(&dev, &a, &v);
+    if (c.dim(0) != 2 || c.dim(1) != 2 || c[{ 0, 0 }] != 6.0) {
+        return 4;
+    }
+    if (mv.dim(0) != 2 || mv[0] != 6.0 || mv[1] != 6.0) {
+        return 5;
+    }
+    return 0;
+}

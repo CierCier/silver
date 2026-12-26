@@ -443,10 +443,154 @@ fn tag_expansion(expression: &mut Expression, expansion: u32) {
     }
 }
 
+fn tag_pattern_expansion(pattern: &mut ast::Pattern, expansion: u32) {
+    pattern.span.expansion = expansion;
+    match &mut pattern.kind {
+        PatternKind::Identifier(id) | PatternKind::Move(id) => {
+            id.span.expansion = expansion;
+        }
+        PatternKind::Tuple(items) => {
+            for item in items {
+                tag_pattern_expansion(item, expansion);
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for field in fields {
+                field.name.span.expansion = expansion;
+                if let Some(p) = &mut field.pattern {
+                    tag_pattern_expansion(p, expansion);
+                }
+            }
+        }
+        PatternKind::Enum { data, .. } => {
+            if let Some(p) = data {
+                tag_pattern_expansion(p, expansion);
+            }
+        }
+        PatternKind::Range { start, end, .. } => {
+            start.span.expansion = expansion;
+            end.span.expansion = expansion;
+        }
+        PatternKind::Literal(_) | PatternKind::Wildcard => {}
+    }
+}
+
+struct TagExpansion(u32);
+
+impl VisitMut for TagExpansion {
+    fn block(&mut self, block: &mut Block) {
+        block.span.expansion = self.0;
+        for statement in &mut block.statements {
+            self.statement(statement);
+        }
+    }
+
+    fn statement(&mut self, statement: &mut Statement) {
+        statement.span.expansion = self.0;
+        walk_statement_mut(self, statement);
+    }
+
+    fn local(&mut self, local: &mut ast::LetStatement) {
+        tag_pattern_expansion(&mut local.pattern, self.0);
+        walk_local_mut(self, local);
+    }
+
+    fn expression(&mut self, expression: &mut Expression) {
+        tag_expansion(expression, self.0);
+        match expression.kind.as_mut() {
+            ExpressionKind::ForIn { binding, .. } => binding.span.expansion = self.0,
+            ExpressionKind::Match { arms, .. } => {
+                for arm in arms {
+                    tag_pattern_expansion(&mut arm.pattern, self.0);
+                }
+            }
+            _ => {}
+        }
+        walk_expression_mut(self, expression);
+    }
+}
+
+struct RemapExpansion(HashMap<u32, u32>);
+
+impl RemapExpansion {
+    fn remap(&mut self, old: u32) -> u32 {
+        *self.0.entry(old).or_insert_with(|| {
+            expansion_id(MACRO_COUNTER.fetch_add(1, Ordering::Relaxed))
+        })
+    }
+
+    fn remap_pattern(&mut self, pattern: &mut ast::Pattern) {
+        let id = self.remap(pattern.span.expansion);
+        pattern.span.expansion = id;
+        match &mut pattern.kind {
+            PatternKind::Identifier(ident) | PatternKind::Move(ident) => {
+                ident.span.expansion = self.remap(ident.span.expansion);
+            }
+            PatternKind::Tuple(items) => {
+                for item in items {
+                    self.remap_pattern(item);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for field in fields {
+                    field.name.span.expansion = self.remap(field.name.span.expansion);
+                    if let Some(p) = &mut field.pattern {
+                        self.remap_pattern(p);
+                    }
+                }
+            }
+            PatternKind::Enum { data, .. } => {
+                if let Some(p) = data {
+                    self.remap_pattern(p);
+                }
+            }
+            PatternKind::Range { start, end, .. } => {
+                self.expression(start);
+                self.expression(end);
+            }
+            PatternKind::Literal(_) | PatternKind::Wildcard => {}
+        }
+    }
+}
+
+impl VisitMut for RemapExpansion {
+    fn block(&mut self, block: &mut Block) {
+        block.span.expansion = self.remap(block.span.expansion);
+        for statement in &mut block.statements {
+            self.statement(statement);
+        }
+    }
+
+    fn statement(&mut self, statement: &mut Statement) {
+        statement.span.expansion = self.remap(statement.span.expansion);
+        walk_statement_mut(self, statement);
+    }
+
+    fn local(&mut self, local: &mut ast::LetStatement) {
+        self.remap_pattern(&mut local.pattern);
+        walk_local_mut(self, local);
+    }
+
+    fn expression(&mut self, expression: &mut Expression) {
+        let id = self.remap(expression.span.expansion);
+        tag_expansion(expression, id);
+        match expression.kind.as_mut() {
+            ExpressionKind::ForIn { binding, .. } => {
+                binding.span.expansion = self.remap(binding.span.expansion);
+            }
+            ExpressionKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.remap_pattern(&mut arm.pattern);
+                }
+            }
+            _ => {}
+        }
+        walk_expression_mut(self, expression);
+    }
+}
+
 fn tag_expansion_in_block(block: &mut Block, expansion: u32) {
-    visit::expressions_in_block(block, &mut |expression| {
-        tag_expansion(expression, expansion);
-    });
+    TagExpansion(expansion).block(block);
 }
 
 /// Expands a single user macro invocation.
@@ -821,13 +965,8 @@ impl VisitMut for Substitution<'_> {
             // example inside and outside a lambda), so give it its own identity.
             // Remap per distinct id so nested expansions inside the argument
             // stay distinct from each other.
-            let mut fresh: HashMap<u32, u32> = HashMap::default();
-            visit::expression(expr, &mut |expression| {
-                let id = *fresh.entry(expression.span.expansion).or_insert_with(|| {
-                    expansion_id(MACRO_COUNTER.fetch_add(1, Ordering::Relaxed))
-                });
-                tag_expansion(expression, id);
-            });
+            let mut remapper = RemapExpansion(HashMap::default());
+            remapper.expression(expr);
             return;
         }
         if let Some(replacement) = self.replacement(expr) {
