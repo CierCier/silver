@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: rank must be at least 1, found 0
+//
+// `kernel.rank`: zero-rank compute kernels are rejected at compile time.
+import std.kernel;
+
+#[kernel]
+f32 bad(Kernel<0> k, Input<f32, 0> src) {
+    return src[k];
+}
+
+i32 main() { return 0; }

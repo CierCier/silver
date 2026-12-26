@@ -43,6 +43,9 @@ pub mod const_generics {
     pub fn evaluation(reason: &str) -> String {
         format!("generic argument must be known at compile time: {reason}")
     }
+    pub fn kernel_rank(name: &str, rank: i128) -> String {
+        format!("'{name}' rank must be at least 1, found {rank}")
+    }
 }
 
 pub fn reference_carrier_expected() -> &'static str {

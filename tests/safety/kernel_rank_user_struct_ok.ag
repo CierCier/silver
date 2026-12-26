@@ -1,0 +1,11 @@
+// safety: compile-pass
+//
+// A user struct named Tensor outside std.kernel is not subject to kernel.rank.
+struct Tensor<T, const i64 D> {
+    T value;
+}
+
+i32 main() {
+    Tensor<i32, 0> t = { .value = 42 };
+    return t.value - 42;
+}

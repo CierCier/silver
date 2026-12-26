@@ -1,6 +1,19 @@
 //! Match generic patterns and intern specializations by normalized argument.
 use super::*;
 
+/// Returns the const-rank argument index for `std.kernel`'s rank-indexed types
+/// (`Kernel<D>`, `Tensor<T, D>`, `Input<T, D>`, `Output<T, D>`).
+fn kernel_rank_arg_index(name: &str, file: u32) -> Option<usize> {
+    let idx = match name {
+        "Kernel" => 0,
+        "Tensor" | "Input" | "Output" => 1,
+        _ => return None,
+    };
+    let source = crate::lexer::source_file(file)?;
+    let path = source.path.split('#').next().unwrap_or(&source.path).replace('\\', "/");
+    (path == "std/kernel.ag" || path.ends_with("/std/kernel.ag")).then_some(idx)
+}
+
 pub(super) fn owner(t: &Type) -> String {
     match t.kind.as_ref() {
         K::Named(n) if n.path.len() == 1 => n.path[0].name.clone(),
@@ -381,6 +394,13 @@ impl Engine {
                         span: s,
                     }));
                 } else {
+                    if let Some(rank_idx) = kernel_rank_arg_index(&name, self.data[&name].span.file)
+                        && let Some(Arg::Value(rank_val)) = actual.get(rank_idx)
+                        && let Some(rank) = rank_val.as_int()
+                        && rank < 1
+                    {
+                        return fail(args[rank_idx].span, msg::kernel_rank(&name, rank));
+                    }
                     let args = actual.iter().map(Arg::key).collect::<Vec<_>>();
                     let instance = format!(
                         "{name}{INSTANCE_MARK}{}",

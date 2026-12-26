@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: 'Tensor' rank must be at least 1, found -1
+//
+// `kernel.rank`: negative tensor ranks are rejected with a rank diagnostic.
+import std.kernel;
+
+i32 main() {
+    let t = Tensor<f32, -1>.zeros({});
+    return 0;
+}
