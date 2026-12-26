@@ -243,9 +243,9 @@ Tests: `borrow_*`, `view_*`, `shared_ref_*`
 ## Initialization
 
 **`init.before-use`** `T x;` declares a variable without a value. It must be assigned on
-every path before it is read, borrowed as `&` or moved. The compiler checks this
-for types that move, but not yet for types that copy (`D2` in
-[Open questions](open-questions.md)).
+every path before it is read, borrowed as `&` or moved. Writing through a reference or
+pointer reads it. `a && b` runs `b` only if `a` holds, so `if (init(&x) && x > 0)` can
+read `x`.
 
 ```silver error="use of uninitialized value 's'"
 import std.string;
@@ -253,5 +253,38 @@ String s;
 String t = move s;
 ```
 
+```silver error="use of uninitialized value 'r'"
+&i32 r;
+@println("{}", *r);
+```
+
 **`init.in-place`** Calling a `*self` or `&mut self` method on a variable without a value
-can initialize it. That is what makes `Vec<i64> v; v.push(1);` valid.
+can initialize it. That is what makes `Vec<i64> v; v.push(1);` valid. So can lending it
+as `&mut x` or a slice, or taking its address as a `T*` or an integer. The storage
+starts as zero bytes, which is what such a borrow finds in it.
+
+**`init.partial`** Assigning a part of a variable, such as a field or `a[0]`,
+initializes it. The parts not assigned are zero bytes.
+
+**`init.no-zero`** Zero bytes are not a value of a reference, of an enum without a variant
+numbered 0, or of a type that has to hold one of these. `init.in-place` applies to such a
+type only through a raw pointer, and each such part has to be assigned by itself
+before it is read. Writing `a[i]` with a computed `i` does not count. A global, a
+`static`, `{}` or an array initializer that would leave one of them zero is an
+error.
+
+```silver error="use of uninitialized value 'v.at'"
+struct View { &i32 at; i32 size; }
+i32 main() {
+    View v;
+    v.size = 1;
+    return *v.at;
+}
+```
+
+```silver error="'shared' needs an initializer"
+&i32 shared;
+i32 main() { return *shared; }
+```
+
+Tests: `uninitialized_*`

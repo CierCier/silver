@@ -1,0 +1,49 @@
+// safety: compile-fail
+// error: 'shared' needs an initializer: without one it is all zero bytes, which '&i32' has no value for
+// error: 'kept' needs an initializer
+// error: use of uninitialized value 'view.at'
+// error: use of 'whole' before 'whole.at' is initialized
+// error: use of uninitialized value 'called'
+// error: use of uninitialized value 'cells[1]'
+// error: use of uninitialized value 'indexed'
+// error: use of uninitialized value 'captured'
+// error: this initializer leaves out part of a 'View'
+// error: this initializer leaves out part of a 'Array<&i32, 3>'
+//
+// Zeroed storage is not a value of a type that holds a reference, so nothing
+// may leave a part of one unwritten.
+struct View { &i32 at; i32 size; }
+impl View {
+    void resize(&mut self, i32 size) { self.size = size; }
+    i32 first(&self) { return *self.at; }
+}
+
+&i32 shared;
+i32 one = 1;
+
+i32 main() {
+    static View kept;
+    View view;
+    view.size = 1;
+    i32 sum = *view.at;
+    View whole;
+    whole.size = 2;
+    sum += whole.first();
+    // A method may read its receiver before it writes to it.
+    View called;
+    called.resize(3);
+    &i32 cells[2];
+    cells[0] = &one;
+    sum += *cells[1];
+    // A computed index may miss an element.
+    &i32 indexed[2];
+    for i in 0..2 { indexed[i] = &one; }
+    sum += *indexed[1];
+    // The lambda may never run.
+    &i32 captured;
+    let set = () => { captured = &one; return 0; };
+    sum += *captured;
+    View empty = {};
+    &i32 few[3] = { &one };
+    return sum + empty.size + *few[0];
+}

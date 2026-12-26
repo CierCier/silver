@@ -378,8 +378,8 @@ pub(super) struct Facts {
     pub(super) struct_fields: FxHashMap<String, StructInfo>,
     /// Payload types of each tuple variant, by (enum, variant).
     pub(super) variant_payloads: FxHashMap<(String, String), Vec<ast::Type>>,
-    /// Variant names of each enum, for match exhaustiveness.
-    enum_variants: FxHashMap<String, Vec<String>>,
+    /// Each enum's variant whose tag is 0, which zeroed storage holds.
+    zero_variants: FxHashMap<String, Option<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -409,8 +409,13 @@ impl Facts {
             ast::ItemKind::Enum(enumeration) => {
                 let name = &enumeration.name.name;
                 self.opaque_owners.insert(name.clone());
-                self.enum_variants
-                    .insert(name.clone(), enumeration.variants.iter().map(|v| v.name.name.clone()).collect());
+                let mut next = 0;
+                let zero = enumeration.variants.iter().find(|variant| {
+                    let value = variant.discriminant.unwrap_or(next);
+                    next = value.saturating_add(1);
+                    value == 0
+                });
+                self.zero_variants.insert(name.clone(), zero.map(|variant| variant.name.name.clone()));
                 let mut fields = Vec::new();
                 for variant in &enumeration.variants {
                     match &variant.data {
@@ -505,8 +510,8 @@ impl Facts {
                 }
                 ExportKind::Enum => {
                     self.opaque_owners.insert(export.name.clone());
-                    self.enum_variants
-                        .insert(export.name.clone(), export.enum_variants.iter().map(|v| v.name.clone()).collect());
+                    let zero = export.enum_variants.iter().find(|variant| variant.value == 0);
+                    self.zero_variants.insert(export.name.clone(), zero.map(|variant| variant.name.clone()));
                     let mut fields = Vec::new();
                     for variant in &export.enum_variants {
                         let payloads: Option<Vec<ast::Type>> =
@@ -640,6 +645,41 @@ impl Facts {
     fn cast_key(source: &ast::Type, target: &ast::Type) -> (String, String) {
         let [source, target] = [source, target].map(crate::types::Type::from_ast);
         (source.canonical_key(), crate::mangling::cast_method(&target))
+    }
+
+    /// Whether zero bytes are a value of `ty`. No reference is null, and an enum
+    /// needs a variant for them. A struct in `enclosing` contains itself and has
+    /// no size.
+    fn has_zero_value(&self, ty: &ast::Type, enclosing: &mut Vec<String>) -> bool {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Reference(_) => false,
+            ast::TypeKind::Array(array) => array.size == 0 || self.has_zero_value(&array.element_type, enclosing),
+            ast::TypeKind::Tuple(types) => types.iter().all(|ty| self.has_zero_value(ty, enclosing)),
+            ast::TypeKind::Named(_) => {
+                let owner = Self::owner_key(ty);
+                let zero = self.zero_variants.get(&owner);
+                let Some(info) = self.struct_fields.get(&owner).filter(|_| !enclosing.contains(&owner)) else {
+                    return true;
+                };
+                let payload;
+                let stored: Vec<&ast::Type> = match zero {
+                    None => info.fields.iter().map(|(_, field)| field).collect(),
+                    Some(None) => return false,
+                    Some(Some(variant)) => {
+                        payload = self.variant_payloads.get(&(owner.clone(), variant.clone()));
+                        payload.into_iter().flatten().collect()
+                    }
+                };
+                let substitutions = MoveChecker::generic_substitutions(ty, info);
+                enclosing.push(owner);
+                let zero = stored
+                    .into_iter()
+                    .all(|ty| self.has_zero_value(&MoveChecker::substitute_type(ty, &substitutions), enclosing));
+                enclosing.pop();
+                zero
+            }
+            _ => true,
+        }
     }
 
     /// Tracked if Drop-owned (or `Task` handle). TODO(Phase 5): `type_properties::{is_copy,needs_drop}`.
@@ -825,6 +865,13 @@ pub fn analyze_program_with_imports(
     };
     for item in &program.items {
         match &item.kind {
+            ast::ItemKind::GlobalVariable(global)
+                if global.initializer.is_none()
+                    && !checker.facts.has_zero_value(&global.var_type, &mut Vec::new()) =>
+            {
+                let ty = crate::types::Type::from_ast(&global.var_type);
+                checker.error(msg::needs_an_initializer(&global.name.name, &ty), global.name.span);
+            }
             ast::ItemKind::Function(func) => {
                 checker.check_function(&func.parameters, func.return_type.as_ref(), &func.body);
             }
@@ -1282,6 +1329,9 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
+        if let Some(target) = target {
+            self.assign_through_view(value, target, state, var_types);
+        }
         if self.is_converted(value, target) {
             self.check_expr(value, state, scopes, var_types);
             return;
@@ -1307,8 +1357,7 @@ impl MoveChecker {
             else_expr,
         } = value.kind.as_ref()
         {
-            self.check_expr(condition, state, scopes, var_types);
-            let mut other = state.clone();
+            let mut other = self.check_condition(condition, state, scopes, var_types);
             self.transfer_place(then_expr, state, scopes, var_types, false);
             self.transfer_place(else_expr, &mut other, scopes, var_types, false);
             join_changed(state, &other);
@@ -1547,7 +1596,7 @@ impl MoveChecker {
             return;
         };
         // `Event.Idle` builds a value.
-        if !var_types.contains_key(&place.local) && self.facts.enum_variants.contains_key(&place.local) {
+        if !var_types.contains_key(&place.local) && self.facts.zero_variants.contains_key(&place.local) {
             return;
         }
         let Some(ty) = value.ty.get().filter(|ty| self.facts.is_tracked(ty)) else {
@@ -1681,6 +1730,10 @@ impl MoveChecker {
         };
         if let Some(emptied) = var.whole {
             let message = use_of_empty_value(var, emptied, &place.local);
+            // The first use without a value says it all.
+            if var.unassigned && self.errors.iter().any(|error| error.note_span == Some(emptied.span) && error.message == message) {
+                return;
+            }
             self.error_with_note(message, span, Some(emptied.span), emptied.reason);
             return;
         }
@@ -1720,9 +1773,9 @@ impl MoveChecker {
         }
     }
 
-    /// The first part of `place` that holds no value because it belongs to an
-    /// array of owned elements, which is not zero-filled; with the gap, whether
-    /// it stands for the array's unwritten elements. `root` is the type of the
+    /// The first part of `place` that holds no value: it belongs to an array of
+    /// owned elements, which is not zero-filled, or zero is not a value of its
+    /// type. With the gap, whether it stands for the array's unwritten elements. `root` is the type of the
     /// local and `written` what was assigned in it.
     fn unwritten(
         &self,
@@ -1752,7 +1805,7 @@ impl MoveChecker {
         place: &Place,
         ty: &ast::Type,
     ) -> Option<(Place, bool)> {
-        if !self.holds_owned_array(ty, &mut Vec::new())
+        if (self.facts.has_zero_value(ty, &mut Vec::new()) && !self.holds_owned_array(ty, &mut Vec::new()))
             || written.iter().any(|w| w.is_prefix_of(place))
         {
             return None;
@@ -1783,7 +1836,9 @@ impl MoveChecker {
                 .map(|(i, ty)| (Projection::ArrayElement(i), ty))
                 .collect(),
             _ => {
-                let info = self.facts.struct_fields.get(&Facts::owner_key(ty))?;
+                let owner = Facts::owner_key(ty);
+                // An enum is written as a whole.
+                let info = self.facts.struct_fields.get(&owner).filter(|_| !self.facts.zero_variants.contains_key(&owner))?;
                 let substitutions = Self::generic_substitutions(ty, info);
                 info.fields
                     .iter()
@@ -2244,14 +2299,19 @@ impl MoveChecker {
         path: &str,
         var_types: &FxHashMap<String, ast::Type>,
     ) -> bool {
-        if path.is_empty() {
-            return true;
-        }
-        if let Some(ty) = self.get_field_type(root_name, path, var_types) {
-            self.facts.is_tracked(&ty)
-        } else {
-            false
-        }
+        self.get_field_type(root_name, path, var_types).is_some_and(|ty| self.facts.is_tracked(&ty))
+    }
+
+    /// The state of the variable `name` if it owns its value. A variable whose
+    /// type copies has a state too while it may lack a value, but it is never
+    /// moved from.
+    fn owned_state<'s>(
+        &self,
+        name: &str,
+        state: &'s mut State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) -> Option<&'s mut VarState> {
+        state.get_mut(name).filter(|_| self.is_path_tracked(name, "", var_types))
     }
 
     fn declare(
@@ -2293,12 +2353,11 @@ impl MoveChecker {
                 old_locked,
                 old_borrowed,
             ));
-        } else if old_locked.is_some() || old_borrowed {
-            // An untyped local leaves the state alone but still shadows the
-            // locked name until its scope ends.
+        } else if old_locked.is_some() || old_borrowed || state.contains_key(name) {
+            // An untyped local shadows the outer name until its scope ends.
             scopes.last_mut().expect("scope stack is non-empty").push((
                 name.to_string(),
-                state.get(name).cloned(),
+                state.remove(name),
                 var_types.get(name).cloned(),
                 self.owner_bindings.get(name).cloned(),
                 old_locked,
@@ -2627,9 +2686,14 @@ impl MoveChecker {
         self.declare_pattern(&binding.pattern, binding.type_annotation.as_ref(), state, scopes, var_types);
         if binding.initializer.is_none()
             && let Some(name) = name
-            && let Some(var) = state.get_mut(&name.name)
+            && let Some(ty) = &binding.type_annotation
         {
-            var.mark_unassigned(name.span);
+            // A `static` starts as zero bytes, and keeps what an earlier call stored.
+            if binding.is_static && !self.facts.has_zero_value(ty, &mut Vec::new()) {
+                self.error(msg::needs_an_initializer(&name.name, &crate::types::Type::from_ast(ty)), name.span);
+            } else if !binding.is_static || self.facts.is_tracked(ty) {
+                state.entry(name.name.clone()).or_default().mark_unassigned(name.span);
+            }
         }
     }
 
@@ -2663,7 +2727,7 @@ impl MoveChecker {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
                 self.check_expr(expr, state, scopes, var_types);
-                if let Some(var) = state.get_mut(&ident.name) {
+                if let Some(var) = self.owned_state(&ident.name, state, var_types) {
                     var.mark_moved(expr.span, msg::NOTE_VALUE_MOVED_BY_RETURN);
                 } else {
                     self.reject_bare_untracked(expr, state, var_types);
@@ -2699,7 +2763,7 @@ impl MoveChecker {
                             && expr.ty.get().is_none_or(|ty| self.facts.is_tracked(&ty))
                     });
                     if let Some(place) = place
-                        && let Some(var) = state.get_mut(&place.local)
+                        && let Some(var) = self.owned_state(&place.local, state, var_types)
                     {
                         var.mark_place_moved(&place, expr.span, msg::NOTE_VALUE_MOVED_BY_RETURN);
                         self.record_transfer(expr);
@@ -2747,11 +2811,12 @@ impl MoveChecker {
         for _ in 0..MAX_LOOP_PASSES {
             let mut pass = head.clone();
             let mut pass_scopes = scopes.clone();
-            if let Some(condition) = condition {
-                self.check_expr(condition, &mut pass, &mut pass_scopes, var_types);
-            }
+            let unmet = match condition {
+                Some(condition) => self.check_condition(condition, &mut pass, &mut pass_scopes, var_types),
+                None => pass.clone(),
+            };
             if !endless {
-                join_state(&mut exit, &pass);
+                join_state(&mut exit, &unmet);
             }
             self.loops.push(LoopFrame {
                 depth: pass_scopes.len(),
@@ -2871,14 +2936,15 @@ impl MoveChecker {
                         var_types,
                     );
                 } else {
-                    if !self.binds_shared_reference(expr.span, 0) {
-                        Self::assign_through(receiver, state);
+                    // A receiver that is a reference or pointer is read.
+                    if !self.binds_shared_reference(expr.span, 0) && !self.is_indirect(receiver, var_types) {
+                        self.assign_through(receiver, state, var_types);
                     }
                     self.check_expr(receiver, state, scopes, var_types);
                 }
                 let first = usize::from(self.named_type(receiver, var_types).is_none());
                 for (i, arg) in arguments.iter().enumerate() {
-                    self.assign_through_argument(expr.span, first + i, arg, state);
+                    self.assign_through_argument(expr.span, first + i, arg, state, var_types);
                     let target = self.parameter_type(expr.span, first + i, arg, None);
                     let by_value = target.as_ref().map_or_else(
                         || self.method_has_value_argument(receiver, &method.name, i, var_types),
@@ -2907,7 +2973,7 @@ impl MoveChecker {
                     _ => None,
                 };
                 for (i, arg) in arguments.iter().enumerate() {
-                    self.assign_through_argument(expr.span, i, arg, state);
+                    self.assign_through_argument(expr.span, i, arg, state, var_types);
                     let target = self.parameter_type(expr.span, i, arg, function.ty.get());
                     // Functions and overloads share names, so the resolved one decides.
                     let by_value = target.as_ref().map_or_else(
@@ -2928,7 +2994,8 @@ impl MoveChecker {
                         function,
                         arguments,
                     } => {
-                        for arg in arguments {
+                        for (i, arg) in arguments.iter().enumerate() {
+                            self.assign_through_argument(inner.span, i, arg, state, var_types);
                             self.reject_reference_move(arg, false);
                             let reason = msg::NOTE_VALUE_MOVED_INTO_LAUNCH;
                             self.move_value_argument(arg, reason, state, scopes, var_types);
@@ -2974,6 +3041,9 @@ impl MoveChecker {
                 end,
                 step,
             } => {
+                if self.is_array(object, var_types) {
+                    self.assign_through(object, state, var_types);
+                }
                 self.check_expr(object, state, scopes, var_types);
                 for bound in [start, end, step].into_iter().flatten() {
                     self.check_expr(bound, state, scopes, var_types);
@@ -2981,7 +3051,7 @@ impl MoveChecker {
             }
             ast::ExpressionKind::Reference { expression, is_mutable } => {
                 if *is_mutable {
-                    Self::assign_through(expression, state);
+                    self.assign_through(expression, state, var_types);
                 }
                 self.check_expr(expression, state, scopes, var_types);
             }
@@ -2994,6 +3064,10 @@ impl MoveChecker {
                     // Evaluate RHS first (in case it uses or moves resources).
                     self.transfer_value(right, left.ty.get().as_ref(), state, scopes, var_types);
                     self.check_place_operands(left, state, scopes, var_types);
+                    if let Some(base) = self.indirection(left, var_types).filter(|base| is_plain_place(base)) {
+                        self.check_expr(base, state, scopes, var_types);
+                        return;
+                    }
 
                     match place_from_expr(left) {
                         Some(place) if place.projections.is_empty() => {
@@ -3002,7 +3076,15 @@ impl MoveChecker {
                             }
                         }
                         Some(place) => {
-                            if let Some(var) = state.get_mut(&place.local) {
+                            // A computed index may leave out some elements,
+                            // which matters if zero is not a value of theirs.
+                            let fills = !place.projections.contains(&Projection::Index)
+                                || self
+                                    .place_type(left, var_types)
+                                    .is_none_or(|ty| self.facts.has_zero_value(&ty, &mut Vec::new()));
+                            if let Some(var) =
+                                state.get_mut(&place.local).filter(|var| fills || !var.unassigned && !var.zero_filled)
+                            {
                                 var.assign_part(&place);
                                 match var.whole {
                                     Some(emptied) => {
@@ -3025,11 +3107,8 @@ impl MoveChecker {
                     operator,
                     ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr
                 ) {
-                    // The right operand runs only on some paths.
-                    self.check_expr(left, state, scopes, var_types);
-                    let mut taken = state.clone();
-                    self.check_expr(right, &mut taken, scopes, var_types);
-                    join_changed(state, &taken);
+                    let unmet = self.check_condition(expr, state, scopes, var_types);
+                    join_changed(state, &unmet);
                 } else {
                     self.check_expr(left, state, scopes, var_types);
                     self.check_expr(right, state, scopes, var_types);
@@ -3040,12 +3119,12 @@ impl MoveChecker {
             }
             ast::ExpressionKind::Unary { operand, .. }
             | ast::ExpressionKind::Postfix { operand, .. }
-            | ast::ExpressionKind::Cast {
-                expression: operand,
-                ..
-            }
             | ast::ExpressionKind::Comptime(operand) => {
                 self.check_expr(operand, state, scopes, var_types);
+            }
+            ast::ExpressionKind::Cast { expression, target_type } => {
+                self.assign_through_view(expression, target_type, state, var_types);
+                self.check_expr(expression, state, scopes, var_types);
             }
             // The result of a conditional is a new value, so it takes the arm
             // that runs even where it is only read.
@@ -3070,14 +3149,14 @@ impl MoveChecker {
                 then_branch,
                 else_branch,
             } => {
-                self.check_expr(condition, state, scopes, var_types);
+                let unmet = self.check_condition(condition, state, scopes, var_types);
                 // Branches that never fall through (return / break / continue)
                 // do not contribute their end-state to the merge.
 
                 let mut then_state = state.clone();
                 let mut then_scopes = scopes.clone();
                 self.check_block(then_branch, &mut then_state, &mut then_scopes, var_types);
-                let mut else_state = state.clone();
+                let mut else_state = unmet;
                 let mut else_scopes = scopes.clone();
                 if let Some(else_branch) = else_branch {
                     self.check_block(else_branch, &mut else_state, &mut else_scopes, var_types);
@@ -3145,8 +3224,7 @@ impl MoveChecker {
                         .cloned()
                 });
                 // Each arm is an independent path from the pre-match state;
-                // arms that never fall through do not contribute. The
-                // pre-match state joins only when no arm may match.
+                // arms that never fall through do not contribute.
                 let mut merged: Option<State> = None;
                 // A heap container keeps owning its elements, so an arm cannot
                 // move payloads out of one, as `move v[i]` cannot.
@@ -3226,12 +3304,12 @@ impl MoveChecker {
                     if has_move && !container_move {
                         if let Some(place) = indexed {
                             // An element place is index-insensitive, like `move v[i]`.
-                            if let Some(var) = arm_state.get_mut(&place.local) {
+                            if let Some(var) = self.owned_state(&place.local, &mut arm_state, var_types) {
                                 let note = msg::NOTE_VALUE_MOVED_HERE;
                                 var.mark_place_moved(&place, expression.span, note);
                             }
                         } else if let Some((root, path)) = expr_root_and_path(expression)
-                            && let Some(var) = arm_state.get_mut(&root)
+                            && let Some(var) = self.owned_state(&root, &mut arm_state, var_types)
                         {
                             let place = place_from_root_and_path(&root, &path);
                             var.empty(&place, expression.span, msg::NOTE_VALUE_MOVED_HERE);
@@ -3280,11 +3358,7 @@ impl MoveChecker {
                         Self::join_exit(&mut merged, state, &arm_state);
                     }
                 }
-                if !self.match_is_exhaustive(arms, scrutinee.as_ref()) {
-                    let fallthrough = state.clone();
-                    Self::join_exit(&mut merged, state, &fallthrough);
-                }
-                // With no reachable exit the code after the match is dead.
+                // The type checker proved that some arm matches. With no reachable exit the code after the match is dead.
                 if let Some(merged) = merged {
                     *state = merged;
                 }
@@ -3292,17 +3366,31 @@ impl MoveChecker {
             ast::ExpressionKind::Block(block) => {
                 self.check_block_yielding(block, true, state, scopes, var_types);
             }
-            ast::ExpressionKind::Lambda { body, .. } => {
+            ast::ExpressionKind::Lambda { parameters, body } => {
                 // A lambda body has its own exits: its `return` does not run
                 // the enclosing defers, and it cannot leave enclosing loops.
                 let defers = std::mem::take(&mut self.defers);
                 let loops = std::mem::take(&mut self.loops);
+                // Nothing says that the body runs, so what it assigns still
+                // counts as unassigned after it.
+                let unassigned: Vec<(String, VarState)> = state
+                    .iter()
+                    .filter(|(_, var)| var.is_unassigned() || var.zero_filled)
+                    .map(|(name, var)| (name.clone(), var.clone()))
+                    .collect();
+                scopes.push(Vec::new());
+                for parameter in parameters {
+                    self.declare(&parameter.name, parameter.type_annotation.as_ref(), state, scopes, var_types);
+                }
                 self.check_block(body, state, scopes, var_types);
+                self.pop_scope(state, scopes, var_types);
+                state.extend(unassigned);
                 self.defers = defers;
                 self.loops = loops;
             }
             ast::ExpressionKind::Initializer { items } => {
                 let ty = expr.ty.get();
+                self.reject_missing_elements(expr, items);
                 for (position, item) in items.iter().enumerate() {
                     let (value, part) = match item {
                         ast::InitializerItem::Positional(value) => (value, Part::Position(position)),
@@ -3337,7 +3425,20 @@ impl MoveChecker {
                     self.check_expr(value, state, scopes, var_types);
                 }
             }
-            ast::ExpressionKind::MacroCall { args, .. } => {
+            ast::ExpressionKind::MacroCall { name, args } => {
+                // The type of an operand is all that these need.
+                if matches!(name.name.as_str(), "size" | "align")
+                    && let [ast::MacroArg::Expression(operand)] = args.as_slice()
+                    && place_from_expr(operand).is_some()
+                {
+                    return;
+                }
+                if matches!(name.name.as_str(), "memcpy" | "memmove" | "memset")
+                    && let Some(ast::MacroArg::Expression(target)) = args.first()
+                    && let ast::ExpressionKind::Reference { expression, .. } = target.kind.as_ref()
+                {
+                    self.assign_through(expression, state, var_types);
+                }
                 for arg in args {
                     if let ast::MacroArg::Expression(expr) = arg {
                         self.check_expr(expr, state, scopes, var_types);
@@ -3345,6 +3446,71 @@ impl MoveChecker {
                 }
             }
             ast::ExpressionKind::Literal(_) | ast::ExpressionKind::TypeName(_) => {}
+        }
+    }
+
+    /// Rejects an initializer whose missing elements or fields would be zero
+    /// when their type has no zero value.
+    fn reject_missing_elements(&mut self, initializer: &ast::Expression, items: &[ast::InitializerItem]) {
+        let Some(ty) = initializer.ty.get() else {
+            return;
+        };
+        let complete = match ty.kind.as_ref() {
+            ast::TypeKind::Array(array) => {
+                let mut next = 0;
+                let mut filled = FxHashSet::default();
+                for item in items {
+                    if let ast::InitializerItem::Index { index, .. } = item {
+                        next = match index.kind.as_ref() {
+                            ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => *value,
+                            _ => continue,
+                        };
+                    }
+                    filled.insert(next);
+                    next += 1;
+                }
+                filled.len() as u64 >= array.size as u64
+            }
+            // Codegen reports a struct with only some of its fields.
+            _ => !items.is_empty(),
+        };
+        if !complete && !self.facts.has_zero_value(&ty, &mut Vec::new()) {
+            self.error(msg::initializer_leaves_no_value(&crate::types::Type::from_ast(&ty)), initializer.span);
+        }
+    }
+
+    /// Checks `condition` and leaves `state` as it is where the condition holds.
+    /// Returns the state where it does not: the right operand of `&&` ran only
+    /// if the left one held.
+    fn check_condition(
+        &mut self,
+        condition: &ast::Expression,
+        state: &mut State,
+        scopes: &mut Vec<Vec<ScopeEntry>>,
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) -> State {
+        match condition.kind.as_ref() {
+            ast::ExpressionKind::Binary { left, operator: ast::BinaryOperator::LogicalAnd, right } => {
+                let mut unmet = self.check_condition(left, state, scopes, var_types);
+                let right = self.check_condition(right, state, scopes, var_types);
+                join_changed(&mut unmet, &right);
+                unmet
+            }
+            ast::ExpressionKind::Binary { left, operator: ast::BinaryOperator::LogicalOr, right } => {
+                let mut unmet = self.check_condition(left, state, scopes, var_types);
+                let failed = self.check_condition(right, &mut unmet, scopes, var_types);
+                join_changed(state, &unmet);
+                failed
+            }
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Not, operand } => {
+                let mut met = self.check_condition(operand, state, scopes, var_types);
+                std::mem::swap(state, &mut met);
+                met
+            }
+            _ => {
+                self.check_expr(condition, state, scopes, var_types);
+                state.clone()
+            }
         }
     }
 
@@ -3372,7 +3538,7 @@ impl MoveChecker {
             && place.projections.iter().any(Projection::is_element)
         {
             self.require(&place, inner.span, state, var_types);
-            match state.get_mut(&place.local) {
+            match self.owned_state(&place.local, state, var_types) {
                 Some(var) => var.mark_place_moved(&place, inner.span, note),
                 None => self.check_expr(inner, state, scopes, var_types),
             }
@@ -3453,6 +3619,9 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
+        if let Some(target) = target {
+            self.assign_through_view(arg, target, state, var_types);
+        }
         if by_value {
             if self.is_converted(arg, target) {
                 self.check_expr(arg, state, scopes, var_types);
@@ -3732,37 +3901,6 @@ impl MoveChecker {
             .collect()
     }
 
-    /// Whether some arm always matches: an unguarded catch-all, or unguarded
-    /// arms that take every variant of an enum scrutinee whatever its payloads.
-    fn match_is_exhaustive(&self, arms: &[ast::MatchArm], scrutinee: Option<&ast::Type>) -> bool {
-        let unguarded = || arms.iter().filter(|arm| arm.guard.is_none());
-        if unguarded().any(|arm| !Self::pattern_is_refutable(&arm.pattern)) {
-            return true;
-        }
-        let Some(variants) = scrutinee.and_then(|ty| self.facts.enum_variants.get(&Facts::owner_key(ty)))
-        else {
-            return false;
-        };
-        let binds_any = |p: &ast::Pattern| {
-            matches!(
-                p.kind,
-                ast::PatternKind::Identifier(_) | ast::PatternKind::Move(_) | ast::PatternKind::Wildcard
-            )
-        };
-        variants.iter().all(|name| {
-            unguarded().any(|arm| match &arm.pattern.kind {
-                ast::PatternKind::Enum { variant, data, .. } if &variant.name == name => {
-                    match data.as_deref().map(|d| &d.kind) {
-                        None => true,
-                        Some(ast::PatternKind::Tuple(items)) => items.iter().all(binds_any),
-                        Some(_) => binds_any(data.as_deref().expect("data is present")),
-                    }
-                }
-                _ => false,
-            })
-        })
-    }
-
     /// Joins one reachable exit of a match into `merged`, the first exit
     /// seeding it, over the names of the pre-match `state`.
     fn join_exit(merged: &mut Option<State>, state: &State, exit: &State) {
@@ -3803,23 +3941,97 @@ impl MoveChecker {
         index: usize,
         argument: &ast::Expression,
         state: &mut State,
+        var_types: &FxHashMap<String, ast::Type>,
     ) {
         if let ast::ExpressionKind::Reference { expression, is_mutable: false } =
             argument.kind.as_ref()
             && !self.binds_shared_reference(call, index)
         {
-            Self::assign_through(expression, state);
+            self.assign_through(expression, state, var_types);
         }
     }
 
+    /// Marks a place as assigned if turning `value` into a `target` makes a view
+    /// that can write to it: the address of `x` in `(u8*)&x` and `T* p = &x`,
+    /// or an array that becomes a pointer or a slice.
+    fn assign_through_view(
+        &self,
+        value: &ast::Expression,
+        target: &ast::Type,
+        state: &mut State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
+        let place = match value.kind.as_ref() {
+            ast::ExpressionKind::Reference { expression, is_mutable: false } => expression,
+            _ if self.is_array(value, var_types) => value,
+            _ => return,
+        };
+        match target.kind.as_ref() {
+            // What a raw pointer does is the program's responsibility.
+            ast::TypeKind::Pointer(pointer) if pointer.is_mutable => self.write_through(place, state, var_types),
+            // System calls take an address as an integer.
+            ast::TypeKind::Primitive(_) if !std::ptr::eq(place, value) => self.write_through(place, state, var_types),
+            ast::TypeKind::Slice(_) | ast::TypeKind::Named(_) if Facts::is_view_type(target) => {
+                self.assign_through(place, state, var_types);
+            }
+            _ => {}
+        }
+    }
+
+    fn is_array(&self, expr: &ast::Expression, var_types: &FxHashMap<String, ast::Type>) -> bool {
+        self.place_type(expr, var_types).is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)))
+    }
+
     /// Makes the local under the place `expr` usable when it was declared
-    /// without a value, because `expr` is written through a borrow.
-    fn assign_through(expr: &ast::Expression, state: &mut State) {
-        if let Some(place) = place_from_expr(expr)
+    /// without a value, because `expr` is written through a borrow. What
+    /// borrows it may read it first, so a type without a zero value stays
+    /// unassigned.
+    fn assign_through(&self, expr: &ast::Expression, state: &mut State, var_types: &FxHashMap<String, ast::Type>) {
+        if self
+            .place_type(expr, var_types)
+            .is_none_or(|ty| self.facts.has_zero_value(&ty, &mut Vec::new()))
+        {
+            self.write_through(expr, state, var_types);
+        }
+    }
+
+    fn write_through(&self, expr: &ast::Expression, state: &mut State, var_types: &FxHashMap<String, ast::Type>) {
+        if self.indirection(expr, var_types).is_none()
+            && let Some(place) = place_from_expr(expr)
             && let Some(var) = state.get_mut(&place.local)
         {
             var.assign_part(&place);
         }
+    }
+
+    fn place_type(&self, expr: &ast::Expression, var_types: &FxHashMap<String, ast::Type>) -> Option<ast::Type> {
+        self.receiver_type(expr, var_types).or_else(|| expr.ty.get())
+    }
+
+    fn is_indirect(&self, expr: &ast::Expression, var_types: &FxHashMap<String, ast::Type>) -> bool {
+        self.place_type(expr, var_types)
+            .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)))
+    }
+
+    /// The reference, pointer or view through which the place `expr` is
+    /// reached: `p` in `*p`, `p.x` and `p[i].x`. Writing to `expr` reads it.
+    fn indirection<'e>(
+        &self,
+        expr: &'e ast::Expression,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) -> Option<&'e ast::Expression> {
+        let (base, indexed) = match expr.kind.as_ref() {
+            ast::ExpressionKind::FieldAccess { object, .. } => (object, false),
+            ast::ExpressionKind::Index { object, .. } => (object, true),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => (operand, false),
+            _ => return None,
+        };
+        let view = self.is_indirect(base, var_types)
+            || indexed
+                && self
+                    .place_type(base, var_types)
+                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Slice(_) | ast::TypeKind::Named(_)));
+        if view { Some(base) } else { self.indirection(base, var_types) }
     }
 
     fn pattern_has_move(pattern: &ast::Pattern) -> bool {
@@ -4088,16 +4300,16 @@ mod tests {
             assert!(errors.moves.contains(&rejected), "{misuse}: {errors:?}");
         }
         for control in [
-            "Bag<i64> bag; i64 n = bag[0];",
-            "Bag<Text> bag; i64 n = bag[0].inspect();",
-            "Bag<Card> bag; i64 n = bag[0].n;",
-            "Bag<Card> bag; i64 n = bag[0].text.inspect();",
-            "Bag<Bag<Card>> bags; i64 n = bags[0][0].n;",
-            "Deck<i64> deck; i64 n = deck[0].n;",
+            "Bag<i64> bag = {}; i64 n = bag[0];",
+            "Bag<Text> bag = {}; i64 n = bag[0].inspect();",
+            "Bag<Card> bag = {}; i64 n = bag[0].n;",
+            "Bag<Card> bag = {}; i64 n = bag[0].text.inspect();",
+            "Bag<Bag<Card>> bags = {}; i64 n = bags[0][0].n;",
+            "Deck<i64> deck = {}; i64 n = deck[0].n;",
             // `Item` is Card, whose `n` is i64, though Other's `n` is owned.
-            "Deck<Other> deck; i64 n = deck[0].n;",
-            "Count<Text> counts; i64 n = counts[0];",
-            "Bag<Outer> boxes; i64 n = boxes[0].inner.items[0].inspect();",
+            "Deck<Other> deck = {}; i64 n = deck[0].n;",
+            "Count<Text> counts = {}; i64 n = counts[0];",
+            "Bag<Outer> boxes = {}; i64 n = boxes[0].inner.items[0].inspect();",
         ] {
             let errors = errors_in(control);
             assert!(errors.types.is_empty() && errors.moves.is_empty(), "{control}: {errors:?}");
@@ -4326,7 +4538,7 @@ mod tests {
         assert!(errors.types.is_empty() && errors.moves.is_empty(), "{errors:?}");
         // Typeck's choice decides between overloads of one arity.
         let errors =
-            errors_in("Text text = fresh(); Sink k; i64 a = text.inspect(k); i64 b = text.inspect(k);");
+            errors_in("Text text = fresh(); Sink k = {}; i64 a = text.inspect(k); i64 b = text.inspect(k);");
         assert!(errors.types.is_empty() && errors.moves.is_empty(), "{errors:?}");
         for consumed in ["text.inspect(1);", "text.peek(1);", "text.absorb();", "text.absorb(1, 2);"]
         {

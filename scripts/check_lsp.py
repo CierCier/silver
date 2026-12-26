@@ -998,7 +998,7 @@ class NativeLsp(unittest.TestCase):
                 "    Pair p; p.left = mk(3); p.right = mk(4);\n"
                 "    take(move p.left);\n"
                 "    p.left = mk(5);\n"
-                "    Tok s = mk(6); i64 ids[2]; ids[slot(move s)] += 1;\n"
+                "    Tok s = mk(6); i64 ids[2] = {}; ids[slot(move s)] += 1;\n"
                 "    Tok r = mk(7); Tok rs[1]; rs[0] = mk(8); rs[slot(move r)].id += 1;\n"
                 "    Rec q; q.n = 0; q.token = mk(9); q.n += eat(move q); i64 qn = q.n;\n"
                 "    return peek(&t) + peek(&p.left);\n"
@@ -1052,7 +1052,7 @@ class NativeLsp(unittest.TestCase):
                 "    dup(mk(1)); dup(mk(2)); dup(3);\n"
                 "    GW<Tok> w = { .inner = mk(4) }; g(move w);\n"
                 "    GW<i64> n = { .inner = 5 }; g(n);\n"
-                "    Crate<Tok> c; b4(move c); Crate<i64> d; b4(d);\n"
+                "    Crate<Tok> c = {}; b4(move c); Crate<i64> d = {}; b4(d);\n"
                 "    once(mk(6)); both(mk(7), mk(8));\n"
                 "    outer(mk(9)); outer(10); fan(mk(11), 40); fan(12, 40);\n"
                 "    Tok r = back(mk(13)); i64 k = back(14);\n"
@@ -4507,7 +4507,7 @@ class NativeLsp(unittest.TestCase):
         text = ("trait Readable { i32 read(&self); }\nstruct First {}\nstruct Second {}\n"
                 "impl Readable for First { i32 read(&self) { return 1; } }\n"
                 "impl Readable for Second { i32 read(&self) { return 2; } }\n"
-                "i32 main() { First first; Second second; return first.read() + second.read(); }\n")
+                "i32 main() { First first = {}; Second second = {}; return first.read() + second.read(); }\n")
         uri = self.open(text)
         edit = self.session.result("textDocument/rename", {**self.at(uri, text, "read"), "newName": "fetch"})
         offsets = []

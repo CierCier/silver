@@ -355,8 +355,17 @@ pub fn use_before_initialized(name: &str, part: &str) -> String {
     format!("use of '{name}' before '{part}' is initialized")
 }
 
+/// `name` is a global or a `static`, which nothing assigns before it is read.
+pub fn needs_an_initializer(name: &str, ty: &impl Display) -> String {
+    format!("'{name}' needs an initializer: without one it is all zero bytes, which '{ty}' has no value for")
+}
+
 pub fn global_task_cannot_be_waited_for(place: &impl Display) -> String {
     format!("`wait` takes the task out of '{place}', but a global keeps its value; keep the task in a local, or in a `Vec` and wait for `pop()`")
+}
+
+pub fn initializer_leaves_no_value(ty: &impl Display) -> String {
+    format!("this initializer leaves out part of a '{ty}': the rest would be zero bytes, which it has no value for")
 }
 
 pub fn use_of_uninitialized_value(name: &str) -> String {

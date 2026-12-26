@@ -23,15 +23,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
 ## Deviations
 
-**`D2`** `init.before-use`: only types that move are checked. A number reads as zero. A
-reference reads as null, and using it crashes
-([#127](https://github.com/CierCier/silver/issues/127)).
-
-```silver accepted
-&i32 r;
-@println("{}", *r);
-```
-
 **`D3`** `decl.visibility`: `private` has no effect. Another file can read a private
 field and call a private function.
 
@@ -209,4 +200,28 @@ i32 main() {
     @println("{}", d.n);
     return 0;
 }
+```
+
+**`D24`** `own.element`: after `move a[i]`, assigning `a[j]` makes every element usable,
+although `j` may be another index.
+
+```silver accepted
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { } }
+void eat(D d) { }
+i32 main() {
+    D a[2] = { { .n = 1 }, { .n = 2 } };
+    i32 i = 0;
+    i32 j = 1;
+    eat(move a[i]);
+    a[j] = { .n = 3 };
+    return a[i].n;
+}
+```
+
+**`D25`** `decl.static`: a `static` local without an initializer does not compile.
+
+```silver rejected="invalid LLVM IR"
+i32 next() { static i32 n; n += 1; return n; }
+i32 main() { return next() - 1; }
 ```

@@ -68,7 +68,7 @@ limit = 2;
 Tests: `const_*`
 
 **`decl.global`** The initializer of a global is computed at compile time. A global
-without one is all zero bytes. Constants can refer to each other in any order,
+without one is all zero bytes, if its type has such a value (`init.no-zero`). Constants can refer to each other in any order,
 but not in a cycle.
 
 **`decl.static`** A `static` local keeps its value between calls.

@@ -863,7 +863,7 @@ Silver uses **C-style syntax**: type before name. An initializer-less binding
 declares the variable with its annotated type.
 ```silver
 i32 x = 42;           // C-style declaration (idiomatic)
-f64 y;                // uninitialized (allowed; drop-flag caveats apply)
+f64 y;                // no value yet: assign it before reading it
 ```
 
 **Inferred bindings**: `let name = expr;` declares a local whose type is
@@ -1669,10 +1669,13 @@ on every path before it is read or moved, unless part of it is assigned: the
 unassigned fields of a value built field by field keep their zero value. A
 whole array of owned elements needs every element assigned before it, or a
 struct that holds it, is read or moved; a read of another field of that struct
-is unaffected. A
-method that takes `*self` or `&mut self`, and `&mut x` or `&x` passed to a `T*`
-parameter, may initialize the storage in place, so `Vec<i64> v; v.push(1);`
-is accepted. Such a borrow of a value that was moved out is still rejected.
+is unaffected. The same goes for a reference, which cannot be null, and for an
+enum without a variant numbered 0. A global or `static` of such a type needs an
+initializer. A
+method that takes `*self` or `&mut self`, `&mut x`, and `&x` or an array passed
+as a `T*`, may initialize the storage in place, so `Vec<i64> v; v.push(1);`
+and `u8 buf[64]; read(fd, buf, 64);` are accepted. Such a borrow of a value that
+was moved out is still rejected.
 
 A reference does not own its value, so a bare `*view` or `view.field` that owns
 a resource cannot be passed by value, stored, returned or matched with a `move`

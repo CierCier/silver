@@ -1,0 +1,51 @@
+// safety: compile-fail
+// error: use of uninitialized value 'number'
+// error: use of uninitialized value 'counter'
+// error: use of uninitialized value 'reference'
+// error: use of uninitialized value 'list'
+// error: use of uninitialized value 'pointer'
+// error: use of uninitialized value 'lent'
+// error: use of uninitialized value 'callback'
+// error: use of uninitialized value 'color'
+// error: use of possibly uninitialized value 'branch'
+// error: use of possibly uninitialized value 'looped'
+// error: use of possibly uninitialized value 'later'
+//
+// A type that copies needs a value before it is read, as every type does.
+// Writing through a reference or pointer reads the reference or pointer.
+import std.mem.vec;
+
+enum Color { Red = 3; Blue = 5; }
+
+bool fill(i32* out) { *out = 1; return true; }
+i32 read(&i32 value) { return *value; }
+
+i32 main() {
+    bool flag = fill((i32*)0);
+    i32 number;
+    i32 sum = number;
+    i32 counter;
+    counter += 1;
+    &i32 reference;
+    sum += *reference;
+    &mut Vec<i32> list;
+    list.push(1);
+    i32* pointer;
+    *pointer = 2;
+    i32 lent;
+    sum += read(&lent);
+    i32(i32) callback;
+    sum += callback(1);
+    Color color;
+    sum += match color { Red: 1, Blue: 2 };
+    i32 branch;
+    if (flag) { branch = 1; }
+    sum += branch;
+    i32 looped;
+    while (flag) { looped = 1; flag = false; }
+    sum += looped;
+    // `fill` ran only if `flag` held.
+    i32 later;
+    if (flag || fill(&later)) { sum += later; }
+    return sum;
+}
