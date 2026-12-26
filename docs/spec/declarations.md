@@ -118,7 +118,19 @@ does not have to (`match.pattern`).
 **`trait.method`** An `impl T { ... }` block adds methods to a type. The first
 parameter says how the method takes the value: `self` by value, `&self` and
 `&mut self` by reference, `*self` by raw pointer. A function without one is
-called on the type: `Vec<i64>.new()`.
+called on the type: `Vec<i64>.new()` or `T.make()`.
+
+```silver prints="4"
+trait Make { i32 make(); }
+struct S { i32 a; }
+impl Make for S { i32 make() { return 4; } }
+i32 call<T{Make}>(&T _x) { return T.make(); }
+i32 main() {
+    S s = { .a = 1 };
+    @println("{}", call(&s));
+    return 0;
+}
+```
 
 **`trait.impl`** `impl Trait for T` must define every method of the trait that has
 no default body. A type implements a trait at most once for the same trait

@@ -181,13 +181,19 @@ impl<'a> Index<'a> {
             ast::ItemKind::Trait(declaration) => {
                 for member in &declaration.items {
                     let ast::TraitItemKind::Function(method) = member else { continue };
-                    self.trait_methods.entry(&method.name.name).or_default().push(Callable {
+                    let takes_receiver =
+                        method.parameters.first().is_some_and(|param| param.name.name == "self");
+                    let callable = Callable {
                         name: &method.name.name,
                         parameters: &method.parameters,
                         return_type: method.return_type.as_ref(),
                         body: method.default_body.as_ref(),
-                        takes_receiver: true,
-                    });
+                        takes_receiver,
+                    };
+                    self.callables
+                        .entry(CallableIdentity::from_decl_span(method.name.span, true))
+                        .or_insert(callable);
+                    self.trait_methods.entry(&method.name.name).or_default().push(callable);
                 }
             }
             _ => {}
@@ -269,9 +275,9 @@ impl<'a> Index<'a> {
         self.consuming.get(&(site(span), method.to_string())).copied().unwrap_or(false)
     }
 
-    /// Whether `name` is a struct or enum.
+    /// Whether `name` is a struct, enum, or type parameter in scope.
     pub(super) fn is_type(&self, name: &str) -> bool {
-        self.members.contains_key(name)
+        self.members.contains_key(name) || self.type_parameters.borrow().contains(name)
     }
 
     /// A value whose destruction or move ends its storage.

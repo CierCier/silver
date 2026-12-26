@@ -1486,7 +1486,9 @@ impl<'a> Walker<'a> {
         if mutates {
             self.check_mutable_receiver(state, receiver, method);
         }
-        let parameters = callable.map(|callable| &callable.parameters[1..]).unwrap_or_default();
+        let parameters = callable
+            .and_then(|callable| callable.parameters.get(1..))
+            .unwrap_or_default();
         // A `&self` receiver is borrowed while the arguments run.
         let held = (is_place(receiver) && !consumed && !mutates && callable.is_some()).then(|| {
             let mut lent = Roots::new();
