@@ -175,6 +175,15 @@ in the order they are declared, or its elements by index. A `drop` method must
 not destroy the fields itself. An enum that implements `Drop` is the exception:
 its `drop` must destroy the payload.
 
+```silver error="Drop requires"
+struct D { i32 n; }
+impl Drop for D { void drop(self) { } }
+i32 main() {
+    D d = { .n = 1 };
+    return 0;
+}
+```
+
 **`own.drop-order`** Leaving a block destroys its variables in reverse order of
 declaration, in one sequence with its `defer` statements. Places that are empty
 are skipped.

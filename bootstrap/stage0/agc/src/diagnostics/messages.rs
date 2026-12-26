@@ -149,6 +149,9 @@ pub fn drop_needs_named_type(owner: &str) -> String {
     format!("Drop can only be implemented for a struct or enum, not '{owner}'")
 }
 
+pub const DROP_SIGNATURE: &str =
+    "Drop requires 'void drop(*self)' or 'void drop(&mut self)'";
+
 pub const INHERENT_DROP_NOT_TRAIT_IMPL: &str =
     "inherent method 'drop' is not a Drop trait impl; consider 'impl Drop<T> for T' instead";
 

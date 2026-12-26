@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: Drop requires
+//
+// Drop.drop cannot take shared `&self`; it requires `*self` or `&mut self`.
+struct D {
+    i32 n;
+}
+
+impl Drop for D {
+    void drop(&self) {}
+}
+
+i32 main() {
+    D d = { .n = 1 };
+    return d.n;
+}

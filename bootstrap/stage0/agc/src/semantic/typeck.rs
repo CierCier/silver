@@ -1078,6 +1078,33 @@ impl TypeChecker {
                     impl_item.self_type.span,
                 ),
             }
+            let drop_methods: Vec<&ast::ImplFunction> = impl_item
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    ast::ImplItemKind::Function(func) if func.name.name == "drop" => Some(func.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            if drop_methods.is_empty() {
+                self.error(msg::DROP_SIGNATURE, impl_item.self_type.span);
+            } else {
+                for func in drop_methods {
+                    let returns_void = func.return_type.as_ref().is_none_or(|ret| {
+                        matches!(ret.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::Void))
+                    });
+                    let valid = matches!(
+                        func.method_kind,
+                        ast::MethodKind::InstancePointer { is_mutable: true }
+                    ) && func.parameters.len() == 1
+                        && !func.is_variadic
+                        && func.generics.is_none()
+                        && returns_void;
+                    if !valid {
+                        self.error(msg::DROP_SIGNATURE, func.name.span);
+                    }
+                }
+            }
         }
     }
 

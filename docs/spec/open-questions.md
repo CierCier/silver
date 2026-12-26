@@ -129,18 +129,6 @@ f64 b = 2.0;
 @println("{}", a % b);
 ```
 
-**`D12`** `own.drop`: a `Drop` whose method takes `self` by value is not reported as a
-mistake. The compiler fails later with invalid LLVM IR.
-
-```silver rejected="invalid LLVM IR"
-struct D { i32 n; }
-impl Drop for D { void drop(self) { } }
-i32 main() {
-    D d = { .n = 1 };
-    return 0;
-}
-```
-
 **`D13`** `type.scalar`: `c32`, `c64`, `c80` and literals such as `3.5i` are reserved for
 complex numbers, but no program can use them.
 
