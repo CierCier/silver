@@ -143,7 +143,7 @@ impl<'a> Scan<'a> {
                 self.expression(start);
                 self.expression(end);
             }
-            PatternKind::Literal(_) | PatternKind::Wildcard => {}
+            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
         }
     }
 }

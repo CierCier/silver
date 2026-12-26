@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: '-nan' is not a valid match pattern; use 'nan' to match any NaN
+//
+// `match.pattern`: `nan` already ignores the sign.
+i32 main() {
+    f64 value = 1.0;
+    return match value { -nan: 10, _: 20 };
+}

@@ -137,10 +137,14 @@ impl<'t> Parser<'t> {
     }
 
     pub(super) fn pattern(&mut self, binds: &mut Vec<TupleBind>) -> Result<Pattern, ParseError> {
-        self.nested(|p| p.pattern_parts(binds))
+        self.nested(|p| p.pattern_parts(binds, true))
     }
 
-    fn pattern_parts(&mut self, binds: &mut Vec<TupleBind>) -> Result<Pattern, ParseError> {
+    fn pattern_parts(
+        &mut self,
+        binds: &mut Vec<TupleBind>,
+        top_level: bool,
+    ) -> Result<Pattern, ParseError> {
         let Some(token) = self.peek() else {
             return self.error("expected match pattern");
         };
@@ -150,6 +154,42 @@ impl<'t> Parser<'t> {
         let start = self.pos;
         self.pos += 1;
         let span = self.prev();
+        if *token == Token::Minus {
+            let Some(next) = self.peek().cloned() else {
+                return self.error_at(span, "expected numeric literal or 'inf' after '-' in match pattern");
+            };
+            self.pos += 1;
+            let full_span = self.span_from(start);
+            return match next {
+                Token::IntLiteral(raw) => {
+                    let mag = raw as u128;
+                    if mag > (1u128 << 127) {
+                        return self.error_at(full_span, "negative integer pattern overflows 'i128'");
+                    }
+                    let value = 0u128.wrapping_sub(mag) as i128;
+                    Ok(Pattern {
+                        kind: PatternKind::NegativeInteger(value),
+                        span: full_span,
+                    })
+                }
+                Token::FloatLiteral(value) => Ok(Pattern {
+                    kind: PatternKind::Literal(ast::Literal::Float(-value)),
+                    span: full_span,
+                }),
+                Token::Identifier(ref name) if top_level && name == "inf" => Ok(Pattern {
+                    kind: PatternKind::Inf { negative: true },
+                    span: full_span,
+                }),
+                Token::Identifier(ref name) if top_level && name == "nan" => self.error_at(
+                    full_span,
+                    "'-nan' is not a valid match pattern; use 'nan' to match any NaN",
+                ),
+                _ => self.error_at(
+                    full_span,
+                    "expected numeric literal or 'inf' after '-' in match pattern",
+                ),
+            };
+        }
         if let Token::IntLiteral(first) = *token
             && matches!(self.peek(), Some(Token::DotDot | Token::DotDotDot))
         {
@@ -197,6 +237,18 @@ impl<'t> Parser<'t> {
                 span,
             });
         }
+        if top_level && !keyword && name == "nan" {
+            return Ok(Pattern {
+                kind: PatternKind::Nan,
+                span,
+            });
+        }
+        if top_level && !keyword && name == "inf" {
+            return Ok(Pattern {
+                kind: PatternKind::Inf { negative: false },
+                span,
+            });
+        }
         let capitalized = name.starts_with(char::is_uppercase);
         // `Type.Variant(..)`, or a bare `Variant(..)` whose enum type the
         // checker infers from the scrutinee (an empty path).
@@ -215,9 +267,9 @@ impl<'t> Parser<'t> {
         };
         let mut data = None;
         if self.eat(&Token::LeftParen) {
-            let mut fields = vec![self.pattern(binds)?];
+            let mut fields = vec![self.nested(|p| p.pattern_parts(binds, false))?];
             while self.eat(&Token::Comma) {
-                fields.push(self.pattern(binds)?);
+                fields.push(self.nested(|p| p.pattern_parts(binds, false))?);
             }
             self.expect(&Token::RightParen, "expected ')' in enum variant pattern")?;
             // Several payload bindings are one tuple pattern.

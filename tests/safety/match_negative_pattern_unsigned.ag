@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: integer pattern -1 does not fit the scrutinee type u32
+//
+// `match.pattern`: an unsigned value is never negative.
+i32 main() {
+    u32 value = 1;
+    return match value { -1: 10, _: 20 };
+}

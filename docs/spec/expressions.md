@@ -196,6 +196,21 @@ no patterns for ranges or alternatives.
 count. An enum is covered when every variant is, and a `bool` when `true` and
 `false` are. For `str`, numbers and other types, one arm must be `_` or a name.
 
+```silver prints="nan -inf zero other below"
+str kind(f64 x) {
+    return match x { nan: "nan", -inf: "-inf", inf: "inf", 0.0: "zero", _: "other" };
+}
+i32 main() {
+    @print("{} {} {} {} ", kind(0.0 / 0.0), kind(-1.0 / 0.0), kind(-0.0), kind(1.5));
+    @println("{}", match 3 - 4 { -1: "below", _: "elsewhere" });
+    return 0;
+}
+```
+
+```silver error="'nan' pattern is only valid"
+i32 main() { return match 3 { nan: 1, _: 0 }; }
+```
+
 ```silver error="no arm covers 'Blue'"
 enum Color { Red; Green; Blue; }
 i32 main() {

@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: add a '_' arm
+//
+// `match.pattern`: `nan` covers only NaN.
+i32 main() {
+    f64 value = 1.0;
+    return match value { nan: 10, inf: 20, -inf: 30 };
+}

@@ -779,6 +779,18 @@ pub enum PatternKind {
         data: Option<Box<Pattern>>,
     },
     Literal(Literal),
+    /// Negative integer literal pattern (`-12`, down to `i128::MIN`). Kept
+    /// separate from `Literal::Integer` because unsigned `u128` literals
+    /// `>= 2^127` reuse negative `i128` bit patterns.
+    NegativeInteger(i128),
+    /// Floating-point `nan` pattern (matches any NaN via unordered compare).
+    /// Separate from `Literal::Float` so AST `PartialEq` stays reflexive.
+    Nan,
+    /// Floating-point `inf` or `-inf` pattern. Separate from `Literal::Float`
+    /// so overflowing finite float literals can be diagnosed distinctly.
+    Inf {
+        negative: bool,
+    },
     Wildcard,
     Range {
         start: Expression,

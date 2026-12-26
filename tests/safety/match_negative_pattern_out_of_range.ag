@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: integer pattern -129 does not fit the scrutinee type i8
+//
+// `match.pattern`: a truncated pattern would match 127.
+i32 main() {
+    i8 value = 1;
+    return match value { -129: 10, _: 20 };
+}

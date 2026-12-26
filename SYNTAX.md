@@ -1350,6 +1350,16 @@ non-enum type implementing `bool __eq(&self, str)` (such as `Slice<u8>` and
 `String`). Matches with string-literal patterns require an unguarded `_` or
 binding catch-all arm.
 
+Numeric patterns may be negative. On an `f32` or `f64`, the arm patterns `nan`,
+`inf` and `-inf` match those values; `nan` covers every NaN, so there is no
+`-nan`. Elsewhere `nan` and `inf` are ordinary names:
+
+```silver
+str kind(f64 x) {
+    return match x { nan: "nan", -inf: "-inf", inf: "inf", -1.0: "minus one", _: "other" };
+}
+```
+
 ### Inline Assembly (`asm`)
 
 ```silver

@@ -158,6 +158,14 @@ impl TypeChecker {
                         owned = self.bind_payload(name, &variant.name, arguments, data, locked);
                     }
                 }
+                (Scrutinee::Value(P::F32 | P::F64), ast::PatternKind::Nan | ast::PatternKind::Inf { .. }) => {}
+                (_, ast::PatternKind::Nan) => {
+                    self.error(msg::float_pattern_on_non_float("nan", &scrutinee_ty), arm.pattern.span);
+                }
+                (_, ast::PatternKind::Inf { negative }) => {
+                    let shown = if *negative { "-inf" } else { "inf" };
+                    self.error(msg::float_pattern_on_non_float(shown, &scrutinee_ty), arm.pattern.span);
+                }
                 (Scrutinee::Enum(name, _), _) => self.error(
                     format!(
                         "unsupported pattern in enum match arm; expected a variant pattern like '{name}.Variant(...)', a binding, or '_'"
@@ -166,6 +174,9 @@ impl TypeChecker {
                 ),
                 (Scrutinee::Value(primitive), ast::PatternKind::Literal(literal)) => {
                     self.check_literal_pattern(primitive, literal, &scrutinee_ty, arm.pattern.span);
+                }
+                (Scrutinee::Value(primitive), ast::PatternKind::NegativeInteger(n)) => {
+                    self.check_negative_integer_pattern(primitive, *n, &scrutinee_ty, arm.pattern.span);
                 }
                 (Scrutinee::Value(_), _) => self.error(
                     format!(
@@ -292,6 +303,30 @@ impl TypeChecker {
                 let shown = if *n < 0 { (*n as u128).to_string() } else { n.to_string() };
                 self.error(msg::pattern_does_not_fit(&shown, scrutinee_ty), span);
             }
+        } else if let L::Float(v) = literal {
+            let overflows = match primitive {
+                P::F64 => !v.is_finite(),
+                P::F32 => !(*v as f32).is_finite(),
+                _ => false,
+            };
+            if overflows {
+                self.error(msg::float_pattern_overflows(scrutinee_ty), span);
+            }
+        }
+    }
+
+    fn check_negative_integer_pattern(
+        &mut self,
+        primitive: &ast::PrimitiveType,
+        value: i128,
+        scrutinee_ty: &Type,
+        span: Span,
+    ) {
+        let is_int = is_integer(&Type::Primitive(primitive.clone())) && *primitive != ast::PrimitiveType::Char;
+        if !is_int {
+            self.error(format!("match pattern type does not match scrutinee type {scrutinee_ty}"), span);
+        } else if !Self::const_value_fits(primitive, value) {
+            self.error(msg::pattern_does_not_fit(&value.to_string(), scrutinee_ty), span);
         }
     }
 }
