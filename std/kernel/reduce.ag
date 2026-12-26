@@ -27,11 +27,12 @@ void reduce_pass<T{Copy}, const i64 D>(
     while (size - pos[axis] > step) {
         pos[axis] += step;
         T value = src[pos];
-        // Stage0's ordered != is false for NaNs, so negate equality.
+        // `NaN <= NaN` is false under ordered float comparisons, while every
+        // non-NaN numeric value (including integers and infinities) satisfies `v <= v`.
         if ((i32)op == (i32)Reduction.Min) {
-            if (value < acc || !(value == value)) { acc = value; }
+            if (value < acc || !(value <= value)) { acc = value; }
         } else if ((i32)op == (i32)Reduction.Max) {
-            if (value > acc || !(value == value)) { acc = value; }
+            if (value > acc || !(value <= value)) { acc = value; }
         } else {
             acc += value;
         }

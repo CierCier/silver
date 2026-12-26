@@ -397,6 +397,10 @@ pub(super) fn eval_binary_op(left: &Literal, op: &BinaryOperator, right: &Litera
         (Literal::Float(l), Op::LessEqual, Literal::Float(r)) => Literal::Bool(l <= r),
         (Literal::Float(l), Op::Greater, Literal::Float(r)) => Literal::Bool(l > r),
         (Literal::Float(l), Op::GreaterEqual, Literal::Float(r)) => Literal::Bool(l >= r),
+        (Literal::Float(l), Op::Equal | Op::NotEqual, Literal::Float(r)) => {
+            let eq = (l == r) || (l.is_nan() && r.is_nan());
+            Literal::Bool(eq == (*op == Op::Equal))
+        }
         (Literal::Complex(a, b), Op::Add, Literal::Complex(c, d)) => Literal::Complex(a + c, b + d),
         (Literal::Complex(a, b), Op::Subtract, Literal::Complex(c, d)) => Literal::Complex(a - c, b - d),
         (Literal::Complex(a, b), Op::Multiply, Literal::Complex(c, d)) => {

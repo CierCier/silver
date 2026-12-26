@@ -711,7 +711,8 @@ i32 verify(&Device dev, bool gpu) {
     values[{1, 64}] = sqrt(-1.0);
     let lowest = min(dev, &values);
     let highest = max_axis(dev, &values, 1);
-    if (lowest[0] == lowest[0] || highest[{1,0}] == highest[{1,0}]) { return 12; }
+    f64 nan = 0.0 / 0.0;
+    if (lowest[0] != nan || highest[{1,0}] != nan) { return 12; }
     if (!(highest[{0,0}] == -3.5)) { return 13; }
     let signed = Tensor<i128, 1>.full({ 2 }, (i128)-3);
     let unsigned = Tensor<u128, 1>.full({ 2 }, (u128)4);

@@ -1,0 +1,34 @@
+// safety: run-pass
+//
+// `expr.compare`: floating-point == and != are reflexive on NaN (NaN == NaN is
+// true, NaN != NaN is false) and != is always the negation of ==.
+i32 main() {
+    f64 nan64 = 0.0 / 0.0;
+    f64 neg_nan64 = -nan64;
+    f64 pos_inf64 = 1.0 / 0.0;
+    f64 neg_inf64 = -1.0 / 0.0;
+
+    if (!(nan64 == nan64)) { return 1; }
+    if (nan64 != nan64) { return 2; }
+    if (!(nan64 == neg_nan64)) { return 3; }
+    if (nan64 != neg_nan64) { return 4; }
+    if (nan64 == 0.0 || !(nan64 != 0.0)) { return 5; }
+    if (0.0 == nan64 || !(0.0 != nan64)) { return 6; }
+    if (nan64 == pos_inf64 || !(nan64 != pos_inf64)) { return 7; }
+    if (pos_inf64 == neg_inf64 || !(pos_inf64 != neg_inf64)) { return 8; }
+    if (!(-0.0 == 0.0) || (-0.0 != 0.0)) { return 9; }
+
+    f32 nan32 = (f32)0.0 / (f32)0.0;
+    f32 one32 = (f32)1.0;
+    if (!(nan32 == nan32)) { return 10; }
+    if (nan32 != nan32) { return 11; }
+    if (nan32 == one32 || !(nan32 != one32)) { return 12; }
+    if (one32 == nan32 || !(one32 != nan32)) { return 13; }
+    if (!((f32)-0.0 == (f32)0.0) || ((f32)-0.0 != (f32)0.0)) { return 14; }
+
+    // Ordered comparisons still treat NaN as unordered (false).
+    if (nan64 < nan64 || nan64 <= nan64 || nan64 > nan64 || nan64 >= nan64) { return 15; }
+    if (nan32 < one32 || nan32 <= one32 || nan32 > one32 || nan32 >= one32) { return 16; }
+
+    return 0;
+}
