@@ -222,7 +222,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub fn generate_ir(input: &CodegenInput<'_>) -> CodegenResult<String> {
         let context = Context::create();
         let (mut generator, ..) = LlvmIrGenerator::begin(&context, input)?;
-        generator.generate_program(input.program)?;
+        generator.generate_program(input.program, input.imported_modules)?;
         generator.emit_sanitize_entry_thunk();
         generator.apply_sanitize_attributes();
         generator.collect_doc_comments(input.program);
@@ -237,6 +237,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         file_type: FileType,
         path: &Path,
     ) -> CodegenResult<Vec<PathBuf>> {
+        Self::emit_file_inner(input, file_type, path, false).map(|(paths, _, _)| paths)
+    }
+
+    /// Emits a module object at `path` and returns its debug-stripped,
+    /// pre-optimization LLVM bitcode plus any std trap symbol names for
+    /// downstream `#[kernel]` device linking.
+    pub fn emit_module_file(
+        input: &CodegenInput<'_>,
+        file_type: FileType,
+        path: &Path,
+    ) -> CodegenResult<(Vec<PathBuf>, Vec<u8>, Vec<String>)> {
+        Self::emit_file_inner(input, file_type, path, true)
+    }
+
+    fn emit_file_inner(
+        input: &CodegenInput<'_>,
+        file_type: FileType,
+        path: &Path,
+        capture_bitcode: bool,
+    ) -> CodegenResult<(Vec<PathBuf>, Vec<u8>, Vec<String>)> {
         use crate::profiler::phase;
         let options = &input.options;
         let context = Context::create();
@@ -253,13 +273,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             generator.emit_bt_debug_tables(&crate::codegen::bt_tables::BtTables::default());
         }
         phase("codegen IR generation", || {
-            generator.generate_program(input.program)?;
+            generator.generate_program(input.program, input.imported_modules)?;
             generator.emit_sanitize_entry_thunk();
             Ok::<(), CodegenError>(())
         })?;
         phase("eliminate dead functions", || {
             generator.eliminate_dead_functions(&machine)
         })?;
+        let (bitcode, trap_symbols) = if capture_bitcode {
+            (
+                super::nvptx::serialize_stripped_bitcode(&generator.module),
+                generator.std_device_trap_symbols(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         phase("emit backtrace table", || {
             generator.emit_backtrace_table();
             if options.debug_info && elf && file_type == FileType::Object {
@@ -278,7 +306,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 options.sanitize.address,
             )
         })?;
-        generator.emit_machine_code(
+        let paths = generator.emit_machine_code(
             &machine,
             &triple,
             options.opt_level,
@@ -286,7 +314,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             path,
             split,
             options.debug_info,
-        )
+        )?;
+        Ok((paths, bitcode, trap_symbols))
     }
 
     /// Emits the finished module to `path`. With `split`, a large module

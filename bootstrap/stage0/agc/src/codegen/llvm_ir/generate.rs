@@ -1032,6 +1032,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn generate_program(
         &mut self,
         program: &ast::Program,
+        imported_modules: &[crate::module_artifact::ModuleArtifact],
     ) -> CodegenResult<()> {
         self.declare_leak_check_flag();
         // Pass 0: register every struct's field metadata first, so a field
@@ -1261,7 +1262,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         // Validate `@kernel_entry` definitions and emit NVPTX PTX for any
         // lowered `#[kernel]` entries before host dead-function elimination.
-        self.emit_kernel_ptx_module()?;
+        self.emit_kernel_ptx_module(imported_modules)?;
         Ok(())
     }
 

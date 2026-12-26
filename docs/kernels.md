@@ -93,10 +93,10 @@ The compiler enforces race-freedom and device portability statically:
 - **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), every compound assignment such as `dst[k] += value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods.
 - **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
 - **Pointer-free data.** Tensor element types `T` and uniform parameters must be recursively pointer-free, non-`Drop` `Copy` types (no raw pointers, references, slices, `str`, function pointers, or owning containers).
-- **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
+- **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Pure non-generic helper functions and methods imported from other modules link into device code in both cached and `--no-cache` builds.
 - **GPU target.** Emitted PTX targets `sm_75` (PTX 6.3, Turing and newer GPUs via `libcuda` JIT).
 - **Parameter budget.** The combined kernel argument block (`__kernel_args_*` plus the 8-byte invocation count) must fit within 4,096 bytes.
-- **Generics.** Rank-generic kernels (`<const i64 D>`) and type+rank generic kernels (`<T{Copy}, const i64 D>`) specialize across single-file and cached `.agm` builds.
+- **Generics.** Rank-generic (`<const i64 D>`), type-only generic (`<T{Copy}>`), and type+rank generic (`<T{Copy}, const i64 D>`) kernels specialize across single-file and cached `.agm` builds.
 
 ### Device math
 

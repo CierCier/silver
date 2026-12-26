@@ -757,20 +757,22 @@ fn compile_input(
         options,
     };
 
-    if let Some(artifact) = artifact {
+    if let Some(mut artifact) = artifact {
+        let output = module_binary_output_path(&plan.output, plan.cli.shared, plan.target());
+        let object = if plan.cli.shared { plan.output.with_extension("module.tmp.o") } else { output.clone() };
+        // Only a shared library is linked here, so only it needs the
+        // process-global backtrace tables.
+        let input = codegen(CodegenOptions { emit_bt_tables: plan.cli.shared, ..options });
+        let (_, device_bitcode, device_trap_symbols) = LlvmIrGenerator::emit_module_file(&input, FileType::Object, &object)
+            .unwrap_or_else(|error| fail_codegen(&error));
+        artifact.device_bitcode = device_bitcode;
+        artifact.device_trap_symbols = device_trap_symbols;
         let bytes = artifact
             .to_bytes()
             .unwrap_or_else(|error| fail(format_args!("failed to encode module artifact: {error}")));
         if let Err(error) = std::fs::write(&plan.output, bytes) {
             fail(format_args!("failed to write {}: {error}", plan.output.display()));
         }
-        let output = module_binary_output_path(&plan.output, plan.cli.shared, plan.target());
-        let object = if plan.cli.shared { plan.output.with_extension("module.tmp.o") } else { output.clone() };
-        // Only a shared library is linked here, so only it needs the
-        // process-global backtrace tables.
-        let input = codegen(CodegenOptions { emit_bt_tables: plan.cli.shared, ..options });
-        LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
-            .unwrap_or_else(|error| fail_codegen(&error));
         if plan.cli.shared {
             link_shared_module(plan, &object, &output, &link.artifacts, &link.native_libs, &link.lib_dirs)
                 .unwrap_or_else(|error| fail(error));

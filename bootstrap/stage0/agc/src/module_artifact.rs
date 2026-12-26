@@ -16,7 +16,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x16";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x17";
 
 fn render_first(errors: Vec<diagnostics::Diagnostic>) -> String {
     errors.first().map(diagnostics::Diagnostic::render).unwrap_or_default()
@@ -40,6 +40,14 @@ pub struct ModuleArtifact {
     /// What the checker decided about the bodies in `generic_templates`.
     pub template_facts: TemplateFacts,
     pub const_templates: Vec<String>,
+    /// Debug-stripped, pre-optimization LLVM bitcode of this module so
+    /// downstream `#[kernel]` functions can link non-generic helper definitions
+    /// and constant globals into NVPTX device modules under cached builds.
+    pub device_bitcode: Vec<u8>,
+    /// `DEVICE_TRAPS` symbols defined in `device_bitcode` from their canonical
+    /// std source file, so downstream NVPTX linking rewrites them to traps
+    /// without colliding with user functions of the same name.
+    pub device_trap_symbols: Vec<String>,
     /// Link names of the functions that are unsafe to call: that depends on
     /// their bodies, which importers do not see.
     pub unsafe_to_call: Vec<(String, UnsafeReason)>,
@@ -240,6 +248,8 @@ impl ModuleArtifact {
             generic_templates,
             template_facts: TemplateFacts::default(),
             const_templates: Vec::new(),
+            device_bitcode: Vec::new(),
+            device_trap_symbols: Vec::new(),
             unsafe_to_call: Vec::new(),
             artifact_path: None,
             active_cfg,
