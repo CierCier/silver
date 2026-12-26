@@ -228,7 +228,3 @@ i32 main() {
 i32 next() { static i32 n; n += 1; return n; }
 i32 main() { return next() - 1; }
 ```
-
-**`D28`** `kernel.device`: calling a non-generic helper function imported from
-another module fails NVPTX codegen under cached builds; `--no-cache` is
-currently required.

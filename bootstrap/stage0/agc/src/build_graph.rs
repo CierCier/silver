@@ -879,14 +879,13 @@ fn compile_module(
         crate::attributes::extend_unique_libs(&mut native_libs, &module.native_libs);
     }
     unit.export_own_items(true);
-    let artifact = unit.publish(
+    let mut artifact = unit.publish(
         (node.module_path.clone(), node.module_path.clone()),
         (path, &src),
         loader.target.as_deref(),
         ModuleCodeArtifacts { has_static_library: true, has_shared_library: false },
         native_libs,
     );
-    let agm_bytes = artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
 
     let temp_o = std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
     let input = CodegenInput {
@@ -909,13 +908,16 @@ fn compile_module(
             split: false,
         },
     };
-    LlvmIrGenerator::emit_file(&input, FileType::Object, &temp_o).map_err(|e| {
+    let (_, device_bitcode, device_trap_symbols) = LlvmIrGenerator::emit_module_file(&input, FileType::Object, &temp_o).map_err(|e| {
         progress.print_diagnostic(&match e.span {
             Some(span) => crate::diagnostics::render(span, &e.message, crate::diagnostics::Severity::Error),
             None => format!("error: {}", e.message),
         });
         format!("LLVM codegen error in {}: {}", path.display(), e.message)
     })?;
+    artifact.device_bitcode = device_bitcode;
+    artifact.device_trap_symbols = device_trap_symbols;
+    let agm_bytes = artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
 
     let obj_bytes = std::fs::read(&temp_o).map_err(|e| format!("failed to read temp object: {e}"))?;
     let _ = std::fs::remove_file(&temp_o);

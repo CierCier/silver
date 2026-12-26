@@ -30,6 +30,7 @@ use llvm_sys::bit_writer::LLVMWriteBitcodeToMemoryBuffer;
 use llvm_sys::comdat::LLVMSetComdat;
 use llvm_sys::core::*;
 use llvm_sys::debuginfo::LLVMStripModuleDebugInfo;
+use llvm_sys::linker::LLVMLinkModules2;
 use llvm_sys::prelude::{LLVMModuleRef, LLVMTypeRef, LLVMValueRef};
 use llvm_sys::target::{
     LLVMABIAlignmentOfType, LLVMABISizeOfType, LLVMOffsetOfElement, LLVMStoreSizeOfType,
@@ -40,6 +41,7 @@ use rustc_hash::FxHashSet as HashSet;
 
 use super::LlvmIrGenerator;
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::module_artifact::{ExportKind, ModuleAbi, ModuleArtifact};
 
 #[path = "nvptx_math.rs"]
 mod math;
@@ -156,10 +158,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         gv.as_pointer_value().as_basic_value_enum()
     }
 
+    /// Collects the `DEVICE_TRAPS` symbols defined in this module from their
+    /// canonical std source file.
+    pub(super) fn std_device_trap_symbols(&self) -> Vec<String> {
+        DEVICE_TRAPS
+            .iter()
+            .filter(|trap| {
+                self.fn_source_info
+                    .get(trap.symbol)
+                    .is_some_and(|info| info.trap_source == Some(trap.source))
+            })
+            .map(|trap| trap.symbol.to_string())
+            .collect()
+    }
+
     /// Validates all `@kernel_entry` definitions, emits the NVPTX PTX device
     /// module when kernel entries exist on a 64-bit host, and replaces the
     /// `@kernel_module()` placeholder global with the final NUL-terminated PTX.
-    pub(crate) fn emit_kernel_ptx_module(&mut self) -> CodegenResult<()> {
+    pub(crate) fn emit_kernel_ptx_module(
+        &mut self,
+        imported_modules: &[ModuleArtifact],
+    ) -> CodegenResult<()> {
         // Verify every `@kernel_entry` symbol resolved to a real defined
         // function in this module (rejects `extern` declarations with no body).
         for meta in &self.kernel_entries {
@@ -198,7 +217,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or(""),
         );
         let shares_layout = host_td.get_pointer_byte_size(None) == 8;
-        let ptx_bytes = self.build_nvptx_ptx(&kernel_metas, shares_layout.then_some(&host_td))?;
+        let ptx_bytes = self.build_nvptx_ptx(
+            &kernel_metas,
+            shares_layout.then_some(&host_td),
+            imported_modules,
+        )?;
         self.finalize_ptx_placeholder(if shares_layout { &ptx_bytes } else { b"" });
         Ok(())
     }
@@ -231,6 +254,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &self,
         entries: &[super::KernelEntryMeta<'ctx>],
         host_td: Option<&TargetData>,
+        imported_modules: &[ModuleArtifact],
     ) -> CodegenResult<Vec<u8>> {
         Target::initialize_all(&InitializationConfig::default());
         let nv_triple = TargetTriple::create(NVPTX_TRIPLE);
@@ -250,17 +274,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         // Clone host module -> strip debug info -> serialize bitcode into an
         // isolated LLVM Context so host debug metadata and types are untouched.
-        let mut bitcode = unsafe {
-            let cloned = LLVMCloneModule(self.module.as_mut_ptr());
-            LLVMStripModuleDebugInfo(cloned);
-            let raw_buf = LLVMWriteBitcodeToMemoryBuffer(cloned);
-            LLVMDisposeModule(cloned);
-            let ptr = LLVMGetBufferStart(raw_buf) as *const u8;
-            let len = LLVMGetBufferSize(raw_buf);
-            let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
-            LLVMDisposeMemoryBuffer(raw_buf);
-            bytes
-        };
+        let mut bitcode = serialize_stripped_bitcode(&self.module);
         bitcode.push(0);
 
         let nv_ctx = Context::create();
@@ -361,9 +375,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         nv_mod.set_triple(&nv_triple);
         nv_mod.set_data_layout(&nv_td.get_data_layout());
 
-        // Run `globaldce` first to discard all unreachable host code/globals
-        // before emitting device math bodies for the surviving `libm` calls.
+        // Run `globaldce` first to discard all unreachable host code/globals,
+        // then link any reachable cross-module non-generic helper definitions
+        // or constant globals from imported `.agm` bitcode before emitting
+        // device math bodies for surviving `libm` calls.
         run_nvptx_passes(nv_mod_ref, &nv_machine, "globaldce")?;
+        link_imported_device_bitcode(
+            &nv_ctx,
+            &nv_mod,
+            &nv_triple,
+            &nv_td,
+            &nv_machine,
+            &wrapper_names,
+            imported_modules,
+        )?;
 
         rewrite_libm_calls(&nv_ctx, &nv_mod)?;
 
@@ -403,6 +428,174 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let clean = ptx_str.trim_end_matches('\0').as_bytes().to_vec();
         Ok(clean)
     }
+}
+
+/// Clones `module`, strips debug info, and serializes it as LLVM bitcode.
+pub(super) fn serialize_stripped_bitcode(module: &Module<'_>) -> Vec<u8> {
+    unsafe {
+        let cloned = LLVMCloneModule(module.as_mut_ptr());
+        LLVMStripModuleDebugInfo(cloned);
+        let raw_buf = LLVMWriteBitcodeToMemoryBuffer(cloned);
+        LLVMDisposeModule(cloned);
+        let ptr = LLVMGetBufferStart(raw_buf) as *const u8;
+        let len = LLVMGetBufferSize(raw_buf);
+        let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
+        LLVMDisposeMemoryBuffer(raw_buf);
+        bytes
+    }
+}
+
+/// Collects undefined external function declarations (excluding `llvm.*`
+/// intrinsics) and uninitialized external globals currently referenced by
+/// `nv_mod`.
+fn collect_unresolved_symbols(nv_mod_ref: LLVMModuleRef) -> (HashSet<String>, HashSet<String>) {
+    let mut fns = HashSet::default();
+    let mut globals = HashSet::default();
+    unsafe {
+        let mut f = LLVMGetFirstFunction(nv_mod_ref);
+        while !f.is_null() {
+            if LLVMGetFirstBasicBlock(f).is_null() {
+                let name = llvm_value_name(f);
+                if !name.starts_with("llvm.") {
+                    fns.insert(name);
+                }
+            }
+            f = LLVMGetNextFunction(f);
+        }
+        let mut g = LLVMGetFirstGlobal(nv_mod_ref);
+        while !g.is_null() {
+            if LLVMGetInitializer(g).is_null() {
+                globals.insert(llvm_value_name(g));
+            }
+            g = LLVMGetNextGlobal(g);
+        }
+    }
+    (fns, globals)
+}
+
+/// Returns whether `module` exports a Silver-defined function or global whose
+/// link name appears in `unresolved_fns` or `unresolved_globals`.
+fn module_exports_unresolved(
+    module: &ModuleArtifact,
+    unresolved_fns: &HashSet<String>,
+    unresolved_globals: &HashSet<String>,
+) -> bool {
+    if module.device_bitcode.is_empty() {
+        return false;
+    }
+    module.exports.iter().any(|export| {
+        if export.abi != Some(ModuleAbi::Silver) {
+            return false;
+        }
+        let sym = export.link_name.as_deref().unwrap_or(&export.name);
+        match export.kind {
+            ExportKind::Function => unresolved_fns.contains(sym),
+            ExportKind::Constant | ExportKind::Global => unresolved_globals.contains(sym),
+            _ => false,
+        }
+    })
+}
+
+/// Iteratively links reachable non-generic helper definitions and constant
+/// globals from imported `.agm` device bitcode into `nv_mod`.
+fn link_imported_device_bitcode<'nv>(
+    nv_ctx: &'nv Context,
+    nv_mod: &Module<'nv>,
+    nv_triple: &TargetTriple,
+    nv_td: &TargetData,
+    nv_machine: &TargetMachine,
+    wrapper_names: &HashSet<String>,
+    imported_modules: &[ModuleArtifact],
+) -> CodegenResult<()> {
+    if imported_modules.is_empty() {
+        return Ok(());
+    }
+    let nv_mod_ref = nv_mod.as_mut_ptr();
+    let always_inline = Attribute::get_named_enum_kind_id("alwaysinline");
+    let max_rounds = imported_modules.len().saturating_mul(4).saturating_add(16);
+
+    for _ in 0..max_rounds {
+        let (unresolved_fns, unresolved_globals) = collect_unresolved_symbols(nv_mod_ref);
+        if unresolved_fns.is_empty() && unresolved_globals.is_empty() {
+            break;
+        }
+        let mut linked_any = false;
+        for module in imported_modules {
+            if !module_exports_unresolved(module, &unresolved_fns, &unresolved_globals) {
+                continue;
+            }
+            let mut bc = module.device_bitcode.clone();
+            bc.push(0);
+            let mem_buf = MemoryBuffer::create_from_memory_range(&bc, &module.module_path);
+            let dep_mod = Module::parse_bitcode_from_buffer(&mem_buf, nv_ctx).map_err(|e| {
+                CodegenError::new(format!(
+                    "failed to load device bitcode for module '{}': {e}",
+                    module.module_path
+                ))
+            })?;
+            let dep_mod_ref = dep_mod.as_mut_ptr();
+
+            dep_mod.set_inline_assembly("");
+            delete_host_root_globals(&dep_mod);
+            for function in dep_mod.get_functions() {
+                function.remove_enum_attribute(AttributeLoc::Function, always_inline);
+            }
+            for trap in DEVICE_TRAPS {
+                let is_std_def = module
+                    .device_trap_symbols
+                    .iter()
+                    .any(|symbol| symbol == trap.symbol);
+                rewrite_to_trap(nv_ctx, &dep_mod, trap, is_std_def)?;
+            }
+
+            // Keep External linkage only on definitions that resolve a symbol
+            // currently unresolved in `nv_mod`; internalize and prune the rest
+            // before linking to avoid symbol collisions and keep linking fast.
+            let mut keep_external = HashSet::default();
+            for name in &unresolved_fns {
+                if dep_mod
+                    .get_function(name)
+                    .is_some_and(|f| f.count_basic_blocks() > 0)
+                {
+                    keep_external.insert(name.clone());
+                }
+            }
+            for name in &unresolved_globals {
+                if dep_mod
+                    .get_global(name)
+                    .is_some_and(|g| g.get_initializer().is_some())
+                {
+                    keep_external.insert(name.clone());
+                }
+            }
+            if keep_external.is_empty() {
+                continue;
+            }
+
+            internalize_and_strip_host_attrs(dep_mod_ref, &keep_external);
+            dep_mod.set_triple(nv_triple);
+            dep_mod.set_data_layout(&nv_td.get_data_layout());
+            run_nvptx_passes(dep_mod_ref, nv_machine, "globaldce")?;
+
+            // LLVMLinkModules2 unconditionally destroys `dep_mod_ref`.
+            let link_failed = unsafe { LLVMLinkModules2(nv_mod_ref, dep_mod_ref) != 0 };
+            std::mem::forget(dep_mod);
+            if link_failed {
+                return Err(CodegenError::new(format!(
+                    "failed to link imported device bitcode from '{}'",
+                    module.module_path
+                )));
+            }
+            linked_any = true;
+            internalize_and_strip_host_attrs(nv_mod_ref, wrapper_names);
+            run_nvptx_passes(nv_mod_ref, nv_machine, "globaldce")?;
+            break;
+        }
+        if !linked_any {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn delete_host_root_globals(nv_mod: &Module<'_>) {
@@ -783,9 +976,10 @@ fn internalize_and_strip_host_attrs(nv_mod_ref: LLVMModuleRef, wrapper_names: &H
 
         let mut g = LLVMGetFirstGlobal(nv_mod_ref);
         while !g.is_null() {
+            let gname = llvm_value_name(g);
             LLVMSetComdat(g, std::ptr::null_mut());
             LLVMSetSection(g, c"".as_ptr());
-            if !LLVMGetInitializer(g).is_null() {
+            if !LLVMGetInitializer(g).is_null() && !wrapper_names.contains(&gname) {
                 LLVMSetLinkage(g, LLVMLinkage::LLVMInternalLinkage);
             }
             g = LLVMGetNextGlobal(g);

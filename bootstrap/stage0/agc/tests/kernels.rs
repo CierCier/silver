@@ -3717,3 +3717,177 @@ i32 main() {
         "run concurrent backends test",
     );
 }
+
+#[test]
+fn kernel_calls_imported_non_generic_helpers_in_cached_builds() {
+    // 1. Transitive cached cross-module non-generic helpers, methods,
+    //    imported constant arrays, libm math inside an imported helper,
+    //    and abort() lowering to PTX trap.
+    let project = KernelProject::new("cached-cross-mod-helpers");
+    project.write(
+        "leaf.ag",
+        r#"
+import std.math;
+import std.mem.memory;
+
+const f32[4] LEAF_WEIGHTS = { 1.0, 2.0, 3.0, 4.0 };
+
+f32 leaf_scale(f32 x, i64 idx) {
+    if (idx < 0 || idx >= 4) {
+        abort();
+    }
+    return sqrtf(x) * LEAF_WEIGHTS[idx];
+}
+"#,
+    );
+    project.write(
+        "mid.ag",
+        r#"
+import leaf;
+
+struct Vec2 {
+    f32 x;
+    f32 y;
+}
+
+impl Vec2 {
+    f32 combine(&self, i64 idx) {
+        return leaf_scale(self.x, idx) + self.y;
+    }
+}
+
+f32 mid_eval(f32 x, f32 y, i64 idx) {
+    Vec2 v = { .x = x, .y = y };
+    return v.combine(idx);
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import std.kernel.cuda;
+import mid;
+
+#[kernel]
+f32 compute(Kernel<1> k, Input<f32, 1> src) {
+    i64 i = k.axis(0);
+    return mid_eval(src[k], 1.5, i % 4);
+}
+
+i32 main() {
+    let x = Tensor<f32, 1>.zeros({ 4 });
+    x[0] = 4.0;
+    x[1] = 9.0;
+    x[2] = 16.0;
+    x[3] = 25.0;
+
+    let cpu = Device.cpu();
+    let cpu_out = compute(&cpu, &x);
+    // sqrt(4)*1+1.5 = 3.5, sqrt(9)*2+1.5 = 7.5, sqrt(16)*3+1.5 = 13.5, sqrt(25)*4+1.5 = 21.5
+    if (cpu_out[0] != 3.5 || cpu_out[1] != 7.5 || cpu_out[2] != 13.5 || cpu_out[3] != 21.5) {
+        return 1;
+    }
+
+    if (CudaDevice.count() > 0) {
+        let cuda = CudaDevice.open(0).unwrap();
+        let gpu_out = compute(cuda.device(), &x);
+        if (gpu_out[0] != 3.5 || gpu_out[1] != 7.5 || gpu_out[2] != 13.5 || gpu_out[3] != 21.5) {
+            return 2;
+        }
+    }
+    return 0;
+}
+"#,
+    );
+    // First cached build compiles leaf.ag and mid.ag into .agm+.o; second build
+    // exercises warm cache hits.
+    for pass in ["cold-cache", "warm-cache"] {
+        let build = project.agc(&["build", "main.ag", "--no-progress", "-o", "app"]);
+        assert_success(&build, &format!("cached build ({pass})"));
+        let run = project.run(&[]);
+        assert_success(&run, &format!("run cached cross-mod helpers ({pass})"));
+    }
+
+    // 2. Imported non-generic helper touching a mutable global must still fail
+    //    device validation in cached builds.
+    let bad_global = KernelProject::new("cached-helper-mutable-global");
+    bad_global.write(
+        "bad_mod.ag",
+        r#"
+i32 counter = 1;
+i32 read_counter() {
+    counter += 1;
+    return counter;
+}
+"#,
+    );
+    bad_global.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import bad_mod;
+#[kernel]
+i32 bad(Kernel<1> k, Input<i32, 1> src) {
+    return src[k] + read_counter();
+}
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<i32, 1>.zeros({ 2 });
+    let y = bad(&dev, &x);
+    return y[0];
+}
+"#,
+    );
+    let build = bad_global.agc(&["build", "main.ag", "--no-progress", "-o", "app"]);
+    assert!(
+        !build.status.success(),
+        "cached helper accessing mutable global must be rejected"
+    );
+    let err = text(&build.stderr);
+    assert!(
+        err.contains("mutable global"),
+        "expected mutable global diagnostic, got: {err}"
+    );
+
+    // 3. Imported non-generic helper calling a host-only extern must still fail
+    //    device validation in cached builds.
+    let bad_extern = KernelProject::new("cached-helper-host-extern");
+    bad_extern.write(
+        "host_mod.ag",
+        r#"
+extern "C" i32 puts(str s);
+i32 noisy(i32 x) {
+    puts("hi");
+    return x;
+}
+"#,
+    );
+    bad_extern.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import host_mod;
+#[kernel]
+i32 bad(Kernel<1> k, Input<i32, 1> src) {
+    return noisy(src[k]);
+}
+i32 main() {
+    let dev = Device.cpu();
+    let x = Tensor<i32, 1>.zeros({ 2 });
+    let y = bad(&dev, &x);
+    return y[0];
+}
+"#,
+    );
+    let build = bad_extern.agc(&["build", "main.ag", "--no-progress", "-o", "app"]);
+    assert!(
+        !build.status.success(),
+        "cached helper calling host extern must be rejected"
+    );
+    let err = text(&build.stderr);
+    assert!(
+        err.contains("unsupported host or external function"),
+        "expected unsupported external function diagnostic, got: {err}"
+    );
+}
