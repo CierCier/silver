@@ -2,6 +2,7 @@ import std.test;
 import std.env;
 import std.optional;
 import std.process;
+import std.rt.backtrace;
 import std.string;
 import std.sys.raw.process;
 import std.mem.vec;
@@ -70,8 +71,8 @@ void array_boundary_child(i32 boundary) {
 
 /// Aborts when `fault`; otherwise returns the line of that abort, which the
 /// child's backtrace must name. The next statement is on another line, so
-/// naming the line after the call fails.
-u32 trace_fault_site(bool fault) {
+/// naming the line after the call fails. The trace also prints `_offset`.
+u32 trace_fault_site(bool fault, i64 _offset) {
     u32 line = @line(); if (fault) { abort(); }
     return line;
 }
@@ -97,7 +98,7 @@ i32 main() {
         return child_check_args(&argv);
     }
     if (argv.len() >= 2 && argv.get_ptr(1).equals("--child-backtrace")) {
-        trace_fault_site(true);
+        trace_fault_site(true, -41);
     }
     if (argv.len() >= 3 && argv.get_ptr(1).equals("--child-exit")) {
         exit((i32)argv.get_ptr(2).parse_i64().unwrap());
@@ -195,20 +196,28 @@ i32 linux_process_checks() {
     test_start("abort backtrace names the faulting line");
     Vec<String> self_argv = args();
     String frame = String.from_str("trace_fault_site at process_test.ag:");
-    u32 fault_line = trace_fault_site(false);
+    u32 fault_line = trace_fault_site(false, 0);
     frame.push_display(&fault_line);
     frame.push_str(" (");
     // The path and the frame are arguments, so no quoting can break them.
     Command cmd_trace = Command.new("/usr/bin/env");
     cmd_trace.arg("sh");
     cmd_trace.arg("-c");
-    cmd_trace.arg("\"$1\" --child-backtrace 2>&1 | grep -qF -- \"$2\"");
+    cmd_trace.arg("\"$1\" --child-backtrace 2>&1 | grep -A1 -F -- \"$2\" | grep -q \"args: .*_offset=-41$\"");
     cmd_trace.arg("sh");
     cmd_trace.arg(self_argv.get_ptr(0).to_str());
     cmd_trace.arg(frame.to_str());
     Result<ExitStatus, i64> trace_status = cmd_trace.status();
     assert_true(trace_status.is_ok(), "spawn the backtrace child");
-    assert_eq_i32(0, trace_status.unwrap().exit_code(), "the frame names the abort line");
+    assert_eq_i32(0, trace_status.unwrap().exit_code(), "the frame names the abort line and a negative argument");
+
+    test_start("a return address belongs to the call before it");
+    bt_ensure_sorted();
+    // A call that never returns can end its function, so its return address
+    // starts the next one.
+    i64 next = 1;
+    while (__silver_bt_entries[next].addr == __silver_bt_entries[next - 1].addr) { next = next + 1; }
+    assert_eq_i64(next - 1, bt_resolve(__silver_bt_entries[next].addr), "the address after a function resolves to it");
 
     test_start("compound target failure stops evaluation");
     for (i32 mode = 0; mode < 2; mode = mode + 1) {
