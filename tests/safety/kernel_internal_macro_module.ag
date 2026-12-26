@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: @kernel_module is compiler-internal and cannot be called directly
+//
+// `kernel.internal-macros`: user code cannot call @kernel_module() directly.
+i32 main() {
+    str _m = @kernel_module();
+    return 0;
+}

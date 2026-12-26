@@ -267,11 +267,3 @@ i32 main() {
 **`D31`** `kernel.full-overwrite`: exhaustive `if`/`else` or `match` writes to
 `dst[k]` are not yet recognized as full overwrites; only straight-line
 top-level `dst[k] = expr;` before any `return` qualifies.
-
-**`D33`** `kernel.internal-macros`: `@kernel_module()` and `@kernel_entry(...)`
-are accepted in user code instead of rejected outside lowered `#[kernel]`
-dispatchers.
-
-```silver accepted
-str m = @kernel_module();
-```

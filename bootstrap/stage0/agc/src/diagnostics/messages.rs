@@ -46,6 +46,9 @@ pub mod const_generics {
     pub fn kernel_rank(name: &str, rank: i128) -> String {
         format!("'{name}' rank must be at least 1, found {rank}")
     }
+    pub fn kernel_internal_macro(name: &str) -> String {
+        format!("@{name} is compiler-internal and cannot be called directly")
+    }
 }
 
 pub fn reference_carrier_expected() -> &'static str {

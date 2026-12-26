@@ -1674,10 +1674,14 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> __agk_x) { __agk_x.set(k, 1.0); }",
             "reserved by the compiler",
         ),
-        // Finding 10: `@kernel_entry` callee must be a free function, not a local variable.
+        // `kernel.internal-macros`: `@kernel_entry` and `@kernel_module` are compiler-internal.
         (
-            "void dummy(i64 x) {}\nstr bad_entry() { void(i64) fp = dummy; return @kernel_entry(fp(1)); }",
-            "must be a free function, not a variable",
+            "void dummy(i64 x) {}\nstr bad_entry() { return @kernel_entry(dummy(1)); }",
+            "compiler-internal",
+        ),
+        (
+            "str bad_mod() { return @kernel_module(); }",
+            "compiler-internal",
         ),
         // Re-check blocker 1: slice escape and projection method calls on protected roots.
         (
@@ -1696,11 +1700,6 @@ fn kernel_attribute_rejects_invalid_definitions() {
         (
             "struct Input__const_Fake { i64* data; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, Input__const_Fake u) { o.set(k, 1.0); }",
             "raw pointer types cannot be passed as kernel elements or uniforms",
-        ),
-        // Re-check gap 4: `@kernel_entry` referencing an extern declaration with no body.
-        (
-            "extern \"C\" { void ext_only(i64 x); }\nstr bad_entry() { return @kernel_entry(ext_only(1)); }",
-            "has no emitted function definition",
         ),
         // Final sign-off blocker: user-defined mutable method on `Kernel<D>` parameter `k`.
         (
@@ -1751,20 +1750,38 @@ fn kernel_attribute_rejects_invalid_definitions() {
     }
 }
 
+const PTX_DUMP_BACKEND: &str = r#"
+Result<i64, KernelError> ptx_alloc(void* _ctx, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)1); }
+void ptx_free(void* _ctx, i64 _ptr) {}
+Result<i64, KernelError> ptx_zero(void* _ctx, i64 _ptr, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)0); }
+Result<i64, KernelError> ptx_htod(void* _ctx, i64 _ptr, const void* _src, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)0); }
+Result<i64, KernelError> ptx_dtoh(void* _ctx, void* _dst, i64 _ptr, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)0); }
+Result<i64, KernelError> ptx_submit(void* _ctx, KernelLaunch* job) { println(job.module); return Result<i64, KernelError>.Ok(job.count); }
+void ptx_noop(void* _ctx) {}
+KernelBackend ptx_backend() {
+    KernelBackend b;
+    b.ctx = (void*)0; b.alloc_buf = ptx_alloc; b.free_buf = ptx_free;
+    b.memset_zero = ptx_zero; b.upload = ptx_htod; b.download = ptx_dtoh;
+    b.submit = ptx_submit; b.retain = ptx_noop; b.release = ptx_noop;
+    return b;
+}
+"#;
+
 #[test]
 fn nvptx_codegen_emits_valid_ptx_and_rejects_host_ops() {
     // 1. Positive PTX check: 1D/2D/3D kernels, pure libm math, nested 16-byte
     //    aligned i128 uniform, and no unresolved `.extern .func`.
     let project = KernelProject::new("nvptx-ptx");
-    let source = r#"
+    let source = format!(r#"
 import std.kernel;
 import std.math;
 import std.io;
-
-struct AlignedUniform {
+import std.result;
+{PTX_DUMP_BACKEND}
+struct AlignedUniform {{
     i128 wide;
     f32 scale;
-}
+}}
 
 #[kernel]
 void math_k<const i64 D>(
@@ -1772,45 +1789,47 @@ void math_k<const i64 D>(
     Input<f32, D> src,
     Output<f32, D> dst,
     AlignedUniform u
-) {
+) {{
     f32 v = sqrtf(fabsf(src.get(k.position))) * u.scale + (f32)(i64)u.wide;
     dst.set(k, floorf(v));
-}
+}}
 
 // Opus #2 regression: ternary signum folds to `llvm.scmp.*` under O2 and must
 // pass post-opt NVPTX validation without unresolved `.extern .func`.
 #[kernel]
-void signum_k(Kernel<1> k, Input<i64, 1> src, Output<i64, 1> dst) {
+void signum_k(Kernel<1> k, Input<i64, 1> src, Output<i64, 1> dst) {{
     i64 x = src.get(k.position);
     i64 s = x > 0 ? 1 : (x < 0 ? -1 : 0);
     dst.set(k, s);
-}
+}}
 
-i32 main() {
+i32 main() {{
     Device cpu = Device.cpu_serial();
-    Tensor<f32, 2> s = Tensor<f32, 2>.new({ 2, 2 });
-    Tensor<f32, 2> d = Tensor<f32, 2>.new({ 2, 2 });
+    Tensor<f32, 2> s = Tensor<f32, 2>.new({{ 2, 2 }});
+    Tensor<f32, 2> d = Tensor<f32, 2>.new({{ 2, 2 }});
     AlignedUniform u;
     u.wide = (i128)3;
     u.scale = 2.0;
-    s.set({ 1, 1 }, -9.0);
+    s.set({{ 1, 1 }}, -9.0);
     Result<i64, KernelError> r = try_math_k(&cpu, &s, &mut d, u);
-    if (!r.is_ok() || d.get({ 1, 1 }) != 9.0) { return 1; }
-    Tensor<i64, 1> si = Tensor<i64, 1>.new({ 3 });
-    Tensor<i64, 1> so = Tensor<i64, 1>.new({ 3 });
-    si.set({ 0 }, -5); si.set({ 1 }, 0); si.set({ 2 }, 7);
-    if (try_signum_k(&cpu, &si, &mut so).is_err()) { return 2; }
-    if (so.get({ 0 }) != -1 || so.get({ 1 }) != 0 || so.get({ 2 }) != 1) { return 3; }
+    if (!r.is_ok() || d.get({{ 1, 1 }}) != 9.0) {{ return 1; }}
+    Tensor<i64, 1> si = Tensor<i64, 1>.new({{ 3 }});
+    Tensor<i64, 1> so = Tensor<i64, 1>.new({{ 3 }});
+    si.set({{ 0 }}, -5); si.set({{ 1 }}, 0); si.set({{ 2 }}, 7);
+    if (try_signum_k(&cpu, &si, &mut so).is_err()) {{ return 2; }}
+    if (so.get({{ 0 }}) != -1 || so.get({{ 1 }}) != 0 || so.get({{ 2 }}) != 1) {{ return 3; }}
     // Regression: f32 ternary/match arms mixed with unsuffixed float literal (f64).
     f32 tf1 = true ? sqrtf(16.0) : 0.0;
     f32 tf2 = false ? 0.0 : sqrtf(16.0);
-    f32 mf1 = match 1 { 0 : 0.0, _ : sqrtf(16.0) };
-    if (tf1 != 4.0 || tf2 != 4.0 || mf1 != 4.0) { return 4; }
-    println(@kernel_module());
+    f32 mf1 = match 1 {{ 0 : 0.0, _ : sqrtf(16.0) }};
+    if (tf1 != 4.0 || tf2 != 4.0 || mf1 != 4.0) {{ return 4; }}
+    KernelBackend pb = ptx_backend();
+    Device pdev = Device.borrowed_backend(&pb);
+    if (try_math_k(&pdev, &s, &mut d, u).is_err()) {{ return 5; }}
     return 0;
-}
-"#;
-    let run = project.build_and_run(source, &["-g"], &[]);
+}}
+"#);
+    let run = project.build_and_run(&source, &["-g"], &[]);
     assert_success(&run, "nvptx ptx build/run failed");
     let ptx = text(&run.stdout);
     assert!(ptx.contains(".version "), "missing .version in PTX:\n{ptx}");
@@ -1866,31 +1885,34 @@ i32 main() {
 
     // 3. User-defined `sqrtf` must NOT be hijacked into `llvm.sqrt.f32`.
     let user_sym_proj = KernelProject::new("nvptx-user-sym");
-    let user_sym_src = r#"
+    let user_sym_src = format!(r#"
 import std.kernel;
 import std.io;
-
-f32 sqrtf(f32 x) {
+import std.result;
+{PTX_DUMP_BACKEND}
+f32 sqrtf(f32 x) {{
     return x + 100.0;
-}
+}}
 
 #[kernel]
-void custom_sqrt(Kernel<1> k, Input<f32, 1> src, Output<f32, 1> dst) {
+void custom_sqrt(Kernel<1> k, Input<f32, 1> src, Output<f32, 1> dst) {{
     dst.set(k, sqrtf(src.get(k.position)));
-}
+}}
 
-i32 main() {
+i32 main() {{
     Device cpu = Device.cpu_serial();
-    Tensor<f32, 1> s = Tensor<f32, 1>.new({ 2 });
-    Tensor<f32, 1> d = Tensor<f32, 1>.new({ 2 });
-    s.set({ 0 }, 9.0);
-    if (try_custom_sqrt(&cpu, &s, &mut d).is_err()) { return 1; }
-    if (d.get({ 0 }) != 109.0) { return 2; }
-    println(@kernel_module());
+    Tensor<f32, 1> s = Tensor<f32, 1>.new({{ 2 }});
+    Tensor<f32, 1> d = Tensor<f32, 1>.new({{ 2 }});
+    s.set({{ 0 }}, 9.0);
+    if (try_custom_sqrt(&cpu, &s, &mut d).is_err()) {{ return 1; }}
+    if (d.get({{ 0 }}) != 109.0) {{ return 2; }}
+    KernelBackend pb = ptx_backend();
+    Device pdev = Device.borrowed_backend(&pb);
+    if (try_custom_sqrt(&pdev, &s, &mut d).is_err()) {{ return 3; }}
     return 0;
-}
-"#;
-    let user_run = user_sym_proj.build_and_run(user_sym_src, &[], &[]);
+}}
+"#);
+    let user_run = user_sym_proj.build_and_run(&user_sym_src, &[], &[]);
     assert_success(&user_run, "user-defined sqrtf build/run failed");
     let user_ptx = text(&user_run.stdout);
     assert!(
@@ -2811,28 +2833,31 @@ fn nvptx_device_math_ptx_boundaries_and_user_symbols() {
     // 1. Core f32 device math lowers to pure FP32 IEEE-754 PTX (no `.f64`, no
     //    `.extern .func`, no low-precision `.approx.`).
     let project = KernelProject::new("nvptx-math-ptx");
-    let source = r#"
+    let source = format!(r#"
 import std.kernel;
 import std.math;
 import std.io;
-
+import std.result;
+{PTX_DUMP_BACKEND}
 #[kernel]
-f32 core_f32(Kernel<1> k, Input<f32, 1> x, Input<f32, 1> y) {
+f32 core_f32(Kernel<1> k, Input<f32, 1> x, Input<f32, 1> y) {{
     return expf(x[k]) + logf(y[k]) + exp2f(x[k]) + log2f(y[k]) + powf(y[k], x[k]);
-}
+}}
 
-i32 main() {
+i32 main() {{
     let dev = Device.cpu_serial();
-    let x = Tensor<f32, 1>.full({ 4 }, 1.5);
-    let y = Tensor<f32, 1>.full({ 4 }, 2.0);
+    let x = Tensor<f32, 1>.full({{ 4 }}, 1.5);
+    let y = Tensor<f32, 1>.full({{ 4 }}, 2.0);
     let out = core_f32(&dev, &x, &y);
     f32 expected = expf(1.5) + logf(2.0) + exp2f(1.5) + log2f(2.0) + powf(2.0, 1.5);
-    if (out[{ 0 }] != expected) { return 1; }
-    println(@kernel_module());
+    if (out[{{ 0 }}] != expected) {{ return 1; }}
+    KernelBackend pb = ptx_backend();
+    Device pdev = Device.borrowed_backend(&pb);
+    if (try_core_f32(&pdev, &x, &y).is_err()) {{ return 2; }}
     return 0;
-}
-"#;
-    let run = project.build_and_run(source, &[], &[]);
+}}
+"#);
+    let run = project.build_and_run(&source, &[], &[]);
     assert_success(&run, "nvptx math ptx build/run failed");
     let ptx = text(&run.stdout);
     assert!(
@@ -2854,28 +2879,31 @@ i32 main() {
 
     // 2. User-defined `expf` must NOT be hijacked into device math.
     let user_proj = KernelProject::new("nvptx-math-user-expf");
-    let user_src = r#"
+    let user_src = format!(r#"
 import std.kernel;
 import std.io;
-
-f32 expf(f32 x) {
+import std.result;
+{PTX_DUMP_BACKEND}
+f32 expf(f32 x) {{
     return x + 42.0;
-}
+}}
 
 #[kernel]
-f32 custom_exp(Kernel<1> k, Input<f32, 1> src) {
+f32 custom_exp(Kernel<1> k, Input<f32, 1> src) {{
     return expf(src[k]);
-}
+}}
 
-i32 main() {
-    let s = Tensor<f32, 1>.full({ 2 }, 3.0);
+i32 main() {{
+    let s = Tensor<f32, 1>.full({{ 2 }}, 3.0);
     let d = custom_exp(Device.cpu_serial(), &s);
-    if (d[{ 0 }] != 45.0) { return 1; }
-    println(@kernel_module());
+    if (d[{{ 0 }}] != 45.0) {{ return 1; }}
+    KernelBackend pb = ptx_backend();
+    Device pdev = Device.borrowed_backend(&pb);
+    if (try_custom_exp(&pdev, &s).is_err()) {{ return 2; }}
     return 0;
-}
-"#;
-    let user_run = user_proj.build_and_run(user_src, &[], &[]);
+}}
+"#);
+    let user_run = user_proj.build_and_run(&user_src, &[], &[]);
     assert_success(&user_run, "user-defined expf failed");
     let user_ptx = text(&user_run.stdout);
     assert!(
@@ -2886,27 +2914,30 @@ i32 main() {
     // 3. Double-precision trig (`sin`, `cos`, `tan`) lowers to self-contained
     //    IEEE-754 FP64 PTX (no `.extern .func`, no `.approx.`, uses `fma.rn.f64`).
     let trig64_proj = KernelProject::new("nvptx-math-trig64-ptx");
-    let trig64_src = r#"
+    let trig64_src = format!(r#"
 import std.kernel;
 import std.math;
 import std.io;
-
+import std.result;
+{PTX_DUMP_BACKEND}
 #[kernel]
-f64 trig_f64(Kernel<1> k, Input<f64, 1> x) {
+f64 trig_f64(Kernel<1> k, Input<f64, 1> x) {{
     return sin(x[k]) + cos(x[k]) + tan(x[k]);
-}
+}}
 
-i32 main() {
+i32 main() {{
     let dev = Device.cpu_serial();
-    let x = Tensor<f64, 1>.full({ 4 }, 0.75);
+    let x = Tensor<f64, 1>.full({{ 4 }}, 0.75);
     let out = trig_f64(&dev, &x);
     f64 expected = sin(0.75) + cos(0.75) + tan(0.75);
-    if (out[{ 0 }] != expected) { return 1; }
-    println(@kernel_module());
+    if (out[{{ 0 }}] != expected) {{ return 1; }}
+    KernelBackend pb = ptx_backend();
+    Device pdev = Device.borrowed_backend(&pb);
+    if (try_trig_f64(&pdev, &x).is_err()) {{ return 2; }}
     return 0;
-}
-"#;
-    let trig64_run = trig64_proj.build_and_run(trig64_src, &[], &[]);
+}}
+"#);
+    let trig64_run = trig64_proj.build_and_run(&trig64_src, &[], &[]);
     assert_success(&trig64_run, "nvptx f64 trig ptx build/run failed");
     let trig64_ptx = text(&trig64_run.stdout);
     assert!(

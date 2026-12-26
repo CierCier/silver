@@ -28,10 +28,17 @@ pub fn handle_typeck(
         "line" => no_args(ast::PrimitiveType::U32, messages::LINE_EXPECTS_ZERO),
         "column" => no_args(ast::PrimitiveType::U32, messages::COLUMN_EXPECTS_ZERO),
         "call_main" => no_args(ast::PrimitiveType::I32, "@call_main expects no arguments"),
-        "kernel_module" => no_args(
-            ast::PrimitiveType::Str,
-            "@kernel_module expects no arguments",
-        ),
+        "kernel_module" => {
+            if expr.span.file != 0 {
+                checker.error(
+                    messages::const_generics::kernel_internal_macro("kernel_module"),
+                    expr.span,
+                );
+            } else if !args.is_empty() {
+                checker.error("@kernel_module expects no arguments", expr.span);
+            }
+            Type::Primitive(ast::PrimitiveType::Str)
+        }
         "wasm_memory_size" => no_args(
             ast::PrimitiveType::U32,
             "@wasm_memory_size expects no arguments",
@@ -68,11 +75,15 @@ pub fn handle_typeck(
         // The entry call is checked so that specialization and
         // monomorphization keep it alive; it is never executed.
         "kernel_entry" => {
-            match args {
-                [ast::MacroArg::Expression(call)] => {
-                    checker.validate_kernel_entry_call(expr.span, call);
+            if expr.span.file != 0 {
+                checker.error(messages::const_generics::kernel_internal_macro("kernel_entry"), expr.span);
+            } else {
+                match args {
+                    [ast::MacroArg::Expression(call)] => {
+                        checker.validate_kernel_entry_call(expr.span, call);
+                    }
+                    _ => checker.error("@kernel_entry expects one entry call expression", expr.span),
                 }
-                _ => checker.error("@kernel_entry expects one entry call expression", expr.span),
             }
             Type::Primitive(ast::PrimitiveType::Str)
         }
