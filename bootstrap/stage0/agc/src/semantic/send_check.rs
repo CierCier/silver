@@ -61,6 +61,9 @@ pub enum DefView {
         /// owning container; its fields are not inspected.
         thread_safe: bool,
         type_params: Vec<String>,
+        /// Concrete type arguments recorded when const-generic specialization
+        /// erased the struct's generic parameter list.
+        specialized_type_args: Vec<Type>,
         fields: Vec<(String, Type)>,
     },
     Enum {
@@ -149,13 +152,20 @@ fn structural_send_inner(
                 return Ok(());
             }
             if let DefView::Struct {
-                thread_safe: true, ..
+                thread_safe: true,
+                specialized_type_args,
+                ..
             } = &def
             {
-                for argument in generics {
-                    structural_send_inner(argument, resolve, visiting, depth + 1)?;
-                }
-                return Ok(());
+                visiting.push(ty.clone());
+                let result = generics
+                    .iter()
+                    .chain(specialized_type_args.iter())
+                    .try_for_each(|argument| {
+                        structural_send_inner(argument, resolve, visiting, depth + 1)
+                    });
+                visiting.pop();
+                return result;
             }
 
             let type_params = match &def {

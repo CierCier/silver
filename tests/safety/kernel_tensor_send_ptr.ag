@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: is not Send
+//
+// Tensor<T, D> is #[safe] and Send only when T is Send; raw pointers must still be rejected.
+import std.kernel;
+
+void consume(Tensor<i32*, 1> _t) {}
+
+i32 main() {
+    let t = Tensor<i32*, 1>.zeros({ 4 });
+    let task = launch consume(move t);
+    wait task;
+    return 0;
+}

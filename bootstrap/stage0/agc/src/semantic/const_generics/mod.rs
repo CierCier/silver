@@ -185,6 +185,10 @@ pub struct Lowered {
     pub(crate) obligations: Vec<Obligation>,
     pub(crate) conditions: Vec<Condition>,
     pub(crate) reads: Set<(u32, usize)>,
+    /// Type arguments of each const-specialized `#[safe]` struct, keyed by its
+    /// specialized symbol name, so `send_check` still validates `T` after
+    /// specialization erases the struct's generic parameter list.
+    pub(crate) safe_type_args: Map<String, Vec<Resolved>>,
 }
 
 /// What an importer specializes a module's declarations from.
@@ -1141,6 +1145,28 @@ pub fn lower(
                     .applications
                     .iter()
                     .map(|(symbol, a)| (symbol.clone(), a.spelling()))
+                    .collect();
+                engine.lowered.safe_type_args = engine
+                    .applications
+                    .iter()
+                    .filter_map(|(symbol, app)| {
+                        let template = engine.data.get(&app.name)?;
+                        let is_safe = matches!(template.kind, ItemKind::Struct(_))
+                            && crate::types::parse_struct_attributes(&template.attributes)
+                                .is_ok_and(|attrs| attrs.safe);
+                        if !is_safe {
+                            return None;
+                        }
+                        let type_args = app
+                            .args
+                            .iter()
+                            .filter_map(|arg| match arg {
+                                Arg::Type(t) => Some(Resolved::from_ast(t)),
+                                Arg::Value(_) => None,
+                            })
+                            .collect::<Vec<_>>();
+                        Some((symbol.clone(), type_args))
+                    })
                     .collect();
                 return Ok(engine.lowered);
             }

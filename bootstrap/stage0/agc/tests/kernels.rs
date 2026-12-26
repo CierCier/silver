@@ -2125,13 +2125,8 @@ i64 wrong_thread_worker(WrongThreadArg arg) {
     return err_tag(r.unwrap_err());
 }
 
-#[safe]
-struct ForeignDropArg {
-    Tensor<f32, 1> tensor;
-}
-
-i64 foreign_drop_worker(ForeignDropArg arg) {
-    return arg.tensor.len();
+i64 foreign_drop_worker(Tensor<f32, 1> tensor) {
+    return tensor.len();
 }
 
 #[kernel]
@@ -2325,9 +2320,7 @@ i32 main() {
         f_in.set({ 1 }, 4.0);
         if (try_scale(isolated.device(), &f_in, &mut final_surv, 3.0).is_err()) { return 24; }
     }
-    ForeignDropArg fda;
-    fda.tensor = move final_surv;
-    Task<i64> fd_task = launch foreign_drop_worker(move fda);
+    Task<i64> fd_task = launch foreign_drop_worker(move final_surv);
     if (wait fd_task != 8) { return 25; }
 
     // 7. Padded 16-byte-aligned aggregate tensor element round-trip on GPU.
@@ -2366,9 +2359,7 @@ i32 main() {
     for (i64 i = 0; i < rounds; i += 1) {
         Tensor<f32, 1> big = Tensor<f32, 1>.new({ big_len });
         if (try_fill(cuda.device(), &mut big, 1.0).is_err()) { return 31; }
-        ForeignDropArg live;
-        live.tensor = move big;
-        Task<i64> live_task = launch foreign_drop_worker(move live);
+        Task<i64> live_task = launch foreign_drop_worker(move big);
         if (wait live_task != big_len) { return 32; }
     }
     if (drive_once(&cuda, 7) != 0) { return 33; }
@@ -3509,4 +3500,220 @@ i32 main() {
         return;
     }
     assert_success(&run, "nvptx device math GPU accuracy test");
+}
+
+#[test]
+fn const_safe_struct_checks_specialized_type_arguments() {
+    // 1. Imported #[safe] const-generic Tensor<i32*, 1> must still fail Send
+    //    checking in both cached and uncached builds.
+    let ptr_src = r#"
+import std.kernel;
+void eat(Tensor<i32*, 1> _t) {}
+i32 main() {
+    let t = Tensor<i32*, 1>.zeros({ 4 });
+    let task = launch eat(move t);
+    wait task;
+    return 0;
+}
+"#;
+    for cached in [false, true] {
+        let project = KernelProject::new("tensor_send_ptr");
+        project.write("main.ag", ptr_src);
+        let build = if cached {
+            project.agc(&["build", "main.ag", "--no-progress", "-o", "app"])
+        } else {
+            project.build(&[]).0
+        };
+        assert!(
+            !build.status.success(),
+            "Tensor<i32*, 1> must not be Send (cached={cached})"
+        );
+        let err = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            err.contains("is not Send"),
+            "expected 'is not Send' diagnostic (cached={cached}), got: {err}"
+        );
+    }
+
+    // 2. Local #[safe] const-generic struct rejects non-Send T and accepts Send T.
+    let local_bad = KernelProject::new("const_safe_local_bad");
+    local_bad.write(
+        "main.ag",
+        r#"
+#[safe]
+struct SafeSlot<T, const i64 N> {
+    void* raw;
+}
+void eat(SafeSlot<i32*, 2> _s) {}
+i32 main() {
+    SafeSlot<i32*, 2> s = { .raw = (void*)0 };
+    let task = launch eat(move s);
+    wait task;
+    return 0;
+}
+"#,
+    );
+    let (build, _) = local_bad.build(&[]);
+    assert!(!build.status.success(), "SafeSlot<i32*, 2> must not be Send");
+    assert!(
+        String::from_utf8_lossy(&build.stderr).contains("is not Send"),
+        "expected 'is not Send', got: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let local_ok = KernelProject::new("const_safe_local_ok");
+    local_ok.write(
+        "main.ag",
+        r#"
+#[safe]
+struct SafeSlot<T, const i64 N> {
+    void* raw;
+}
+i64 eat(SafeSlot<i32, 2> _s) { return 7; }
+i32 main() {
+    SafeSlot<i32, 2> s = { .raw = (void*)0 };
+    let task = launch eat(move s);
+    return (wait task == 7) ? 0 : 1;
+}
+"#,
+    );
+    let (build, bin) = local_ok.build(&["--leak-check"]);
+    assert_success(&build, "build SafeSlot<i32, 2>");
+    assert_success(&Command::new(bin).output().unwrap(), "run SafeSlot<i32, 2>");
+
+    // 3. Concurrent launches on two distinct backends sharing two `&Tensor` inputs
+    //    in opposite parameter orders verify ascending-order pinning and safe
+    //    cross-device migration without UAF, deadlock, or leaks.
+    let concurrent = KernelProject::new("tensor_send_concurrent_backends");
+    concurrent.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import std.mem.alloc;
+import std.mem.memory;
+import std.result;
+
+struct MockCtx {
+    i64 tag;
+}
+
+Result<i64, KernelError> mock_alloc(void* _ctx, i64 bytes) {
+    void* p = (void*)silver_rt_alloc_zeroed(bytes, 8);
+    if (p == (void*)0) {
+        return Result<i64, KernelError>.Err(KernelError.Device("oom"));
+    }
+    return Result<i64, KernelError>.Ok((i64)p);
+}
+
+void mock_free(void* _ctx, i64 ptr) {
+    if (ptr != 0) {
+        free((void*)ptr);
+    }
+}
+
+Result<i64, KernelError> mock_zero(void* _ctx, i64 ptr, i64 bytes) {
+    u8* dst = (u8*)ptr;
+    for (i64 i = 0; i < bytes; i += 1) {
+        dst[i] = (u8)0;
+    }
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+Result<i64, KernelError> mock_upload(void* _ctx, i64 dst, const void* src, i64 bytes) {
+    silver_rt_memcpy((u8*)dst, (u8*)src, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+Result<i64, KernelError> mock_download(void* _ctx, void* dst, i64 src, i64 bytes) {
+    silver_rt_memcpy((u8*)dst, (u8*)src, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+Result<i64, KernelError> mock_submit(void* _ctx, KernelLaunch* job) {
+    job.launched = true;
+    i64** args = (i64**)job.args;
+    i64* a = args[0];
+    i64* b = args[1];
+    i64* out = args[2];
+    for (i64 i = 0; i < job.count; i += 1) {
+        out[i] = a[i] + b[i];
+    }
+    return Result<i64, KernelError>.Ok(job.count);
+}
+
+void mock_noop(void* _ctx) {}
+
+KernelBackend make_backend(MockCtx* ctx) {
+    KernelBackend b;
+    b.ctx = (void*)ctx;
+    b.alloc_buf = mock_alloc;
+    b.free_buf = mock_free;
+    b.memset_zero = mock_zero;
+    b.upload = mock_upload;
+    b.download = mock_download;
+    b.submit = mock_submit;
+    b.retain = mock_noop;
+    b.release = mock_noop;
+    return b;
+}
+
+i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, i64 tag) {
+    MockCtx ctx = { .tag = tag };
+    KernelBackend backend = make_backend(&ctx);
+    Device dev = Device.borrowed_backend(&backend);
+    Tensor<i64, 1> out = Tensor<i64, 1>.zeros({ 64 });
+    for (i64 iter = 0; iter < 40; iter += 1) {
+        void*[3] slots = { (void*)0, (void*)0, (void*)0 };
+        KernelBuffer[3] bufs;
+        bufs[0].buf = first.kernel_buf();
+        bufs[0].slot = &slots[0];
+        bufs[0].output = false;
+        bufs[0].full_overwrite = false;
+        bufs[1].buf = second.kernel_buf();
+        bufs[1].slot = &slots[1];
+        bufs[1].output = false;
+        bufs[1].full_overwrite = false;
+        bufs[2].buf = out.kernel_buf();
+        bufs[2].slot = &slots[2];
+        bufs[2].output = true;
+        bufs[2].full_overwrite = true;
+        KernelLaunch job;
+        job.module = ".version 8.0";
+        job.static_module = false;
+        job.entry = "sum";
+        job.args = (void*)&slots[0];
+        job.args_bytes = 24;
+        job.count = 64;
+        job.buffers = &bufs[0];
+        job.buffer_count = 3;
+        job.launched = false;
+        if (dev.run(&job).is_err()) {
+            return 1;
+        }
+        if (out[0] != 15 || out[63] != 15) {
+            return 2;
+        }
+    }
+    return 0;
+}
+
+i32 main() {
+    let a = Tensor<i64, 1>.full({ 64 }, 10);
+    let b = Tensor<i64, 1>.full({ 64 }, 5);
+    // Opposite argument order exercises ascending-address lock ordering.
+    let t1 = launch run_worker(&a, &b, 1);
+    let t2 = launch run_worker(&b, &a, 2);
+    if (wait t1 != 0 || wait t2 != 0) {
+        return 1;
+    }
+    return 0;
+}
+"#,
+    );
+    let (build, bin) = concurrent.build(&["--leak-check"]);
+    assert_success(&build, "build concurrent backends test");
+    assert_success(
+        &Command::new(bin).output().unwrap(),
+        "run concurrent backends test",
+    );
 }
