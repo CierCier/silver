@@ -602,7 +602,7 @@ void http_transport_rewind(StreamIo* io, i64 n) {
 bool http_read_line(StreamIo* io, String* line, i64 max_len) {
     line.clear();
     u8 chunk[512];
-    u8 carry[1];
+    u8 carry[1] = { 0 };
     i64 carry_len = 0;
     while (true) {
         Result<i64, Error> r = transport_read(io, &chunk[0], 512);
@@ -1505,10 +1505,7 @@ impl HttpStream {
             && self.pool_owner != (HttpClient*)0 && self.pool_owner.use_pool) {
             self.conn.clear_timeout();
             HttpConnection pooled = move self.conn;
-            // Invalidate our copy so the compiler's field drop cannot close
-            // the now-pooled fd or free the pooled connection's buffer.
-            self.conn.stream.sock.fd = -1;
-            self.conn.read_buf = (u8*)0;
+            self.conn = HttpConnection.closed();
             self.pool_owner.release((str)&self.key_host[0], self.key_port, self.key_https,
                 move pooled);
         } else {
@@ -2128,6 +2125,14 @@ impl Drop for HttpClient {
 }
 
 impl HttpConnection {
+    /// Internal: a connection that is not open, to replace one that was taken.
+    HttpConnection closed() {
+        HttpConnection connection;
+        connection.stream.sock.fd = -1;
+        connection.version = HttpVersion.Http11;
+        return move connection;
+    }
+
     /// Write the request and read the response head (interim 1xx skipped),
     /// leaving the body unread. The caller keeps the connection.
     Result<HttpResponse, Error> send_head(*self, HttpRequest* request, i64 max_header) {
@@ -2315,6 +2320,7 @@ impl ResponseWriter {
     ResponseWriter new(StreamIo io, HttpVersion version, bool close_conn) {
         ResponseWriter w;
         w.io = io;
+        w.version = version;
         w.headers = String.new();
         w.wire_buf = String.new();
         w.reset(version, close_conn);
