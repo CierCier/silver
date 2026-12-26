@@ -278,3 +278,11 @@ Each reference supports a specific design choice. None specifies Silver.
 | [Go specification, Type inference](https://go.dev/ref/spec#Type_inference) | Distinguish enclosing parameters from inference variables and collect typed arguments before untyped constants. | The proposed finite set of source types and Silver's literal widths are local choices. |
 | [Kotlin specification, Local type inference](https://kotlinlang.org/spec/type-inference.html#local-type-inference) and [Rust by Example, Inference](https://doc.rust-lang.org/rust-by-example/types/inference.html) | Kotlin describes statement-local inference. Rust illustrates a later insertion fixing an earlier vector element type. | These are two real choices for `delayed`. Neither decides Silver's `decl.var`. |
 | [WGSL §15.2, Uniformity](https://www.w3.org/TR/WGSL/#uniformity), especially §15.2.7 | Check control dependencies and calls around collective execution. | Silver's implicit phases and exclusive lane indices require additional memory checks. |
+
+## After cross-review
+
+[My reply](inference-review.md) revises which evidence fixes a slot, narrows
+the selection and substitution claims, and adds static overload, lambda and
+recursive counterexamples. The original proposal above is preserved so that
+[Opus's objections](inference-opus.md#problems-in-codexs-proposal) can be
+checked against it.

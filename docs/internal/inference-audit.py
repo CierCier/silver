@@ -252,8 +252,93 @@ CASES = {
 }
 
 
+# Opus's counterexamples. A tuple checks the exit status and trimmed program output.
+STATIC = """import std.io;
+struct Box2<T> { i32 n; }
+impl<T> Box2<T> {
+    Box2<T> of(T v) { @print("generic"); Box2<T> b = { .n = 1 }; return b; }
+    Box2<T> of(i128 v) { @print("i128"); Box2<T> b = { .n = 2 }; return b; }
+}"""
+SHOW = """import std.io;
+i32 show<T>(&T x) { return 1; }
+i32 show(&i32 x) { return 2; }"""
+OVERLOADED = BYTES + '\ni32 bytes(i128 x, i128 y) { return 99; }'
+LENGTH = 'i64 f<const i64 N>(&i32[N] a) { i32 x[N * 2] = {}; i32 y[4] = {}; x = y; return N; }'
+REPLY = {
+    "grow": (
+        """import std.io;
+struct Tag<T> { i32 n; T v; }
+i64 seen<T>(&T x) { return @size(T); }
+void grow<T>(&Tag<T> t, i32 n) {
+    @print("[param {}] ", seen(t));
+    if (n > 0) {
+        Tag<Tag<T>> u = { .n = 1, .v = { .n = 2, .v = t.v } };
+        @print("pass {} ", seen(&u));
+        grow(&u, n - 1);
+    }
+}""",
+        'Tag<i32> t = { .n = 1, .v = 9 }; grow(&t, 3); return 0;',
+        (0, '[param 8] pass 12 [param 12] pass 16 [param 8] pass 12 [param 12]'),
+    ),
+    "lambda_type": (
+        """import std.io;
+i32 show(i32 x) { @print("i32 "); return x; }
+i64 show(i64 x) { @print("i64 "); return x; }
+struct Box2<T> { T v; }
+impl<T> Box2<T> {
+    Box2<T> run(T seed, T(T) f) { Box2<T> b = { .v = f(seed) }; return b; }
+}""",
+        """i32 n = 5;
+    Box2<i32> a = Box2.run(n, (x) => show(x));
+    Box2<i64> b = Box2.run(n, (x) => show(x));
+    return 0;""", (0, 'i32 i64'),
+    ),
+    "some_literals": (
+        'import std.optional;',
+        'Optional<i64> a = Some(5); Optional<u8> b = Some(5); Optional<f32> c = Some(0.5); return 0;', 0,
+    ),
+    "some_typed": ('import std.optional;', 'i32 n = 3; Optional<i64> b = Some(n); return 0;', 0),
+    "qualified_some": (
+        'import std.optional;', 'Optional<i64> b = Optional.Some(5); return 0;',
+        'check:type mismatch: expected Optional<i64>, found Optional<i128>',
+    ),
+    "free_box": (
+        'struct Box2<T> { T v; }\nBox2<T> of<T>(T v) { Box2<T> b = { .v = v }; return b; }',
+        'i32 n = 3; Box2<i64> b = of(n); return 0;', 'check:type mismatch: expected Box2<i64>, found Box2<i32>',
+    ),
+    "static_box": (
+        """import std.io;
+struct Box2<T> { T v; }
+impl<T> Box2<T> { Box2<T> of(T v) { Box2<T> b = { .v = v }; return b; } }""",
+        """Box2<i64> a = Box2.of(5); Box2<u8> b = Box2.of(5); Box2<i64> c = Box2.of((i32)5);
+    @println("{} {} {}", @size(a), @size(b), @size(c)); return 0;""", (0, '8 1 8'),
+    ),
+    "static_open": (STATIC, 'i64 n = 3; let a = Box2.of(n); return 0;', (0, 'generic')),
+    "static_32": (STATIC, 'i64 n = 3; Box2<i32> a = Box2.of(n); return 0;', (0, 'i128')),
+    "static_64": (STATIC, 'i64 n = 3; Box2<i64> a = Box2.of(n); return 0;', (0, 'generic')),
+    "static_128": (STATIC, 'i64 n = 3; Box2<i128> a = Box2.of(n); return 0;', "check:ambiguous overload for 'of'"),
+    "relay_show": (
+        SHOW + '\ni32 relay<U>(&U x) { return show(x); }',
+        'i32 n = 1; i64 w = 1; @println("{} {}", relay(&w), relay(&n)); return 0;', (0, '1 1'),
+    ),
+    "direct_show": (SHOW, 'i32 n = 1; @println("{}", show(&n)); return 0;', "check:ambiguous overload for 'show'"),
+    "target_left": (OVERLOADED, 'i32 x = 1; i64 y = 2; return bytes(x, y);', 99),
+    "target_right": (OVERLOADED, 'i32 x = 1; i64 y = 2; return bytes(y, x);', 8),
+    "length_equal": (LENGTH, 'i32 a[2] = {1,2}; return (i32)f(&a) - 2;', 0),
+    "length_unequal": (
+        LENGTH, 'i32 a[3] = {1,2,3}; return (i32)f(&a) - 3;',
+        'check:assignment type mismatch: Array<i32, 6> = Array<i32, 4>',
+    ),
+    "multiply": (
+        'import std.io;\nT mul<T>(T a, T b) { return a * b; }',
+        """i64 g = mul(100000, 100000); i64 d = 100000 * 100000; i64 e = mul<i64>(100000, 100000);
+    @println("{} {} {}", g, d, e); return 0;""", (0, '1410065408 10000000000 10000000000'),
+    ),
+}
+
+
 def observe(compiler, case, folder):
-    declarations, body, expected = CASES[case]
+    declarations, body, expected = (CASES if case in CASES else REPLY)[case]
     folder.mkdir()
     source = folder / "probe.ag"
     source.write_text(f"{declarations}\ni32 main() {{ {body} }}\n")
@@ -280,9 +365,13 @@ def observe(compiler, case, folder):
         if mode == "uncached":
             args.append("--no-cache")
         build = diagnose(mode, args)
-        results[mode] = run(mode + "-run", [str(output)])[0] if build == "pass" else build
+        if build == "pass":
+            status, log = run(mode + "-run", [str(output)])
+            results[mode] = (status, log.strip()) if isinstance(expected, tuple) else status
+        else:
+            results[mode] = build
 
-    if isinstance(expected, int):
+    if isinstance(expected, (int, tuple)):
         matches = check == "pass" and all(value == expected for value in results.values())
     else:
         phase, message = expected.split(":", 1)
@@ -296,14 +385,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, help="new directory for sources, binaries and logs")
     parser.add_argument("--compiler", default="target/debug/agc")
-    parser.add_argument("--case", choices=sorted(CASES), action="append")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--reply", action="store_true", help="run the additional cross-review probes")
+    group.add_argument("--case", choices=sorted(CASES | REPLY), action="append")
     args = parser.parse_args()
     folder = args.out.resolve()
     folder.mkdir()
     version = subprocess.check_output([args.compiler, "--version"], text=True)
     (folder / "version.txt").write_text(version)
     print(version.strip())
-    cases = args.case or sorted(CASES)
+    cases = args.case or sorted(REPLY if args.reply else CASES)
     results = [observe(args.compiler, name, folder / name) for name in dict.fromkeys(cases)]
     print(f"{sum(results)}/{len(results)} observations match the historical snapshot")
     return int(not all(results))

@@ -1,5 +1,9 @@
 # How Silver can infer and preserve generic arguments
 
+Start with the [comparison and corrections](inference-review.md). This is
+the original hypothesis. [Codex](inference-codex.md) and
+[Opus 5.6](inference-opus.md) both revised it after testing.
+
 Design proposal for review. The [specification](../spec/README.md) still
 defines Silver. The examples below distinguish compiler bugs from changes
 that need a language decision. This proposal adds no syntax.
