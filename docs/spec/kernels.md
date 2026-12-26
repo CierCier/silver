@@ -78,15 +78,15 @@ i32 main() {
 ```
 
 **`kernel.dispatch`** A `#[kernel]` function named `f` defines two callable host
-functions in its module: `f` and `try_f`. Both take `&Device` first, then
-`&Tensor<T, R>` for each `Input<T, R>`, `&mut Tensor<T, D>` for each
-`Output<T, D>`, and the uniform values in declaration order. A `void` kernel's
-`try_f` returns `Result<i64, KernelError>` (the invocation count) and `f`
-returns `void`. A value-returning kernel's `try_f` returns
-`Result<Tensor<T, D>, KernelError>` and `f` returns `Tensor<T, D>`. On failure,
-`f` prints the error and each tensor's shape to stderr and traps (`safe.trap`).
-Neither `f` nor `try_f` may collide with another declaration of the same
-signature (`decl.unique`).
+functions in its module: `f` and `try_f`. Both take `&Device` first, followed by
+the remaining parameters in declaration order: each `Input<T, R>` becomes
+`&Tensor<T, R>`, each `Output<T, D>` becomes `&mut Tensor<T, D>`, and each
+uniform keeps its type. A `void` kernel's `try_f` returns
+`Result<i64, KernelError>` (the invocation count) and `f` returns `void`. A
+value-returning kernel's `try_f` returns `Result<Tensor<T, D>, KernelError>` and
+`f` returns `Tensor<T, D>`. On failure, `f` prints the error and each tensor's
+shape to stderr and traps (`safe.trap`). Neither `f` nor `try_f` may collide
+with another declaration of the same signature (`decl.unique`).
 
 ```silver prints="4"
 import std.kernel;
@@ -345,8 +345,11 @@ i32 main() {
 - `DeviceDirty`: device memory is authoritative; subsequent launches on the same
   device reuse device memory with zero host transfers.
 - `Poisoned`: a failed launch may have partially overwritten device-only data;
-  reads and partial writes fail with `KernelError.Poisoned` until a proven full
-  overwrite replaces every element.
+  fallible reads and partial writes (`Tensor.sync()`, `try_<name>`,
+  `Device.run`) return `KernelError.Poisoned`, and aborting host accessors
+  (`t[...]`, `get`, `set`, `flat_get`, `flat_set`, `input`, `output`, and plain
+  `<name>`) trap (`safe.trap`), until a proven full overwrite replaces every
+  element.
 
 Dropping a `DeviceDirty` tensor frees its device memory without downloading.
 
