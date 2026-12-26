@@ -2209,6 +2209,10 @@ fn numeric_binary_result(
     let Some(recorded) = expr.ty.get() else {
         return left_ty;
     };
+    // `&buf[0] + n` and `n + p` are pointers, whatever the left operand is.
+    if matches!(recorded.kind.as_ref(), ast::TypeKind::Pointer(_)) {
+        return Some(recorded);
+    }
     // A float result wins over an integer, a narrower float, or an
     // unresolved left operand.
     if is_float(&recorded) && left_ty.as_ref().is_none_or(|ty| is_int(ty) || is_float(ty)) {

@@ -1829,7 +1829,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         index: &ast::Expression,
         [address, load]: [&str; 2],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let index = self.emit_expression_value(index)?.into_int_value();
+        let value = self.emit_expression_value(index)?.into_int_value();
+        let index = self.pointer_offset(index, value)?;
         let byte_ty = self.context.i8_type();
         let ptr = unsafe {
             self.builder
@@ -3554,12 +3555,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 index.span,
                             ));
                         };
-                        let i64_ty = self.context.i64_type();
-                        let index_i64 = if index_int.get_type().get_bit_width() == 64 {
-                            index_int
-                        } else {
-                            self.builder.build_int_cast(index_int, i64_ty, "idx.cast")?
-                        };
+                        let index_i64 = self.pointer_offset(index, index_int)?;
                         let element_llvm_ty = self.lower_basic_type(&pointer.inner)?;
                         let element_ptr = unsafe {
                             self.builder.build_in_bounds_gep(
