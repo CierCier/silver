@@ -952,6 +952,9 @@ pub fn pattern_does_not_fit(value: &str, ty: impl Display) -> String {
     format!("integer pattern {value} does not fit the scrutinee type {ty}")
 }
 
+pub const PAYLOAD_PATTERN: &str =
+    "a payload pattern must be a name, `_` or `[...]`; bind the payload and compare it in a guard";
+
 pub fn float_pattern_on_non_float(pattern: &str, ty: impl Display) -> String {
     format!("'{pattern}' pattern is only valid when matching on 'f32' or 'f64', found '{ty}'")
 }

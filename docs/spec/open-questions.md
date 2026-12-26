@@ -202,3 +202,18 @@ implemented.
 **`D40`** `kernel.backends`: backend-neutral `KernelModule` payloads,
 `KernelError.Unsupported(str)`, Vulkan compute (`std.kernel.vulkan`), and
 `std.kernel.gpu` discovery are not yet implemented.
+
+**`D41`** `match.pattern`: the grammar allows any pattern as a payload, but the
+compiler accepts only a name, `_`, `move` and `[...]` there. It rejects the
+others, such as `Pair(-1, x)`. A guard does the same job: `Pair(a, x), a == -1`.
+
+**`D42`** `kernel.data`: only a kernel checks that elements are pointer-free, so
+host code can make a `Tensor` of pointers.
+
+```silver accepted
+import std.kernel;
+i32 main() {
+    let t = Tensor<i32*, 1>.zeros({ 1 });
+    return (i32)t.len() - 1;
+}
+```

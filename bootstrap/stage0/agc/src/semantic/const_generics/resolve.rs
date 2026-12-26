@@ -655,8 +655,7 @@ impl Engine {
                         .push(super::super::monomorph::monomorph_instance_attr())
                 }
             }
-            self.generation += 1;
-            scope.expansion = u32::MAX - self.generation;
+            scope.expansion = self.next_expansion();
             self.pending.push((item, scope));
         }
         Ok(())
@@ -1088,8 +1087,7 @@ impl Engine {
     /// Queues the specialized `item` for lowering, once per `symbol`.
     fn enqueue(&mut self, symbol: String, item: Item, mut scope: Env) {
         if self.emit(symbol) {
-            self.generation += 1;
-            scope.expansion = u32::MAX - self.generation;
+            scope.expansion = self.next_expansion();
             self.pending.push((item, scope));
         }
     }
