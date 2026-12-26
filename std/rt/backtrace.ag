@@ -87,26 +87,21 @@ void bt_write_cstr(i64 fd, u8* s) {
 
 /// Write `value` in decimal to fd.
 void bt_write_dec(i64 fd, i64 value) {
-    u8 buf[24];
-    i64 n = 0;
-    if (value == 0) {
-        buf[0] = (u8)'0';
-        n = 1;
-    } else {
-        while (value > 0) {
-            buf[n] = (u8)((u8)'0' + (u8)(value % 10));
-            n = n + 1;
-            value = value / 10;
-        }
+    u8 buf[20];
+    i64 at = 20;
+    // Work on the magnitude as a u64, which the lowest i64 fits.
+    u64 rest = value < 0 ? (u64)0 - (u64)value : (u64)value;
+    while (true) {
+        at = at - 1;
+        buf[at] = (u8)'0' + (u8)(rest % 10);
+        rest = rest / 10;
+        if (rest == 0) { break; }
     }
-    i64 i = 0;
-    while (i < n / 2) {
-        u8 tmp = buf[i];
-        buf[i] = buf[n - 1 - i];
-        buf[n - 1 - i] = tmp;
-        i = i + 1;
+    if (value < 0) {
+        at = at - 1;
+        buf[at] = (u8)'-';
     }
-    sys_write(fd, (i64)&buf[0], n);
+    sys_write(fd, (i64)&buf[at], 20 - at);
 }
 
 /// Write `b` as two lowercase hex digits (no 0x prefix).
@@ -354,8 +349,10 @@ void bt_ensure_sorted() {
     bt_lock_release();
 }
 
-/// Resolve a return address to the entry whose extent contains it. The
-/// binary search finds the largest addr <= ret_addr; the extent is bounded
+/// Resolve a return address to the entry whose extent contains the call before
+/// it. The return address itself may start the next function, as after a call
+/// that does not return and ends its function.
+/// The binary search finds the largest addr <= call; the extent is bounded
 /// by the next entry's start (the last entry by a 1MB cap — no real Silver
 /// function approaches that, while far-larger candidates are stack or heap
 /// addresses, not text). Returns -1 when the address is not Silver code.
@@ -365,12 +362,13 @@ i64 bt_resolve(i64 ret_addr) {
         return -1;
     }
     bt_ensure_sorted();
+    i64 call = ret_addr - 1;
     i64 lo = 0;
     i64 hi = count - 1;
     i64 best = -1;
     while (lo <= hi) {
         i64 mid = (lo + hi) / 2;
-        if (__silver_bt_entries[mid].addr <= ret_addr) {
+        if (__silver_bt_entries[mid].addr <= call) {
             best = mid;
             lo = mid + 1;
         } else {
@@ -383,7 +381,7 @@ i64 bt_resolve(i64 ret_addr) {
         if (best + 1 < count) {
             end = __silver_bt_entries[best + 1].addr;
         }
-        if (ret_addr < start || ret_addr >= end) {
+        if (call < start || call >= end) {
             return -1;
         }
         return best;
