@@ -5902,6 +5902,95 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("size 24, align 8", shown("Header h"))
         self.assertIn("offset 8, size 8, align 8", shown("length;"))
 
+    def test_kernel_hover_definition_signature_completion_and_symbols(self):
+        session = self.start(capabilities=editor_capabilities(), env=repo_env())
+        text = (
+            "import std.kernel;\n"
+            "/// Multiplies every element by factor.\n"
+            "#[kernel]\n"
+            "f32 scale(Kernel<1> k, Input<f32, 1> src, f32 factor) {\n"
+            "    return src[k] * factor;\n"
+            "}\n"
+            "#[kernel]\n"
+            "void copy_into<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst) {\n"
+            "    dst[k] = src[k];\n"
+            "}\n"
+            "i32 main() {\n"
+            "    let dev = Device.cpu();\n"
+            "    let x = Tensor<f32, 1>.zeros({ 4 });\n"
+            "    let y = scale(&dev, &x, 2.0);\n"
+            "    let r = try_scale(&dev, &x, 2.0);\n"
+            "    let out = Tensor<f32, 1>.zeros({ 4 });\n"
+            "    let c = try_copy_into(&dev, &x, &mut out);\n"
+            "    return (r.is_ok() && c.is_ok() && y[0] == 0.0) ? 0 : 1;\n"
+            "}\n"
+        )
+        uri = self.uri("kernel_lsp.ag")
+        session.open(uri, text)
+        self.assertEqual(session.published(uri, 1)["diagnostics"], [])
+        # Hover on loud and fallible call sites shows the host launch signatures.
+        hover_scale = session.result("textDocument/hover", self.at(uri, text, "scale(&dev"))["contents"]["value"]
+        self.assertIn("#[kernel] Tensor<f32, 1> scale(&Device dev, &Tensor<f32, 1> src, f32 factor)", hover_scale)
+        self.assertIn("Multiplies every element by factor.", hover_scale)
+        hover_try = session.result("textDocument/hover", self.at(uri, text, "try_scale(&dev"))["contents"]["value"]
+        self.assertIn("Result<Tensor<f32, 1>, KernelError> try_scale(&Device dev, &Tensor<f32, 1> src, f32 factor)", hover_try)
+        hover_try_void = session.result("textDocument/hover", self.at(uri, text, "try_copy_into(&dev"))["contents"]["value"]
+        self.assertIn("Result<i64, KernelError> try_copy_into<const i64 D>(&Device dev, &Tensor<f32, D> src, &mut Tensor<f32, D> dst)", hover_try_void)
+        # Hover inside the kernel body keeps the device parameter types.
+        hover_k = session.result("textDocument/hover", self.at(uri, text, "k] *"))["contents"]["value"]
+        self.assertIn("Kernel<1> k", hover_k)
+        # Go-to-definition from try_scale jumps to the #[kernel] scale declaration.
+        defn = session.result("textDocument/definition", self.at(uri, text, "try_scale(&dev"))
+        self.assertEqual(defn, {"uri": uri, "range": location(text, "scale")})
+        # Signature help inside try_scale shows host parameters.
+        sig = session.result("textDocument/signatureHelp", {
+            "textDocument": {"uri": uri},
+            "position": position(text, text.index("&x, 2.0);\n    let out")),
+        })
+        self.assertEqual(sig["activeParameter"], 1)
+        self.assertIn("&Tensor<f32, 1> src", sig["signatures"][0]["label"])
+        # Inlay hints on scale(&dev, &x, 2.0) label the host parameters (not k).
+        hints = session.result("textDocument/inlayHint", {
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": 0, "character": 0}, "end": position(text, len(text))},
+        })
+        hint_labels = [hint["label"] for hint in hints if isinstance(hint["label"], str)]
+        self.assertIn("factor:", hint_labels)
+        self.assertNotIn("k:", hint_labels)
+        # Completion offers try_scale.
+        comp_text = text.replace("try_scale(&dev", "try_sc(&dev")
+        session.change(uri, comp_text, 2)
+        items = session.result("textDocument/completion", {
+            "textDocument": {"uri": uri},
+            "position": position(comp_text, comp_text.index("try_sc") + len("try_sc")),
+        })
+        labels = [item["label"] for item in (items["items"] if isinstance(items, dict) else items)]
+        self.assertIn("try_scale", labels)
+        session.change(uri, text, 3)
+        # Document symbols lists each kernel once (no duplicate synthetic try_<name>).
+        symbols = session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        names = [sym["name"] for sym in symbols]
+        self.assertIn("scale", names)
+        self.assertNotIn("try_scale", names)
+        # prepareRename refuses renaming the generated try_scale directly.
+        self.assertIsNone(session.result("textDocument/prepareRename", self.at(uri, text, "try_scale(&dev")))
+
+    def test_kernel_diagnostics_report_invalid_body(self):
+        session = self.start(capabilities=editor_capabilities(), env=repo_env())
+        text = (
+            "import std.kernel;\n"
+            "#[kernel]\n"
+            "void bad(Kernel<1> k, Input<f32, 1> src, Output<f32, 1> dst) {\n"
+            "    src[k] = 1.0;\n"
+            "    dst[k] = src[k];\n"
+            "}\n"
+            "i32 main() { return 0; }\n"
+        )
+        uri = self.uri("kernel_bad.ag")
+        session.open(uri, text)
+        diagnostics = session.published(uri, 1)["diagnostics"]
+        self.assertTrue(any("cannot write to read-only Input parameter" in item["message"] for item in diagnostics), diagnostics)
+
 
 def scenarios(suite):
     for test in suite:
