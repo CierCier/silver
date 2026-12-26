@@ -918,41 +918,164 @@ fn root_identifier_name(mut expr: &Expression) -> Option<&str> {
     }
 }
 
-/// Returns the names of `Output` parameters that are proven to receive an
-/// unconditional top-level `out.set(k, expr);` before any possible early return.
+/// Definite-write abstract state for one `Output` parameter across a statement
+/// or expression.
+#[derive(Clone, Copy)]
+struct WriteFlow {
+    /// True if every normal (non-returning) exit from this construct has
+    /// definitely written the output at `k`.
+    written: bool,
+    /// True if control can reach the end of this construct without returning.
+    falls_through: bool,
+    /// True if any early return (or opaque macro/asm/lambda) may exit the
+    /// kernel while the output is still unwritten.
+    returned_unwritten: bool,
+}
+
+/// Returns the names of `Output` parameters proven to be written via
+/// `out.set(k, expr)` on every execution path through `block` without returning
+/// early while unwritten. Handles straight-line code, nested blocks,
+/// exhaustive `if`/`else`, early returns after a write, and `match` arms.
 fn collect_unconditional_sets(
     block: &Block,
     grid_param: &str,
     outputs: &HashSet<String>,
 ) -> HashSet<String> {
     let mut written = HashSet::default();
-    for stmt in &block.statements {
-        if let StatementKind::Expression(expr) = &stmt.kind
-            && let ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } = expr.kind.as_ref()
-            && method.name == "set"
-            && arguments.len() == 2
-            && let ExpressionKind::Identifier(id) = receiver.kind.as_ref()
-            && outputs.contains(&id.name)
-            && matches!(arguments[0].kind.as_ref(), ExpressionKind::Identifier(k) if k.name == grid_param)
-            && {
-                let mut value = MayReturn::default();
-                value.expression(&arguments[1]);
-                !value.0
-            }
-        {
-            written.insert(id.name.clone());
-        }
-        let mut leaves = MayReturn::default();
-        leaves.statement(stmt);
-        if leaves.0 {
-            break;
+    for output in outputs {
+        let flow = block_write_flow(block, grid_param, output, false);
+        if !flow.returned_unwritten && (!flow.falls_through || flow.written) {
+            written.insert(output.clone());
         }
     }
     written
+}
+
+fn expr_may_return(expr: &Expression) -> bool {
+    let mut leaves = MayReturn::default();
+    leaves.expression(expr);
+    leaves.0
+}
+
+fn stmt_may_return(stmt: &Statement) -> bool {
+    let mut leaves = MayReturn::default();
+    leaves.statement(stmt);
+    leaves.0
+}
+
+fn block_write_flow(block: &Block, grid_param: &str, output: &str, mut written: bool) -> WriteFlow {
+    let mut returned_unwritten = false;
+    for stmt in &block.statements {
+        let step = stmt_write_flow(stmt, grid_param, output, written);
+        returned_unwritten |= step.returned_unwritten;
+        if !step.falls_through {
+            return WriteFlow {
+                written: step.written,
+                falls_through: false,
+                returned_unwritten,
+            };
+        }
+        written = step.written;
+    }
+    WriteFlow {
+        written,
+        falls_through: true,
+        returned_unwritten,
+    }
+}
+
+fn stmt_write_flow(stmt: &Statement, grid_param: &str, output: &str, written: bool) -> WriteFlow {
+    match &stmt.kind {
+        StatementKind::Return(val) => {
+            let _ = val;
+            WriteFlow {
+                written,
+                falls_through: false,
+                returned_unwritten: !written,
+            }
+        }
+        StatementKind::Expression(expr) => expr_write_flow(expr, grid_param, output, written),
+        // Loops, declarations, defer, etc. are not assumed to write `output`,
+        // but any nested early return before a write must still be recorded.
+        _ => WriteFlow {
+            written,
+            falls_through: true,
+            returned_unwritten: !written && stmt_may_return(stmt),
+        },
+    }
+}
+
+fn expr_write_flow(expr: &Expression, grid_param: &str, output: &str, written: bool) -> WriteFlow {
+    match expr.kind.as_ref() {
+        ExpressionKind::MethodCall {
+            receiver,
+            method,
+            arguments,
+        } if method.name == "set"
+            && arguments.len() == 2
+            && matches!(receiver.kind.as_ref(), ExpressionKind::Identifier(id) if id.name == output)
+            && matches!(arguments[0].kind.as_ref(), ExpressionKind::Identifier(k) if k.name == grid_param) =>
+        {
+            WriteFlow {
+                written: true,
+                falls_through: true,
+                returned_unwritten: !written && expr_may_return(&arguments[1]),
+            }
+        }
+        ExpressionKind::Block(block) => block_write_flow(block, grid_param, output, written),
+        ExpressionKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let cond_ret = !written && expr_may_return(condition);
+            let then_flow = block_write_flow(then_branch, grid_param, output, written);
+            let else_flow = match else_branch {
+                Some(b) => block_write_flow(b, grid_param, output, written),
+                None => WriteFlow {
+                    written,
+                    falls_through: true,
+                    returned_unwritten: false,
+                },
+            };
+            let falls_through = then_flow.falls_through || else_flow.falls_through;
+            let both_written = (!then_flow.falls_through || then_flow.written)
+                && (!else_flow.falls_through || else_flow.written);
+            WriteFlow {
+                written: falls_through && both_written,
+                falls_through,
+                returned_unwritten: cond_ret
+                    || then_flow.returned_unwritten
+                    || else_flow.returned_unwritten,
+            }
+        }
+        ExpressionKind::Match { expression, arms } if !arms.is_empty() => {
+            let mut returned_unwritten = !written && expr_may_return(expression);
+            let mut falls_through = false;
+            let mut all_written = true;
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    returned_unwritten |= !written && expr_may_return(guard);
+                }
+                let arm_flow = expr_write_flow(&arm.body, grid_param, output, written);
+                returned_unwritten |= arm_flow.returned_unwritten;
+                if arm_flow.falls_through {
+                    falls_through = true;
+                    all_written &= arm_flow.written;
+                }
+            }
+            WriteFlow {
+                written: falls_through && all_written,
+                falls_through,
+                returned_unwritten,
+            }
+        }
+        _ => WriteFlow {
+            written,
+            falls_through: true,
+            returned_unwritten: !written && expr_may_return(expr),
+        },
+    }
 }
 
 /// Whether control may leave the function from here. Macros, inline asm and

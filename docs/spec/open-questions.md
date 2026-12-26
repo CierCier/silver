@@ -263,7 +263,3 @@ i32 main() {
     return 0;
 }
 ```
-
-**`D31`** `kernel.full-overwrite`: exhaustive `if`/`else` or `match` writes to
-`dst[k]` are not yet recognized as full overwrites; only straight-line
-top-level `dst[k] = expr;` before any `return` qualifies.
