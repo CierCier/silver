@@ -107,20 +107,6 @@ i32 main() {
 }
 ```
 
-**`D10`** `trait.method`: calling a method without a receiver on a type parameter
-crashes the compiler.
-
-```silver rejected="panicked"
-trait Make { i32 make(); }
-struct S { i32 a; }
-impl Make for S { i32 make() { return 4; } }
-i32 call<T{Make}>(&T x) { return T.make(); }
-i32 main() {
-    S s = { .a = 1 };
-    return call(&s) - 4;
-}
-```
-
 **`D11`** `expr.arith`: `%` on floating-point numbers does not link.
 
 ```silver rejected="fmod"
