@@ -985,6 +985,9 @@ impl Engine {
         env: &mut Env,
     ) -> Result<()> {
         for p in ps {
+            if env.expansion != 0 {
+                p.name.span.expansion = env.expansion;
+            }
             self.resolve(&mut p.param_type, env)?;
             env.locals
                 .insert(p.name.name.clone(), Some(p.param_type.clone()));
@@ -1189,8 +1192,12 @@ pub fn lower(
                     attributes: vec![],
                 };
                 // Inherited defaults wait for the impl's bounds as its own
-                // body does.
-                if !engine.lower_conditioned(&mut copies, Env::default())? {
+                // body does, with a distinct expansion tag so span-keyed
+                // analyses never collide across specialized trait impls.
+                let mut copy_env = Env::default();
+                engine.generation += 1;
+                copy_env.expansion = u32::MAX - engine.generation;
+                if !engine.lower_conditioned(&mut copies, copy_env)? {
                     continue;
                 }
                 if let (ItemKind::Impl(d), ItemKind::Impl(c)) =

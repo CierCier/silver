@@ -170,6 +170,38 @@ impl Env {
     }
 }
 
+fn tag_pattern(pattern: &mut Pattern, expansion: u32) {
+    pattern.span.expansion = expansion;
+    match &mut pattern.kind {
+        PatternKind::Identifier(id) | PatternKind::Move(id) => {
+            id.span.expansion = expansion;
+        }
+        PatternKind::Tuple(items) => {
+            for item in items {
+                tag_pattern(item, expansion);
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for field in fields {
+                field.name.span.expansion = expansion;
+                if let Some(p) = &mut field.pattern {
+                    tag_pattern(p, expansion);
+                }
+            }
+        }
+        PatternKind::Enum { data, .. } => {
+            if let Some(p) = data {
+                tag_pattern(p, expansion);
+            }
+        }
+        PatternKind::Range { start, end, .. } => {
+            start.span.expansion = expansion;
+            end.span.expansion = expansion;
+        }
+        PatternKind::Literal(_) | PatternKind::Wildcard => {}
+    }
+}
+
 impl Engine {
     // Aggregate expressions need a typed initializer and addressable storage
     // for field access, indexing, borrows and ordinary cleanup.
@@ -188,7 +220,10 @@ impl Engine {
             if !matches!(value.data, eval::Data::Fields(_)) {
                 continue;
             }
-            let span = b.span;
+            let mut span = b.span;
+            if env.expansion != 0 {
+                span.expansion = env.expansion;
+            }
             // Generated storage is not a source binding the linter may report.
             self.read((span.file, span.start));
             let pattern = Pattern {
@@ -216,9 +251,15 @@ impl Engine {
     }
 
     pub(super) fn block(&mut self, b: &mut Block, env: &mut Env) -> Result<()> {
+        if env.expansion != 0 {
+            b.span.expansion = env.expansion;
+        }
         let mut restore = vec![];
         let mut deferred = vec![];
         for st in &mut b.statements {
+            if env.expansion != 0 {
+                st.span.expansion = env.expansion;
+            }
             match &mut st.kind {
                 S::Let(l) => restore.extend(self.declare(l, env)?),
                 S::Defer(_) => {
@@ -240,6 +281,9 @@ impl Engine {
         Ok(())
     }
     fn statement(&mut self, st: &mut Statement, env: &mut Env) -> Result<()> {
+        if env.expansion != 0 {
+            st.span.expansion = env.expansion;
+        }
         match &mut st.kind {
             S::Let(l) => {
                 self.declare(l, env)?;
@@ -267,6 +311,9 @@ impl Engine {
     /// Analyze the initializer before hiding outer entries, because it still
     /// names them.
     fn declare(&mut self, l: &mut LetStatement, env: &mut Env) -> Result<Saved> {
+        if env.expansion != 0 {
+            tag_pattern(&mut l.pattern, env.expansion);
+        }
         if let Some(t) = &mut l.type_annotation {
             self.resolve(t, env)?
         }
@@ -364,6 +411,9 @@ impl Engine {
         let s = x.span;
         match x.kind.as_mut() {
             E::Identifier(id) => {
+                if env.expansion != 0 {
+                    id.span.expansion = env.expansion;
+                }
                 if env.constants.contains(&id.name)
                     && let Some(v) = env.values.get(&id.name)
                 {
@@ -613,6 +663,9 @@ impl Engine {
                 body,
                 ..
             } => {
+                if env.expansion != 0 {
+                    binding.span.expansion = env.expansion;
+                }
                 self.expression(iterable, env)?;
                 env.forget(&writes([&*body], []));
                 let mut local = env.clone();
@@ -625,6 +678,9 @@ impl Engine {
                 let mut prior = env.clone();
                 let mut merged = None;
                 for arm in arms {
+                    if env.expansion != 0 {
+                        tag_pattern(&mut arm.pattern, env.expansion);
+                    }
                     let mut branch = prior.clone();
                     let mut names = vec![];
                     pattern_names(&arm.pattern, &mut names);
