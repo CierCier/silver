@@ -23,6 +23,7 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 | `Q11` | How should compute kernels express hierarchical SPMD (workgroups, shared memory, workgroup barriers, warp/subgroup primitives, and device atomics)? | `#[kernel]` takes no arguments and uses flat element-level owner-computes SPMD. | Research hierarchical SPMD and tile designs before changing [Compute kernels](kernels.md). |
 | `Q12` | How should asynchronous compute launches (command queues/streams and events) work? | Launches synchronize before returning. | Research stream/event lifetimes and memory coherence before extending [Compute kernels](kernels.md). |
 | `Q13` | How should non-CUDA compute backends (Vulkan compute, OpenCL, Metal) and automatic device discovery work? | Only CPU (`std.kernel`) and CUDA (`std.kernel.cuda`) exist. | Research backend compilation targets and capability discovery before changing the spec. |
+| `Q14` | How should floating-point `NaN` behave under `==`, `!=`, and `match`? | `==` lowers to `fcmp oeq` and `!=` to `fcmp one`, so both `NaN == NaN` and `NaN != NaN` evaluate to `false`. | Settle whether floats use reflexive equality (`NaN == NaN` is `true`, `NaN != NaN` is `false`) or IEEE `!=` (`UNE`), and whether `match` handles `nan` directly. |
 
 ## Deviations
 
@@ -228,19 +229,11 @@ i32 next() { static i32 n; n += 1; return n; }
 i32 main() { return next() - 1; }
 ```
 
-**`D26`** `expr.compare`: floating-point `!=` lowers to an ordered comparison
-(`fcmp one`), so `NaN != NaN` evaluates to `false` instead of `true`.
-
-```silver wrong="false"
-f64 nan = 0.0 / 0.0;
-@println("{}", nan != nan);
-```
-
-**`D27`** `kernel.rank`: `Tensor<T, 0>` and `Kernel<0>` fail with cascading
+**`D26`** `kernel.rank`: `Tensor<T, 0>` and `Kernel<0>` fail with cascading
 `cannot index into zero-size array` errors inside `std/kernel.ag` instead of a
 single rank diagnostic.
 
-**`D28`** `kernel.generic`: a `#[kernel]` with type parameters and a fixed rank
+**`D27`** `kernel.generic`: a `#[kernel]` with type parameters and a fixed rank
 (no `const` rank parameter) is rejected.
 
 ```silver rejected="requires a const rank parameter"
@@ -257,11 +250,11 @@ i32 main() {
 }
 ```
 
-**`D29`** `kernel.device`: calling a non-generic helper function imported from
+**`D28`** `kernel.device`: calling a non-generic helper function imported from
 another module fails NVPTX codegen under cached builds; `--no-cache` is
 currently required.
 
-**`D30`** `kernel.tensor-send`: `Tensor<T, D>` is not yet `Send` because its
+**`D29`** `kernel.tensor-send`: `Tensor<T, D>` is not yet `Send` because its
 internal `KernelBuf*` field lacks synchronization and `#[safe]`.
 
 ```silver rejected="is not Send"
@@ -275,18 +268,18 @@ i32 main() {
 }
 ```
 
-**`D31`** `kernel.cuda-portability`: `std.kernel.cuda` fails to compile on
+**`D30`** `kernel.cuda-portability`: `std.kernel.cuda` fails to compile on
 non-Linux targets (macOS, Windows, WASI) and requires Linux glibc `dlmopen`.
 
-**`D32`** `kernel.full-overwrite`: exhaustive `if`/`else` or `match` writes to
+**`D31`** `kernel.full-overwrite`: exhaustive `if`/`else` or `match` writes to
 `dst[k]` are not yet recognized as full overwrites; only straight-line
 top-level `dst[k] = expr;` before any `return` qualifies.
 
-**`D33`** `kernel.arg-limit`: `std.kernel.cuda`'s runtime launch check accepts
+**`D32`** `kernel.arg-limit`: `std.kernel.cuda`'s runtime launch check accepts
 `args_bytes <= 4096` without accounting for alignment padding and the 8-byte
 invocation count.
 
-**`D34`** `kernel.internal-macros`: `@kernel_module()` and `@kernel_entry(...)`
+**`D33`** `kernel.internal-macros`: `@kernel_module()` and `@kernel_entry(...)`
 are accepted in user code instead of rejected outside lowered `#[kernel]`
 dispatchers.
 
