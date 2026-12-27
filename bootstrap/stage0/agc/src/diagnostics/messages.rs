@@ -794,6 +794,16 @@ pub fn enum_payload_duplicate_discriminant(name: &str, value: i128) -> String {
     format!("payload enum variant '{name}' has duplicate discriminant {value}")
 }
 
+pub fn pattern_of_another_enum(named: &str, scrutinee: &impl Display) -> String {
+    format!("this pattern is of enum '{named}', but the value is a '{scrutinee}'")
+}
+
+pub const ONE_VARIANT_TAG: &str = "a variant has at most one tag";
+
+pub fn invalid_variant_tag(tag: &str) -> String {
+    format!("invalid variant tag \"{tag}\"; expected \"display:text\"")
+}
+
 pub fn display_tags_and_impl(name: &str) -> String {
     format!("enum '{name}' has both `display` tags and its own `impl Display`; keep one of them")
 }
