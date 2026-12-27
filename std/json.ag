@@ -15,8 +15,9 @@ import std.atomic;
 
 /// A JSON decoding failure, optionally with the byte offset where it happened.
 enum JsonError {
-    Invalid;
-    At(i64); // byte offset where decoding failed
+    Invalid "display:invalid JSON";
+    /// Byte offset where decoding failed.
+    At(i64) "display:invalid JSON at byte {}";
 }
 
 impl JsonError {

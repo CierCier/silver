@@ -794,6 +794,28 @@ pub fn enum_payload_duplicate_discriminant(name: &str, value: i128) -> String {
     format!("payload enum variant '{name}' has duplicate discriminant {value}")
 }
 
+pub fn pattern_of_another_enum(named: &str, scrutinee: &impl Display) -> String {
+    format!("this pattern is of enum '{named}', but the value is a '{scrutinee}'")
+}
+
+pub const ONE_VARIANT_TAG: &str = "a variant has at most one tag";
+
+pub fn invalid_variant_tag(tag: &str) -> String {
+    format!("invalid variant tag \"{tag}\"; expected \"display:text\"")
+}
+
+pub fn display_tags_and_impl(name: &str) -> String {
+    format!("enum '{name}' has both `display` tags and its own `impl Display`; keep one of them")
+}
+
+pub fn display_tag_placeholders(variant: &str, placeholders: usize, payloads: usize) -> String {
+    format!(
+        "the `display` text of variant '{variant}' has {placeholders} `{{}}` for {payloads} payload value{}; \
+         write one for each",
+        if payloads == 1 { "" } else { "s" }
+    )
+}
+
 pub fn format_string_must_be_literal() -> &'static str {
     "format string must be a literal"
 }
