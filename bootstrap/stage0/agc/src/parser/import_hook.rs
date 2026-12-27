@@ -199,12 +199,8 @@ impl<'a> FileImportResolverHook<'a> {
         let cfg_set = self.cfg_set();
         let mut imported_macros = Vec::new();
         for (_, artifact) in &mut self.module_imports {
-            artifact.set_active_cfg(cfg_set.clone());
-            imported_macros.extend(
-                artifact
-                    .macro_items()
-                    .map_err(|error| vec![Diagnostic::unlocated(error)])?,
-            );
+            artifact.set_active_cfg(cfg_set.clone())?;
+            imported_macros.extend_from_slice(artifact.macro_items());
         }
         program.items.splice(0..0, imported_macros);
         apply_all_pending_selections(
@@ -395,7 +391,7 @@ impl<'a> FileImportResolverHook<'a> {
                 .loader
                 .find_source_import(&effective_import_path, base_dir)
             else {
-                self.skip_or_fail(vec![unresolved_import(&import_item.path, &module_path)])?;
+                self.skip_or_fail(vec![import_error(&import_item.path, msg::unresolved_import(&module_path))])?;
                 continue;
             };
             match resolved.kind {
@@ -473,7 +469,7 @@ impl<'a> FileImportResolverHook<'a> {
                 }
                 ResolvedSourceImportKind::Module => {
                     let artifact = ModuleArtifact::from_path(&resolved.source_path)
-                        .map_err(|error| vec![Diagnostic::unlocated(error)])?;
+                        .map_err(|error| vec![import_error(&import_item.path, error)])?;
                     self.module_imports
                         .push((resolved.module_path.clone(), artifact));
                 }
@@ -537,8 +533,7 @@ fn cfg_diagnostics(errors: Vec<crate::cfg::CfgError>) -> Vec<Diagnostic> {
 }
 
 /// An implicit import has no source location.
-fn unresolved_import(path: &[ast::Identifier], module_path: &str) -> Diagnostic {
-    let message = msg::unresolved_import(module_path);
+fn import_error(path: &[ast::Identifier], message: String) -> Diagnostic {
     match (path.first(), path.last()) {
         (Some(first), Some(last)) if !first.span.is_synthetic() => {
             Diagnostic::error(first.span.extend_to(&last.span), message)

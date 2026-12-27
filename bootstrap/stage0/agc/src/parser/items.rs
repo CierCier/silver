@@ -55,6 +55,10 @@ pub(super) fn const_pointee(ty: &mut ast::Type) -> bool {
 }
 
 impl Names {
+    pub(super) fn of_types(names: &[String]) -> Self {
+        Self { types: names.iter().cloned().collect(), ..Self::default() }
+    }
+
     fn declare(&mut self, name: &str) {
         self.types.insert(name.to_string());
         self.declared.insert(name.to_string());

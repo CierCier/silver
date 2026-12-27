@@ -133,6 +133,8 @@ pub struct Frontend {
     /// How many of the program's items come before the monomorphs.
     source_items: usize,
     published: Published,
+    /// Where the declarations are that `template_facts` is about.
+    template_spans: Vec<lexer::Span>,
     template_facts: TemplateFacts,
     pub init_plan: ProgramInitPlan,
     unsafety: Unsafety,
@@ -194,6 +196,8 @@ impl Frontend {
             native_libs,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
+        artifact.generic_templates =
+            std::mem::take(&mut self.template_spans).iter().map(|span| source[span.start..span.end].to_string()).collect();
         artifact.template_facts = std::mem::take(&mut self.template_facts);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
         artifact
@@ -241,6 +245,7 @@ pub fn analyze(
         monomorphs: Vec::new(),
         source_items: 0,
         published: Published::default(),
+        template_spans: Vec::new(),
         template_facts: TemplateFacts::default(),
         init_plan: ProgramInitPlan::default(),
         unsafety: Unsafety::default(),
@@ -571,7 +576,10 @@ impl Frontend {
         checker.drop_inapplicable_impls(program);
         let rewrites = checker.take_rewrites();
         if options.module {
+            // Later phases append generic instances and lambdas, which the
+            // source does not declare.
             let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
+            self.template_spans = templates.iter().map(|item| item.span).collect();
             self.template_facts = template_facts::collect(&templates, checker, &rewrites);
         }
         program.items.iter_mut().for_each(|item| rewrites.write_casts(item));
