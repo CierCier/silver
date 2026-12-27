@@ -3353,9 +3353,11 @@ impl TypeChecker {
         })
     }
 
+    /// A type parameter in scope is not concrete, also if a type has its name.
     fn is_concrete_type(&self, ty: &Type) -> bool {
+        let is_open = |name: &String| self.current_type_params.contains(name) || !self.known_types.contains(name);
         !ty.any(&|part| match part {
-            Type::Named { path, .. } => path.len() == 1 && !self.known_types.contains(&path[0]),
+            Type::Named { path, .. } => path.len() == 1 && is_open(&path[0]),
             part => *part == Type::Unknown,
         })
     }
@@ -6446,6 +6448,28 @@ mod tests {
         let errors = monomorph::append_monomorphs(&mut program, &[], &[], &Default::default(), &Default::default(), &TypeChecker::new())
             .unwrap_err();
         assert!(errors[0].message.contains("no instance of `size`"), "{}", errors[0].message);
+    }
+
+    /// `relay` and the program both have a `T`. A request with the struct for it
+    /// made every instance of `relay` call `blank` for the struct.
+    #[test]
+    fn a_type_parameter_is_not_the_type_of_that_name() {
+        let source = |param: &str| {
+            format!(
+                "struct T {{ i64 dummy; }}\n\
+                 struct Tag<V> {{ i64 n; }}\n\
+                 struct S {{ i32 n; }}\n\
+                 impl S {{ Tag<U> blank<U>(&self) {{ return {{ .n = @size(U) }}; }} }}\n\
+                 i64 relay<{param}>(&S s) {{ Tag<{param}> t = s.blank(); return t.n; }}\n\
+                 i32 main() {{ S s = {{ .n = 0 }}; return (i32)relay<i32>(&s); }}\n"
+            )
+        };
+        for param in ["T", "W"] {
+            let (_, errors, requests) = checked(&source(param));
+            assert!(errors.is_empty(), "{errors:?}");
+            let methods = requests.iter().filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
+            assert_eq!(methods.count(), 0, "{param}");
+        }
     }
 
     /// `step` moves one of its `width` type arguments on in each call, so the
