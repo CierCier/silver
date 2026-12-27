@@ -824,7 +824,7 @@ fn a_module_publishes_only_what_its_source_declares() {
         "struct Box<T> { T value; }\n\
          impl<T{Copy}> Box<T> { T get(&self) { return self.value; } }\n\
          i64 apply<F{i64(i64)}>(F f) { return f(4); }\n\
-         i64 own() { Box<i64> b = { .value = 3 }; i64 k = b.get(); return apply(|x| x + k); }\n",
+         i64 own() { Box<i64> b = { .value = 3 }; i64 k = b.get(); return apply((i64 x) => x + k); }\n",
     );
     p.write(
         "main.ag",
