@@ -465,7 +465,7 @@ def run_single_test(
     if target_is_windows_name(target):
         # COFF has no linkonce dedup: cached .agm artifacts and the app unit
         # would define the same std symbols twice. Single-unit linking until
-        # artifact dedup/import-libs land (docs/windows-port.md §4.3).
+        # artifact dedup/import-libs land (docs/windows-port.md).
         if "--no-cache" not in extra_flags:
             extra_flags += ["--no-cache"]
     if target_is_wasm(target):
