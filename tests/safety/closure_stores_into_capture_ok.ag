@@ -25,6 +25,25 @@ i64 separate_captures() {
     return f() + f();
 }
 
+// Only the bound of the function that gets a view says whether it is lent.
+void both<T, F{void(T)}, G{void(&i64)}>(F save, T value, G inspect) {
+    save(move value);
+    i64 local = 0;
+    inspect(&local);
+}
+
+// Replacing the field that a lambda stored a view in ends that borrow.
+i64 replaced() {
+    i64 a = 1;
+    i64 b = 2;
+    Holder h = { .r = &a };
+    let set = (&i64 x) => { h.r = x; };
+    set(&b);
+    h.r = &a;
+    b = 3;
+    return *h.r;
+}
+
 i32 main() {
     i64 a = 1;
     i64 b = 2;
@@ -48,5 +67,9 @@ i32 main() {
     v.push(1);
     if (total != 12) { return 3; }
     if (separate_captures() != 2) { return 4; }
+    if (replaced() != 1) { return 5; }
+    &i64 view = &a;
+    both((&i64 x) => { h.r = x; }, view, (&i64 _y) => {});
+    if (*h.r != 1) { return 6; }
     return 0;
 }

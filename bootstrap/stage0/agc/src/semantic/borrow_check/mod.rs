@@ -48,7 +48,7 @@ use crate::semantic::LAMBDA_TYPE_PREFIX;
 use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
 use crate::types::Type;
 
-use index::{Callable, Index, Kept, Source, closure_name, holds_task, owns_storage};
+use index::{Callable, Field, Index, Kept, Source, closure_name, holds_task, owns_storage};
 use state::{
     CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, Root, Roots, SlotId, State, add_root, add_roots,
     is_marker,
@@ -1770,10 +1770,17 @@ impl<'a> Walker<'a> {
             self.enclosing(slot).find_map(|slot| self.sources.iter().find(|(known, _)| *known == slot))
         };
         let mut kept = Vec::new();
-        for (_, target) in targets.iter().filter_map(|slot| source(*slot)) {
+        for (slot, (storage, target)) in targets.iter().filter_map(|slot| Some((*slot, source(*slot)?))) {
             let Source::Capture(capture) = target else { continue };
+            let mut path: Vec<_> = self
+                .enclosing(slot)
+                .take_while(|slot| slot != storage)
+                .filter_map(|slot| Some((self.slot(slot).parent.as_ref()?.1.clone(), self.slot(slot).ty.clone())))
+                .collect();
+            path.reverse();
+            let field = Field { base: self.slot(*storage).ty.clone(), path };
             for (_, source) in roots.iter().filter_map(|root| source(root.slot)).filter(|(_, source)| source != target) {
-                kept.push(Kept { capture: capture.clone(), source: source.clone() });
+                kept.push(Kept { capture: capture.clone(), field: field.clone(), source: source.clone() });
             }
         }
         kept.retain(|kept| !self.kept.contains(kept));
@@ -1781,8 +1788,8 @@ impl<'a> Walker<'a> {
     }
 
     /// Records that a call may store `roots` in whatever a value that has the
-    /// roots `holder` can write to.
-    fn store_behind(&mut self, state: &mut State, holder: &[Root], roots: &[Root], span: Span) {
+    /// roots `holder` can write to, or only in `field` of it.
+    fn store_behind(&mut self, state: &mut State, holder: &[Root], field: Option<&Field>, roots: &[Root], span: Span) {
         let mut reached: Vec<SlotId> = Vec::new();
         let mut pending = holder.to_vec();
         while let Some(root) = pending.pop() {
@@ -1792,8 +1799,17 @@ impl<'a> Walker<'a> {
             reached.push(root.slot);
             self.holder_roots(state, root.slot, &mut pending);
         }
-        for slot in reached {
+        for mut slot in reached {
+            // Of the whole storage: a field set with `&x` has a slot that calls
+            // it a raw pointer.
             let ty = self.slot(slot).ty.clone();
+            // Storage that holds a `&mut` can lead to more of its own type, so
+            // there the field may be of any of them.
+            if let Some(field) = field.filter(|field| self.slot(slot).ty == field.base && !self.index.holds_mutable(&field.base)) {
+                for (name, ty) in &field.path {
+                    slot = self.field_slot(slot, name, ty.clone());
+                }
+            }
             let apart = |root: &&Root| {
                 !self.enclosing(root.slot).any(|other| other == slot) && !self.enclosing(slot).any(|other| other == root.slot)
             };
@@ -1809,7 +1825,7 @@ impl<'a> Walker<'a> {
     fn capture(&mut self, state: &mut State, lambda: &'a ast::Expression) {
         let ast::ExpressionKind::StructLiteral { path, fields } = lambda.kind.as_ref() else { return };
         let kept = path.last().map(|name| self.index.kept(&name.name)).unwrap_or_default();
-        for Kept { capture, source } in kept {
+        for Kept { capture, field, source } in kept {
             let Source::Capture(source) = source else { continue };
             let mut roots = [Roots::new(), Roots::new()];
             for (name, roots) in [capture, source].iter().zip(&mut roots) {
@@ -1817,7 +1833,7 @@ impl<'a> Walker<'a> {
                     self.value_roots(state, &field.value, roots);
                 }
             }
-            self.store_behind(state, &roots[0], &roots[1], lambda.span);
+            self.store_behind(state, &roots[0], Some(&field), &roots[1], lambda.span);
         }
     }
 
@@ -1832,19 +1848,19 @@ impl<'a> Walker<'a> {
         roots: &[Roots],
         span: Span,
     ) {
-        for Kept { capture, source } in self.index.kept(lambda) {
+        for Kept { capture, field, source } in self.index.kept(lambda) {
             let Source::Parameter(position) = source else { continue };
-            let field = self.holder(value).and_then(|holder| {
+            let captured = self.holder(value).and_then(|holder| {
                 self.children(holder)
                     .into_iter()
                     .find(|child| matches!(&self.slot(*child).parent, Some((_, name)) if *name == capture))
             });
             let mut holder = value_roots.to_vec();
-            if let Some(field) = field {
+            if let Some(captured) = captured {
                 holder.clear();
-                self.read_roots(state, field, &mut holder);
+                self.read_roots(state, captured, &mut holder);
             }
-            self.store_behind(state, &holder, roots.get(position).map_or(&[], Vec::as_slice), span);
+            self.store_behind(state, &holder, Some(&field), roots.get(position).map_or(&[], Vec::as_slice), span);
         }
     }
 
@@ -1863,13 +1879,13 @@ impl<'a> Walker<'a> {
             if kept.is_empty() {
                 continue;
             }
-            if callable.is_some_and(|callable| kept.iter().any(|kept| self.index.lends_argument(callable, *kept))) {
+            if callable.is_some_and(|callable| kept.iter().any(|kept| self.index.lends_argument(callable, position, *kept))) {
                 self.report(operand.span, msg::LAMBDA_KEEPS_PARAMETER.to_string());
                 continue;
             }
             let others = roots.iter().enumerate().filter(|(other, _)| *other != position);
             let others: Vec<Root> = others.flat_map(|(_, roots)| roots.iter().copied()).collect();
-            self.store_behind(state, &roots[position], &others, operand.span);
+            self.store_behind(state, &roots[position], None, &others, operand.span);
         }
     }
 

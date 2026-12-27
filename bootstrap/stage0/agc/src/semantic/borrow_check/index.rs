@@ -2,6 +2,7 @@
 //! which types can hold a view, and what each call resolves to.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -34,11 +35,21 @@ pub(super) enum Source {
     Parameter(usize),
 }
 
-/// A lambda's body stores a view from `source` in what `capture` lends it.
+/// A lambda's body stores a view from `source` in what `capture` lends it, or
+/// in a field of that.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Kept {
     pub(super) capture: String,
+    pub(super) field: Field,
     pub(super) source: Source,
+}
+
+/// The fields that lead from storage of type `base` to one inside it, each
+/// with its type. Empty for the storage itself.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Field {
+    pub(super) base: Rc<Type>,
+    pub(super) path: Vec<(String, Rc<Type>)>,
 }
 
 impl Callable<'_> {
@@ -398,16 +409,35 @@ impl<'a> Index<'a> {
     }
 
     /// Whether `callable` may pass a view of its own locals as argument
-    /// `position` of a function it is given: its bound takes a reference
-    /// there, as `Pred{bool(&Item)}` does.
-    pub(super) fn lends_argument(&self, callable: Callable, position: usize) -> bool {
-        callable.generics.iter().flatten().flat_map(|generics| &generics.params).any(|parameter| {
-            let ast::GenericParam::Type(parameter) = parameter else { return false };
-            parameter.bounds.iter().flat_map(|bound| bound.trait_ref.generics.iter().flatten()).any(|bound| {
-                let Type::Function { params, .. } = Type::from_ast(bound) else { return false };
-                params.get(position).is_some_and(|ty| self.holds(ty, Holds::Declared, &mut FxHashSet::default()))
-            })
-        })
+    /// `position` of the function it is given as its parameter `operand`: the
+    /// bound takes a reference there, as `Pred{bool(&Item)}` does.
+    pub(super) fn lends_argument(&self, callable: Callable, operand: usize, position: usize) -> bool {
+        let mut bounds: Vec<(String, Type)> = Vec::new();
+        for generics in callable.generics.into_iter().flatten() {
+            for parameter in &generics.params {
+                if let ast::GenericParam::Type(parameter) = parameter {
+                    collect_callable_bounds(&parameter.name.name, &parameter.bounds, &mut bounds);
+                }
+            }
+            for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
+                if let ast::WherePredicate::Type { bounded_type, bounds: written } = predicate {
+                    collect_callable_bounds(&Type::from_ast(bounded_type).canonical_key(), written, &mut bounds);
+                }
+            }
+        }
+        let lends = |bound: &Type| {
+            let Type::Function { params, .. } = bound else { return false };
+            params.get(position).is_some_and(|ty| self.holds(ty, Holds::Declared, &mut FxHashSet::default()))
+        };
+        // An operand that is not a function itself, such as an iterator
+        // adapter, can hold one with any of the bounds.
+        let declared = callable
+            .parameters
+            .get(operand)
+            .map(|parameter| Type::from_ast(&parameter.param_type).strip_refs().canonical_key());
+        let is_own = |name: &String| declared.as_ref() == Some(name);
+        let any = !bounds.iter().any(|(name, _)| is_own(name));
+        bounds.iter().any(|(name, bound)| (any || is_own(name)) && lends(bound))
     }
 
     /// Whether destroying a value of `ty` may read a view it holds. An
@@ -530,4 +560,10 @@ pub(super) fn closure_name(ty: &Type) -> Option<&str> {
 pub(super) fn owns_storage(ty: &Type) -> bool {
     matches!(ty, Type::Array { .. } | Type::Tuple(_) | Type::Optional { .. })
         || matches!(ty, Type::Named { .. })
+}
+
+/// Adds each function type that `bounds` of the type parameter `name` hold.
+fn collect_callable_bounds(name: &str, bounds: &[ast::TraitBound], found: &mut Vec<(String, Type)>) {
+    let types = bounds.iter().flat_map(|bound| bound.trait_ref.generics.iter().flatten());
+    found.extend(types.map(Type::from_ast).filter(|ty| matches!(ty, Type::Function { .. })).map(|ty| (name.to_string(), ty)));
 }

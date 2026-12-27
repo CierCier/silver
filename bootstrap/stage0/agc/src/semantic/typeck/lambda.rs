@@ -96,6 +96,7 @@ pub(super) fn as_reference(value: &ast::Expression, ty: Type) -> Type {
             Type::Reference { is_mutable: *is_mutable, inner }
         }
         (ast::ExpressionKind::Ternary { then_expr, .. }, ty) => as_reference(then_expr, ty),
+        (ast::ExpressionKind::Match { arms, .. }, ty) if !arms.is_empty() => as_reference(&arms[0].body, ty),
         (_, ty) => ty,
     }
 }

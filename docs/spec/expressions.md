@@ -175,7 +175,8 @@ i32 main() {
 }
 ```
 
-A lambda can store a view in something it captured, which then holds that borrow. It
+A lambda can store a view in something it captured, which then holds that borrow. For a
+view of another capture that starts when the lambda is made, called or not. It
 cannot store one that its caller lends for a single call, which is what a reference in a
 callable bound is (`borrow.live`).
 

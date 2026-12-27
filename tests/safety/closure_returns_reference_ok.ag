@@ -9,6 +9,9 @@ i32 main() {
     let pick = (bool first) => first ? &n : &m;
     &i64 chosen = pick(true);
     if (*chosen + *pick(false) != 7) { return 1; }
+    let matched = (bool first) => match first { true: &n, false: &m };
+    &i64 other = matched(false);
+    if (*other != 4) { return 3; }
 
     let change = () => &mut n;
     &mut i64 slot = change();

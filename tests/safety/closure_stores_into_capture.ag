@@ -5,6 +5,8 @@
 // error: cannot assign to 'from_nested' because it is borrowed
 // error: cannot assign to 'from_deep' because it is borrowed
 // error: cannot borrow 'from_items' as mutable because it is already borrowed as shared
+// error: cannot assign to 'from_field' because it is borrowed
+// error: cannot assign to 'from_next' because it is borrowed
 // error: a view of 'local' is stored where it outlives it
 //
 // A lambda that stores one view in another capture leaves it there: the
@@ -78,6 +80,35 @@ i64 iterator_items() {
     return *kept[0];
 }
 
+struct Pair { &i64 r; &i64 other; }
+
+i64 into_one_field() {
+    i64 a = 1;
+    i64 from_field = 2;
+    Pair p = { .r = &a, .other = &a };
+    let set = (&i64 x) => { p.r = x; };
+    set(&from_field);
+    p.other = &a;
+    from_field = 3;
+    return *p.r;
+}
+
+struct Node { &i64 r; Vec<&mut Node> next; }
+
+// The view goes into the second node: replacing the first one's leaves it.
+i64 into_next_node() {
+    i64 a = 1;
+    i64 from_next = 2;
+    Node last = { .r = &a, .next = Vec<&mut Node>.new() };
+    Node first = { .r = &a, .next = Vec<&mut Node>.new() };
+    first.next.push(&mut last);
+    let set = (&i64 x) => { first.next[0].r = x; };
+    set(&from_next);
+    first.r = &a;
+    from_next = 3;
+    return *first.next[0].r;
+}
+
 void into_parameter(&mut Holder h) {
     i64 local = 2;
     let set = () => { h.r = &local; };
@@ -89,5 +120,5 @@ i32 main() {
     Holder h = { .r = &a };
     into_parameter(&mut h);
     return (i32)(capture_to_capture() + argument_to_capture() + through_generic()
-        + through_lambda() + behind_reference() + iterator_items() + *h.r);
+        + through_lambda() + behind_reference() + iterator_items() + into_one_field() + into_next_node() + *h.r);
 }
