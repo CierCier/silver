@@ -330,6 +330,7 @@ impl<'t> Parser<'t> {
             match self.tokens[index].kind {
                 Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
                 Token::RightParen | Token::RightBracket | Token::RightBrace => group = group.checked_sub(1)?,
+                Token::Semicolon if group == 0 => return None,
                 Token::Less if group == 0 => angle += 1,
                 Token::Greater if group == 0 => {
                     angle = angle.checked_sub(1)?;

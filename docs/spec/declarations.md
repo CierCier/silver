@@ -156,7 +156,13 @@ the call is an error, also when one comes from a trait and one does not.
 
 **`generic.params`** A function, struct, enum, trait, `impl` or method can take
 type parameters and constant parameters: `<T, const i64 N>`. Type parameters can
-have defaults, after those that do not.
+have defaults, after those that do not. A list has at least one parameter, and no
+two type or constant parameters have the same name. None is named `Self`.
+
+```silver error="duplicate generic parameter 'T'"
+struct Pair<T, const i64 T> { T value; }
+i32 main() { return 0; }
+```
 
 **`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. `where T{A}` after
 the signature says the same. Each call checks that the type arguments implement

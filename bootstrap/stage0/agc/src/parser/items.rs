@@ -711,8 +711,13 @@ impl<'t> Parser<'t> {
         let mut generics = self.generics()?;
         if generics.is_none() && self.at(&Token::LeftBracket) {
             self.pos += 1;
+            let mut seen = Vec::<String>::new();
             let params = self.list(&Token::RightBracket, |p| {
                 let name = p.ident("expected a type parameter name")?;
+                if seen.iter().any(|prev| prev == &name.name) {
+                    return p.error_at(name.span, msg::duplicate_generic_parameter(&name.name));
+                }
+                seen.push(name.name.clone());
                 let span = name.span;
                 Ok(ast::GenericParam::Type(ast::TypeParam {
                     name,
@@ -722,20 +727,29 @@ impl<'t> Parser<'t> {
                 }))
             })?;
             self.expect(&Token::RightBracket, "expected ']' after macro type parameters")?;
+            let span = self.span_from(start);
+            if params.is_empty() {
+                return self.error_at(span, msg::EMPTY_GENERIC_PARAM_LIST);
+            }
             generics = Some(ast::Generics {
                 params,
                 where_clause: None,
-                span: self.span_from(start),
+                span,
             });
         }
         // `macro i32 add(...)` names a return type, `macro add(...)` does not.
+        let saved_type_error = self.type_error.take();
         let return_type = self.speculate(|p| {
             let ty = p.ty(Grammar::Declaration)?;
             let named = matches!(p.peek(), Some(Token::Identifier(_)))
                 && matches!(p.nth(1), Some(Token::LeftParen | Token::Less));
             named.then_some(ty)
         });
+        // Without a name either, the type's own error says more.
         let name = self.ident("expected macro identifier")?;
+        if return_type.is_none() {
+            self.type_error = saved_type_error;
+        }
         if generics.is_none() {
             generics = self.generics()?;
         }
@@ -894,18 +908,7 @@ impl<'t> Parser<'t> {
     fn trait_item(&mut self) -> Result<ast::TraitItem, ParseError> {
         self.pos += 1;
         let name = self.declared_name("expected trait identifier")?;
-        let generics = self.generics()?;
-        // `Self` is the implicit first type parameter of every trait.
-        for param in generics.iter().flat_map(|generics| &generics.params) {
-            if let ast::GenericParam::Type(param) = param
-                && param.name.name == "Self"
-            {
-                return self.error_at(
-                    param.name.span,
-                    "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list",
-                );
-            }
-        }
+        let generics = self.trait_generics()?;
         if self.at(&Token::Colon) {
             return self.error("supertraits are written `trait X = A + B`, not `trait X: A`");
         }
@@ -1136,14 +1139,13 @@ impl<'t> Parser<'t> {
     fn function(&mut self) -> Result<ast::FunctionItem, ParseError> {
         let return_type = self.require_ty("invalid function return type")?;
         let name = self.ident("expected function identifier")?;
-        let generics = self.header()?;
+        let generics = self.generics()?;
         if !self.at(&Token::LeftParen) {
             return self.error_at(name.span, "expected '(' after function name");
         }
         self.bracket(&Token::LeftParen, "unterminated function parameter list")?;
         self.pos += 1;
         let (parameters, is_variadic) = self.parameters(false)?;
-        // `where T{A}` may also follow the parameters.
         let generics = self.where_clause(generics)?;
         if !self.at(&Token::LeftBrace) {
             return self.error("expected function block");
@@ -1162,7 +1164,11 @@ impl<'t> Parser<'t> {
     fn impl_item(&mut self) -> Result<ast::ImplItem, ParseError> {
         let keyword = self.here();
         self.pos += 1;
-        let generics = self.header()?;
+        let generics = self.generics()?;
+        // A type can have the name `where`, but no type follows it then.
+        if self.at_where() && !matches!(self.nth(1), Some(Token::Less | Token::For | Token::LeftBrace)) {
+            return self.error(msg::WHERE_BEFORE_IMPL_TYPE);
+        }
         let Some(body) = (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace) else {
             return self.error_at(keyword, "expected impl body");
         };
