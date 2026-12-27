@@ -393,20 +393,6 @@ struct TypeBoundPredicate {
     bounds: Vec<ast::TraitBound>,
 }
 
-impl TypeBoundPredicate {
-    /// The part that says nothing about the type parameters in `open`.
-    fn without(&self, open: &HashSet<String>) -> Option<Self> {
-        let is_open = |ty: Type| ty.any(&|part| part.bare_name().is_some_and(|name| open.contains(name)));
-        let names_open = |bound: &ast::TraitBound| {
-            bound.trait_ref.generics.iter().flatten().any(|argument| is_open(Type::from_ast(argument)))
-        };
-        (!is_open(self.bounded.clone())).then(|| Self {
-            bounded: self.bounded.clone(),
-            bounds: self.bounds.iter().filter(|bound| !names_open(bound)).cloned().collect(),
-        })
-    }
-}
-
 #[derive(Debug, Clone)]
 struct TraitImpl {
     owner: Type,
@@ -3243,13 +3229,19 @@ impl TypeChecker {
                     .iter()
                     .map(|arg| Type::from_ast(arg).substitute(mapping))
                     .collect::<Vec<_>>();
+                // An error names a parameter that is still open.
+                let shown = || -> Vec<Type> {
+                    let declared = bound.trait_ref.generics.iter().flatten().map(Type::from_ast);
+                    let known = args.iter().zip(declared);
+                    known.map(|(arg, declared)| if arg.contains_unknown() { declared } else { arg.clone() }).collect()
+                };
                 if let Some(parameter) = &parameter {
                     if !self.has_trait_impl(&trait_name, &bounded, &args, 0) {
-                        let required = match args.first() {
+                        let required = match shown().first() {
                             Some(signature) if trait_name == crate::traits::BUILTIN_CALLABLE => {
                                 signature.to_string()
                             }
-                            _ => msg::bound_text(&trait_name, &args),
+                            _ => msg::bound_text(&trait_name, &shown()),
                         };
                         let reason = msg::required_bound(callee, &predicate.bounded);
                         self.error(msg::parameter_lacks_bound(parameter, &required, &reason), span);
@@ -3259,7 +3251,7 @@ impl TypeChecker {
                 }
                 let has_impl = self.has_trait_impl(&trait_name, &bounded, &args, 0);
                 if !has_impl && trait_name == crate::traits::BUILTIN_CALLABLE {
-                    let bound = args.first().cloned().unwrap_or(Type::Unknown);
+                    let bound = shown().first().cloned().unwrap_or(Type::Unknown);
                     let message = match self.callable_signature(&bounded) {
                         Some((_, true)) => msg::callable_bound_call_once(&bound),
                         Some((found, false)) => msg::callable_bound_mismatch(&bound, &found),
@@ -3276,7 +3268,7 @@ impl TypeChecker {
                     self.error(msg::unmet_bound(&bounded, &missing, &through, &reason), span);
                     ok = false;
                 } else if !has_impl {
-                    let required = msg::bound_text(&trait_name, &args);
+                    let required = msg::bound_text(&trait_name, &shown());
                     let reason = msg::required_bound(callee, &predicate.bounded);
                     self.error(msg::unmet_bound(&bounded, &required, "", &reason), span);
                     ok = false;
@@ -4203,6 +4195,15 @@ impl TypeChecker {
         })
     }
 
+    /// Whether `known` is `wanted`, whose parts that are not inferred yet
+    /// (`Unknown`) match any type.
+    fn could_be(&self, wanted: &Type, known: &Type) -> bool {
+        wanted == known
+            || wanted.contains_unknown() && self.infer_type_params(wanted, known, &[], &mut HashMap::default())
+    }
+
+    /// Whether `ty` implements the trait. With an argument that is not inferred
+    /// yet: whether it does for some type in its place.
     fn has_trait_impl(&self, trait_name: &str, ty: &Type, args: &[Type], depth: usize) -> bool {
         if depth >= MAX_TYPE_CHECK_DEPTH {
             return false;
@@ -4216,7 +4217,7 @@ impl TypeChecker {
         if trait_name == crate::traits::BUILTIN_CALLABLE {
             return args.first().is_some_and(|bound| {
                 self.callable_signature(ty)
-                    .is_some_and(|(signature, once)| !once && signature == *bound)
+                    .is_some_and(|(signature, once)| !once && self.could_be(bound, &signature))
             });
         }
         if let Some((params, supers)) = self.trait_aliases.get(trait_name) {
@@ -4247,10 +4248,14 @@ impl TypeChecker {
                         return false;
                     }
                     for (param, arg) in implementation.args.iter().zip(args) {
-                        if !self.infer_type_params(param, arg, &implementation.params, &mut mapping)
-                            || param.substitute(&mapping) != *arg
-                        {
+                        self.infer_type_params(param, arg, &implementation.params, &mut mapping);
+                        if !self.could_be(arg, &param.substitute(&mapping)) {
                             return false;
+                        }
+                    }
+                    if args.iter().any(Type::contains_unknown) {
+                        for param in &implementation.params {
+                            mapping.entry(param.clone()).or_insert(Type::Unknown);
                         }
                     }
                     self.bounds_hold(&implementation.bounds, &mapping, depth + 1)
@@ -4267,6 +4272,10 @@ impl TypeChecker {
     ) -> bool {
         bounds.iter().all(|predicate| {
             let bounded = predicate.bounded.substitute(mapping);
+            // Nothing is known yet about a type that is not inferred.
+            if bounded.contains_unknown() {
+                return true;
+            }
             predicate.bounds.iter().all(|bound| {
                 let name = bound
                     .trait_ref

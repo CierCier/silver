@@ -1,0 +1,61 @@
+// safety: run-pass
+// A bound can rule an overload out while one of its type parameters is still
+// open: no type for `U` makes `Plain` a `Source<U>`, so the other overload is
+// the only one that fits.
+trait Named { i64 name(&self); }
+trait Source<U> { U get(&self); }
+trait Both<U> = Named + Source<U>;
+
+struct Tag<U> { i64 n; }
+struct Plain { i64 n; }
+struct Sourced { i64 n; }
+struct Owned { i64 n; }
+struct Holder<T> { T value; }
+impl Drop for Owned { void drop(*self) {} }
+impl Source<i64> for Sourced { i64 get(&self) { return self.n; } }
+impl<T{Copy}> Source<T> for Holder<T> { T get(&self) { return self.value; } }
+
+Tag<U> bare<T{Source<U>}, U>(&T _x) { return { .n = 10 + @size(U) }; }
+Tag<i32> bare(&Plain _x) { return { .n = 1 }; }
+
+// `Named` is decided, `Source<U>` could still hold.
+Tag<U> mixed<T{Named, Source<U>}, U>(&T _x) { return { .n = 10 + @size(U) }; }
+Tag<i32> mixed(&Sourced _x) { return { .n = 2 }; }
+
+Tag<U> aliased<T{Both<U>}, U>(&T _x) { return { .n = 10 + @size(U) }; }
+Tag<i32> aliased(&Sourced _x) { return { .n = 3 }; }
+
+// The impl for `Holder<T>` has a bound of its own, which `Owned` fails.
+Tag<U> held<T{Source<U>}, U>(&T _x) { return { .n = 10 + @size(U) }; }
+Tag<i32> held(&Holder<Owned> _x) { return { .n = 4 }; }
+
+Tag<U> called<T{U(i32)}, U>(&T _x) { return { .n = 10 + @size(U) }; }
+Tag<i32> called(&Plain _x) { return { .n = 5 }; }
+
+struct Methods { i64 n; }
+impl Methods {
+    Tag<U> pick<T{Source<U>}, U>(&self, &T _x) { return { .n = 10 + @size(U) }; }
+    Tag<i32> pick(&self, &Plain _x) { return { .n = 6 }; }
+}
+
+// A parameter of the caller meets a bound only through its own bounds.
+i64 inside<U>(&U x) { Tag<i64> tag = only(x); return tag.n; }
+Tag<V> only<T{Source<V>}, V>(&T _x) { return { .n = 10 + @size(V) }; }
+Tag<i64> only<T>(&T _x) { return { .n = 7 }; }
+
+i32 main() {
+    Plain plain = { .n = 1 };
+    Sourced sourced = { .n = 1 };
+    Holder<Owned> owned = { .value = { .n = 1 } };
+    Methods methods = { .n = 1 };
+    if (bare(&plain).n != 1 || mixed(&sourced).n != 2 || aliased(&sourced).n != 3) { return 1; }
+    if (held(&owned).n != 4 || called(&plain).n != 5 || methods.pick(&plain).n != 6) { return 2; }
+    if (inside(&plain) != 7) { return 3; }
+    // Where the bound can hold, the overload stays.
+    Tag<i64> kept = bare(&sourced);
+    Tag<i64> kept_method = methods.pick(&sourced);
+    Holder<i16> number = { .value = 1 };
+    Tag<i16> from_impl = held(&number);
+    if (kept.n != 18 || kept_method.n != 18 || from_impl.n != 12) { return 4; }
+    return 0;
+}
