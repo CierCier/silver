@@ -2791,6 +2791,7 @@ i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
         return n;
     }
     i64 fds[64];
+    @memset((u8*)&fds[0], 0, 64 * 8);
     u8* out = (u8*)events;
     i64 count = 0;
     i64 i = 0;

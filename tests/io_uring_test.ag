@@ -363,7 +363,7 @@ void test_io_uring_immediate_completions() {
         u64 k = 0;
         while (k < 3) {
             IoUringSqe* nop = small.get_sqe();
-            small.prep_nop(nop, 0x20 + k);
+            small.prep_nop(nop, (u64)0x20 + k);
             assert_true(small.submit().is_ok(), "submit a filler nop");
             k += 1;
         }
