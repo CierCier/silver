@@ -610,18 +610,19 @@ impl<'t> Parser<'t> {
         Ok(bounds)
     }
 
+    pub(super) fn at_where(&self) -> bool {
+        matches!(self.peek(), Some(Token::Identifier(word)) if word == "where")
+    }
+
     /// Adds the `where` clause at the cursor, if any, to `generics`.
     pub(super) fn where_clause(
         &mut self,
         generics: Option<ast::Generics>,
     ) -> Result<Option<ast::Generics>, ParseError> {
-        if !matches!(self.peek(), Some(Token::Identifier(word)) if word == "where") {
+        if !self.at_where() {
             return Ok(generics);
         }
         let start = self.pos;
-        if generics.as_ref().is_some_and(|g| g.where_clause.is_some()) {
-            return self.error_at(self.tokens[start].span, msg::DUPLICATE_WHERE_CLAUSE);
-        }
         self.pos += 1;
         let mut predicates = Vec::new();
         while !self.eof() {

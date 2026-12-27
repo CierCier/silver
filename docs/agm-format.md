@@ -35,10 +35,10 @@ Change the version byte with any change to these types or to what their strings 
 
 The compiler stores source declarations in `generic_templates` for generic items,
 all trait implementations, and each implementation with a method that has type
-parameters of its own. Such a method has no export; the others of its
-implementation have one. Complete implementation declarations preserve trait
-arguments, owner parameters, and bounds, including implementations with no methods.
-Bound checking uses these templates rather than inferring an implementation from
+parameters of its own. Such a method has no export. The other public methods of
+an implementation without type parameters have one. Complete implementation
+declarations preserve trait arguments, owner parameters, and bounds, including
+implementations with no methods. Bound checking uses these templates rather than inferring an implementation from
 the optional trait name on a method export.
 
 Each text in `generic_templates` and `const_templates` is exactly one

@@ -804,7 +804,8 @@ pub fn format_string_must_be_literal() -> &'static str {
 
 pub const CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT: &str = "#[cfg] requires at least one argument";
 pub const WHERE_CLAUSE_REQUIRES_PREDICATE: &str = "where clause requires at least one predicate";
-pub const DUPLICATE_WHERE_CLAUSE: &str = "duplicate 'where' clause";
+pub const WHERE_BEFORE_IMPL_TYPE: &str =
+    "an impl's `where` clause follows its type: `impl<T> Named for Box<T> where T{Named} { ... }`";
 pub const EMPTY_GENERIC_PARAM_LIST: &str = "generic parameter list cannot be empty";
 pub const EMPTY_TRAIT_GENERIC_ARGS: &str = "trait generic argument list cannot be empty";
 pub const EXPECTED_GENERIC_PARAM_SEPARATOR: &str = "expected ',' or '>' after generic parameter";

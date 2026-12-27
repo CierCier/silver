@@ -153,7 +153,7 @@ impl TypeChecker {
         let open: HashSet<String> =
             type_params.iter().filter(|param| !mapping.contains_key(*param)).cloned().collect();
         let decided: Vec<TypeBoundPredicate> =
-            bounds.iter().filter(|predicate| !predicate.mentions(&open)).cloned().collect();
+            bounds.iter().filter_map(|predicate| predicate.without(&open)).collect();
         let bounds = &decided;
         if !self.bounds_hold_quietly(bounds, &mapping, span) {
             fits.unmet.get_or_insert_with(|| (bounds.to_vec(), mapping));

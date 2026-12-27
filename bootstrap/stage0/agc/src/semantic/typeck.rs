@@ -394,11 +394,16 @@ struct TypeBoundPredicate {
 }
 
 impl TypeBoundPredicate {
-    /// Whether the bounded type or an argument of a bound names one of `params`.
-    fn mentions(&self, params: &HashSet<String>) -> bool {
-        let named = |ty: Type| ty.any(&|part| part.bare_name().is_some_and(|name| params.contains(name)));
-        named(self.bounded.clone())
-            || self.bounds.iter().any(|bound| bound.trait_ref.generics.iter().flatten().any(|arg| named(Type::from_ast(arg))))
+    /// The part that says nothing about the type parameters in `open`.
+    fn without(&self, open: &HashSet<String>) -> Option<Self> {
+        let is_open = |ty: Type| ty.any(&|part| part.bare_name().is_some_and(|name| open.contains(name)));
+        let names_open = |bound: &ast::TraitBound| {
+            bound.trait_ref.generics.iter().flatten().any(|argument| is_open(Type::from_ast(argument)))
+        };
+        (!is_open(self.bounded.clone())).then(|| Self {
+            bounded: self.bounded.clone(),
+            bounds: self.bounds.iter().filter(|bound| !names_open(bound)).cloned().collect(),
+        })
     }
 }
 
@@ -3353,9 +3358,11 @@ impl TypeChecker {
         })
     }
 
+    /// A type parameter in scope is not concrete, also if a type has its name.
     fn is_concrete_type(&self, ty: &Type) -> bool {
+        let is_open = |name: &String| self.current_type_params.contains(name) || !self.known_types.contains(name);
         !ty.any(&|part| match part {
-            Type::Named { path, .. } => path.len() == 1 && !self.known_types.contains(&path[0]),
+            Type::Named { path, .. } => path.len() == 1 && is_open(&path[0]),
             part => *part == Type::Unknown,
         })
     }
@@ -5303,11 +5310,10 @@ impl TypeChecker {
             }
         }
         let local_impl_count = all_impls.len();
-        for module in &self.imported_modules {
-            for item in module.template_items() {
-                if let ast::ItemKind::Impl(impl_item) = &item.kind {
-                    all_impls.push(impl_item.clone());
-                }
+        // Their aliases are spelled out, as in the exports of the same methods.
+        for item in crate::semantic::monomorph::imported_templates(&self.imported_modules).items {
+            if let ast::ItemKind::Impl(impl_item) = item.kind {
+                all_impls.push(impl_item);
             }
         }
 
@@ -6446,6 +6452,28 @@ mod tests {
         let errors = monomorph::append_monomorphs(&mut program, &[], &[], &Default::default(), &Default::default(), &TypeChecker::new())
             .unwrap_err();
         assert!(errors[0].message.contains("no instance of `size`"), "{}", errors[0].message);
+    }
+
+    /// `relay` and the program both have a `T`. A request with the struct for it
+    /// made every instance of `relay` call `blank` for the struct.
+    #[test]
+    fn a_type_parameter_is_not_the_type_of_that_name() {
+        let source = |param: &str| {
+            format!(
+                "struct T {{ i64 dummy; }}\n\
+                 struct Tag<V> {{ i64 n; }}\n\
+                 struct S {{ i32 n; }}\n\
+                 impl S {{ Tag<U> blank<U>(&self) {{ return {{ .n = @size(U) }}; }} }}\n\
+                 i64 relay<{param}>(&S s) {{ Tag<{param}> t = s.blank(); return t.n; }}\n\
+                 i32 main() {{ S s = {{ .n = 0 }}; return (i32)relay<i32>(&s); }}\n"
+            )
+        };
+        for param in ["T", "W"] {
+            let (_, errors, requests) = checked(&source(param));
+            assert!(errors.is_empty(), "{errors:?}");
+            let methods = requests.iter().filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
+            assert_eq!(methods.count(), 0, "{param}");
+        }
     }
 
     /// `step` moves one of its `width` type arguments on in each call, so the

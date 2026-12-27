@@ -1150,7 +1150,6 @@ impl<'t> Parser<'t> {
         self.bracket(&Token::LeftParen, "unterminated function parameter list")?;
         self.pos += 1;
         let (parameters, is_variadic) = self.parameters(false)?;
-        // `where T{A}` may also follow the parameters.
         let generics = self.where_clause(generics)?;
         if !self.at(&Token::LeftBrace) {
             return self.error("expected function block");
@@ -1170,6 +1169,10 @@ impl<'t> Parser<'t> {
         let keyword = self.here();
         self.pos += 1;
         let generics = self.generics()?;
+        // A type can have the name `where`, but no type follows it then.
+        if self.at_where() && !matches!(self.nth(1), Some(Token::Less | Token::For | Token::LeftBrace)) {
+            return self.error(msg::WHERE_BEFORE_IMPL_TYPE);
+        }
         let Some(body) = (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace) else {
             return self.error_at(keyword, "expected impl body");
         };

@@ -82,15 +82,6 @@ arbitrary status, and parameters hold arbitrary values.
 i32 main(str first) { return 0; }
 ```
 
-**`D8`** `decl.scope`: a type named like a type parameter in the standard library
-changes the library's meaning, and the errors appear in its files.
-
-```silver rejected="slice.ag"
-import std.slice;
-struct T { i32 a; }
-i32 main() { return 0; }
-```
-
 **`D9`** `borrow.lifetime`: a function whose only generic parameters are lifetimes
 cannot be called. [#225](https://github.com/CierCier/silver/issues/225) reported
 it for the archived compiler, and this one has it too.
