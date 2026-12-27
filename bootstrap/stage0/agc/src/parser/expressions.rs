@@ -487,7 +487,7 @@ impl<'t> Parser<'t> {
                     Some(ty) => Ok(ast::MacroArg::Type(ty)),
                     None => p.error("expected a type"),
                 });
-                types.ok().filter(|_| p.eat(&Token::Greater))
+                types.ok().filter(|types| !types.is_empty() && p.eat(&Token::Greater))
             });
             args = types.unwrap_or_default();
         }

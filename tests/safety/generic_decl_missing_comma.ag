@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: expected ',' or '>' after generic parameter
+//
+// Generic parameters must be separated by commas.
+struct S<T U> {
+    T x;
+    U y;
+}
+
+i32 main() {
+    return 0;
+}

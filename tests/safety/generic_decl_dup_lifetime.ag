@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: duplicate lifetime parameter `'a`
+//
+// Duplicate lifetime parameters in a generic header are rejected.
+struct S<'a, 'a> {
+    &'a i32 x;
+}
+
+i32 main() {
+    return 0;
+}

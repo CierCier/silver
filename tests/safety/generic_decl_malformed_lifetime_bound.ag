@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: expected lifetime bound after '+'
+//
+// A trailing '+' in a lifetime parameter bound is rejected.
+struct S<'b, 'a: 'b +> {
+    &'a i32 x;
+}
+
+i32 main() {
+    return 0;
+}
