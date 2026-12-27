@@ -15,7 +15,7 @@ use crate::codegen::abi::AbiHandler;
 use crate::debug_info::DebugContext;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
-use crate::semantic::monomorph::ImportedTemplates;
+use crate::semantic::monomorph::{ImportedTemplates, Lineage};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::types::Type;
 
@@ -283,6 +283,10 @@ pub struct LlvmIrGenerator<'ctx> {
     /// monomorph pass never requested. The flag is true when the template has
     /// `#[no_sanitize("address")]`, so only its own instances are exempted.
     pub(crate) generic_function_templates: HashMap<String, Vec<(ast::FunctionItem, bool)>>,
+    /// The instances made here, such as the destructors that scopes need, and
+    /// the one being emitted. A chain of them can grow without end as well.
+    pub(crate) late_instances: Lineage,
+    pub(crate) late_caller: Option<String>,
     /// LLVM symbols registered via `@kernel_entry(...)` for device codegen.
     pub(crate) kernel_entries: Vec<KernelEntryMeta<'ctx>>,
     /// Per-module placeholder global returned by `@kernel_module()` and

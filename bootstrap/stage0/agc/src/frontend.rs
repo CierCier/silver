@@ -133,6 +133,8 @@ pub struct Frontend {
     /// How many of the program's items come before the monomorphs.
     source_items: usize,
     published: Published,
+    /// Where the declarations are that `template_facts` is about.
+    template_spans: Vec<lexer::Span>,
     template_facts: TemplateFacts,
     pub init_plan: ProgramInitPlan,
     unsafety: Unsafety,
@@ -194,6 +196,8 @@ impl Frontend {
             native_libs,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
+        artifact.generic_templates =
+            std::mem::take(&mut self.template_spans).iter().map(|span| source[span.start..span.end].to_string()).collect();
         artifact.template_facts = std::mem::take(&mut self.template_facts);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
         artifact
@@ -241,6 +245,7 @@ pub fn analyze(
         monomorphs: Vec::new(),
         source_items: 0,
         published: Published::default(),
+        template_spans: Vec::new(),
         template_facts: TemplateFacts::default(),
         init_plan: ProgramInitPlan::default(),
         unsafety: Unsafety::default(),
@@ -563,6 +568,7 @@ impl Frontend {
         let program = &mut self.program;
         profiler::begin_phase("type check");
         TypeChecker::resolve_type_aliases_in_program_with_imports(program, &self.imported_modules);
+        semantic::monomorph::spell_out_defaults(program, &self.imported_modules);
         let (errors, mut monomorphs) =
             checker.check_program_with_table(program, &mut CompilerSymbolTable::new());
         if options.tooling.is_some() {
@@ -571,10 +577,16 @@ impl Frontend {
         checker.drop_inapplicable_impls(program);
         let rewrites = checker.take_rewrites();
         if options.module {
+            // Later phases append generic instances and lambdas, which the
+            // source does not declare.
             let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
+            self.template_spans = templates.iter().map(|item| item.span).collect();
             self.template_facts = template_facts::collect(&templates, checker, &rewrites);
         }
-        program.items.iter_mut().for_each(|item| rewrites.write_casts(item));
+        program.items.iter_mut().for_each(|item| {
+            rewrites.write_type_arguments(item);
+            rewrites.write_casts(item);
+        });
         checker.lower_lambdas(program);
         program.items.iter_mut().for_each(|item| rewrites.write_loops_and_constructors(item));
         // Downstream passes see inferred `let x = expr;` bindings as plain
@@ -608,7 +620,7 @@ impl Frontend {
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
         self.imported_templates = semantic::monomorph::imported_templates(&self.imported_modules);
-        semantic::monomorph::append_monomorphs(
+        let instances = semantic::monomorph::append_monomorphs(
             program,
             &monomorphs,
             &self.imported_modules,
@@ -616,6 +628,7 @@ impl Frontend {
             checker.resolved_callables(),
             &checker,
         );
+        ensure_none(instances.err().unwrap_or_default())?;
         typeck::remove_same_type_casts(program, &self.imported_modules);
         profiler::end_phase("append_monomorphs fixpoint");
         profiler::end_phase("monomorph");

@@ -1,0 +1,9 @@
+// safety: compile-fail
+// Each instance of the struct needs the layout of a larger one. A pointer does
+// not end that, because its target's type is an instance too.
+// error: generic type keeps needing larger types for its fields: Node<i32> -> Node<Wrap<i32>> -> Node<Wrap<Wrap<i32>>> -> ... (gave up at the limit of 64 larger instances in one chain)
+struct Wrap<T> { T value; }
+struct Node<T> { T value; Node<Wrap<T>>* next; }
+
+i64 first(&Node<i32> node) { return node.value; }
+i32 main() { return 0; }

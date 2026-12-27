@@ -1067,7 +1067,8 @@ pub fn lower(
         for (i, src) in module.const_templates.iter().enumerate() {
             let path = format!("{}#const{i}", module.source_path);
             let file = crate::lexer::register_source(&path, src);
-            let mut p = crate::parser::parse_source(src, file).map_err(|_| error(program.span, msg::IMPORT))?;
+            let mut p = crate::parser::parse_published(src, file, &module.type_names)
+                .map_err(|_| error(program.span, msg::IMPORT))?;
             // A template travels as source text, so it takes this build's
             // cfg folding and kernel lowering, which the rest of the program already had.
             crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg);

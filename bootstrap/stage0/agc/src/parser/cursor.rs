@@ -25,7 +25,8 @@ use crate::lexer::{LexToken, Span, Token};
 /// Names that decide whether `name ...` starts a declaration.
 #[derive(Default)]
 pub(crate) struct Names {
-    /// Structs, enums, traits, imported names and type parameters seen so far.
+    /// The file's structs, enums, traits and imported names, wherever they are,
+    /// and the type parameters in scope.
     pub types: FxHashSet<String>,
     /// Types declared in this file, without type parameters: a bare name in an
     /// impl's self type that is not one of these is a parameter.
@@ -330,6 +331,7 @@ impl<'t> Parser<'t> {
             match self.tokens[index].kind {
                 Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
                 Token::RightParen | Token::RightBracket | Token::RightBrace => group = group.checked_sub(1)?,
+                Token::Semicolon if group == 0 => return None,
                 Token::Less if group == 0 => angle += 1,
                 Token::Greater if group == 0 => {
                     angle = angle.checked_sub(1)?;

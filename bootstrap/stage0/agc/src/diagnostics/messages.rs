@@ -3,6 +3,7 @@
 //! All user-facing compiler strings are defined here in one location, making them
 //! easy to audit, edit, customize, and translate (i18n/l10n).
 
+use crate::semantic::monomorph::GrowthLimit;
 use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
 
@@ -312,6 +313,69 @@ pub fn generic_requests_did_not_converge(generations: usize) -> String {
     format!(
         "generic instantiation did not converge after {generations} rounds; \
          a generic call keeps requesting a deeper type"
+    )
+}
+
+/// `first` are the first instances of the chain.
+pub fn generic_recursion_grows(first: &[String], limit: GrowthLimit) -> String {
+    format!(
+        "generic recursion keeps needing larger types: {} (gave up at the limit of {limit}); \
+         every instance is compiled, even if a run would stop earlier, \
+         so pass the same type on or use a loop",
+        growth_chain(first)
+    )
+}
+
+/// `first` are the first instances of the chain.
+pub fn generic_type_grows(first: &[String], limit: GrowthLimit) -> String {
+    format!(
+        "generic type keeps needing larger types for its fields: {} (gave up at the limit of {limit}); \
+         every instance needs a layout, also behind a pointer, so use the same type arguments in the fields",
+        growth_chain(first)
+    )
+}
+
+fn growth_chain(first: &[String]) -> String {
+    let names: Vec<String> = first.iter().map(|name| shortened(name)).collect();
+    format!("{} -> ...", names.join(" -> "))
+}
+
+/// `name` with its middle left out if it is long.
+fn shortened(name: &str) -> String {
+    const LONGEST: usize = 80;
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= LONGEST {
+        return name.to_string();
+    }
+    let part = |letters: &[char]| letters.iter().collect::<String>();
+    format!("{}...{}", part(&letters[..LONGEST / 2]), part(&letters[letters.len() - LONGEST / 2..]))
+}
+
+/// `written` tells whether the call can spell out its type arguments, and
+/// `in_result` whether the result's type would decide all of `params`.
+pub fn uninferred_type_arguments(callee: &str, params: &[&str], written: bool, in_result: bool) -> String {
+    let names = params.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    let fix = match (written, in_result) {
+        (true, true) => format!("write the type arguments, as in `{callee}<i32>(...)`, or give the result a type"),
+        (true, false) => format!("write the type arguments, as in `{callee}<i32>(...)`"),
+        (false, true) => String::from("give the result a type"),
+        (false, false) => String::from("a method call cannot write type arguments, so a parameter has to use them"),
+    };
+    format!("cannot infer type parameter {names} of `{callee}`: no argument and no expected type decides it; {fix}")
+}
+
+pub fn expected_type_breaks_bound(callee: &str, expected: &impl Display) -> String {
+    format!("the result of `{callee}` cannot be {expected}: a bound of its type parameters rules it out")
+}
+
+pub fn missing_generic_instance(callee: &str) -> String {
+    format!("compiler bug: no instance of `{callee}` was made for the type arguments of this call; please report it")
+}
+
+pub fn wrong_generic_instance(checked: &str, instance: &str) -> String {
+    format!(
+        "compiler bug: this call was checked as `{checked}` but would run the generic instance `{instance}`; \
+         please report it"
     )
 }
 
@@ -740,6 +804,25 @@ pub fn format_string_must_be_literal() -> &'static str {
 
 pub const CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT: &str = "#[cfg] requires at least one argument";
 pub const WHERE_CLAUSE_REQUIRES_PREDICATE: &str = "where clause requires at least one predicate";
+pub const WHERE_BEFORE_IMPL_TYPE: &str =
+    "an impl's `where` clause follows its type: `impl<T> Named for Box<T> where T{Named} { ... }`";
+pub const EMPTY_GENERIC_PARAM_LIST: &str = "generic parameter list cannot be empty";
+pub const EMPTY_TRAIT_GENERIC_ARGS: &str = "trait generic argument list cannot be empty";
+pub const EXPECTED_GENERIC_PARAM_SEPARATOR: &str = "expected ',' or '>' after generic parameter";
+pub const EXPECTED_LIFETIME_BOUND: &str = "expected lifetime bound after ':'";
+pub const EXPECTED_LIFETIME_BOUND_AFTER_PLUS: &str = "expected lifetime bound after '+'";
+pub const SELF_GENERIC_PARAM_NOT_ALLOWED: &str =
+    "'Self' is reserved and cannot be used as a generic parameter name";
+pub const TRAIT_SELF_PARAM_IMPLICIT: &str =
+    "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list";
+
+pub fn duplicate_generic_parameter(name: &str) -> String {
+    format!("duplicate generic parameter '{name}'")
+}
+
+pub fn duplicate_lifetime_parameter(name: &str) -> String {
+    format!("duplicate lifetime parameter `'{name}`")
+}
 pub const INLINE_ONLY_ALWAYS: &str = "#[inline] takes no argument or `always`";
 pub const LINK_NAME_EXPECTS_ONE: &str = "#[link_name] expects exactly one argument";
 
@@ -1002,6 +1085,30 @@ pub fn callable_bound_not_callable(bound: &impl std::fmt::Display, found: &impl 
 
 pub fn unresolved_import(module: &str) -> String {
     format!("import `{module}` could not be resolved")
+}
+
+/// `error` is why the interface at `path` cannot be read.
+pub fn invalid_module_interface(path: impl std::fmt::Display, error: &str) -> String {
+    format!("cannot import `{path}`: {error}; rebuild the module with this compiler")
+}
+
+/// `text` is the source of a declaration that a module interface publishes.
+pub fn invalid_published_declaration(text: &str, reason: &str) -> String {
+    let start = text.lines().next().unwrap_or_default().trim();
+    format!("invalid module interface: published declaration `{start}` cannot be read: {reason}")
+}
+
+/// The note says what is wrong.
+pub fn invalid_published_use(module: &str) -> String {
+    format!("cannot import `{module}`: a declaration that it publishes is invalid; rebuild the module")
+}
+
+pub fn published_syntax_error(line: u32, column: u32, error: &str) -> String {
+    format!("{error} (line {line}, column {column} of the declaration)")
+}
+
+pub fn published_declaration_count(found: usize) -> String {
+    format!("expected one declaration, found {found}")
 }
 
 pub fn untyped_expression(kind: &str) -> String {

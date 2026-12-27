@@ -55,19 +55,24 @@ pub(super) fn const_pointee(ty: &mut ast::Type) -> bool {
 }
 
 impl Names {
+    pub(super) fn of_types(names: &[String]) -> Self {
+        Self { types: names.iter().cloned().collect(), ..Self::default() }
+    }
+
     fn declare(&mut self, name: &str) {
         self.types.insert(name.to_string());
         self.declared.insert(name.to_string());
     }
 
-    /// Top-level type names and imports, which may be used before they appear.
+    /// Type names and imports, which may be used before they appear.
     pub(crate) fn seed(&mut self, tokens: &[LexToken]) {
         let mut depth = 0usize;
         for (index, token) in tokens.iter().enumerate() {
             match token.kind {
                 Token::LeftParen | Token::LeftBracket | Token::LeftBrace => depth += 1,
                 Token::RightParen | Token::RightBracket | Token::RightBrace => depth = depth.saturating_sub(1),
-                Token::Struct | Token::Enum | Token::Trait if depth == 0 => {
+                // A conditional block holds items as well.
+                Token::Struct | Token::Enum | Token::Trait => {
                     if let Some(Token::Identifier(name)) = tokens.get(index + 1).map(|next| &next.kind) {
                         self.declare(name);
                     }
@@ -100,33 +105,20 @@ impl Names {
             }
         }
     }
-
-    fn record(&mut self, kind: &ast::ItemKind) {
-        let generics = match kind {
-            ast::ItemKind::Struct(item) => {
-                self.declare(&item.name.name);
-                &item.generics
-            }
-            ast::ItemKind::Enum(item) => {
-                self.declare(&item.name.name);
-                &item.generics
-            }
-            ast::ItemKind::Trait(item) => {
-                self.declare(&item.name.name);
-                &item.generics
-            }
-            ast::ItemKind::Function(item) => &item.generics,
-            _ => return,
-        };
-        for param in generics.iter().flat_map(|generics| &generics.params) {
-            if let ast::GenericParam::Type(param) = param {
-                self.types.insert(param.name.name.clone());
-            }
-        }
-    }
 }
 
 impl<'t> Parser<'t> {
+    /// Runs `parse` with `params` as type names, which they are in the bodies of
+    /// their declaration and nowhere else.
+    fn with_type_params<T>(&mut self, params: Vec<String>, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let added: Vec<String> = params.into_iter().filter(|name| self.names.types.insert(name.clone())).collect();
+        let parsed = parse(self);
+        for name in &added {
+            self.names.types.remove(name);
+        }
+        parsed
+    }
+
     /// Every item. The program has no comments: the lexer's caller keeps them.
     pub(super) fn program(&mut self) -> Result<ast::Program, ParseError> {
         self.names.seed(self.tokens);
@@ -188,7 +180,6 @@ impl<'t> Parser<'t> {
             Some(Token::Type) => ast::ItemKind::TypeAlias(self.type_alias()?),
             _ => self.declaration_item()?,
         };
-        self.names.record(&kind);
         let (program_attributes, attributes) = attributes::filter_program_attributes(attributes);
         let item = ast::Item {
             kind,
@@ -711,8 +702,13 @@ impl<'t> Parser<'t> {
         let mut generics = self.generics()?;
         if generics.is_none() && self.at(&Token::LeftBracket) {
             self.pos += 1;
+            let mut seen = Vec::<String>::new();
             let params = self.list(&Token::RightBracket, |p| {
                 let name = p.ident("expected a type parameter name")?;
+                if seen.iter().any(|prev| prev == &name.name) {
+                    return p.error_at(name.span, msg::duplicate_generic_parameter(&name.name));
+                }
+                seen.push(name.name.clone());
                 let span = name.span;
                 Ok(ast::GenericParam::Type(ast::TypeParam {
                     name,
@@ -722,20 +718,29 @@ impl<'t> Parser<'t> {
                 }))
             })?;
             self.expect(&Token::RightBracket, "expected ']' after macro type parameters")?;
+            let span = self.span_from(start);
+            if params.is_empty() {
+                return self.error_at(span, msg::EMPTY_GENERIC_PARAM_LIST);
+            }
             generics = Some(ast::Generics {
                 params,
                 where_clause: None,
-                span: self.span_from(start),
+                span,
             });
         }
         // `macro i32 add(...)` names a return type, `macro add(...)` does not.
+        let saved_type_error = self.type_error.take();
         let return_type = self.speculate(|p| {
             let ty = p.ty(Grammar::Declaration)?;
             let named = matches!(p.peek(), Some(Token::Identifier(_)))
                 && matches!(p.nth(1), Some(Token::LeftParen | Token::Less));
             named.then_some(ty)
         });
+        // Without a name either, the type's own error says more.
         let name = self.ident("expected macro identifier")?;
+        if return_type.is_none() {
+            self.type_error = saved_type_error;
+        }
         if generics.is_none() {
             generics = self.generics()?;
         }
@@ -758,7 +763,7 @@ impl<'t> Parser<'t> {
         if !self.at(&Token::LeftBrace) {
             return self.error("expected '{' for macro body");
         }
-        let body = self.block("unterminated macro body")?;
+        let body = self.with_type_params(type_params(generics.as_ref()), |p| p.block("unterminated macro body"))?;
         Ok(ast::MacroDef {
             name,
             generics,
@@ -894,18 +899,7 @@ impl<'t> Parser<'t> {
     fn trait_item(&mut self) -> Result<ast::TraitItem, ParseError> {
         self.pos += 1;
         let name = self.declared_name("expected trait identifier")?;
-        let generics = self.generics()?;
-        // `Self` is the implicit first type parameter of every trait.
-        for param in generics.iter().flat_map(|generics| &generics.params) {
-            if let ast::GenericParam::Type(param) = param
-                && param.name.name == "Self"
-            {
-                return self.error_at(
-                    param.name.span,
-                    "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list",
-                );
-            }
-        }
+        let generics = self.trait_generics()?;
         if self.at(&Token::Colon) {
             return self.error("supertraits are written `trait X = A + B`, not `trait X: A`");
         }
@@ -950,7 +944,7 @@ impl<'t> Parser<'t> {
             return self.error("expected trait body");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated trait body")?;
-        let items = self.members(close, Self::trait_member)?;
+        let items = self.with_type_params(type_params(generics.as_ref()), |p| p.members(close, Self::trait_member))?;
         Ok(ast::TraitItem {
             name,
             generics,
@@ -1020,7 +1014,8 @@ impl<'t> Parser<'t> {
         let default_body = if self.eat(&Token::Semicolon) {
             None
         } else {
-            Some(self.block("unterminated trait method body")?)
+            let params = type_params(generics.as_ref());
+            Some(self.with_type_params(params, |p| p.block("unterminated trait method body"))?)
         };
         Ok(ast::TraitItemKind::Function(ast::TraitFunction {
             name,
@@ -1136,19 +1131,18 @@ impl<'t> Parser<'t> {
     fn function(&mut self) -> Result<ast::FunctionItem, ParseError> {
         let return_type = self.require_ty("invalid function return type")?;
         let name = self.ident("expected function identifier")?;
-        let generics = self.header()?;
+        let generics = self.generics()?;
         if !self.at(&Token::LeftParen) {
             return self.error_at(name.span, "expected '(' after function name");
         }
         self.bracket(&Token::LeftParen, "unterminated function parameter list")?;
         self.pos += 1;
         let (parameters, is_variadic) = self.parameters(false)?;
-        // `where T{A}` may also follow the parameters.
         let generics = self.where_clause(generics)?;
         if !self.at(&Token::LeftBrace) {
             return self.error("expected function block");
         }
-        let body = self.block("unterminated function block")?;
+        let body = self.with_type_params(type_params(generics.as_ref()), |p| p.block("unterminated function block"))?;
         Ok(ast::FunctionItem {
             name,
             generics,
@@ -1162,7 +1156,11 @@ impl<'t> Parser<'t> {
     fn impl_item(&mut self) -> Result<ast::ImplItem, ParseError> {
         let keyword = self.here();
         self.pos += 1;
-        let generics = self.header()?;
+        let generics = self.generics()?;
+        // A type can have the name `where`, but no type follows it then.
+        if self.at_where() && !matches!(self.nth(1), Some(Token::Less | Token::For | Token::LeftBrace)) {
+            return self.error(msg::WHERE_BEFORE_IMPL_TYPE);
+        }
         let Some(body) = (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace) else {
             return self.error_at(keyword, "expected impl body");
         };
@@ -1184,7 +1182,6 @@ impl<'t> Parser<'t> {
             return self.error("unexpected tokens before impl body");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated impl body")?;
-        let items = self.members(close, |p| p.impl_member(&self_type))?;
         // Implicit parameters are decided now, from this file's types: a type
         // declared elsewhere must not steal a parameter's name.
         let mut explicit = generics.iter().flat_map(|generics| &generics.params);
@@ -1192,6 +1189,8 @@ impl<'t> Parser<'t> {
         if explicit.all(|param| matches!(param, ast::GenericParam::Lifetime(_))) {
             implicit_params(&self_type, &self.names, &mut implicit_type_params);
         }
+        let params = type_params(generics.as_ref()).into_iter().chain(implicit_type_params.clone()).collect();
+        let items = self.with_type_params(params, |p| p.members(close, |p| p.impl_member(&self_type)))?;
         Ok(ast::ImplItem {
             generics,
             trait_ref,
@@ -1313,6 +1312,16 @@ impl<'t> Parser<'t> {
             span,
         })
     }
+}
+
+fn type_params(generics: Option<&ast::Generics>) -> Vec<String> {
+    let params = generics.iter().flat_map(|generics| &generics.params);
+    params
+        .filter_map(|param| match param {
+            ast::GenericParam::Type(param) => Some(param.name.name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The bare names in an impl's self type that no type in this file declares.

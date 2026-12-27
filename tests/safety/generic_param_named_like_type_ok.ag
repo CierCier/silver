@@ -1,0 +1,23 @@
+// safety: run-pass
+// A program can declare a type with the name of a type parameter, its own or
+// one in the standard library. The parameter still means what a call binds.
+import std.slice;
+
+struct T { i64 a; i64 b; }
+
+T same<T>(T value) { return value; }
+i64 width<T>(&T _value) { return @size(T); }
+i64 through<T>(&T value) { return width(value); }
+
+i32 main() {
+    T whole = { .a = 1, .b = 2 };
+    i32 number = 3;
+    if (width(&whole) != 16 || through(&number) != 4 || through(&whole) != 16) { return 1; }
+    if (same(number) != 3 || same(whole).b != 2) { return 2; }
+    Vec<T> all = Vec.new();
+    all.push({ .a = 5, .b = 6 });
+    Vec<u8> bytes = Vec.new();
+    bytes.push(7);
+    if (all.len() != 1 || all[0].b != 6 || bytes[0] != 7) { return 3; }
+    return 0;
+}

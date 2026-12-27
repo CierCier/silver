@@ -497,13 +497,13 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
         3,
         "Self bound",
     );
-    // So does a `where` clause, which stage0 reads before the impl owner.
+    // So does a `where` clause.
     let gated = |body: &str| {
         format!(
             "trait Gate {{ }}\n\
              trait Gated {{ i64 size(&self); }}\n\
              impl Gate for i32[2] {{ }}\n\
-             impl<T, const i64 N> where Self{{Gate}} Gated for Array<T, N> {{ i64 size(&self) {{ return N; }} }}\n\
+             impl<T, const i64 N> Gated for Array<T, N> where Self{{Gate}} {{ i64 size(&self) {{ return N; }} }}\n\
              i64 measure<T{{Gated}}>(&T v) {{ return v.size(); }}\n\
              i32 main() {{ {body} }}\n"
         )
@@ -714,6 +714,171 @@ fn imported_macros_expand_from_the_module_artifact() {
             && !stderr.contains("value + value"),
         "{stderr}"
     );
+}
+
+/// Replaces `from`, which must occur, in the module interface at `path`.
+#[track_caller]
+fn edit_interface(path: &Path, from: &str, to: &str) {
+    let bytes = std::fs::read(path).unwrap();
+    let (header, body) = bytes.split_at(6);
+    let body = std::str::from_utf8(body).unwrap();
+    assert!(body.contains(from), "{from} is not in the interface");
+    std::fs::write(path, [header, body.replace(from, to).as_bytes()].concat()).unwrap();
+}
+
+#[test]
+fn an_invalid_published_declaration_fails_the_import() {
+    let p = Project::new("invalid-template");
+    p.write(
+        "helper.ag",
+        "macro i64 twice(i64 value) { return value + value; }\n\
+         struct Block<T, const i64 N> { T data[N]; }\n\
+         i64 same<T>(T n) { return (i64)n; }\n\
+         i64 doubled<T>(T n) { return @twice((i64)n); }\n\
+         i64 plain() { return 1; }\n",
+    );
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    let interface = p.path("helper.agm");
+    let valid = std::fs::read(&interface).unwrap();
+    let check = |main: &str| {
+        p.write("main.ag", main);
+        let output = agc(&p, &["check", "main.ag", "--no-cache", "-I"]).arg(checkout()).output().unwrap();
+        (output.status.success(), text(&output.stderr).into_owned())
+    };
+    // The error does not depend on whether the program uses the declaration.
+    let uses = "import helper;\ni32 main() { return (i32)(same<i32>(4) + doubled<i32>(2)); }\n";
+    let unused = "import helper;\ni32 main() { return (i32)plain(); }\n";
+    for main in [uses, unused] {
+        let (success, stderr) = check(main);
+        assert!(success, "{stderr}");
+    }
+
+    let same = "i64 same<T>(T n) { return (i64)n; }";
+    let broken_same = "i64 same<T>(T n) { return (i64)n; ";
+    for (from, to, reason) in [
+        (same, broken_same, "`i64 same<T>(T n) { return (i64)n;`"),
+        (same, "", "one declaration"),
+        (same, "// i64 same<T>(T n);", "one declaration"),
+        (same, "i64 same<T>(T n) { return 1; } i64 more<T>(T n) { return 1; }", "one declaration"),
+        ("value + value; }", "value + value; ", "unterminated macro body"),
+        ("T data[N]; }", "T data[N]; ", "struct Block<T, const i64 N>"),
+    ] {
+        std::fs::write(&interface, &valid).unwrap();
+        edit_interface(&interface, from, to);
+        for main in [uses, unused] {
+            let (success, stderr) = check(main);
+            assert!(!success, "accepted {to:?}");
+            // It names the import, the file, the declaration and what to do.
+            for part in ["main.ag:1:8", "helper.agm", reason, "rebuild the module"] {
+                assert!(stderr.contains(part), "{to:?}: no {part:?} in {stderr}");
+            }
+        }
+    }
+
+    // A macro that no longer fits its use in a template is not left unexpanded.
+    std::fs::write(&interface, &valid).unwrap();
+    edit_interface(&interface, "@twice((i64)n)", "@twice((i64)n, 1)");
+    for main in [uses, unused] {
+        let (success, stderr) = check(main);
+        assert!(!success && stderr.contains("twice") && !stderr.contains("unknown builtin"), "{stderr}");
+        assert!(stderr.contains("main.ag:1:8") && stderr.contains("cannot import `helper`"), "{stderr}");
+    }
+}
+
+#[test]
+fn an_invalid_declaration_in_a_cached_interface_is_compiled_again() {
+    let p = Project::new("invalid-cached-template");
+    p.write("helper.ag", "i64 same<T>(T n) { return (i64)n; }\n");
+    p.write("main.ag", "import helper;\ni32 main() { return (i32)same<i32>(4); }\n");
+    p.warm(&[]);
+    let interfaces = files_with_extension(&p.path("cache"), "agm");
+    let is_helper = |path: &&PathBuf| text(&std::fs::read(path).unwrap()).contains("i64 same<T>");
+    let interface = interfaces.iter().find(is_helper).expect("a cached interface");
+    edit_interface(interface, "return (i64)n; }", "return (i64)n; ");
+    p.assert_rebuilt_like_fresh(&[]);
+    assert!(text(&std::fs::read(interface).unwrap()).contains("return (i64)n; }"));
+}
+
+/// Every file with `extension` below `dir`.
+fn files_with_extension(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_with_extension(&path, extension));
+        } else if path.extension().is_some_and(|found| found == extension) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_module_publishes_only_what_its_source_declares() {
+    // The module makes an instance of its own impl and lowers a lambda, both
+    // with spans inside its source.
+    let p = Project::new("published-declarations");
+    p.write(
+        "helper.ag",
+        "struct Box<T> { T value; }\n\
+         impl<T{Copy}> Box<T> { T get(&self) { return self.value; } }\n\
+         i64 apply<F{i64(i64)}>(F f) { return f(4); }\n\
+         i64 own() { Box<i64> b = { .value = 3 }; i64 k = b.get(); return apply((i64 x) => x + k); }\n",
+    );
+    p.write(
+        "main.ag",
+        "import helper;\ni32 main() { Box<i32> b = { .value = 2 }; return (i32)own() + b.get(); }\n",
+    );
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    let interface = std::fs::read(p.path("helper.agm")).unwrap();
+    let interface = agc::module_artifact::ModuleArtifact::from_bytes(&interface).unwrap();
+    let starts: Vec<_> = interface.generic_templates.iter().map(|text| text.split(['(', '{']).next().unwrap()).collect();
+    assert_eq!(starts, ["struct Box<T> ", "impl<T", "i64 apply<F"]);
+    std::fs::remove_file(p.path("helper.agm")).unwrap();
+    for cache in [&["--no-cache"][..], &["--cache-dir", "cache"]] {
+        let (build, bin) = p.link(cache, "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&bin, 9, &format!("{cache:?}"));
+    }
+}
+
+#[test]
+fn published_bodies_are_read_with_the_type_names_of_their_module() {
+    // Whether `Name*[2] p;` declares `p` depends on `Name` being a type, which
+    // a declaration cut out of its module does not show.
+    let p = Project::new("template-type-names");
+    p.write("shapes.ag", "struct Shape { i64 sides; }\n");
+    p.write(
+        "helper.ag",
+        "import shapes { Shape };\n\
+         struct Foo { i64 x; }\n\
+         private struct Hidden { i64 x; }\n\
+         i64 same<T>(T n) { return (i64)n; }\n\
+         i64 local<T>(T n) { Foo a = { .x = 5 }; Foo*[2] p; p[1] = &a; return p[1].x + (i64)n; }\n\
+         i64 suffix<T>(T n) { Foo a = { .x = 5 }; Foo* p[2]; p[1] = &a; return p[1].x + (i64)n; }\n\
+         i64 imported<T>(T n) { Shape a = { .sides = 4 }; Shape*[2] p; p[1] = &a; return p[1].sides + (i64)n; }\n\
+         i64 parameter<T>(T n) { T*[2] p; p[1] = &n; return (i64)*p[1]; }\n\
+         i64 sized<const i64 N>() { Foo a = { .x = N }; Foo*[2] p; p[1] = &a; return p[1].x; }\n\
+         i64 tick() { return 1; }\n\
+         i64 product<T>(T _v, i64 n) { n * tick(); return n; }\n\
+         struct Later<n> { n value; }\n",
+    );
+    p.write(
+        "main.ag",
+        "import helper;\n\
+         i32 main() {\n\
+             return (i32)(local<i32>(1) + suffix<i32>(2) + imported<i32>(3) + parameter<i32>(4) + sized<6>()\n\
+                 + product<i32>(1, 5));\n\
+         }\n",
+    );
+    for cache in [&["--no-cache"][..], &["--cache-dir", "cache"], &["--cache-dir", "cache"]] {
+        let (build, bin) = p.link(cache, "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&bin, 35, &format!("{cache:?}"));
+    }
 }
 
 #[test]
@@ -1044,6 +1209,81 @@ i32 main() {
         let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
         assert_success(&build, &format!("{cache:?}"));
         assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+/// An importer binds the type parameters of what it calls as the module itself
+/// does: from arguments, expected types and defaults, and never by name.
+#[test]
+fn imported_generics_keep_their_type_arguments_and_defaults() {
+    let project = Project::new("imported-bindings");
+    project.write(
+        "helper.ag",
+        r#"struct Tag<T> { i64 n; }
+struct Box<T, D = i32> { T value; }
+impl<T, D> Box<T, D> { i64 tag(&self) { return @size(D); } }
+impl<T> Tag<T> { Tag<T> make() { return { .n = @size(T) }; } }
+Tag<T> blank<T>() { return { .n = @size(T) }; }
+Tag<T> returned<T>() { return blank(); }
+Tag<U> renamed<U>() { return blank(); }
+i64 width<T>() { return @size(T); }
+i64 widths<A, B>() { return 10 * width<A>() + width<B>(); }
+Box<T> direct<T>(T x) { return { .value = x }; }
+Box<T> nested<T>(T x) { return direct(x); }
+Box<T> declared<T>(T x) { Box<T> box = { .value = x }; return box; }
+type Word = i64;
+struct Source { i64 n; }
+impl Source { Tag<U> tagged<U>(&self) { return { .n = @size(U) + self.n }; }
+    i64 size<U>(&self, U _x) { return @size(U) + self.n; }
+    Word plain(&self) { return self.n; }
+    Word more(&self, Word n) { return self.n + n; }
+    i64 count(&self) { return 7; }
+    i64 count<U>(&self, U _x) { return 70 + @size(U); }
+    i64 through_plain<U>(&self, U _x) { return 100 * self.plain() + @size(U); }
+    i64 through_generic(&self) { return self.size((i64)1) + self.count((u8)1); }
+}
+"#,
+    );
+    let main = r#"import helper;
+Tag<T> relay<T>() { return blank(); }
+Tag<U> relay_renamed<U>() { return returned(); }
+Box<T> forward<T>(T x) { Box<T> box = nested(x); return box; }
+i32 main() {
+    Tag<i32> small = relay();
+    Tag<i64> large = relay_renamed();
+    Tag<i16> middle = renamed();
+    if (small.n != 4 || large.n != 8 || middle.n != 2) { return 1; }
+    if (widths<i32, i64>() != 48 || widths<i64, i32>() != 84) { return 2; }
+    Box<i32, i32> full = nested(7);
+    if (full.value != 7 || direct(7).tag() != 4 || declared(7).value != 7 || forward((i64)7).value != 7) { return 3; }
+    Source source = { .n = 1 };
+    Tag<i32> from_method = source.tagged();
+    Tag<i16> from_static = Tag.make();
+    if (from_method.n != 5 || from_static.n != 2) { return 4; }
+    return source.size((i64)3) == 9 && source.size((u8)3) == 2 && source.plain() == 1 && source.count() == 7
+        && source.count((i32)1) == 74 && source.through_plain((i16)1) == 102 && source.through_generic() == 80
+        && source.more(2) == 3 ? 0 : 5;
+}
+"#;
+    let open = r#"import helper;
+i64 relay<T>() { let tag = blank(); return tag.n; }
+i32 main() { Source source = { .n = 1 }; let open = source.tagged(); return (i32)(relay<i32>() + open.n); }
+"#;
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let args = [&["--no-progress"], cache].concat();
+        project.write("main.ag", main);
+        for round in ["first", "second"] {
+            let (build, program) = project.link(&args, "program");
+            assert_success(&build, &format!("{cache:?} {round}"));
+            assert_exit(&program, 0, &format!("{cache:?} {round}"));
+        }
+        project.write("main.ag", open);
+        let (build, _) = project.link(&args, "program");
+        assert!(!build.status.success(), "{cache:?}");
+        let errors = text(&build.stderr);
+        for message in ["cannot infer type parameter `T` of `blank`", "cannot infer type parameter `U` of `tagged`"] {
+            assert!(errors.contains(message), "{cache:?}: {errors}");
+        }
     }
 }
 

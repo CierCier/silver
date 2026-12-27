@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: generic parameter list cannot be empty
+//
+// `impl<>` is malformed and must not silently fall back to implicit parameters.
+struct Box<T> {
+    T v;
+}
+
+impl<> Box<T> {
+    T get(&self) { return self.v; }
+}
+
+i32 main() {
+    return 0;
+}
