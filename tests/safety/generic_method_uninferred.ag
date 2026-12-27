@@ -1,0 +1,23 @@
+// safety: compile-fail
+// A method call cannot write type arguments, so its arguments or the expected
+// type have to decide them (#322).
+// error: cannot infer type parameter `U` of `width`: no argument and no expected type decides it; a method call cannot write type arguments, so a parameter has to use them
+// error: cannot infer type parameter `U` of `blank`: no argument and no expected type decides it; give the result a type
+// error: cannot infer type parameter `T` of `make`: no argument and no expected type decides it; give the result a type
+struct Tag<T> { i64 n; }
+struct Source { i32 n; }
+impl Source {
+    i64 width<U>(&self) { return @size(U); }
+    Tag<U> blank<U>(&self) { return { .n = @size(U) }; }
+}
+impl<T> Tag<T> {
+    Tag<T> make() { return { .n = @size(T) }; }
+}
+
+i32 main() {
+    Source source = { .n = 0 };
+    i64 width = source.width();
+    let blank = source.blank();
+    let made = Tag.make();
+    return (i32)(width + blank.n + made.n);
+}

@@ -175,12 +175,14 @@ Tests: `generic_*`, `bound_*`
 
 **`generic.instances`** Each set of type arguments that a generic declaration is
 used with makes one instance, and the program holds all of them. A generic may
-call itself with other type arguments if that leads to finitely many instances. A
-chain of calls that comes back to the same function or method with larger types
-each time has no end, even if a run would stop, and is an error. The compiler
-stops after 64 levels, or earlier if the types get very large or very many.
+lead to other instances of itself if there are finitely many: a function by its
+calls, a type by its fields, also behind a pointer, and a destructor by the values
+it drops. A chain that always needs larger types has none that is last, even if a
+run would stop, and is an error. The compiler does not prove which chains end: it
+gives up after 64 larger instances in one chain, or earlier if the types get very
+large or very many, and names the limit.
 
-```silver error="generic recursion never stops making new types"
+```silver error="generic recursion keeps needing larger types"
 struct Tag<T> { T value; }
 
 i64 depth<T{Copy}>(&T value, i32 n) {
@@ -213,6 +215,28 @@ Tests: `callable_bound_*`
 **`generic.infer`** Type arguments come from the call's arguments and then from the
 type the context expects. One that neither decides is an error. A function call
 can also write them: `make<i32>()`. A method call cannot.
+
+```silver error="no argument and no expected type decides it"
+struct Tag<T> { i64 size; }
+Tag<T> make<T>() { return { .size = @size(T) }; }
+
+i64 relay<T>() {
+    Tag<T> tag = make(); // the declared type decides
+    let other = make();  // nothing does: `T` is another parameter here
+    return tag.size + other.size;
+}
+
+i32 main() { return (i32)relay<i32>(); }
+```
+
+Tests: `generic_call_bindings_ok`, `generic_call_uninferred`,
+`generic_method_uninferred`, `generic_expected_type_unmet_bound`
+
+**`generic.defaults`** A type argument that a written type leaves out is its
+parameter's default. `Box<T>` and `Box<T, i32>` are one type if that default is
+`i32`.
+
+Tests: `generic_default_arguments_ok`
 
 **`generic.copy`** `Copy` is a built-in bound for the types that `own.copy` lists.
 

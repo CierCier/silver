@@ -1,0 +1,62 @@
+// safety: run-pass
+// Each call keeps the type arguments it was checked with, in every instance of
+// the body that holds it. The names of the type parameters play no part (#322).
+struct Tag<T> { i64 n; }
+struct Owned { i64 n; }
+impl Drop for Owned { void drop(*self) {} }
+
+Tag<T> blank<T>() { return { .n = @size(T) }; }
+Tag<T> copyable<T{Copy}>() { return { .n = @size(T) }; }
+i64 width<T>() { return @size(T); }
+
+// Written arguments.
+i64 written_same<T>() { let tag = blank<T>(); return tag.n; }
+i64 written_renamed<U>() { let tag = blank<U>(); return tag.n; }
+i64 swapped<A, B>() { return 100 * ordered<B, A>() + ordered<A, B>(); }
+i64 ordered<A, B>() { return 10 * width<A>() + width<B>(); }
+
+// The expected type decides: a result, a declaration and an assignment.
+Tag<T> returned_same<T>() { return blank(); }
+Tag<U> returned_renamed<U>() { return blank(); }
+i64 declared<T>(&T _value) {
+    Tag<T> own = blank();
+    Tag<i16> other = blank();
+    other = blank();
+    return 10 * own.n + other.n;
+}
+
+// `T` here has no `Copy` bound, and that says nothing about the callee's `T`.
+i64 bounded<T>(&T _value) { Tag<i32> tag = copyable(); return tag.n; }
+
+// What a callable may do is known from the bound of the parameter passed on.
+Out apply<In, Out, F{Out(In)}>(F f, In x) { return f(x); }
+i64 passed_on<F{i64(i32)}>(F f, i32 x) { let y = apply(f, x); return y; }
+
+struct Source { i64 n; }
+impl Source {
+    Tag<U> blank<U>(&self) { return { .n = @size(U) + self.n }; }
+}
+impl<T> Tag<T> {
+    Tag<T> make() { return { .n = @size(T) }; }
+}
+
+i32 main() {
+    if (written_same<i32>() != 4 || written_same<i64>() != 8) { return 1; }
+    if (written_renamed<i32>() != 4 || written_renamed<i64>() != 8) { return 2; }
+    if (swapped<i32, i64>() != 8448 || swapped<u8, i16>() != 2112) { return 3; }
+    Tag<i32> small = returned_same();
+    Tag<i64> large = returned_renamed();
+    if (small.n != 4 || large.n != 8) { return 4; }
+    i64 value = 1;
+    u8 byte = 1;
+    if (declared(&value) != 82 || declared(&byte) != 12) { return 5; }
+    Owned owned = { .n = 1 };
+    if (bounded(&owned) != 4) { return 6; }
+    i64 offset = 5;
+    if (passed_on((i32 x) => (i64)x + offset, 2) != 7) { return 7; }
+    Source source = { .n = 1 };
+    Tag<i32> from_method = source.blank();
+    Tag<i16> from_static = Tag.make();
+    if (from_method.n != 5 || from_static.n != 2) { return 8; }
+    return 0;
+}

@@ -17,7 +17,6 @@ use crate::types::{
     is_void, parse_struct_attributes, struct_layout,
 };
 
-use crate::parser::visit::{Visit, walk_type};
 
 mod access;
 mod aliases;
@@ -222,6 +221,7 @@ pub struct TypeChecker {
     /// set just before that receiver is checked (#210).
     chain_expectation: Option<ChainExpectation>,
     current_type_params: HashSet<String>,
+    call_type_arguments: rewrite::CallTypeArguments,
     /// Declared bounds of the type parameters in scope (`T{A, B}`, `where`).
     current_bounds: HashMap<String, Vec<bounds::DeclaredBound>>,
     /// Generics of the impl whose members are being checked.
@@ -391,6 +391,15 @@ struct FunctionSig {
 struct TypeBoundPredicate {
     bounded: Type,
     bounds: Vec<ast::TraitBound>,
+}
+
+impl TypeBoundPredicate {
+    /// Whether the bounded type or an argument of a bound names one of `params`.
+    fn mentions(&self, params: &HashSet<String>) -> bool {
+        let named = |ty: Type| ty.any(&|part| part.bare_name().is_some_and(|name| params.contains(name)));
+        named(self.bounded.clone())
+            || self.bounds.iter().any(|bound| bound.trait_ref.generics.iter().flatten().any(|arg| named(Type::from_ast(arg))))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -663,6 +672,7 @@ impl TypeChecker {
             casts: std::mem::take(&mut self.implicit_casts),
             loops: std::mem::take(&mut self.resolved_iter_types),
             constructors: std::mem::take(&mut self.bare_constructors),
+            type_arguments: std::mem::take(&mut self.call_type_arguments),
         }
     }
 
@@ -3102,13 +3112,20 @@ impl TypeChecker {
         mapping: &mut HashMap<String, Type>,
     ) -> bool {
         for predicate in bounds {
+            // An open parameter is no type yet, also when the caller has a
+            // parameter of that name.
+            let is_open = |name: &str| type_params.iter().any(|param| param == name) && !mapping.contains_key(name);
+            if predicate.bounded.any(&|part| part.bare_name().is_some_and(is_open)) {
+                continue;
+            }
+            let bounded = predicate.bounded.substitute(mapping);
             for bound in &predicate.bounds {
                 // A callable bound's signature names type parameters only it
                 // decides (`Out` in `map<Out, F{Out(Item)}>`): they come from
                 // the call signature of the type `F` is mapped to (#217).
                 if let Some(signature) = crate::traits::callable_bound_signature(&bound.trait_ref) {
-                    let bounded = predicate.bounded.substitute(mapping);
-                    let Some((found, _)) = self.callable_signature(&bounded) else {
+                    let found = self.callable_bound_of(&bounded);
+                    let Some(found) = found.or_else(|| Some(self.callable_signature(&bounded)?.0)) else {
                         continue;
                     };
                     let expected = Type::from_ast(signature);
@@ -3123,16 +3140,11 @@ impl TypeChecker {
                 if bound.trait_ref.assoc_bindings.is_empty() {
                     continue;
                 }
-                let bounded = predicate.bounded.substitute(mapping);
-                if !self.is_concrete_type(&bounded) {
-                    continue;
-                }
                 let Some(trait_name) = bound.trait_ref.path.last() else {
                     continue;
                 };
                 for (name, value) in &bound.trait_ref.assoc_bindings {
-                    let Some(found) = self.impl_associated_type(&trait_name.name, &bounded, &name.name)
-                    else {
+                    let Some(found) = self.associated_type(&trait_name.name, &bounded, &name.name) else {
                         continue;
                     };
                     let value = Type::from_ast(value);
@@ -3147,6 +3159,15 @@ impl TypeChecker {
             }
         }
         true
+    }
+
+    /// What `assoc` of `trait_name` is for `ty`: a type parameter's bounds say
+    /// so, and any other type's impl does.
+    fn associated_type(&self, trait_name: &str, ty: &Type, assoc: &str) -> Option<Type> {
+        if let Some(param) = ty.bare_name().filter(|name| self.current_bounds.contains_key(*name)) {
+            return self.declared_associated_type(param, trait_name, assoc);
+        }
+        self.is_concrete_type(ty).then(|| self.impl_associated_type(trait_name, ty, assoc)).flatten()
     }
 
     /// The type that `ty`'s impl of `trait_name` gives associated type
@@ -5333,18 +5354,7 @@ impl TypeChecker {
             // registering N methods clones the impl body once, not N times.
             let shared_impl = std::sync::Arc::new(impl_item.clone());
 
-            let mut impl_type_params = Self::impl_type_parameters(impl_item);
-            if index < local_impl_count
-                && impl_type_params.is_empty()
-                && impl_item.generics.is_none()
-            {
-                // Preserve parameter order from the AST (HashSet loses order,
-                // causing non-deterministic generic argument swapping).
-                let mut implicit = Vec::new();
-                self.collect_implicit_type_params_ordered(&impl_item.self_type, &mut implicit);
-                impl_type_params.extend(implicit);
-            }
-
+            let impl_type_params = Self::impl_type_parameters(impl_item);
             let bounds = self.collect_bounds(impl_item.generics.as_ref());
 
             for impl_member in &impl_item.items {
@@ -5432,24 +5442,6 @@ impl TypeChecker {
                 }
             }
         }
-    }
-
-    /// Collects implicit type parameters from a type AST, preserving insertion order.
-    /// Uses Vec + contains() for dedup instead of HashSet, so that parameter order
-    /// matches the order they appear in the source.
-    fn collect_implicit_type_params_ordered(&self, ty: &ast::Type, params: &mut Vec<String>) {
-        let name = match ty.kind.as_ref() {
-            ast::TypeKind::Named(named) if named.path.len() == 1 => Some(&named.path[0].name),
-            ast::TypeKind::Generic(generic) => Some(&generic.name.name),
-            _ => None,
-        };
-        if let Some(name) = name
-            && !self.known_types.contains(name)
-            && !params.contains(name)
-        {
-            params.push(name.clone());
-        }
-        walk_type(&mut ImplicitTypeParams { checker: self, params }, ty);
     }
 
     fn method_symbol_key(&self, owner: &Type, method: &str, params: &[Type], return_type: &Type) -> String {
@@ -6060,6 +6052,7 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
 }
 
 mod rewrite;
+pub(crate) use rewrite::write_type_arguments;
 pub use rewrite::{Rewrites, populate_inferred_let_types, remove_same_type_casts};
 
 /// The pieces of the signature-only items that stand for imported functions.
@@ -6085,18 +6078,6 @@ fn placeholder_body() -> ast::Block {
     ast::Block {
         statements: Vec::new(),
         span: Span::default(),
-    }
-}
-
-/// Collects the implicit type parameters inside a type, in source order.
-struct ImplicitTypeParams<'c, 'p> {
-    checker: &'c TypeChecker,
-    params: &'p mut Vec<String>,
-}
-
-impl<'a> Visit<'a> for ImplicitTypeParams<'_, '_> {
-    fn ty(&mut self, ty: &'a ast::Type) {
-        self.checker.collect_implicit_type_params_ordered(ty, self.params);
     }
 }
 
@@ -6190,15 +6171,21 @@ mod tests {
         let tokens = lexer::lex(source).expect("probe should lex");
         let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
+        monomorph::spell_out_defaults(&mut program, &[]);
         program
     }
 
     /// Type checks `source`: the program, the error messages and the
     /// requested specializations.
     fn checked(source: &str) -> (ast::Program, Vec<String>, Vec<MonomorphRequest>) {
-        let program = parsed(source);
-        let (errors, requests) =
-            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        check_parsed(parsed(source))
+    }
+
+    fn check_parsed(mut program: ast::Program) -> (ast::Program, Vec<String>, Vec<MonomorphRequest>) {
+        let mut checker = TypeChecker::new();
+        let (errors, requests) = checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        let rewrites = checker.take_rewrites();
+        program.items.iter_mut().for_each(|item| rewrites.write_type_arguments(item));
         (program, errors.into_iter().map(|error| error.message).collect(), requests)
     }
 
@@ -6359,13 +6346,8 @@ mod tests {
         let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut program);
         assert!(macro_errors.is_empty(), "{macro_errors:?}");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
-        let (errors, mut requests) =
-            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
-        assert!(
-            errors.is_empty(),
-            "{:?}",
-            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
-        );
+        let (mut program, errors, mut requests) = check_parsed(program);
+        assert!(errors.is_empty(), "{errors:?}");
         let id_sites = requests
             .iter()
             .filter(|request| {
@@ -6435,7 +6417,7 @@ mod tests {
              i64 outer<T>(&T v) { return inner(v); }\n\
              i32 main() { i32 a = 1; i64 b = 2; return (i32)(outer(&a) + outer(&b)); }\n";
         let mut program = specialized(source);
-        assert!(monomorph::check_instance_calls(&program).is_ok());
+        assert!(monomorph::check_instance_calls(&program, &Default::default()).is_ok());
         let mut names = Vec::new();
         crate::parser::visit::expressions_in_program(&mut program, &mut |expr| {
             if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
@@ -6448,9 +6430,66 @@ mod tests {
         });
         assert_eq!(names.len(), 2);
         assert_ne!(names[0], names[1]);
-        let errors = monomorph::check_instance_calls(&program).unwrap_err();
+        let errors = monomorph::check_instance_calls(&program, &Default::default()).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].message.contains("generic instance"), "{}", errors[0].message);
+    }
+
+    /// A generic call that no request names an instance for is reported, rather
+    /// than left for code generation to look up by name (#322).
+    #[test]
+    fn a_generic_call_without_an_instance_is_reported() {
+        let source = "i64 size<T>(&T v) { return @size(T); }\n\
+             i32 main() { i32 a = 1; return (i32)size(&a); }\n";
+        let (mut program, errors, _) = checked(source);
+        assert!(errors.is_empty(), "{errors:?}");
+        let errors = monomorph::append_monomorphs(&mut program, &[], &[], &Default::default(), &Default::default(), &TypeChecker::new())
+            .unwrap_err();
+        assert!(errors[0].message.contains("no instance of `size`"), "{}", errors[0].message);
+    }
+
+    /// `step` moves one of its `width` type arguments on in each call, so the
+    /// chain ends after `width` larger instances. The compiler gives up at 64,
+    /// and says that it did, not that the chain has no end.
+    #[test]
+    fn a_long_chain_reports_the_limit_it_ran_into() {
+        let chain = |width: usize| {
+            let params: Vec<String> = (0..width).map(|index| format!("T{index}")).collect();
+            let start = vec!["i32"; width].join(", ");
+            format!(
+                "struct Tag<T> {{ T n; }}\n\
+                 i32 step<{}>(i32 n) {{ if (n == 0) {{ return 0; }} return step<{}, Tag<i32>>(n - 1); }}\n\
+                 i32 main() {{ return step<{start}>(2); }}\n",
+                params.join(", "),
+                params[1..].join(", "),
+            )
+        };
+        let instances = |width: usize| {
+            let (mut program, errors, mut requests) = checked(&chain(width));
+            assert!(errors.is_empty(), "{errors:?}");
+            monomorph::refresh_monomorph_bodies(&mut requests, &program);
+            monomorph::append_monomorphs(&mut program, &requests, &[], &Default::default(), &Default::default(), &TypeChecker::new())
+        };
+        assert_eq!(instances(64).unwrap().len(), 65 + 1);
+        let errors = instances(65).unwrap_err();
+        assert!(errors[0].message.contains("gave up at the limit of 64 larger instances in one chain"), "{}", errors[0].message);
+        assert!(errors[0].message.len() < 600, "{}", errors[0].message);
+    }
+
+    /// The type an impl is for is no type parameter of it, also when another
+    /// file declares that type.
+    #[test]
+    fn an_impls_own_type_is_not_a_type_parameter() {
+        let program = parsed("impl Elsewhere<T> { i64 one() { return 1; } }\nimpl Other { i64 one() { return 1; } }\n");
+        let params: Vec<_> = program
+            .items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ast::ItemKind::Impl(item) => Some(item.implicit_type_params.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(params, [vec!["T".to_string()], vec![]]);
     }
 
     /// A bound call whose argument type grows each round (`W<V>` passed on
@@ -6465,7 +6504,7 @@ mod tests {
              impl<A> R for W<A> { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
              i32 main() { S s = { .n = 0 }; s.next(s); return 0; }\n";
         let errors = type_errors_in(source);
-        assert!(errors.iter().any(|message| message.contains("generic recursion never stops making new types: W<S>.next<W<W<S>>> -> ")), "{errors:?}");
+        assert!(errors.iter().any(|message| message.contains("generic recursion keeps needing larger types: W<S>.next<W<W<S>>> -> ")), "{errors:?}");
     }
 
     /// `i32` passed to a fixed `i64` parameter is a conversion the checker

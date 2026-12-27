@@ -3,6 +3,7 @@
 //! All user-facing compiler strings are defined here in one location, making them
 //! easy to audit, edit, customize, and translate (i18n/l10n).
 
+use crate::semantic::monomorph::GrowthLimit;
 use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
 
@@ -316,13 +317,59 @@ pub fn generic_requests_did_not_converge(generations: usize) -> String {
 }
 
 /// `first` are the first instances of the chain.
-pub fn generic_growth_without_end(first: &[&str], levels: usize) -> String {
+pub fn generic_recursion_grows(first: &[String], limit: GrowthLimit) -> String {
     format!(
-        "generic recursion never stops making new types: {} -> ... (stopped after {levels} levels); \
+        "generic recursion keeps needing larger types: {} (gave up at the limit of {limit}); \
          every instance is compiled, even if a run would stop earlier, \
          so pass the same type on or use a loop",
-        first.join(" -> ")
+        growth_chain(first)
     )
+}
+
+/// `first` are the first instances of the chain.
+pub fn generic_type_grows(first: &[String], limit: GrowthLimit) -> String {
+    format!(
+        "generic type keeps needing larger types for its fields: {} (gave up at the limit of {limit}); \
+         every instance needs a layout, also behind a pointer, so use the same type arguments in the fields",
+        growth_chain(first)
+    )
+}
+
+fn growth_chain(first: &[String]) -> String {
+    let names: Vec<String> = first.iter().map(|name| shortened(name)).collect();
+    format!("{} -> ...", names.join(" -> "))
+}
+
+/// `name` with its middle left out if it is long.
+fn shortened(name: &str) -> String {
+    const LONGEST: usize = 80;
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= LONGEST {
+        return name.to_string();
+    }
+    let part = |letters: &[char]| letters.iter().collect::<String>();
+    format!("{}...{}", part(&letters[..LONGEST / 2]), part(&letters[letters.len() - LONGEST / 2..]))
+}
+
+/// `written` tells whether the call can spell out its type arguments, and
+/// `in_result` whether the result's type would decide all of `params`.
+pub fn uninferred_type_arguments(callee: &str, params: &[&str], written: bool, in_result: bool) -> String {
+    let names = params.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    let fix = match (written, in_result) {
+        (true, true) => format!("write the type arguments, as in `{callee}<i32>(...)`, or give the result a type"),
+        (true, false) => format!("write the type arguments, as in `{callee}<i32>(...)`"),
+        (false, true) => String::from("give the result a type"),
+        (false, false) => String::from("a method call cannot write type arguments, so a parameter has to use them"),
+    };
+    format!("cannot infer type parameter {names} of `{callee}`: no argument and no expected type decides it; {fix}")
+}
+
+pub fn expected_type_breaks_bound(callee: &str, expected: &impl Display) -> String {
+    format!("the result of `{callee}` cannot be {expected}: a bound of its type parameters rules it out")
+}
+
+pub fn missing_generic_instance(callee: &str) -> String {
+    format!("compiler bug: no instance of `{callee}` was made for the type arguments of this call; please report it")
 }
 
 pub fn wrong_generic_instance(checked: &str, instance: &str) -> String {

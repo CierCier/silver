@@ -554,10 +554,26 @@ i64 forward<U>(&U value) { return show(value); }
 //        add it to the bound set of `U`
 ```
 
+Every type parameter of a call has to be decided where the call is written: by an
+argument, by the type the context expects, or by the call itself. A type parameter
+of the caller does not decide one of the callee, also if both are named `T`:
+
+```silver
+struct Tag<T> { i64 size; }
+Tag<T> make<T>() { return { .size = @size(T) }; }
+
+Tag<i32> a = make();     // the declared type decides
+let b = make<i32>();     // the call does
+let c = make();          // error: cannot infer type parameter `T` of `make`
+```
+
+A method call cannot write type arguments.
+
 The compiler makes one instance of a generic for each set of type arguments it is
 used with, so recursion must not need a larger type at every step. A
 `grow<T>` that calls `grow<Tag<T>>` is an error, even if the program would stop at
-run time: pass the same type on, or use a loop.
+run time: pass the same type on, or use a loop. So is a `struct Node<T>` with a
+`Node<Tag<T>>*` field. The compiler gives up after 64 larger instances in one chain.
 
 A function type in a bound set is a callable bound: `F{Out(Item)}` means a
 value of type `F` can be called any number of times with an `Item` and returns

@@ -4461,6 +4461,8 @@ mod tests {
         let mut checker = TypeChecker::new();
         let mut symbols = CompilerSymbolTable::new();
         let (types, mut monomorphs) = checker.check_program_with_table(&program, &mut symbols);
+        let rewrites = checker.take_rewrites();
+        program.items.iter_mut().for_each(|item| rewrites.write_type_arguments(item));
         let inferred_lets = checker.take_inferred_lets();
         crate::semantic::typeck::populate_inferred_let_types(&mut program, &inferred_lets);
         crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &program);

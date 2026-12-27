@@ -563,6 +563,7 @@ impl Frontend {
         let program = &mut self.program;
         profiler::begin_phase("type check");
         TypeChecker::resolve_type_aliases_in_program_with_imports(program, &self.imported_modules);
+        semantic::monomorph::spell_out_defaults(program, &self.imported_modules);
         let (errors, mut monomorphs) =
             checker.check_program_with_table(program, &mut CompilerSymbolTable::new());
         if options.tooling.is_some() {
@@ -574,7 +575,10 @@ impl Frontend {
             let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
             self.template_facts = template_facts::collect(&templates, checker, &rewrites);
         }
-        program.items.iter_mut().for_each(|item| rewrites.write_casts(item));
+        program.items.iter_mut().for_each(|item| {
+            rewrites.write_type_arguments(item);
+            rewrites.write_casts(item);
+        });
         checker.lower_lambdas(program);
         program.items.iter_mut().for_each(|item| rewrites.write_loops_and_constructors(item));
         // Downstream passes see inferred `let x = expr;` bindings as plain

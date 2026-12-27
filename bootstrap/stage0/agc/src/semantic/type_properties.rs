@@ -324,13 +324,12 @@ fn needs_drop_inner(
                 return true;
             }
             if let Some(fields) = context.fields_for(named) {
-                let instance = crate::types::Type::from_ast(ty).canonical_key();
-                if !visited.insert(instance.clone()) {
+                // Each type is looked at once, as for Copy: one that needs a
+                // drop decides the answer.
+                if !visited.insert(crate::types::Type::from_ast(ty).canonical_key()) {
                     return false;
                 }
-                let any_drop = fields.iter().any(|f| needs_drop_inner(f, context, visited));
-                visited.remove(&instance);
-                any_drop
+                fields.iter().any(|f| needs_drop_inner(f, context, visited))
             } else {
                 named
                     .generics
@@ -341,5 +340,28 @@ fn needs_drop_inner(
         }
         ast::TypeKind::Generic(_) => false, // deliberately not owned here (typeck.rs:728-737)
         ast::TypeKind::Function(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Type;
+
+    /// `Pair<T>` holds two `T`, so forty nested ones have 2^40 paths to the
+    /// innermost type. Each type is looked at once.
+    #[test]
+    fn nested_pairs_take_no_time_to_look_through() {
+        let named = |name: &str, generics| Type::Named { path: vec![name.to_string()], generics };
+        let mut context = TypePropertiesContext::new();
+        let field = named("T", Vec::new()).to_ast();
+        context.insert_generic_struct("Pair", vec!["T".to_string()], vec![field.clone(), field]);
+        let nested = |innermost: Type| {
+            (0..40).fold(innermost, |inner, _| named("Pair", vec![inner])).to_ast()
+        };
+        let numbers = nested(Type::Primitive(ast::PrimitiveType::I32));
+        assert!(is_copy_with(&numbers, &context) && !needs_drop_with(&numbers, &context));
+        let strings = nested(named("String", Vec::new()));
+        assert!(!is_copy_with(&strings, &context) && needs_drop_with(&strings, &context));
     }
 }
