@@ -745,10 +745,11 @@ impl<'t> Parser<'t> {
                 && matches!(p.nth(1), Some(Token::LeftParen | Token::Less));
             named.then_some(ty)
         });
+        // Without a name either, the type's own error says more.
+        let name = self.ident("expected macro identifier")?;
         if return_type.is_none() {
             self.type_error = saved_type_error;
         }
-        let name = self.ident("expected macro identifier")?;
         if generics.is_none() {
             generics = self.generics()?;
         }

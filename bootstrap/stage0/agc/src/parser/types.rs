@@ -728,9 +728,6 @@ impl<'t> Parser<'t> {
             p.ty(Grammar::Declaration)
                 .filter(|ty| matches!(*ty.kind, TypeKind::Function(_)))
         });
-        if callable.is_none() {
-            self.type_error = saved_type_error;
-        }
         if let Some(ty) = callable {
             return Ok(ast::TraitRef {
                 path: vec![ident(crate::traits::BUILTIN_CALLABLE, self.tokens[start].span)],
@@ -739,7 +736,9 @@ impl<'t> Parser<'t> {
                 span: self.span_from(start),
             });
         }
+        // Without a name either, the type's own error says more.
         let mut path = vec![self.ident("expected trait name")?];
+        self.type_error = saved_type_error;
         while self.at(&Token::DoubleColon) && self.nth(1).is_some() {
             self.pos += 1;
             path.push(self.ident("invalid trait path segment")?);

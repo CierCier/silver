@@ -501,6 +501,17 @@ fn bad_generic_syntax_is_reported() {
             "trait generic argument list cannot be empty",
             "<>",
         ),
+        // The error in a type that is no name either.
+        (
+            "macro i32(Foo<, i32>) m() {}",
+            "expected a generic argument; empty slots are not allowed",
+            ",",
+        ),
+        (
+            "trait Tr<T{i32(Foo<, i32>)}> {}",
+            "expected a generic argument; empty slots are not allowed",
+            ",",
+        ),
         // Duplicate generic parameters, including type/const collisions.
         ("struct S<T, T> { T x; }", "duplicate generic parameter 'T'", "T"),
         (
