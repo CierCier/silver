@@ -351,6 +351,27 @@ fn shortened(name: &str) -> String {
     format!("{}...{}", part(&letters[..LONGEST / 2]), part(&letters[letters.len() - LONGEST / 2..]))
 }
 
+/// `written` tells whether the call can spell out its type arguments, and
+/// `in_result` whether the result's type would decide all of `params`.
+pub fn uninferred_type_arguments(callee: &str, params: &[&str], written: bool, in_result: bool) -> String {
+    let names = params.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    let fix = match (written, in_result) {
+        (true, true) => format!("write the type arguments, as in `{callee}<i32>(...)`, or give the result a type"),
+        (true, false) => format!("write the type arguments, as in `{callee}<i32>(...)`"),
+        (false, true) => String::from("give the result a type"),
+        (false, false) => String::from("a method call cannot write type arguments, so a parameter has to use them"),
+    };
+    format!("cannot infer type parameter {names} of `{callee}`: no argument and no expected type decides it; {fix}")
+}
+
+pub fn expected_type_breaks_bound(callee: &str, expected: &impl Display) -> String {
+    format!("the result of `{callee}` cannot be {expected}: a bound of its type parameters rules it out")
+}
+
+pub fn missing_generic_instance(callee: &str) -> String {
+    format!("compiler bug: no instance of `{callee}` was made for the type arguments of this call; please report it")
+}
+
 pub fn wrong_generic_instance(checked: &str, instance: &str) -> String {
     format!(
         "compiler bug: this call was checked as `{checked}` but would run the generic instance `{instance}`; \

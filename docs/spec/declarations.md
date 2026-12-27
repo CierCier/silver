@@ -216,6 +216,28 @@ Tests: `callable_bound_*`
 type the context expects. One that neither decides is an error. A function call
 can also write them: `make<i32>()`. A method call cannot.
 
+```silver error="no argument and no expected type decides it"
+struct Tag<T> { i64 size; }
+Tag<T> make<T>() { return { .size = @size(T) }; }
+
+i64 relay<T>() {
+    Tag<T> tag = make(); // the declared type decides
+    let other = make();  // nothing does: `T` is another parameter here
+    return tag.size + other.size;
+}
+
+i32 main() { return (i32)relay<i32>(); }
+```
+
+Tests: `generic_call_bindings_ok`, `generic_call_uninferred`,
+`generic_method_uninferred`, `generic_expected_type_unmet_bound`
+
+**`generic.defaults`** A type argument that a written type leaves out is its
+parameter's default. `Box<T>` and `Box<T, i32>` are one type if that default is
+`i32`.
+
+Tests: `generic_default_arguments_ok`
+
 **`generic.copy`** `Copy` is a built-in bound for the types that `own.copy` lists.
 
 ## Attributes and configuration

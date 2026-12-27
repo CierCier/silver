@@ -183,8 +183,9 @@ ownership analysis. The existing monomorphizer handles type-only templates.
   - Discovers template types (structs, enums, impls, functions) matching type signatures in `MonomorphRequest`.
   - Replaces type variables with concrete types and mangles the new struct/method names.
   - Instantiates nested generic calls inside monomorphized code to fixpoint.
-- Copies of one body share source spans. A call without written type arguments is matched to an instance by the callee type that the checker recorded on it, never by span alone; a call with them is matched by those arguments. Templates are left as written.
-- `Lineage` records which instance asked for each new one, and rejects a chain whose types grow for `MAX_GROWTH_LEVELS`, or that reaches too large a type or too many instances first. `check_instance_calls` compares every call of a generic function's instance with the recorded callee type before codegen. Method calls record no callee type, so it does not cover them.
+- The checker binds every type parameter of a call, or reports the call. `Rewrites::write_type_arguments` then writes the arguments of a function call into the tree, as in `f<T, i32>(x)`. They are in the terms of the calling body, so substitution gives each instance of that body its own, and no later pass infers them. A method call has no place for type arguments: its instance is found from the types of its receiver and arguments.
+- `spell_out_defaults` runs before checking, so a type with a defaulted argument is the same type in signatures, recorded types and instances.
+- `Lineage` records which instance asked for each new one, and gives up on a chain whose types grow for `MAX_GROWTH_LEVELS`, or that reaches too large a type or too many instances first. It covers functions, methods, the types that fields need, and the instances that codegen makes itself, such as destructors. `check_instance_calls` compares every call of a generic function's instance, also one whose body is in a module's object, with the callee type the checker recorded, and reports a generic call that got no instance. It does not cover method calls.
 
 #### 8. Codegen (`codegen/llvm_ir/`)
 - Leverages the `inkwell` LLVM bindings wrapper.

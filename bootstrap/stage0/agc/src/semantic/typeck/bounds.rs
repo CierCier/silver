@@ -264,6 +264,13 @@ impl TypeChecker {
         })
     }
 
+    /// The associated type `assoc` that a bound gives the type parameter
+    /// `param` (`Item` in `I{Iterator<Item = i64>}`).
+    pub(super) fn declared_associated_type(&self, param: &str, trait_name: &str, assoc: &str) -> Option<Type> {
+        let bound = self.expanded_bounds(param).into_iter().find(|bound| bound.trait_name == trait_name)?;
+        bound.assoc_bindings.into_iter().find(|(name, _)| name == assoc).map(|(_, ty)| ty)
+    }
+
     /// The bounded parameter a method receiver names (`T`, `&T`, `T*`).
     pub(super) fn bounded_receiver_name(&self, ty: &Type) -> Option<String> {
         match ty {

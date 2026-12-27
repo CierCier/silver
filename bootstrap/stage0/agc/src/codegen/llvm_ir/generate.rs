@@ -940,7 +940,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
 
-        if attributes.iter().any(|attr| attr.name.name == "agm_import") {
+        if attributes.iter().any(|attr| attr.name.name == crate::semantic::monomorph::MODULE_IMPORT_ATTR) {
             return Ok(());
         }
 
