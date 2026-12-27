@@ -1984,10 +1984,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         item: &ast::ImplItem,
         impl_visibility: &ast::Visibility,
     ) -> CodegenResult<()> {
-        if item.generics.is_some() {
-            return Ok(());
-        }
-        if self.has_generic_placeholder_type(&item.self_type) {
+        if Self::is_template_impl(item) {
             return Ok(());
         }
 

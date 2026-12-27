@@ -28,7 +28,7 @@ use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
-use crate::semantic::monomorph::signature;
+use crate::semantic::monomorph::{impl_type_params, signature};
 use crate::types::choose_enum_backing_type;
 pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
     match opt_level.unwrap_or("0") {
@@ -770,8 +770,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.context.create_enum_attribute(kind, 0)
     }
 
+    /// Whether only the instances of an impl have code. Its declaration says so:
+    /// a type of the program can have the name of a type parameter.
+    pub(crate) fn is_template_impl(impl_item: &ast::ImplItem) -> bool {
+        impl_item.generics.is_some() || !impl_item.implicit_type_params.is_empty()
+    }
+
+    /// Keeps an impl with type parameters for the methods that are instantiated
+    /// here.
     fn add_impl_template(&mut self, impl_item: &ast::ImplItem) {
-        if let Some(named) = Self::extract_named_type_owned(&impl_item.self_type) {
+        if !impl_type_params(impl_item).is_empty()
+            && let Some(named) = Self::extract_named_type_owned(&impl_item.self_type) {
             let of_type = self.generic_impl_templates.entry(Self::named_type_name(&named)).or_default();
             of_type.push(std::rc::Rc::new(impl_item.clone()));
         }
@@ -1141,10 +1150,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // filters mirror collect_impl_method_signatures exactly.
         for item in &program.items {
             if let ast::ItemKind::Impl(impl_item) = &item.kind {
-                if impl_item.generics.is_some() {
-                    continue;
-                }
-                if self.has_generic_placeholder_type(&impl_item.self_type) {
+                if Self::is_template_impl(impl_item) {
                     continue;
                 }
                 let Some(owner) = Self::owner_name_from_type(&impl_item.self_type) else {
@@ -1226,12 +1232,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.generate_extern_block_item(extern_block_item, &item.attributes)?;
                 }
                 ast::ItemKind::Impl(impl_item) => {
-                    if self.has_generic_placeholder_type(&impl_item.self_type) {
-                        self.add_impl_template(impl_item);
-                    }
+                    self.add_impl_template(impl_item);
                     self.collect_impl_method_signatures(impl_item, &item.visibility)?;
-                    if impl_item.generics.is_none()
-                        && !self.has_generic_placeholder_type(&impl_item.self_type)
+                    if !Self::is_template_impl(impl_item)
                         && let Some(owner) = Self::owner_name_from_type(&impl_item.self_type)
                     {
                         if Self::is_drop_trait_impl(impl_item) {
@@ -1249,9 +1252,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // After the program's own, which win.
         for item in &self.imported_templates.items {
             match &item.kind {
-                ast::ItemKind::Impl(impl_item) if self.has_generic_placeholder_type(&impl_item.self_type) => {
-                    self.add_impl_template(impl_item);
-                }
+                ast::ItemKind::Impl(impl_item) => self.add_impl_template(impl_item),
                 _ => self.add_function_template(item),
             }
         }
@@ -1377,10 +1378,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         item: &ast::ImplItem,
         visibility: &ast::Visibility,
     ) -> CodegenResult<()> {
-        if item.generics.is_some() {
-            return Ok(());
-        }
-        if self.has_generic_placeholder_type(&item.self_type) {
+        if Self::is_template_impl(item) {
             return Ok(());
         }
 

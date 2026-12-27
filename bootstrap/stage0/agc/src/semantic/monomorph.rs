@@ -823,6 +823,7 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
         let mut scope = item_type_params(item);
         if let ast::ItemKind::Impl(item) = &item.kind
             && scope.is_empty()
+            && !is_impl_instance(item)
         {
             collect_implicit_type_params(&item.self_type, &mut scope);
         }
@@ -941,6 +942,7 @@ fn instantiate_impls(
             };
             let mut new_impl = impl_item.clone();
             new_impl.generics = None;
+            new_impl.implicit_type_params = Vec::new();
             new_impl.self_type = substitute_ast_type(&impl_item.self_type, &mapping);
             for item in &mut new_impl.items {
                 if let ast::ImplItemKind::Function(func) = item {
@@ -1272,6 +1274,7 @@ fn instantiate_requests(
                 }
                 let mut new_impl = impl_item.clone();
                 new_impl.generics = None;
+                new_impl.implicit_type_params = Vec::new();
                 new_impl.self_type = substitute_ast_type(&impl_item.self_type, mapping);
                 let mut method = method.clone();
                 method.generics = None;
@@ -2035,6 +2038,13 @@ fn in_scope(scopes: &[HashSet<String>], name: &str) -> bool {
     scopes.iter().any(|scope| scope.contains(name))
 }
 
+fn is_impl_instance(item: &ast::ImplItem) -> bool {
+    item.items.iter().any(|member| match member {
+        ast::ImplItemKind::Function(method) => is_monomorph_instance(&method.attributes),
+        _ => false,
+    })
+}
+
 fn collect_implicit_type_params(ty: &ast::Type, params: &mut HashSet<String>) {
     match ty.kind.as_ref() {
         ast::TypeKind::Value(_) => {}
@@ -2160,7 +2170,7 @@ pub(crate) fn impl_arguments(
     applies.then_some(mapping)
 }
 
-fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
+pub(crate) fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
     let mut params = impl_item.implicit_type_params.clone();
     if let Some(generics) = &impl_item.generics {
         for param in &generics.params {

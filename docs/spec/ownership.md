@@ -184,6 +184,8 @@ i32 main() {
 }
 ```
 
+Tests: `generic_drop_type_named_like_parameter_ok`
+
 **`own.drop-order`** Leaving a block destroys its variables in reverse order of
 declaration, in one sequence with its `defer` statements. Places that are empty
 are skipped.
