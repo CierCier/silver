@@ -11,7 +11,8 @@ Calling it, storing it or sending it to a thread touches all of that.
 These are working notes, not rules. [docs/spec](../../../docs/spec/README.md) decides
 what Silver means; rule IDs below point there. The paper notes are in
 [references/reachability-types.md](references/reachability-types.md). What the
-compiler does was checked at `4fe4933`.
+compiler does was checked at `4fe4933`, and for nested captures with
+[#331](https://github.com/CierCier/silver/issues/331).
 
 ## The two models side by side
 
@@ -19,6 +20,7 @@ compiler does was checked at `4fe4933`.
 | --- | --- |
 | qualifier: the variables a value may reach | the roots of a holder slot (`State`) |
 | untracked (`⊥`) | no roots, and a type for which `Index::carries` is false |
+| a qualifier followed through what it names | `check_fresh` and `first_dead`: a root that holds views is read through |
 | fresh (`∅`): tracked, reachable from nowhere else | no equivalent |
 | a function's qualifier: all its free variables | `CaptureMode` for each capture. The closure is a generated struct that holds them |
 | argument separate from the function | the overlap check on held roots in `arguments` |
@@ -27,7 +29,8 @@ compiler does was checked at `4fe4933`.
 
 ## Rules to follow
 
-1. **A closure's borrows are the union of its captures.** A read captures `&`, a write
+1. **A closure's borrows are the union of its captures**, and of what the captures borrow
+   in turn. A read captures `&`, a write
    captures `&mut`, and `move x` takes the value if its type has to be moved. If the type
    copies, `move x` still captures `&`, so `x` stays borrowed.
 2. **The borrow lasts as long as the closure can be called**, not as long as its body runs.
@@ -64,6 +67,19 @@ i32 main() {
     i64 d = 0;
     apply((i64 x) => { c += x; }, &mut d);
     return (i32)(c + d - 8);
+}
+```
+
+Rule 1, through a struct field (`closure_capture_carries_borrow` has the other shapes):
+
+```silver error="cannot assign to 'n' because it is borrowed"
+struct Holder { &i64 r; }
+i32 main() {
+    i64 n = 1;
+    Holder h = { .r = &n };
+    let f = () => *h.r;
+    n = 2;
+    return (i32)f();
 }
 ```
 

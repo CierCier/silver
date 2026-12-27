@@ -24,7 +24,8 @@
 //!   gone.
 //!
 //! A conflict is reported once the older view is used again, not where it is
-//! made. A raw pointer is the unchecked escape hatch, not a view.
+//! made. Using a view also uses the views in what it points at. A raw pointer
+//! is the unchecked escape hatch, not a view.
 
 mod index;
 mod state;
@@ -608,17 +609,37 @@ impl<'a> Walker<'a> {
     }
 
     /// Reports the access that made a view `holder` holds stale, now that the
-    /// view is used again.
+    /// view is used again. What it views may hold views too (`&h`, or a lambda
+    /// that captured `h`), and a use reaches those as well.
     fn check_fresh(&mut self, state: &State, holder: SlotId) {
-        let stale = |slot: SlotId| state.stale.range((slot, FIRST, 0)..=(slot, LAST, usize::MAX));
-        let mut holders = vec![holder];
-        let mut next = 0;
-        while let Some(slot) = holders.get(next).copied() {
-            next += 1;
-            holders.extend(self.children(slot));
+        if state.stale.is_empty() {
+            return;
         }
-        holders.extend(self.enclosing(holder).skip(1));
-        let Some(&(.., conflict)) = holders.into_iter().find_map(|slot| stale(slot).next()) else {
+        // Each slot comes with whether its fields are reached: a field reads
+        // what was stored whole into its parents, not its siblings.
+        let mut reached = vec![(holder, true)];
+        let mut next = 0;
+        let mut found = None;
+        while let Some((slot, whole)) = reached.get(next).copied() {
+            next += 1;
+            found = state.stale.range((slot, FIRST, 0)..=(slot, LAST, usize::MAX)).next();
+            if found.is_some() {
+                break;
+            }
+            let fields = if whole { self.children(slot) } else { Vec::new() };
+            let parent = self.enclosing(slot).nth(1);
+            let viewed = state
+                .roots_of(slot)
+                .map(|root| root.slot)
+                .filter(|slot| !is_marker(*slot) && self.index.carries(&self.slot(*slot).ty));
+            let more = fields.into_iter().chain(viewed).map(|slot| (slot, true)).chain(parent.map(|slot| (slot, false)));
+            for entry in more {
+                if !reached.contains(&entry) {
+                    reached.push(entry);
+                }
+            }
+        }
+        let Some(&(.., conflict)) = found else {
             return;
         };
         let Conflict { span, message, loan } = &self.conflicts[conflict];

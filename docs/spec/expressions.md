@@ -152,12 +152,27 @@ Tests: `method_literal_overload*`, `cast_overload_*`
 **`call.capture`** A lambda captures the locals it uses: by shared borrow if it reads
 them, by mutable borrow if it writes them, and by move if it consumes them. The
 borrow lasts as long as the lambda is used. Capturing never copies or allocates.
+A lambda also holds every borrow that a captured value holds, in a field, an element,
+a payload or another lambda.
 
 ```silver error="cannot assign to 'n' because it is borrowed"
 i32 n = 0;
 let read = () => n;
 n = 2;
 i32 seen = read();
+```
+
+```silver error="cannot borrow 'v' as mutable because it is already borrowed as shared"
+import std.mem.vec;
+struct Holder { &i64 r; }
+i32 main() {
+    Vec<i64> v;
+    v.push(1);
+    Holder h = { .r = v.get_ref(0) };
+    let read = () => *h.r;
+    v.push(2);
+    return (i32)read();
+}
 ```
 
 **`call.fn-pointer`** A lambda that captures nothing converts to a function pointer.

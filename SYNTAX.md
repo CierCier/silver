@@ -1224,7 +1224,9 @@ Outer locals are captured automatically. Reads use shared borrows, writes use
 mutable borrows, and consuming a non-Copy value moves it into the lambda when
 the lambda is created. Copy values retain ordinary copy semantics. Captures
 do not clone values or allocate a heap environment. Conflicting outside access
-is rejected while a capture borrow is still needed. A lambda that consumes an
+is rejected while a capture borrow is still needed. This includes what the
+captured value borrows: a lambda that captures a struct with a reference in it
+keeps the reference's target borrowed. A lambda that consumes an
 owned capture can be called once; an uncalled lambda drops its owned captures.
 
 ```silver

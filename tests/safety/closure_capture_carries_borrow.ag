@@ -1,0 +1,158 @@
+// safety: compile-fail
+// error: cannot borrow 'grown' as mutable because it is already borrowed as shared
+// error: cannot assign to 'in_struct' because it is borrowed
+// error: cannot assign to 'in_nested' because it is borrowed
+// error: cannot assign to 'in_tuple' because it is borrowed
+// error: cannot assign to 'in_enum' because it is borrowed
+// error: cannot assign to 'in_optional' because it is borrowed
+// error: cannot assign to 'in_vec' because it is borrowed
+// error: cannot borrow 'in_slice' as mutable because it is already borrowed as shared
+// error: cannot assign to 'in_lambda' because it is borrowed
+// error: cannot assign to 'in_adapter' because it is borrowed
+// error: cannot use 'in_mutable' because it was mutably borrowed
+// error: cannot borrow 'in_argument' as mutable because it is already borrowed as shared
+// error: cannot assign to 'in_result' because it is borrowed
+// error: cannot assign to 'copied' because it is borrowed
+//
+// A lambda carries what its captures borrow, however deep the borrow is
+// (#331). Each function changes what was borrowed, then uses the lambda.
+import std.iter;
+import std.mem.vec;
+import std.optional;
+import std.slice;
+
+struct Holder { &i64 r; }
+struct Outer { Holder inner; i64 other; }
+struct Writer { &mut i64 r; }
+enum Choice { Held(&i64); Empty; }
+
+i64 grown_vec() {
+    Vec<i64> grown;
+    grown.push(7);
+    Holder h = { .r = grown.get_ref(0) };
+    let f = () => *h.r;
+    grown.push(8);
+    return f();
+}
+
+i64 struct_field() {
+    i64 in_struct = 1;
+    Holder h = { .r = &in_struct };
+    let f = () => *h.r;
+    in_struct = 2;
+    return f();
+}
+
+i64 nested_struct() {
+    i64 in_nested = 1;
+    Outer o = { .inner = { .r = &in_nested }, .other = 1 };
+    let f = () => *o.inner.r;
+    in_nested = 2;
+    return f();
+}
+
+i64 tuple() {
+    i64 in_tuple = 1;
+    [&i64, i64] pair = [&in_tuple, 1];
+    let f = () => *pair[0];
+    in_tuple = 2;
+    return f();
+}
+
+i64 enum_payload() {
+    i64 in_enum = 1;
+    Choice c = Choice.Held(&in_enum);
+    let f = () => { match (c) { Choice.Held(r): { return *r; }, _: { return 0; } } };
+    in_enum = 2;
+    return f();
+}
+
+i64 optional_payload() {
+    i64 in_optional = 1;
+    Optional<&i64> o = Some(&in_optional);
+    let f = () => *o.unwrap();
+    in_optional = 2;
+    return f();
+}
+
+i64 vec_element() {
+    i64 in_vec = 1;
+    Vec<Holder> held;
+    held.push({ .r = &in_vec });
+    let f = () => *held[0].r;
+    in_vec = 2;
+    return f();
+}
+
+i64 slice() {
+    Vec<i64> in_slice;
+    in_slice.push(1);
+    [i64] view = in_slice.as_slice();
+    let f = () => view[0];
+    in_slice.push(2);
+    return f();
+}
+
+i64 other_lambda() {
+    i64 in_lambda = 1;
+    Holder h = { .r = &in_lambda };
+    let inner = () => *h.r;
+    let middle = () => inner();
+    let f = () => middle();
+    in_lambda = 2;
+    return f();
+}
+
+i64 lazy_adapter() {
+    i64 in_adapter = 1;
+    Holder h = { .r = &in_adapter };
+    Vec<i64> v;
+    v.push(1);
+    let it = v.iter().map((x) => x + *h.r).filter((x) => x > *h.r);
+    in_adapter = 2;
+    return it.sum();
+}
+
+i64 mutable_borrow() {
+    i64 in_mutable = 1;
+    Writer w = { .r = &mut in_mutable };
+    let f = () => { *w.r = 5; };
+    i64 seen = in_mutable;
+    f();
+    return seen;
+}
+
+i64 run<F{i64()}>(F f, &mut i64 n) { *n = 5; return f(); }
+
+i64 call_argument() {
+    i64 in_argument = 1;
+    Holder h = { .r = &in_argument };
+    return run(() => *h.r, &mut in_argument);
+}
+
+i64 returned_view() {
+    i64 in_result = 1;
+    Holder h = { .r = &in_result };
+    let f = () => h.r;
+    &i64 r = f();
+    in_result = 2;
+    return *r;
+}
+
+// `Holder` copies, so moving it into the lambda borrows it all the same.
+i64 moved_copy() {
+    i64 copied = 1;
+    Holder h = { .r = &copied };
+    let f = () => {
+        Holder own = move h;
+        return *own.r;
+    };
+    copied = 2;
+    return f();
+}
+
+i32 main() {
+    return (i32)(grown_vec() + struct_field() + nested_struct() + tuple() + enum_payload()
+        + optional_payload() + vec_element() + slice() + other_lambda() + lazy_adapter()
+        + mutable_borrow() + call_argument() + returned_view() + moved_copy());
+}
