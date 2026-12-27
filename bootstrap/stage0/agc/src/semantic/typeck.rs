@@ -6453,6 +6453,34 @@ mod tests {
         assert!(errors[0].message.contains("generic instance"), "{}", errors[0].message);
     }
 
+    /// `step` moves one of its `width` type arguments on in each call, so the
+    /// chain ends after `width` larger instances. The compiler gives up at 64,
+    /// and says that it did, not that the chain has no end.
+    #[test]
+    fn a_long_chain_reports_the_limit_it_ran_into() {
+        let chain = |width: usize| {
+            let params: Vec<String> = (0..width).map(|index| format!("T{index}")).collect();
+            let start = vec!["i32"; width].join(", ");
+            format!(
+                "struct Tag<T> {{ T n; }}\n\
+                 i32 step<{}>(i32 n) {{ if (n == 0) {{ return 0; }} return step<{}, Tag<i32>>(n - 1); }}\n\
+                 i32 main() {{ return step<{start}>(2); }}\n",
+                params.join(", "),
+                params[1..].join(", "),
+            )
+        };
+        let instances = |width: usize| {
+            let (mut program, errors, mut requests) = checked(&chain(width));
+            assert!(errors.is_empty(), "{errors:?}");
+            monomorph::refresh_monomorph_bodies(&mut requests, &program);
+            monomorph::append_monomorphs(&mut program, &requests, &[], &Default::default(), &Default::default(), &TypeChecker::new())
+        };
+        assert_eq!(instances(64).unwrap().len(), 65 + 1);
+        let errors = instances(65).unwrap_err();
+        assert!(errors[0].message.contains("gave up at the limit of 64 larger instances in one chain"), "{}", errors[0].message);
+        assert!(errors[0].message.len() < 600, "{}", errors[0].message);
+    }
+
     /// A bound call whose argument type grows each round (`W<V>` passed on
     /// as `V`) is reported once the chain exceeds its bound, rather
     /// than expanding until the checker runs out of stack.
@@ -6465,7 +6493,7 @@ mod tests {
              impl<A> R for W<A> { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
              i32 main() { S s = { .n = 0 }; s.next(s); return 0; }\n";
         let errors = type_errors_in(source);
-        assert!(errors.iter().any(|message| message.contains("generic recursion never stops making new types: W<S>.next<W<W<S>>> -> ")), "{errors:?}");
+        assert!(errors.iter().any(|message| message.contains("generic recursion keeps needing larger types: W<S>.next<W<W<S>>> -> ")), "{errors:?}");
     }
 
     /// `i32` passed to a fixed `i64` parameter is a conversion the checker

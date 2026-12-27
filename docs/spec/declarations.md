@@ -175,12 +175,14 @@ Tests: `generic_*`, `bound_*`
 
 **`generic.instances`** Each set of type arguments that a generic declaration is
 used with makes one instance, and the program holds all of them. A generic may
-call itself with other type arguments if that leads to finitely many instances. A
-chain of calls that comes back to the same function or method with larger types
-each time has no end, even if a run would stop, and is an error. The compiler
-stops after 64 levels, or earlier if the types get very large or very many.
+lead to other instances of itself if there are finitely many: a function by its
+calls, a type by its fields, also behind a pointer, and a destructor by the values
+it drops. A chain that always needs larger types has none that is last, even if a
+run would stop, and is an error. The compiler does not prove which chains end: it
+gives up after 64 larger instances in one chain, or earlier if the types get very
+large or very many, and names the limit.
 
-```silver error="generic recursion never stops making new types"
+```silver error="generic recursion keeps needing larger types"
 struct Tag<T> { T value; }
 
 i64 depth<T{Copy}>(&T value, i32 n) {

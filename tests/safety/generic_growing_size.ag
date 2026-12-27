@@ -1,7 +1,7 @@
 // safety: compile-fail
 // The type arguments double at each step, so their size ends the chain after
 // 11 levels. 64 levels would not fit in memory.
-// error: (stopped after 11 levels)
+// error: (gave up at the limit of 4096 types in one set of type arguments)
 struct Pair<A, B> { A a; B b; }
 
 i64 grow<T{Copy}>(&T value, i32 n) {

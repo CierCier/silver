@@ -1,0 +1,15 @@
+// safety: compile-fail
+// The destructors that a scope runs are instances as well, and code generation
+// is what asks for them.
+// error: generic recursion keeps needing larger types: Held<Held<i32>>.drop ->
+struct Held<T> { i64 n; }
+impl<T> Drop for Held<T> {
+    void drop(*self) {
+        if (self.n > 0) { Held<Held<T>> _deeper = { .n = self.n - 1 }; }
+    }
+}
+
+i32 main() {
+    Held<i32> _held = { .n = 3 };
+    return 0;
+}

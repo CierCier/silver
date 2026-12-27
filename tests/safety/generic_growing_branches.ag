@@ -1,7 +1,8 @@
 // safety: compile-fail
 // Two larger types at each step double the instances long before one chain is
 // long, so their number ends the recursion as well.
-// error: generic recursion never stops making new types: grow<
+// error: generic recursion keeps needing larger types: grow<
+// error: (gave up at the limit of 256 larger instances of one generic)
 struct Left<T> { T value; }
 struct Right<T> { T value; }
 

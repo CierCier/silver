@@ -12,7 +12,7 @@ use crate::lexer::Span;
 use crate::parser::ast;
 use crate::semantic::typeck::TypeChecker;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
-use crate::semantic::monomorph::{impl_arguments, mangle_function_instance, signature, template_type_params};
+use crate::semantic::monomorph::{declaration_key, impl_arguments, mangle_function_instance, signature, template_type_params};
 use crate::types::Type;
 
 /// Applies a generic mapping to the types in a cloned body.
@@ -1037,11 +1037,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Worklist of (template name, concrete type args, value arity, call).
         let mut pending: Vec<(String, Vec<ast::Type>, usize, Span)> = Vec::new();
         ConcreteGenericCalls(&mut pending).block(outer_body);
+        // The instance that holds each pending call.
+        let mut callers = vec![self.late_caller.clone(); pending.len()];
         let mut declared: FxHashSet<String> = FxHashSet::default();
         let mut bodies: Vec<(ast::FunctionItem, String)> = Vec::new();
         let mut i = 0;
         while i < pending.len() {
             let (fn_name, args, arg_count, call) = pending[i].clone();
+            let caller = callers[i].clone();
             i += 1;
             let Some(templates) = self.generic_function_templates.get(&fn_name) else {
                 continue;
@@ -1086,6 +1089,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if self.module.get_function(&instance).is_some() || !declared.insert(instance.clone()) {
                 continue;
             }
+            let name = Type::Named { path: vec![fn_name.clone()], generics: sem_args.clone() }.to_string();
+            let declared_at = declaration_key(template.name.span);
+            self.late_instances
+                .insert(caller.as_deref(), &instance, declared_at, name, sem_args.iter())
+                .map_err(|growth| CodegenError { message: growth.message(), span: Some(call) })?;
             // Substitute the body so nested generic calls become concrete
             // and can be collected into the worklist.
             let mut func = template;
@@ -1097,6 +1105,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             Self::substitute_block_types(&mut func.body, &mapping);
             ConcreteGenericCalls(&mut pending).block(&func.body);
+            callers.resize(pending.len(), Some(instance.clone()));
             // Declare (signature + symbol table) before any body emission.
             let signature = Self::declared_signature(
                 &func.parameters,
@@ -1127,6 +1136,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .module
                 .get_function(&instance)
                 .ok_or_else(|| CodegenError::new(format!("missing instance {instance}")))?;
+            let caller = self.late_caller.replace(instance.clone());
             self.emit_nested_function(
                 function,
                 &func.parameters,
@@ -1135,6 +1145,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 &instance,
                 &func.name.span,
             )?;
+            self.late_caller = caller;
         }
         // Re-rewrite the outer body now that its callees exist: the earlier
         // rewrite (before declaration) left concrete generic calls in
@@ -1461,6 +1472,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if self.module.get_function(&mangled_name).is_some() {
             return Ok(());
         }
+        let arguments: std::collections::BTreeMap<_, _> =
+            mapping.iter().map(|(param, ty)| (param, Type::from_ast(ty))).collect();
+        let named = arguments.iter().map(|(param, ty)| ((*param).clone(), ty.clone())).collect();
+        let owner_type = Type::from_ast(&method.template.self_type).substitute(&named);
+        self.late_instances
+            .insert(
+                self.late_caller.as_deref(),
+                &mangled_name,
+                declaration_key(function.name.span),
+                format!("{owner_type}.{}", function.name.name),
+                arguments.values(),
+            )
+            .map_err(|growth| CodegenError { message: growth.message(), span: Some(function.name.span) })?;
+        let caller = self.late_caller.replace(mangled_name.clone());
         let mut func = function.clone();
         func.parameters = method.parameters;
         func.return_type = method.return_type;
@@ -1562,7 +1587,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &func.body,
             &mangled_name,
             &func.name.span,
-        )
+        )?;
+        self.late_caller = caller;
+        Ok(())
     }
 
     /// Emits a function in the middle of another, whose state it keeps.

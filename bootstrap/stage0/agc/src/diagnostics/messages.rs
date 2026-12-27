@@ -3,6 +3,7 @@
 //! All user-facing compiler strings are defined here in one location, making them
 //! easy to audit, edit, customize, and translate (i18n/l10n).
 
+use crate::semantic::monomorph::GrowthLimit;
 use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
 
@@ -316,13 +317,38 @@ pub fn generic_requests_did_not_converge(generations: usize) -> String {
 }
 
 /// `first` are the first instances of the chain.
-pub fn generic_growth_without_end(first: &[&str], levels: usize) -> String {
+pub fn generic_recursion_grows(first: &[String], limit: GrowthLimit) -> String {
     format!(
-        "generic recursion never stops making new types: {} -> ... (stopped after {levels} levels); \
+        "generic recursion keeps needing larger types: {} (gave up at the limit of {limit}); \
          every instance is compiled, even if a run would stop earlier, \
          so pass the same type on or use a loop",
-        first.join(" -> ")
+        growth_chain(first)
     )
+}
+
+/// `first` are the first instances of the chain.
+pub fn generic_type_grows(first: &[String], limit: GrowthLimit) -> String {
+    format!(
+        "generic type keeps needing larger types for its fields: {} (gave up at the limit of {limit}); \
+         every instance needs a layout, also behind a pointer, so use the same type arguments in the fields",
+        growth_chain(first)
+    )
+}
+
+fn growth_chain(first: &[String]) -> String {
+    let names: Vec<String> = first.iter().map(|name| shortened(name)).collect();
+    format!("{} -> ...", names.join(" -> "))
+}
+
+/// `name` with its middle left out if it is long.
+fn shortened(name: &str) -> String {
+    const LONGEST: usize = 80;
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= LONGEST {
+        return name.to_string();
+    }
+    let part = |letters: &[char]| letters.iter().collect::<String>();
+    format!("{}...{}", part(&letters[..LONGEST / 2]), part(&letters[letters.len() - LONGEST / 2..]))
 }
 
 pub fn wrong_generic_instance(checked: &str, instance: &str) -> String {

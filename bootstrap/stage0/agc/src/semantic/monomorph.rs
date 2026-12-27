@@ -54,7 +54,9 @@ fn did_not_converge(span: Span) -> Vec<Diagnostic> {
 }
 
 /// How often a template may lead back to itself with larger type arguments.
-/// Such a chain has no end, because every instance exists at compile time.
+/// Every instance exists at compile time, so a chain that always needs a larger
+/// one has no end. A finite chain can be longer than this too: the limits here
+/// bound the work, and prove nothing about the program.
 const MAX_GROWTH_LEVELS: usize = 64;
 
 /// The largest type arguments that a growing chain may reach. `Pair<T, T>`
@@ -65,10 +67,41 @@ const MAX_GROWN_TYPE_SIZE: usize = 4096;
 /// Recursion into two larger types doubles them at each level.
 const MAX_GROWN_INSTANCES: usize = 256;
 
-/// One generic instance, for telling a chain that grows forever.
+/// The limit that a growing chain of instances ran into.
+#[derive(Clone, Copy)]
+pub enum GrowthLimit {
+    Levels,
+    TypeSize,
+    Instances,
+}
+
+impl std::fmt::Display for GrowthLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Levels => write!(f, "{MAX_GROWTH_LEVELS} larger instances in one chain"),
+            Self::TypeSize => write!(f, "{MAX_GROWN_TYPE_SIZE} types in one set of type arguments"),
+            Self::Instances => write!(f, "{MAX_GROWN_INSTANCES} larger instances of one generic"),
+        }
+    }
+}
+
+/// A chain of instances that ran into a limit.
+pub(crate) struct Growth {
+    /// The first instances of the chain.
+    first: Vec<String>,
+    limit: GrowthLimit,
+}
+
+impl Growth {
+    pub(crate) fn message(&self) -> String {
+        msg::generic_recursion_grows(&self.first, self.limit)
+    }
+}
+
+/// One generic instance, for telling a chain that keeps growing.
 struct Instance {
-    /// Where the template is declared.
-    template: Span,
+    /// The declaration it is an instance of.
+    template: String,
     name: String,
     size: usize,
     caller: Option<String>,
@@ -76,15 +109,15 @@ struct Instance {
     grown: usize,
 }
 
-/// Which instance's body asked for each instance first.
+/// Which instance asked for each instance first.
 #[derive(Default)]
 pub(crate) struct Lineage(HashMap<String, Instance>);
 
 impl Lineage {
-    /// Adds the instance that `caller` requests, unless it is one more step of
-    /// an endless chain. Returns the key of the instance, or the error message.
+    /// Adds the instance that `caller` requests, unless its chain has reached a
+    /// limit. Returns the key of the instance, or the error message.
     pub(crate) fn add(&mut self, caller: Option<&str>, request: &MonomorphRequest) -> Result<String, String> {
-        let (key, template, name, mapping) = match request {
+        let (key, declared, name, mapping) = match request {
             MonomorphRequest::Function { source, type_params, mapping, .. } => {
                 let generics = ordered_args(type_params, mapping);
                 let key = mangle_function_instance(source, &generics, mapping);
@@ -101,13 +134,28 @@ impl Lineage {
                 (key, declared, format!("{owner}.{method}"), mapping)
             }
         };
-        if self.0.contains_key(&key) {
-            return Ok(key);
+        self.insert(caller, &key, declaration_key(declared), name, mapping.values())
+            .map_err(|growth| growth.message())?;
+        Ok(key)
+    }
+
+    /// As `add`, for the instance `key` of any `template`, which users know as
+    /// `name`.
+    pub(crate) fn insert<'t>(
+        &mut self,
+        caller: Option<&str>,
+        key: &str,
+        template: String,
+        name: String,
+        arguments: impl Iterator<Item = &'t Type>,
+    ) -> Result<(), Growth> {
+        if self.0.contains_key(key) {
+            return Ok(());
         }
         // A caller that is not recorded starts a chain. Callers always come
         // before what they ask for, so the chains have no cycle.
         let caller = caller.filter(|caller| self.0.contains_key(*caller)).map(str::to_string);
-        let size = mapping.values().map(type_size).sum();
+        let size = arguments.map(type_size).sum();
         let mut smaller = Vec::new();
         let mut origin = None;
         let mut next = caller.as_ref();
@@ -118,25 +166,32 @@ impl Lineage {
             }
             next = ancestor.caller.as_ref();
         }
-        let too_large = !smaller.is_empty() && size > MAX_GROWN_TYPE_SIZE;
-        let too_many = smaller.last().is_some_and(|origin| origin.grown >= MAX_GROWN_INSTANCES);
-        if smaller.len() >= MAX_GROWTH_LEVELS || too_large || too_many {
-            let mut first: Vec<&str> = smaller.iter().rev().map(|instance| instance.name.as_str()).collect();
-            first.push(&name);
-            first.truncate(3);
-            return Err(msg::generic_growth_without_end(&first, smaller.len()));
+        let limit = if smaller.len() >= MAX_GROWTH_LEVELS {
+            Some(GrowthLimit::Levels)
+        } else if !smaller.is_empty() && size > MAX_GROWN_TYPE_SIZE {
+            Some(GrowthLimit::TypeSize)
+        } else {
+            smaller.last().filter(|origin| origin.grown >= MAX_GROWN_INSTANCES).map(|_| GrowthLimit::Instances)
+        };
+        if let Some(limit) = limit {
+            let chain = smaller.iter().rev().map(|instance| instance.name.clone()).chain([name]);
+            return Err(Growth { first: chain.take(3).collect(), limit });
         }
         if let Some(origin) = origin.and_then(|key| self.0.get_mut(&key)) {
             origin.grown += 1;
         }
-        self.0.insert(key.clone(), Instance { template, name, size, caller, grown: 0 });
-        Ok(key)
+        self.0.insert(key.to_string(), Instance { template, name, size, caller, grown: 0 });
+        Ok(())
     }
+}
+
+pub(crate) fn declaration_key(declared: Span) -> String {
+    format!("{}:{}:{}", declared.file, declared.start, declared.expansion)
 }
 
 /// The key of a method's instance in the lineage.
 fn method_instance(owner: &Type, name: &str, declared: Span) -> String {
-    format!("{}.{name} {}:{}:{}", owner.canonical_key(), declared.file, declared.start, declared.expansion)
+    format!("{}.{name} {}", owner.canonical_key(), declaration_key(declared))
 }
 
 /// The name of a method's instance, which spells out its own type arguments.
@@ -729,7 +784,15 @@ fn collect_struct_instantiations(
         .iter()
         .map(|(name, item)| (name.clone(), type_param_defaults(item.generics())))
         .collect();
-    let mut collector = Instantiations { generic_structs, defaults, instantiations, scopes: Vec::new() };
+    let mut collector = Instantiations {
+        generic_structs,
+        defaults,
+        instantiations,
+        scopes: Vec::new(),
+        lineage: Lineage::default(),
+        holder: None,
+        growth: None,
+    };
     program.items.iter().for_each(|item| collector.item(item));
 
     // A concrete generic type can contain another generic type after substitution,
@@ -753,8 +816,13 @@ fn collect_struct_instantiations(
             return Err(did_not_converge(pending[0].1.span));
         }
         for (key, item) in pending {
+            collector.holder = Some(key.clone());
             processed.insert(key);
             collector.item(&item);
+            if let Some(growth) = collector.growth.take() {
+                let message = msg::generic_type_grows(&growth.first, growth.limit);
+                return Err(vec![Diagnostic::error(item.span, message)]);
+            }
         }
     }
     Ok(())
@@ -767,6 +835,12 @@ struct Instantiations<'a> {
     instantiations: &'a mut HashMap<String, TypeInstance>,
     /// Type parameters in scope, which are not concrete arguments.
     scopes: Vec<HashSet<String>>,
+    /// Which instance's fields asked for each instance first.
+    lineage: Lineage,
+    /// The instance whose fields are being walked.
+    holder: Option<String>,
+    /// Why a type that keeps needing a larger one was given up on.
+    growth: Option<Growth>,
 }
 
 impl<'ast> Visit<'ast> for Instantiations<'_> {
@@ -820,12 +894,18 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
             let mapping = build_mapping_from_generics(item.generics(), &args);
             let mangled = mangle_name(&base, &args);
             let key = format!("type::{base}::{mangled}");
-            self.instantiations.entry(key).or_insert_with(|| {
+            if !self.instantiations.contains_key(&key) {
+                let name = Type::Named { path: vec![base.clone()], generics: args.clone() }.to_string();
+                let template = format!("type {base}");
+                if let Err(growth) = self.lineage.insert(self.holder.as_deref(), &key, template, name, args.iter()) {
+                    self.growth.get_or_insert(growth);
+                    return;
+                }
                 let item = item.instantiate(&mangled, &mapping);
-                TypeInstance { base, mangled, args, mapping, item }
-            });
+                self.instantiations.insert(key, TypeInstance { base, mangled, args, mapping, item });
+            }
         }
-        walk_type(self, &normalized);
+        walk_type(self, ty);
     }
 
     fn expression(&mut self, expr: &'ast ast::Expression) {
