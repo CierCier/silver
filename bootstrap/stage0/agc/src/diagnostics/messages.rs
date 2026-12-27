@@ -740,6 +740,25 @@ pub fn format_string_must_be_literal() -> &'static str {
 
 pub const CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT: &str = "#[cfg] requires at least one argument";
 pub const WHERE_CLAUSE_REQUIRES_PREDICATE: &str = "where clause requires at least one predicate";
+pub const WHERE_BEFORE_IMPL_TYPE: &str =
+    "an impl's `where` clause follows its type: `impl<T> Named for Box<T> where T{Named} { ... }`";
+pub const EMPTY_GENERIC_PARAM_LIST: &str = "generic parameter list cannot be empty";
+pub const EMPTY_TRAIT_GENERIC_ARGS: &str = "trait generic argument list cannot be empty";
+pub const EXPECTED_GENERIC_PARAM_SEPARATOR: &str = "expected ',' or '>' after generic parameter";
+pub const EXPECTED_LIFETIME_BOUND: &str = "expected lifetime bound after ':'";
+pub const EXPECTED_LIFETIME_BOUND_AFTER_PLUS: &str = "expected lifetime bound after '+'";
+pub const SELF_GENERIC_PARAM_NOT_ALLOWED: &str =
+    "'Self' is reserved and cannot be used as a generic parameter name";
+pub const TRAIT_SELF_PARAM_IMPLICIT: &str =
+    "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list";
+
+pub fn duplicate_generic_parameter(name: &str) -> String {
+    format!("duplicate generic parameter '{name}'")
+}
+
+pub fn duplicate_lifetime_parameter(name: &str) -> String {
+    format!("duplicate lifetime parameter `'{name}`")
+}
 pub const INLINE_ONLY_ALWAYS: &str = "#[inline] takes no argument or `always`";
 pub const LINK_NAME_EXPECTS_ONE: &str = "#[link_name] expects exactly one argument";
 

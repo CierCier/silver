@@ -497,13 +497,13 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
         3,
         "Self bound",
     );
-    // So does a `where` clause, which stage0 reads before the impl owner.
+    // So does a `where` clause.
     let gated = |body: &str| {
         format!(
             "trait Gate {{ }}\n\
              trait Gated {{ i64 size(&self); }}\n\
              impl Gate for i32[2] {{ }}\n\
-             impl<T, const i64 N> where Self{{Gate}} Gated for Array<T, N> {{ i64 size(&self) {{ return N; }} }}\n\
+             impl<T, const i64 N> Gated for Array<T, N> where Self{{Gate}} {{ i64 size(&self) {{ return N; }} }}\n\
              i64 measure<T{{Gated}}>(&T v) {{ return v.size(); }}\n\
              i32 main() {{ {body} }}\n"
         )

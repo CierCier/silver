@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: duplicate generic parameter 'T'
+//
+// Type and const generic parameters share one declaration namespace.
+struct S<T, const i64 T> {
+    T x;
+}
+
+i32 main() {
+    return 0;
+}
