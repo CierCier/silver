@@ -101,8 +101,9 @@ These are hard keywords — they cannot be used as identifiers:
 | `move` | Ownership transfer | `extern` | External symbol binding |
 | `private` | Private visibility modifier (not enforced yet) | `asm` | Inline assembly block |
 | `macro` | Macro declaration | `true` / `false` | Boolean literals |
-| `void` | Empty/unit return type | `match` | Match expression |
-| `type` | Type alias / associated type | `Self` | Implementing type keyword |
+| `null` | Context-typed null pointer literal | `void` | Empty/unit return type |
+| `match` | Match expression | `type` | Type alias / associated type |
+| `Self` | Implementing type keyword | | |
 
 **Not keywords**: `pub` (items are public by default; `private` restricts visibility), `fn`.
 `let` is a keyword introducing inferred local bindings (`let x = expr;`).
@@ -136,6 +137,10 @@ char esc = '\n';
 // Booleans
 bool active = true;
 bool disabled = false;
+
+// Null pointer (takes its type from context: raw pointer, function pointer, or str; never a reference)
+Ptr<i32> none = null;
+str missing = null;
 ```
 
 Underscores may separate digits in integer and floating-point literals. Binary
@@ -229,15 +234,26 @@ or return type. `&r` of a reference `r` reborrows it as `&T`.
 
 ### Raw Pointers
 
-Raw pointers (`T*`, `const T*`, `mut T*`) are the **unchecked escape
+Raw pointers (`T*`, `const T*`, `mut T*`, and the equivalent built-in names
+`Ptr<T>`, `Ptr<const T>`, `Ptr<volatile T>`) are the **unchecked escape
 hatch**: non-owning views that are never automatically dropped and create
-**no** borrow constraints.
+**no** borrow constraints. `Ptr<T>` and `T*` are the exact same type and can be
+used interchangeably anywhere.
 
 ```silver
-i32* p_mut;         // raw pointer to i32 (no borrow check)
-const i32* p_const; // raw pointer to const i32 (read-only target)
-i32** pp_mut;       // double raw pointer
+i32* p_mut;              // raw pointer to i32 (no borrow check)
+Ptr<i32> same_mut;       // identical to i32*
+const i32* p_const;      // raw pointer to const i32 (read-only target)
+Ptr<const i32> same_c;   // identical to const i32*
+i32** pp_mut;            // double raw pointer (same as Ptr<Ptr<i32>>)
+Ptr<i32> empty = null;   // context-typed null literal
 ```
+
+`null` is the null-pointer literal. It takes its type from its context and fits
+any raw pointer, function pointer, or `str`, and never a reference (`&T` /
+`&mut T`). Writing `let p = null;` without a type context is an error; use an
+annotated declaration (`Ptr<Node> p = null;`) or a pointer cast
+(`let p = Ptr<Node>(null);`).
 
 A leading `const` on a pointer qualifies the pointee, not the binding: a
 `const i32*` local can be reassigned to point elsewhere.
@@ -268,17 +284,17 @@ unsafe:
 | Field access through a raw pointer | `p.x` with `p: T*` |
 | Indexing or slicing a raw pointer (no bounds check) | `p[i]`, `p[a:b]` |
 | Pointer arithmetic | `p + n`, `p - n`, `p - q` |
-| Casting an integer to a pointer | `(T*)address` |
-| Casting a pointer to a different pointee | `(f64*)bits` with `bits: i64*` |
+| Casting an integer to a pointer | `(T*)address`, `Ptr<T>(address)` |
+| Casting a pointer to a different pointee | `(f64*)bits`, `Ptr<f64>(bits)` with `bits: i64*` |
 | Casting to or from a function type | `(i64(i64))p` |
 | Raw memory builtins | `@memcpy`, `@memmove`, `@memset`, `@drop_in_place` |
 | Inline assembly | `@asm(...)` |
 | Calling a foreign function (`extern "C"` and other non-Silver ABIs) | `abs(-3)` |
 
 Making, passing, returning, storing and comparing pointers is safe, and so
-are `&x`, null checks, the null pointer `(T*)0`, casts to `void*`, adding or
-dropping `const`, reinterpreting between the one-byte types `u8*` and `i8*`,
-and casts from a pointer to an integer. Fields reached through the
+are `&x`, null checks, `null`, `Ptr<T>(null)` / `(T*)0`, casts to `void*` /
+`Ptr<void>`, adding or dropping `const`, reinterpreting between the one-byte
+types `u8*` and `i8*`, and casts from a pointer to an integer. Fields reached through the
 method receiver `self` are safe: method syntax always hands it a live place.
 So are the pointers a `lock` block makes.
 
@@ -1060,12 +1076,17 @@ types and `&expr` / `&mut expr` produce reference expressions.
 ### Cast & Conversion Expressions
 
 ```silver
-f64 float_val = (f64)int_val;     // primitive numeric cast
-void* raw_ptr = (void*)buffer;    // pointer cast
-f64 magnitude = (f64)p;           // custom struct cast (triggers cast block)
+f64 float_val = (f64)int_val;       // primitive numeric cast
+Ptr<void> raw_ptr = Ptr<void>(buf); // pointer cast using Ptr<T>(value)
+Ptr<Node> node = Ptr<Node>(raw);    // pointer cast (never fails; same safety rules as (Node*)raw)
+void* legacy_ptr = (void*)buffer;   // legacy pointer cast
+f64 magnitude = (f64)p;             // custom struct cast (triggers cast block)
 ```
 
-Cast syntax is `(Type)expression`. Pointer casts and primitive type names are
+Pointer casts can be written `Ptr<T>(expression)` (including
+`Ptr<const T>(expression)`). `Node*(expression)` is **not** a cast — it parses
+as multiplication. The legacy `(Type)expression` cast syntax remains supported
+during the cast migration. Pointer casts and primitive type names are
 unambiguous. A bare user-defined type name in `(Type)expression` can be
 ambiguous with a parenthesized expression; use a pointer cast, a fully
 qualified/function type, or an implemented `cast` block when the parser cannot

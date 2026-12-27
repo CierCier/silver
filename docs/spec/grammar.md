@@ -46,6 +46,7 @@ where       = "where" type bounds { "," type bounds } .
 type        = "&" [ LIFETIME ] [ "mut" ] type
             | { "const" | "volatile" | "shared" } base [ "(" [ type { "," type } ] ")" ] { "*" | "[" expr "]" } .
 base        = PRIMITIVE | "Self" | NAME [ "<" generic_args ">" ]
+            | "Ptr" "<" [ "const" | "volatile" ] type ">"
             | "[" type "]"                       (* slice *)
             | "[" type "," [ type { "," type } [ "," ] ] "]" .   (* tuple *)
 generic_args = ( type | expr | "_" ) { "," ( type | expr | "_" ) } .
@@ -80,12 +81,13 @@ A statement that starts with `Type name` is a declaration. In `a * b;`, where
 The operators are in `expr.precedence`.
 
 ```text
-primary     = LITERAL | NAME | "(" expr ")" | tuple | initializer | lambda | match | macro_call | asm .
+primary     = LITERAL | "null" | NAME | "(" expr ")" | tuple | initializer | lambda | match | macro_call | asm .
 tuple       = "[" expr { "," expr } "]" .
 initializer = "{" [ init { "," init } ] "}" .
 init        = expr | "." NAME "=" expr | "[" expr "]" "=" expr .
 postfix     = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "[" [ expr ] ":" [ expr ] "]"
             | "." NAME [ "(" ... ")" ] | "++" | "--" } .
+ptr_cast    = "Ptr" "<" [ "const" | "volatile" ] type ">" "(" expr ")" .
 lambda      = "(" [ lambda_param { "," lambda_param } ] ")" "=>" ( expr | block ) .
 lambda_param = [ "move" | "&" [ "mut" ] ] [ type ] NAME .
 macro_call  = "@" NAME [ "<" type { "," type } ">" ] [ "(" [ expr { "," expr } ] ")" ] .
