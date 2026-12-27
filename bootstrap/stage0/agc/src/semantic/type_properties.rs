@@ -274,16 +274,13 @@ fn is_copy_inner(
                 return false;
             }
             if let Some(fields) = context.fields_for(named) {
-                // Guard against recursive structs: if we're already visiting this
-                // type, consider it Copy to break the cycle (conservative for
-                // is_copy; needs_drop cycle is handled separately).
-                let instance = crate::types::Type::from_ast(ty).canonical_key();
-                if !visited.insert(instance.clone()) {
+                // Each type is looked at once. That ends a recursive struct, and
+                // a nested `Pair<T> { T a; T b; }` does not double the work at
+                // each level. One type that is not Copy decides the answer.
+                if !visited.insert(crate::types::Type::from_ast(ty).canonical_key()) {
                     return true;
                 }
-                let all_copy = fields.iter().all(|f| is_copy_inner(f, context, visited));
-                visited.remove(&instance);
-                all_copy
+                fields.iter().all(|f| is_copy_inner(f, context, visited))
             } else {
                 // Unknown named type without field info: if it has generics
                 // containing a drop type, be conservative and mark non-Copy.
