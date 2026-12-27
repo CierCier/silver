@@ -14,7 +14,7 @@ use crate::parser::ast;
 use crate::semantic::methods::ImplTemplate;
 use crate::semantic::typeck::TypeChecker;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
-use crate::semantic::monomorph::{declaration_key, impl_arguments, mangle_function_instance, signature, template_type_params};
+use crate::semantic::monomorph::{declaration_key, impl_arguments, instance_declaration, mangle_function_instance, signature, template_type_params};
 use crate::types::Type;
 
 /// Applies a generic mapping to the types in a cloned body.
@@ -427,6 +427,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .collect(),
             return_type: return_type.map(|ret| Type::from_ast(ret).canonical_key()),
             is_variadic: is_variadic || params.iter().any(|p| p.is_variadic),
+            declaration: None,
         }
     }
 
@@ -480,6 +481,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .unwrap_or(source)
     }
 
+    /// The candidates without type parameters.
+    pub(crate) fn plain_method_candidates(&self, owner: &str, method: &str) -> Vec<String> {
+        let key = (owner.to_string(), method.to_string());
+        let signatures = self.method_overload_signatures.get(&key).into_iter().flatten();
+        let plain = signatures.filter(|sig| sig.declaration.is_none());
+        plain.map(|sig| self.overloaded_method_symbol_name(owner, method, sig)).collect()
+    }
+
     /// Codegen symbol for `(owner, method)` with the given full signature
     /// (params including the receiver, return, variadic). Every method
     /// symbol carries an FNV-1a-64 hash of its full signature, so distinct
@@ -497,20 +506,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &sig.params,
             sig.return_type.as_deref(),
             sig.is_variadic,
+            sig.declaration.as_deref(),
         )
     }
 
-    /// Convenience: hashed method symbol directly from the AST method item.
-    pub(crate) fn method_symbol_from_ast(
-        &self,
-        owner: &str,
-        method: &str,
-        params: &[ast::Parameter],
-        return_type: Option<&ast::Type>,
-        is_variadic: bool,
-    ) -> String {
-        let sig = Self::free_signature_from_ast(params, return_type, is_variadic);
-        self.overloaded_method_symbol_name(owner, method, &sig)
+    pub(crate) fn method_signature(method: &ast::ImplFunction) -> FreeFunctionSig {
+        let declaration = instance_declaration(&method.attributes).map(str::to_string);
+        let sig = Self::free_signature_from_ast(&method.parameters, method.return_type.as_ref(), method.is_variadic);
+        FreeFunctionSig { declaration, ..sig }
+    }
+
+    pub(crate) fn cast_symbol(&self, owner: &str, cast: &ast::ImplCast) -> String {
+        let sig = Self::free_signature_from_ast(&cast.parameters, Some(&cast.target_type), false);
+        self.overloaded_method_symbol_name(owner, &Self::cast_method_name(&cast.target_type), &sig)
     }
 
     /// Candidate symbols for a call to `(owner, method)` — one hashed symbol
@@ -2059,13 +2067,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .entry((owner.clone(), func.name.name.clone()))
                         .or_insert(expects_ref);
 
-                    let mangled_name = self.method_symbol_from_ast(
-                        &owner,
-                        &func.name.name,
-                        &func.parameters,
-                        func.return_type.as_ref(),
-                        func.is_variadic,
-                    );
+                    let mangled_name =
+                        self.overloaded_method_symbol_name(&owner, &func.name.name, &Self::method_signature(func));
                     let effective_visibility =
                         Self::method_effective_visibility(impl_visibility, &func.visibility);
                     let signature = Self::declared_signature(
@@ -2087,14 +2090,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ) {
                         continue;
                     }
-                    let cast_method_name = Self::cast_method_name(&cast.target_type);
-                    let mangled_name = self.method_symbol_from_ast(
-                        &owner,
-                        &cast_method_name,
-                        &cast.parameters,
-                        Some(&cast.target_type),
-                        false,
-                    );
+                    let mangled_name = self.cast_symbol(&owner, cast);
                     let signature = Self::declared_signature(&cast.parameters, Some(&cast.target_type), false);
                     self.declare_method(&mangled_name, signature, impl_visibility, &[])?;
                 }

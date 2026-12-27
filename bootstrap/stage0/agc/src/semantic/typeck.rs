@@ -8,7 +8,7 @@ use crate::module_artifact::{
 };
 use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
-use crate::semantic::methods::method_type_params;
+use crate::semantic::methods::{method_declaration, method_type_params};
 use crate::semantic::monomorph::{Lineage, MonomorphRequest};
 use crate::semantic::send_check::{self, DefView};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
@@ -336,6 +336,10 @@ struct ImplicitMethodReq {
     origin_span: Span,
 }
 
+fn argument_texts(method: &ast::BoundMethod) -> Vec<String> {
+    method.arguments.iter().map(ToString::to_string).collect()
+}
+
 /// A bare enum constructor (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) resolved
 /// via expected-type inference during typeck. The driver rewrites the AST node
 /// into an `Enum.Variant(...)` construction after typeck, like
@@ -589,7 +593,7 @@ impl TypeChecker {
                         ast::ImplItemKind::Function(func) => {
                             self.errors
                                 .extend(Self::check_function_attributes(&func.attributes));
-                            self.check_impl_method(&self_ty, func, &type_params);
+                            self.check_impl_method(impl_item, &self_ty, func, &type_params);
                         }
                         ast::ImplItemKind::Cast(cast) => {
                             self.check_impl_cast(&self_ty, cast, &type_params);
@@ -640,8 +644,7 @@ impl TypeChecker {
                     call_span,
                     ..
                 } => {
-                    let self_ty = Type::from_ast(&impl_item.self_type);
-                    let key = Self::impl_method_key(&self_ty, method);
+                    let key = method_declaration(impl_item, method);
                     self.check_implicit_guards(&key, mapping, *call_span);
                     self.check_implicit_method_guards(&key, mapping, *call_span);
                 }
@@ -775,7 +778,12 @@ impl TypeChecker {
             bounds: Vec::new(),
             source_impl: std::sync::Arc::new(ast::ImplItem {
                 generics: None,
-                trait_ref: None,
+                trait_ref: export.impl_trait.as_ref().map(|name| ast::TraitRef {
+                    path: vec![synthetic_identifier(name.clone())],
+                    generics: None,
+                    assoc_bindings: Vec::new(),
+                    span: Span::default(),
+                }),
                 self_type: owner_ty.to_ast(),
                 items: Vec::new(),
                 implicit_type_params: Vec::new(),
@@ -1254,7 +1262,7 @@ impl TypeChecker {
         self.end_body();
     }
 
-    fn check_impl_method(&mut self, self_ty: &Type, func: &ast::ImplFunction,
+    fn check_impl_method(&mut self, impl_item: &ast::ImplItem, self_ty: &Type, func: &ast::ImplFunction,
                          impl_type_params: &HashSet<String>) {
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
@@ -1266,7 +1274,7 @@ impl TypeChecker {
         self.add_body_bounds(&func.body_bounds);
         let return_type = func.return_type.as_ref();
         self.check_body(&func.parameters, return_type, &func.body, Some(self_ty));
-        self.store_implicit_requirements(Self::impl_method_key(self_ty, func));
+        self.store_implicit_requirements(method_declaration(impl_item, func));
         self.end_body();
     }
 
@@ -5188,9 +5196,8 @@ impl TypeChecker {
                 call_span,
                 ..
             } => format!(
-                "m:{}:{}:{}:{}:{}:{}:{}",
-                Type::from_ast(&impl_item.self_type).canonical_key(),
-                method.name.name,
+                "m:{}:{}:{}:{}:{}:{}",
+                method_declaration(impl_item, method),
                 Self::mapping_key(mapping),
                 call_span.file,
                 call_span.start,
@@ -5217,15 +5224,6 @@ impl TypeChecker {
         )
     }
 
-    fn impl_method_key(self_ty: &Type, func: &ast::ImplFunction) -> String {
-        format!(
-            "m:{}:{}:{}",
-            self_ty.canonical_key(),
-            func.name.name,
-            Self::params_key(&func.parameters)
-        )
-    }
-
     fn check_implicit_method_guards(
         &mut self,
         key: &str,
@@ -5245,8 +5243,7 @@ impl TypeChecker {
                 checker.resolve_method_of_bound(&name, &method, MethodSite::probe(origin_span))
             });
             if found.is_none() {
-                let arg_strings = method.arguments.iter().map(ToString::to_string).collect::<Vec<_>>();
-                self.error(msg::implicit_method_guard_missing(&name, &method.receiver, &arg_strings), span);
+                self.error(msg::implicit_method_guard_missing(&name, &method.receiver, &argument_texts(&method)), span);
                 self.error(msg::implicit_method_guard_origin(&name), origin_span);
             }
         }
@@ -5254,9 +5251,9 @@ impl TypeChecker {
 
     /// The method of a concrete type that a call through a bound means.
     fn resolve_method_of_bound(&mut self, name: &str, method: &ast::BoundMethod, site: MethodSite) -> Option<Type> {
-        let ast::BoundMethod { receiver, is_static, arguments, type_arguments } = method;
+        let ast::BoundMethod { receiver, is_static, of_trait, arguments, type_arguments } = method;
         let style = if *is_static { MethodCallStyle::Static } else { MethodCallStyle::Instance };
-        let site = MethodSite { type_arguments, ..site };
+        let site = MethodSite { type_arguments, of_trait: of_trait.as_deref(), ..site };
         self.resolve_method_overload_types(receiver, name, arguments, None, style, None, site)
     }
 
@@ -5275,32 +5272,38 @@ impl TypeChecker {
     }
 
     /// The method that `expr`, in an instance's body, calls as `name` on what was
-    /// a type parameter there. `None` if the types have no such method with type
-    /// parameters, as for an operator on numbers.
+    /// a type parameter there. `None` if that method has no type parameters or
+    /// there is none, as for an operator on numbers.
     pub(crate) fn method_of_instance(
         &mut self,
         expr: &ast::Expression,
         name: &str,
         method: &ast::BoundMethod,
-    ) -> Option<ast::DeclaredMethod> {
+    ) -> Result<Option<ast::DeclaredMethod>, Vec<TypeError>> {
         let chosen = ast::MethodSlot::default();
-        let site = MethodSite { span: expr.span, methods: Some(&chosen), type_arguments: &[] };
+        let site = MethodSite { methods: Some(&chosen), ..MethodSite::probe(expr.span) };
         let known = (self.errors.len(), self.monomorph_requests.len());
-        self.resolve_for_instance(expr.span, |checker| match (expr.kind.as_ref(), method.arguments.as_slice()) {
+        let found = self.resolve_for_instance(expr.span, |checker| match (expr.kind.as_ref(), method.arguments.as_slice()) {
             (ast::ExpressionKind::Binary { operator, .. }, [right]) => {
                 let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
                 checker.operator_is_supported(&method.receiver, right, &operator, site)
             }
             _ => checker.resolve_method_of_bound(name, method, site),
         });
-        // Monomorphization makes the instance, and code generation reports what
-        // an instance that it emits lacks.
-        self.errors.truncate(known.0);
+        // Monomorphization makes the instance.
         self.monomorph_requests.truncate(known.1);
-        chosen.get(name).and_then(|callee| match callee.choice {
+        let mut errors = self.errors.split_off(known.0);
+        if found.is_none() {
+            if errors.is_empty() && method.of_trait.is_some() {
+                let message = msg::implicit_method_guard_missing(name, &method.receiver, &argument_texts(method));
+                errors.push(TypeError { message, span: expr.span });
+            }
+            return if errors.is_empty() { Ok(None) } else { Err(errors) };
+        }
+        Ok(chosen.get(name).and_then(|callee| match callee.choice {
             ast::MethodChoice::Declared(method) => Some(method),
             ast::MethodChoice::Bound(_) => None,
-        })
+        }))
     }
 
     fn method_call_style(&self, receiver: &ast::Expression) -> MethodCallStyle {
@@ -5422,9 +5425,7 @@ impl TypeChecker {
                             // Use a linked signature only when this method was actually exported.
                             continue;
                         }
-                        let symbol_id = table.intern(
-                            self.method_symbol_key(&self_ty, &func.name.name, &params, &return_type),
-                        );
+                        let symbol_id = table.intern(method_declaration(impl_item, func));
                         let candidates = self
                             .methods
                             .entry((self_key.clone(), func.name.name.clone()))
@@ -5464,15 +5465,6 @@ impl TypeChecker {
                 }
             }
         }
-    }
-
-    fn method_symbol_key(&self, owner: &Type, method: &str, params: &[Type], return_type: &Type) -> String {
-        format!(
-            "method::{}::{method}({})->{}",
-            owner.canonical_key(),
-            params.iter().map(Type::canonical_key).collect::<Vec<_>>().join(","),
-            return_type.canonical_key()
-        )
     }
 
     fn method_key(&self, ty: &Type) -> String {
@@ -6513,6 +6505,18 @@ mod tests {
             method.name = "size".to_string();
         });
         let errors = call_errors(&renamed);
+        assert!(errors.len() == 1 && errors[0].contains("no instance of"), "{errors:?}");
+        // The instance of another declaration in its place.
+        let mut replaced = program.clone();
+        for item in &mut replaced.items {
+            if let ast::ItemKind::Impl(item) = &mut item.kind
+                && let ast::ImplItemKind::Function(method) = &mut item.items[0]
+                && method.name.name.starts_with("size__1_i32")
+            {
+                method.attributes = vec![monomorph::method_instance_attr("another".to_string())];
+            }
+        }
+        let errors = call_errors(&replaced);
         assert!(errors.len() == 1 && errors[0].contains("no instance of"), "{errors:?}");
         program.items.retain(|item| !matches!(&item.kind, ast::ItemKind::Impl(item)
             if matches!(&item.items[0], ast::ImplItemKind::Function(method) if method.name.name.starts_with("size__1_i32"))));

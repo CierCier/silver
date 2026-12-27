@@ -1,5 +1,5 @@
 use super::const_generics::flow::assignment;
-use super::methods::{MethodInstance, MethodTemplates};
+use super::methods::{MethodInstance, MethodTemplates, method_declaration, method_type_params};
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -46,6 +46,23 @@ fn has_marker(attributes: &[ast::Attribute], name: &str) -> bool {
 
 pub(crate) fn monomorph_instance_attr() -> ast::Attribute {
     marker_attr(MONOMORPH_INSTANCE_ATTR)
+}
+
+/// Marks the instance of a method, and says of which one.
+pub(crate) fn method_instance_attr(declaration: String) -> ast::Attribute {
+    let args = vec![ast::AttributeArg::Literal(ast::Literal::String(declaration))];
+    ast::Attribute { args, ..monomorph_instance_attr() }
+}
+
+/// The `methods::method_declaration` that a method is an instance of.
+pub(crate) fn instance_declaration(attributes: &[ast::Attribute]) -> Option<&str> {
+    // The instance of a const template can have type parameters left, and gets a
+    // second marker for them.
+    let markers = attributes.iter().filter(|attr| attr.name.name == MONOMORPH_INSTANCE_ATTR);
+    markers.filter_map(|marker| marker.args.first()).find_map(|argument| match argument {
+        ast::AttributeArg::Literal(ast::Literal::String(declaration)) => Some(declaration.as_str()),
+        _ => None,
+    })
 }
 
 pub(crate) fn is_monomorph_instance(attributes: &[ast::Attribute]) -> bool {
@@ -919,7 +936,14 @@ fn instantiate_impls(
                             }
                         }
                     }
-                    func.attributes.push(monomorph_instance_attr());
+                    // A call finds a method without type parameters by its name, as in
+                    // `impl Box<Item>`.
+                    let has_params = !method_type_params(impl_item, func).is_empty();
+                    func.attributes.push(if has_params {
+                        method_instance_attr(method_declaration(impl_item, func))
+                    } else {
+                        monomorph_instance_attr()
+                    });
                     for param in &mut func.parameters {
                         param.param_type = substitute_ast_type(&param.param_type, &method_mapping);
                     }
@@ -1146,7 +1170,7 @@ fn instantiate_methods(
         let mut method = method.clone();
         method.generics = None;
         method.name.name = name;
-        method.attributes.push(monomorph_instance_attr());
+        method.attributes.push(method_instance_attr(request.method.declaration));
         for param in &mut method.parameters {
             param.param_type = substitute_ast_type(&param.param_type, &mapping);
         }
@@ -1347,13 +1371,25 @@ pub(crate) fn check_instance_calls(
 ) -> Result<(), Vec<Diagnostic>> {
     struct InstanceCalls<'a> {
         functions: HashMap<&'a str, String>,
-        /// The types of the methods in the program, by symbol.
+        /// The types of the methods in the program, by symbol, which also tells
+        /// the instances of two declarations apart.
         methods: HashMap<String, String>,
+        /// The casts from one type to another.
+        casts: HashMap<(String, String), Vec<&'a ast::ImplCast>>,
         templates: &'a MethodTemplates,
         generic: HashSet<&'a str>,
         errors: Vec<Diagnostic>,
     }
     impl InstanceCalls<'_> {
+        fn cast(&mut self, operand: &ast::Expression, target: &ast::Type, span: Span) {
+            let Some(from) = operand.ty.get() else { return };
+            let key = (Type::from_ast(&from).strip_refs().canonical_key(), Type::from_ast(target).canonical_key());
+            if let Some(casts) = self.casts.get(&key).filter(|casts| casts.len() > 1) {
+                let candidates: Vec<String> = casts.iter().map(|cast| self.templates.cast_text(cast)).collect();
+                self.errors.push(Diagnostic::error(span, msg::ambiguous_cast(&key.0, &key.1, &candidates)));
+            }
+        }
+
         fn compare(&mut self, checked: String, instance: &str, span: Span) {
             if checked != instance {
                 self.errors.push(Diagnostic::error(span, msg::wrong_generic_instance(&checked, instance)));
@@ -1423,6 +1459,9 @@ pub(crate) fn check_instance_calls(
             for callee in expr.methods.all() {
                 self.method(expr, &callee);
             }
+            if let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() {
+                self.cast(expression, target_type, expr.span);
+            }
             walk_expression(self, expr);
         }
     }
@@ -1441,6 +1480,7 @@ pub(crate) fn check_instance_calls(
         })
         .collect();
     let mut defined = HashMap::default();
+    let mut casts: HashMap<_, Vec<&ast::ImplCast>> = HashMap::default();
     for item in program.items.iter().filter(|item| item_type_params(item).is_empty()) {
         let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
         for member in &impl_item.items {
@@ -1450,10 +1490,17 @@ pub(crate) fn check_instance_calls(
                 let instance = MethodInstance::new(impl_item, method, HashMap::default());
                 defined.entry(instance.symbol()).or_insert_with(|| instance.signature().canonical_key());
             }
+            if let ast::ImplItemKind::Cast(cast) = member {
+                let from = Type::from_ast(&impl_item.self_type).canonical_key();
+                let found = casts.entry((from, Type::from_ast(&cast.target_type).canonical_key())).or_default();
+                if found.iter().all(|known| known.span != cast.span) {
+                    found.push(cast);
+                }
+            }
         }
     }
     let generic = generic_fns.iter().map(String::as_str).collect();
-    let mut calls = InstanceCalls { functions, methods: defined, templates: methods, generic, errors: Vec::new() };
+    let mut calls = InstanceCalls { functions, methods: defined, casts, templates: methods, generic, errors: Vec::new() };
     program.items.iter().for_each(|item| calls.item(item));
     if calls.errors.is_empty() { Ok(()) } else { Err(calls.errors) }
 }
@@ -2174,8 +2221,13 @@ impl<'a> MethodCalls<'a> {
                 ast::MethodChoice::Declared(method) => method,
                 ast::MethodChoice::Bound(method) => {
                     match self.checker.method_of_instance(expr, &callee.name, &method) {
-                        Some(method) => method,
-                        None => continue,
+                        Ok(Some(method)) => method,
+                        Ok(None) => continue,
+                        Err(errors) => {
+                            let errors = errors.into_iter().map(|error| Diagnostic::error(error.span, error.message));
+                            self.errors.extend(errors);
+                            continue;
+                        }
                     }
                 }
             };

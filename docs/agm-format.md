@@ -65,7 +65,9 @@ makes one.
 A method is named by its declaration without the body: the trait, type, type
 parameters and bounds of its `impl`, and its own name, type parameters and
 signature. A method of a type parameter has the types of its receiver and
-arguments instead, since each instance finds the method in its own type.
+arguments and the trait that a bound names instead, since each instance finds the
+method in its own type. The symbol of an instance hashes the declaration, so
+modules agree on it, and two declarations never share one.
 
 `const_templates` holds the const generic declarations. Each retains its
 parameter kinds, declared types, dependent expressions and body. A consumer

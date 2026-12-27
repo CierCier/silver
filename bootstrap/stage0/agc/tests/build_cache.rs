@@ -1554,6 +1554,38 @@ i32 main() {
     }
 }
 
+/// Two declarations with one signature stay apart where the importer makes the
+/// instances, and where it adds one of the two.
+#[test]
+fn imported_methods_of_one_signature_stay_apart() {
+    let project = Project::new("imported-same-signature");
+    project.write(
+        "deep.ag",
+        r#"struct S<T> { T v; }
+impl<T> S<T> { i64 f(&self, T _x) { return 1; } i64 f(&self, i64 _x) { return 2; } i64 g(&self, T x) { return self.f(x); } i64 h(&self, i64 x) { return self.f(x); } i64 name(&self) { return 1; } }
+trait Named { i64 name(&self); }
+i64 inner<T{Named}>(&T x) { return x.name(); }
+i64 deep_h() { S<i64> s = { .v = 1 }; return s.h(1); }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import deep;
+impl<T> Named for S<T> { i64 name(&self) { return 2; } }
+i64 outer<U>(U u) { S<U> a = { .v = move u }; return inner(&a) * 10 + a.g_or(); }
+impl<T> S<T> { i64 g_or(&self) { return 5; } }
+i32 main() { S<i64> s = { .v = 1 }; i64 one = 1; @println("{} {} {} {}", s.g(1), s.h(1), deep_h(), outer(one)); return 0; }
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        let run = Command::new(&program).output().expect("run program");
+        assert_success(&run, &format!("{cache:?}"));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "1 2 2 25\n", "{cache:?}");
+    }
+}
+
 #[test]
 fn an_imported_type_replaces_the_automatic_import() {
     let project = Project::new("imported-optional");

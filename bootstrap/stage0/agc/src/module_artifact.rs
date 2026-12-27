@@ -864,7 +864,7 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
         let ret = return_key(return_type);
         let ret = (ret != "()").then_some(ret.as_str());
         let link_name = func.and_then(|func| function_link_name(&func.attributes)).map_or_else(
-            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic),
+            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, None),
             str::to_string,
         );
         exports.push(ModuleExport {

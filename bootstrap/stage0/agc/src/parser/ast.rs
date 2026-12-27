@@ -888,6 +888,8 @@ pub struct DeclaredMethod {
 pub struct BoundMethod {
     pub receiver: crate::types::Type,
     pub is_static: bool,
+    /// The trait whose method it is. An operator does not need one.
+    pub of_trait: Option<String>,
     /// The types of the arguments, as they decide between overloads.
     pub arguments: Vec<crate::types::Type>,
     /// The type parameters that the trait's method has, and what the call bound

@@ -7,10 +7,11 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::diagnostics::{Diagnostic, messages as msg};
+use crate::lexer::Span;
 use crate::mangling;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
-use crate::semantic::monomorph::{mangle_name, settle_late_calls, type_param_names};
+use crate::semantic::monomorph::{instance_declaration, mangle_name, settle_late_calls, type_param_names};
 use crate::semantic::typeck::TypeChecker;
 use crate::types::Type;
 
@@ -169,7 +170,18 @@ impl<'a> MethodInstance<'a> {
             *key = Type::Slice { element }.canonical_key();
         }
         let is_variadic = self.method.is_variadic || declared.iter().any(|param| param.is_variadic);
-        mangling::method_symbol(&owner_name(&self.owner()), &self.name(), &params, return_type.as_deref(), is_variadic)
+        let (owner, name) = (owner_name(&self.owner()), self.name());
+        let declaration = self.declaration();
+        mangling::method_symbol(&owner, &name, &params, return_type.as_deref(), is_variadic, declaration.as_deref())
+    }
+
+    /// The declaration with the type parameters, if this is not all there is.
+    pub(crate) fn declaration(&self) -> Option<String> {
+        if let Some(declaration) = instance_declaration(&self.method.attributes) {
+            return Some(declaration.to_string());
+        }
+        let has_params = !method_type_params(self.impl_item, self.method).is_empty();
+        has_params.then(|| method_declaration(self.impl_item, self.method))
     }
 
     /// The function type of the instance, as it is read back from the tree.
@@ -231,9 +243,19 @@ impl ImplTemplate {
     }
 }
 
-/// The methods with type parameters that a program can call, by declaration.
+fn cast_text(cast: &ast::ImplCast) -> String {
+    let from: Vec<String> = cast.parameters.iter().map(|param| Type::from_ast(&param.param_type).to_string()).collect();
+    format!("cast {}({})", Type::from_ast(&cast.target_type), from.join(", "))
+}
+
+/// What generic impls declare.
 #[derive(Default)]
-pub(crate) struct MethodTemplates(HashMap<String, (Arc<ImplTemplate>, usize)>);
+pub(crate) struct MethodTemplates {
+    /// The methods with type parameters that a program can call, by declaration.
+    methods: HashMap<String, (Arc<ImplTemplate>, usize)>,
+    /// The casts as they are written, by place.
+    casts: Vec<(Span, String)>,
+}
 
 impl MethodTemplates {
     /// The first of several equal declarations wins.
@@ -245,6 +267,11 @@ impl MethodTemplates {
                 matches!(member, ast::ImplItemKind::Function(method)
                     if !method_type_params(impl_item, method).is_empty())
             };
+            for member in &impl_item.items {
+                if let ast::ImplItemKind::Cast(cast) = member {
+                    templates.casts.push((cast.span, cast_text(cast)));
+                }
+            }
             if impl_item.items.iter().any(has_params) {
                 templates.add(&Arc::new(ImplTemplate::new(impl_item)));
             }
@@ -252,11 +279,17 @@ impl MethodTemplates {
         templates
     }
 
+    /// `instance` as its impl declares it.
+    pub(crate) fn cast_text(&self, instance: &ast::ImplCast) -> String {
+        let declared = self.casts.iter().find(|(span, _)| *span == instance.span);
+        declared.map_or_else(|| cast_text(instance), |(_, text)| text.clone())
+    }
+
     fn add(&mut self, template: &Arc<ImplTemplate>) {
         for (index, method) in template.methods.iter().enumerate() {
             if !method_type_params(&template.impl_item, method).is_empty() {
                 let declaration = method_declaration(&template.impl_item, method);
-                self.0.entry(declaration).or_insert_with(|| (template.clone(), index));
+                self.methods.entry(declaration).or_insert_with(|| (template.clone(), index));
             }
         }
     }
@@ -264,7 +297,7 @@ impl MethodTemplates {
     /// The template of `method`, the method's place in it, and what the type
     /// arguments bind.
     pub(crate) fn find(&self, method: &ast::DeclaredMethod) -> Option<(&Arc<ImplTemplate>, usize, HashMap<String, Type>)> {
-        let (template, index) = self.0.get(&method.declaration)?;
+        let (template, index) = self.methods.get(&method.declaration)?;
         let params = method_type_params(&template.impl_item, &template.methods[*index]);
         (params.len() == method.type_arguments.len())
             .then(|| (template, *index, params.into_iter().zip(method.type_arguments.iter().cloned()).collect()))

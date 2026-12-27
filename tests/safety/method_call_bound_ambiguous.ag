@@ -1,0 +1,16 @@
+// safety: compile-fail
+// Neither method has type parameters, and code generation knows both by one
+// name, so the call through the bound could run the type's own method.
+// error: ambiguous overload for 'name', candidates: Named.name(&S), name(&S)
+trait Named { i64 name(&self); }
+struct S { i64 n; }
+impl S { i64 name(&self) { return 1; } }
+impl Named for S { i64 name(&self) { return 2; } }
+
+i64 inner<T{Named}>(&T x) { return x.name(); }
+i64 outer<T{Named}>(&T x) { return inner(x); }
+
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)outer(&s);
+}

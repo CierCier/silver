@@ -48,24 +48,38 @@ pub(super) struct MethodSite<'a> {
     pub span: Span,
     /// Takes the chosen method, unless this only asks whether there is one.
     pub methods: Option<&'a ast::MethodSlot>,
-    /// The type parameters of the method that are decided already.
+    /// Those of the method's own type parameters, if they are decided already.
     pub type_arguments: &'a [(String, Type)],
+    /// The trait that a bound names, whose method this has to be.
+    pub of_trait: Option<&'a str>,
 }
 
 impl<'a> MethodSite<'a> {
     /// `expr` calls the method. Errors point at `span`.
     pub fn of(expr: &'a ast::Expression, span: Span) -> Self {
-        Self { span, methods: Some(&expr.methods), type_arguments: &[] }
+        Self { span, methods: Some(&expr.methods), type_arguments: &[], of_trait: None }
     }
 
     pub fn probe(span: Span) -> Self {
-        Self { span, methods: None, type_arguments: &[] }
+        Self { span, methods: None, type_arguments: &[], of_trait: None }
     }
 }
 
 impl MethodSig {
     fn is_instance(&self) -> bool {
         !matches!(self.source_method.method_kind, ast::MethodKind::Static)
+    }
+
+    fn is_of_trait(&self, name: &str) -> bool {
+        let of_trait = self.source_impl.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
+        of_trait.is_some_and(|of_trait| of_trait.name == name)
+    }
+
+    /// The method as an error lists it: `Named.name(&A)` if a trait has it.
+    fn text(&self, name: &str) -> String {
+        let of_trait = self.source_impl.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
+        let of_trait = of_trait.map(|of_trait| format!("{}.", of_trait.name)).unwrap_or_default();
+        format!("{of_trait}{}", signature_text(name, &self.params))
     }
 
     fn has_variadic_parameter(&self) -> bool {
@@ -190,15 +204,14 @@ impl TypeChecker {
         &mut self,
         name: &str,
         mut fits: Vec<Fit<S>>,
-        params: impl Fn(&S) -> &[Type],
+        text: impl Fn(&S) -> String,
         span: Span,
     ) -> Option<Fit<S>> {
         fits.sort_by_key(|fit| fit.rank);
         let best = fits.first()?.rank;
         fits.retain(|fit| fit.rank == best);
         if fits.len() > 1 {
-            let candidates: Vec<String> =
-                fits.iter().map(|fit| signature_text(name, params(&fit.signature))).collect();
+            let candidates: Vec<String> = fits.iter().map(|fit| text(&fit.signature)).collect();
             self.error(msg::ambiguous_overload(name, &candidates), span);
             return None;
         }
@@ -405,7 +418,7 @@ impl TypeChecker {
             }
             return (Type::Unknown, arg_types);
         }
-        let Some(fit) = self.best_fit(&ident.name, found.fits, |candidate| &candidate.params, span) else {
+        let Some(fit) = self.best_fit(&ident.name, found.fits, |candidate| signature_text(&ident.name, &candidate.params), span) else {
             return (Type::Unknown, arg_types);
         };
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
@@ -545,13 +558,13 @@ impl TypeChecker {
         // (#179): typed from the trait, or an error.
         let bound = self.bounded_receiver_name(receiver_ty);
         if bound.is_some() || self.is_bare_type_param(receiver_ty) {
-            let (ty, type_arguments) = match bound {
+            let (ty, chosen) = match bound {
                 Some(param) => {
                     self.resolve_bound_method(receiver_ty, &param, method, arguments, &arg_types, style, span)
                 }
-                None => (expected.cloned().unwrap_or(Type::Unknown), Vec::new()),
+                None => (expected.cloned().unwrap_or(Type::Unknown), None),
             };
-            self.require_method(receiver_ty, &method.name, arg_types, type_arguments, style, site);
+            self.require_method(receiver_ty, &method.name, arg_types, chosen, style, site);
             return ty;
         }
         if let Some(problem) = self.missing_slice_view(written_ty, Some(&method.name)) {
@@ -924,7 +937,20 @@ impl TypeChecker {
             }
             return None;
         }
-        let fit = self.best_fit(name, found.fits, |candidate| &candidate.params, span)?;
+        // Code generation finds a method without type parameters by its name.
+        let mut others = Vec::new();
+        if let Some(of_trait) = site.of_trait {
+            (found.fits, others) = found.fits.into_iter().partition(|fit| fit.signature.is_of_trait(of_trait));
+            others.retain(|other| other.signature.type_params.is_empty());
+        }
+        let fit = self.best_fit(name, found.fits, |candidate| candidate.text(name), span)?;
+        if fit.signature.type_params.is_empty()
+            && let Some(other) = others.iter().find(|other| other.rank <= fit.rank)
+        {
+            let candidates = [fit.signature.text(name), other.signature.text(name)];
+            self.error(msg::ambiguous_overload(name, &candidates), span);
+            return None;
+        }
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
         let callee = Callee {
             name,

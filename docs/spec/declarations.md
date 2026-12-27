@@ -150,7 +150,21 @@ has it when it has `A` and `B`, and nobody implements it directly.
 Tests: `impl_supertrait_*`, `trait_alias_*`, `supertrait_*`
 
 **`trait.same-name`** If two methods with the same name fit a call equally well,
-the call is an error, also when one comes from a trait and one does not.
+the call is an error, also when one comes from a trait and one does not. A call on
+a type parameter means the method of the trait that the bound names. It is an
+error too if the type has another method of that name that fits as well, unless
+the trait's method or its `impl` has type parameters.
+
+```silver error="ambiguous overload for 'name'"
+trait Named { i64 name(&self); }
+struct S { i64 n; }
+impl S { i64 name(&self) { return 1; } }
+impl Named for S { i64 name(&self) { return 2; } }
+i64 name_of<T{Named}>(&T x) { return x.name(); }
+i32 main() { S s = { .n = 1 }; return (i32)name_of(&s); }
+```
+
+Tests: `method_call_same_signature_ok`, `method_call_bound_ambiguous`
 
 ## Generics
 

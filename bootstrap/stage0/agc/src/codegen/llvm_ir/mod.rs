@@ -37,6 +37,19 @@ pub(crate) struct FreeFunctionSig {
     pub(crate) params: Vec<String>,
     pub(crate) return_type: Option<String>,
     pub(crate) is_variadic: bool,
+    /// Of an instance: the method with type parameters that it is one of.
+    pub(crate) declaration: Option<String>,
+}
+
+/// How a method call says which method it means.
+#[derive(Clone, Copy)]
+pub(crate) enum CalledMethod<'a> {
+    /// By what type checking recorded. Without a record, the method has no type
+    /// parameters.
+    Checked(&'a ast::MethodSlot),
+    /// By name, in a call that code generation makes up or that is built in for
+    /// type checking. It is a method of the trait, if one is given.
+    Named(Option<&'a str>),
 }
 
 impl PartialEq for FunctionSig {

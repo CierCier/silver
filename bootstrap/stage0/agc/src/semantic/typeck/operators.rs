@@ -349,13 +349,17 @@ impl TypeChecker {
         let method = ast::BoundMethod {
             receiver: object,
             is_static: false,
+            of_trait: None,
             arguments: vec![index, value.clone()],
             type_arguments: Vec::new(),
         };
         let choice = if self.is_current_type_param(&method.receiver) {
             Some(ast::MethodChoice::Bound(method))
         } else {
-            self.method_of_instance(target, "__index_set", &method).map(ast::MethodChoice::Declared)
+            match self.method_of_instance(target, "__index_set", &method) {
+                Ok(found) => found.map(ast::MethodChoice::Declared),
+                Err(errors) => return self.errors.extend(errors),
+            }
         };
         if let Some(choice) = choice {
             target.methods.set(ast::MethodCallee { name: "__index_set".to_string(), choice });
@@ -811,6 +815,7 @@ impl TypeChecker {
             let choice = ast::MethodChoice::Bound(ast::BoundMethod {
                 receiver: left.clone(),
                 is_static: false,
+                of_trait: None,
                 arguments: vec![right.clone()],
                 type_arguments: Vec::new(),
             });

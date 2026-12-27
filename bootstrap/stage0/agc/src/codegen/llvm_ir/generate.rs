@@ -1168,14 +1168,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             {
                                 continue;
                             }
-                            (
-                                func.name.name.clone(),
-                                Self::free_signature_from_ast(
-                                    &func.parameters,
-                                    func.return_type.as_ref(),
-                                    func.is_variadic,
-                                ),
-                            )
+                            (func.name.name.clone(), Self::method_signature(func))
                         }
                         ast::ImplItemKind::Cast(cast) => {
                             if self.has_generic_placeholder_signature(
@@ -1440,13 +1433,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         continue;
                     }
 
-                    let mangled_name = self.method_symbol_from_ast(
-                        &owner,
-                        &func.name.name,
-                        &func.parameters,
-                        func.return_type.as_ref(),
-                        func.is_variadic,
-                    );
+                    let mangled_name =
+                        self.overloaded_method_symbol_name(&owner, &func.name.name, &Self::method_signature(&func));
                     self.emit_method(
                         &mangled_name,
                         &func.parameters,
@@ -1459,14 +1447,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )?;
                 }
                 ast::ImplItemKind::Cast(cast) => {
-                    let cast_method_name = Self::cast_method_name(&cast.target_type);
-                    let mangled_name = self.method_symbol_from_ast(
-                        &owner,
-                        &cast_method_name,
-                        &cast.parameters,
-                        Some(&cast.target_type),
-                        false,
-                    );
+                    let mangled_name = self.cast_symbol(&owner, cast);
                     // Cast receivers are borrowed: skip the by-value self
                     // param's destructor so it does not free the caller's
                     // resources (see emit_function_body).

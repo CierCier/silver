@@ -8,7 +8,7 @@ use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, PointerValue};
 
 use crate::codegen::llvm_ir::call::is_address_type;
-use crate::codegen::llvm_ir::{LlvmIrGenerator, VarInfo};
+use crate::codegen::llvm_ir::{CalledMethod, LlvmIrGenerator, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::semantic::typeck::TypeChecker;
@@ -580,7 +580,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: whole_expr.span,
                     };
                     self.emit_method_call_with_values(
-                        &whole_expr.methods,
+                        CalledMethod::Checked(&whole_expr.methods),
                         left,
                         &method_ident,
                         std::slice::from_ref(right),

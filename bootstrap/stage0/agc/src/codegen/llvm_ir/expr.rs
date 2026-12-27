@@ -11,7 +11,7 @@ use inkwell::values::{
     PointerValue,
 };
 
-use crate::codegen::llvm_ir::LlvmIrGenerator;
+use crate::codegen::llvm_ir::{CalledMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::entry::synthetic;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
@@ -141,7 +141,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             span,
         };
         match self.emit_method_call_with_values(
-            &expression.methods,
+            CalledMethod::Checked(&expression.methods),
             expression,
             &method,
             std::slice::from_ref(&literal),

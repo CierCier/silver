@@ -27,6 +27,10 @@ pub(super) struct BoundMethodSig {
     type_params: Vec<String>,
 }
 
+/// The trait whose method a call means, and what the call binds the method's
+/// own type parameters to.
+pub(super) type TraitMethod = (String, Vec<(String, Type)>);
+
 /// A trait's methods, type parameters and supertraits, for bound lookup.
 #[derive(Debug, Clone, Default)]
 pub(super) struct BoundTraitSig {
@@ -445,7 +449,7 @@ impl TypeChecker {
             return None;
         }
         let index_ty = self.check_expr_with_literal_naturals(index);
-        let (element, type_arguments) = self.resolve_bound_method(
+        let (element, chosen) = self.resolve_bound_method(
             object_ty,
             &param,
             &method,
@@ -456,7 +460,7 @@ impl TypeChecker {
         );
         // Each instantiation needs the concrete `__index_get` generated.
         let style = MethodCallStyle::Instance;
-        self.require_method(object_ty, &method.name, vec![index_ty], type_arguments, style, site);
+        self.require_method(object_ty, &method.name, vec![index_ty], chosen, style, site);
         Some(element)
     }
 
@@ -467,12 +471,13 @@ impl TypeChecker {
         receiver: &Type,
         name: &str,
         arguments: Vec<Type>,
-        type_arguments: Vec<(String, Type)>,
+        chosen: Option<TraitMethod>,
         style: MethodCallStyle,
         site: MethodSite,
     ) {
         let is_static = style == MethodCallStyle::Static;
-        let method = ast::BoundMethod { receiver: receiver.clone(), is_static, arguments, type_arguments };
+        let (of_trait, type_arguments) = chosen.map_or((None, Vec::new()), |chosen| (Some(chosen.0), chosen.1));
+        let method = ast::BoundMethod { receiver: receiver.clone(), is_static, of_trait, arguments, type_arguments };
         if let Some(methods) = site.methods {
             let choice = ast::MethodChoice::Bound(method.clone());
             methods.set(ast::MethodCallee { name: name.to_string(), choice });
@@ -482,9 +487,8 @@ impl TypeChecker {
     }
 
     /// Types a method call on a bounded type parameter from the one bound
-    /// that declares the method, and says what the method's own type parameters
-    /// are bound to. Reports an error when no bound (or more than one) provides
-    /// it.
+    /// that declares the method, and returns which one it is. Reports an error
+    /// when no bound (or more than one) provides it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_bound_method(
         &mut self,
@@ -495,7 +499,7 @@ impl TypeChecker {
         arg_types: &[Type],
         style: MethodCallStyle,
         span: Span,
-    ) -> (Type, Vec<(String, Type)>) {
+    ) -> (Type, Option<TraitMethod>) {
         let bounds = self.expanded_bounds(param);
         let is_callable = |sig: &&BoundMethodSig| sig.has_receiver == (style == MethodCallStyle::Instance);
         let mut found: Vec<(DeclaredBound, BoundMethodSig, Vec<String>)> = Vec::new();
@@ -529,7 +533,7 @@ impl TypeChecker {
                     message: msg::method_not_in_bounds(param, &method.name, &bound_names, &providers),
                     span,
                 });
-                (Type::Unknown, Vec::new())
+                (Type::Unknown, None)
             }
             1 => {
                 let (bound, method_sig, trait_params) = found.remove(0);
@@ -571,7 +575,7 @@ impl TypeChecker {
                                 ),
                                 span,
                             });
-                            return (Type::Unknown, Vec::new());
+                            return (Type::Unknown, None);
                         }
                     }
                     params = params.iter().map(|p| p.substitute(&inferred)).collect();
@@ -586,7 +590,7 @@ impl TypeChecker {
                         ),
                         span,
                     });
-                    return (Type::Unknown, Vec::new());
+                    return (Type::Unknown, None);
                 }
                 for ((param_ty, arg_ty), argument) in params.iter().zip(arg_types).zip(arguments) {
                     // A literal takes its type from the parameter (`give(5)`
@@ -613,7 +617,7 @@ impl TypeChecker {
                 let ret = if inferred.is_empty() { ret } else { ret.substitute(&inferred) };
                 let own = method_sig.type_params.into_iter().zip(&fresh_params);
                 let type_arguments = own.map(|(name, fresh)| (name, inferred[fresh].clone())).collect();
-                (ret, type_arguments)
+                (ret, Some((bound.trait_name, type_arguments)))
             }
             _ => {
                 let names: Vec<String> = found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();
@@ -621,7 +625,7 @@ impl TypeChecker {
                     message: msg::bound_method_ambiguous(param, &method.name, &names),
                     span,
                 });
-                (Type::Unknown, Vec::new())
+                (Type::Unknown, None)
             }
         }
     }

@@ -1,0 +1,54 @@
+// safety: run-pass
+// Two methods can have one signature once their type parameters are bound. Each
+// call still runs the one that it was checked with.
+import std.io;
+import std.ops;
+
+struct S<T> { T v; }
+impl<T{Copy}> S<T> {
+    i64 plain(&self, T _x) { return 1; }
+    i64 plain(&self, i64 _x) { return 2; }
+    i64 own<U>(&self, T _x, U _u) { return 10 + @size(U); }
+    i64 own<U>(&self, i64 _x, U _u) { return 20 + @size(U); }
+    i64 fixed(T _x) { return 3; }
+    i64 fixed(i64 _x) { return 4; }
+    i64 __index_get(&self, T _i) { return 5; }
+    i64 __index_get(&self, i64 _i) { return 6; }
+
+    i64 open(&self, T x) { return self.plain(x) * 1000 + self.own(x, true) * 10 + S<T>.fixed(x); }
+    i64 number(&self, i64 x) { return self.plain(x) * 1000 + self.own(x, true) * 10 + S<T>.fixed(x); }
+    i64 indexed(&self, T x, i64 y) { return (*self)[x] * 10 + (*self)[y]; }
+}
+
+// A bound means the method of its trait, also where the type has one itself.
+trait Named { i64 name(&self); }
+impl<T> S<T> { i64 name(&self) { return 1; } }
+impl<T> Named for S<T> { i64 name(&self) { return 2; } }
+i64 inner<T{Named}>(&T x) { return x.name(); }
+i64 outer<U>(U u) { S<U> s = { .v = move u }; return inner(&s); }
+
+// The bounds of an impl tell its methods from those of another impl.
+trait A { }
+trait B { }
+struct Both { i64 n; }
+impl A for Both { }
+impl B for Both { }
+struct Held<T> { T v; }
+impl<T{A}> Held<T> { i64 which(&self) { return 1; } }
+impl<T{B}> Held<T> { i64 which(&self) { return 2; } }
+i64 with_a<T{A}>(T v) { Held<T> held = { .v = move v }; return held.which(); }
+i64 with_b<T{B}>(T v) { Held<T> held = { .v = move v }; return held.which(); }
+
+// Printing takes the `fmt` of `Display`.
+impl<T> S<T> { void fmt(&self, BufWriter* w) { w.write_str("inherent"); } }
+impl<T> Display for S<T> { void fmt(&self, BufWriter* w) { w.write_str("display"); } }
+
+i32 main() {
+    S<i64> s = { .v = 1 };
+    if (s.open(5) != 1113 || s.number(5) != 2214 || s.indexed(5, 5) != 56) { return 1; }
+    i64 whole = 1;
+    if (outer(whole) != 2 || inner(&s) != 2) { return 2; }
+    Both both = { .n = 1 };
+    if (with_a(both) != 1 || with_b(both) != 2) { return 3; }
+    return @format("{}", s) == "display" ? 0 : 4;
+}

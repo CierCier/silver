@@ -282,6 +282,10 @@ pub fn ambiguous_overload(name: &str, candidates: &[String]) -> String {
     msg
 }
 
+pub fn ambiguous_cast(from: &str, to: &str, candidates: &[String]) -> String {
+    format!("ambiguous cast from `{from}` to `{to}`, candidates: {}", candidates.join(", "))
+}
+
 pub fn not_callable(name: &str) -> String {
     format!("'{name}' is not callable")
 }

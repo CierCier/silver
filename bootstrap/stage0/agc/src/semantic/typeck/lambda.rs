@@ -4,6 +4,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::visit::VisitMut;
 use crate::parser::{ast, visit};
+use crate::semantic::methods::method_declaration;
 use crate::semantic::type_properties::{TypePropertiesContext, is_copy_with};
 use crate::symbol_table::CompilerSymbolTable;
 use crate::types::{Type, struct_layout};
@@ -726,14 +727,7 @@ impl TypeChecker {
             &crate::types::StructAttributes::default(),
         );
         self.type_ctx.register_named(&[name.clone()], layout);
-        let method_parameters: Vec<_> = method
-            .parameters
-            .iter()
-            .map(|parameter| Type::from_ast(&parameter.param_type))
-            .collect();
-        let symbol_key =
-            self.method_symbol_key(&closure_type, "__call", &method_parameters, &return_type);
-        let symbol = self.lambdas.symbols.intern(symbol_key);
+        let symbol = self.lambdas.symbols.intern(method_declaration(&implementation, &method));
         self.method_symbols.insert(
             symbol,
             MethodSig {

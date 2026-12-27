@@ -19,7 +19,7 @@ use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, Point
 
 use crate::codegen::abi;
 use crate::codegen::llvm_ir::generate;
-use crate::codegen::llvm_ir::{CodegenInput, FunctionSig, LlvmIrGenerator};
+use crate::codegen::llvm_ir::{CalledMethod, CodegenInput, FunctionSig, LlvmIrGenerator};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::debug_info::DebugContext;
 use crate::lexer::Span;
@@ -575,6 +575,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     params: param_ast.iter().map(|ty| Type::from_ast(ty).canonical_key()).collect(),
                                     return_type: return_ast.as_ref().map(|ty| Type::from_ast(ty).canonical_key()),
                                     is_variadic: false,
+                                    declaration: None,
                                 });
                         }
                         let signature = FunctionSig {
@@ -1538,7 +1539,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 *span,
             )
         };
-        self.emit_method_call_expression(val_expr, &fmt_method, &[writer_arg], true, span)?;
+        let callee = CalledMethod::Named(Some("Display"));
+        self.emit_method_call_with_values(callee, val_expr, &fmt_method, &[writer_arg], true, span, None)?;
         Ok(())
     }
 
