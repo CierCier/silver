@@ -2,7 +2,8 @@
 
 The adopted design. The maintainer decided on 2026-12-27 that a cast is written
 `T(value)`, that one that can fail gives a `Result`, that casts are not traits, and that
-errors stay values: there is no `try` and no operator that returns from the function.
+errors stay values: there is no `try` and no operator that returns from the function, and
+ignoring a `Result` is an error.
 
 This is a plan. [The spec](../spec/README.md) says what programs do today, and each rule
 moves there in the PR that implements it.
@@ -80,6 +81,19 @@ match i64(text) {                                 // both ways
     Err(e): { return Err(e); }
 }
 ```
+
+**Ignoring a `Result` is an error**, for every call and not only for casts. A statement
+whose value is a `Result` gives no diagnostic today:
+
+```silver
+save(file);          // error: this can fail, and nothing looks at it
+let _ = save(file);  // fine: ignored on purpose
+```
+
+It also holds for `wait task;` and for the arm of a `match` whose value nothing uses.
+At least 89 places in 25 of the 695 files do this, 37 of them in `std`. Each needs a
+look, not a script: some close a file after an error, but the HTTP server also ignores
+writes that fail.
 
 ### 5. A type defines its own casts in its `impl`
 
