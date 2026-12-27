@@ -175,6 +175,19 @@ i32 main() {
 }
 ```
 
+**`call.lambda-result`** Without a type to return, a lambda that returns `&place` returns
+a reference, not a raw pointer. As for any function, it cannot refer to something the
+lambda owns (`borrow.live`).
+
+```silver error="returned reference does not outlive the function"
+&i64 leak() {
+    i64 n = 1;
+    let read = () => &n;
+    return read();
+}
+i32 main() { return (i32)*leak(); }
+```
+
 **`call.fn-pointer`** A lambda that captures nothing converts to a function pointer.
 One that captures does not.
 
