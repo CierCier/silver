@@ -68,7 +68,8 @@ inspect(&x);    // error: names the need(&x) below as the line that shows the ty
 need(&x);       // without the inspect, this decides that x is a Tag<i64>
 ```
 
-A plain number becomes an `i32` at such a call, as in rule 2.
+A plain number that has no type yet gets the one that rule 2 falls back to at such a
+call: `i32` for `3`, `i64` for `5000000000`, `f64` for `4.5`.
 
 ### 5. A type that nothing decides is an error
 
