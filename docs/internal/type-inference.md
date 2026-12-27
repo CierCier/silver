@@ -96,8 +96,9 @@ Kotlin and Bend ran close equivalents.
 ## What breaks
 
 A build that reports each conversion between number types was run with `agc check`
-over the 695 `.ag` files in `std`, `tests` and `examples`. 226 places in 45 files
-need a cast, 27 of them in `std`.
+over the 695 `.ag` files in `std`, `tests` and `examples`. At least 226 places in 45
+files need a cast, 27 of them in `std`. The build can miss some, such as conversions
+inside an initializer list.
 
 No program changes its result without an error first (`C2`), as long as rules 1
 and 2 ship in that order. A use can only give a plain number another type if the
