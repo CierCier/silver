@@ -264,6 +264,13 @@ impl TypeChecker {
         })
     }
 
+    /// The associated type `assoc` that a bound gives the type parameter
+    /// `param` (`Item` in `I{Iterator<Item = i64>}`).
+    pub(super) fn declared_associated_type(&self, param: &str, trait_name: &str, assoc: &str) -> Option<Type> {
+        let bound = self.expanded_bounds(param).into_iter().find(|bound| bound.trait_name == trait_name)?;
+        bound.assoc_bindings.into_iter().find(|(name, _)| name == assoc).map(|(_, ty)| ty)
+    }
+
     /// The bounded parameter a method receiver names (`T`, `&T`, `T*`).
     pub(super) fn bounded_receiver_name(&self, ty: &Type) -> Option<String> {
         match ty {
@@ -366,12 +373,8 @@ impl TypeChecker {
         let [param] = path.as_slice() else {
             return false;
         };
-        // An argument that is not inferred yet matches any.
         let matches = |declared: &[Type]| {
-            declared.is_empty()
-                || declared.iter().zip(args).all(|(declared, wanted)| {
-                    declared == wanted || matches!(wanted, Type::Unknown)
-                })
+            declared.is_empty() || declared.iter().zip(args).all(|(declared, wanted)| self.could_be(wanted, declared))
         };
         generics.is_empty()
             && self.current_bounds.contains_key(param)

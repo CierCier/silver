@@ -1,0 +1,12 @@
+// safety: compile-fail
+// A type argument that comes from the expected type has to meet the bounds too.
+// error: `Plain` does not implement
+struct Plain { i64 n; }
+struct Tag<T> { i64 n; }
+trait Named { i64 name(&self); }
+Tag<T> blank<T{Named}>() { return { .n = @size(T) }; }
+
+i32 main() {
+    Tag<Plain> tag = blank();
+    return (i32)tag.n;
+}

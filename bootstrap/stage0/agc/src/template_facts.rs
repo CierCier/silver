@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut, walk_local_mut};
-use crate::semantic::typeck::{BareConstructorRewrite, CallSiteKey, IterationType, Rewrites, TypeChecker, site_key};
+use crate::semantic::typeck::{BareConstructorRewrite, CallSiteKey, IterationType, Rewrites, TypeChecker, site_key, write_type_arguments};
 use crate::types::Type;
 
 /// Where in the published templates an expression is.
@@ -241,12 +241,9 @@ struct WriteTypeArguments<'a>(&'a HashMap<CallSiteKey, Vec<ast::Type>>);
 impl VisitMut for WriteTypeArguments<'_> {
     fn expression(&mut self, expr: &mut ast::Expression) {
         if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
-            && let ast::ExpressionKind::Identifier(name) = function.kind.as_ref()
             && let Some(generics) = self.0.get(&site_key(expr.span))
         {
-            let named = ast::NamedType { path: vec![name.clone()], generics: Some(generics.clone()) };
-            let kind = Box::new(ast::TypeKind::Named(named));
-            *function.kind = ast::ExpressionKind::TypeName(ast::Type { kind, span: function.span });
+            write_type_arguments(function, generics);
         }
         walk_expression_mut(self, expr);
     }

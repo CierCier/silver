@@ -116,7 +116,24 @@ fn expand_program(program: &mut ast::Program, aliases: &Aliases) {
             visiting: HashSet::default(),
         };
         expand.item(item);
+        if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
+            keep_mentioned_params(impl_item);
+        }
     }
+}
+
+/// The parser takes every name in an impl's type that its file does not declare
+/// for a type parameter. The type itself (`Vec` in `impl Vec<T>`) and an alias
+/// that is spelled out by now are none, and nothing could ever bind them.
+fn keep_mentioned_params(impl_item: &mut ast::ImplItem) {
+    let mut owner = Type::from_ast(&impl_item.self_type);
+    while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = owner {
+        owner = *inner;
+    }
+    let is_param = |name: &String| {
+        owner.any(&|part| !std::ptr::eq(part, &owner) && part.bare_name() == Some(name.as_str()))
+    };
+    impl_item.implicit_type_params.retain(is_param);
 }
 
 impl TypeChecker {

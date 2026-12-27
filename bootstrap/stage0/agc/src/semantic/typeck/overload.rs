@@ -4,11 +4,10 @@
 use super::calls::{argument_description, signature_text};
 use super::*;
 
-/// A candidate that fits the call: its rank, the type it returns there, the
-/// type arguments it binds, and itself.
+/// A candidate that fits the call: its rank, the type arguments it binds, and
+/// itself.
 struct Fit<S> {
     rank: (bool, usize),
-    return_type: Type,
     mapping: HashMap<String, Type>,
     signature: S,
 }
@@ -23,6 +22,15 @@ impl<S> Fits<S> {
     fn new() -> Self {
         Self { fits: Vec::new(), unmet: None }
     }
+}
+
+/// The declaration that a call chose.
+struct Callee<'a> {
+    name: &'a str,
+    is_method: bool,
+    type_params: &'a [String],
+    bounds: &'a [TypeBoundPredicate],
+    return_type: &'a Type,
 }
 
 /// How one call's arguments are matched against a candidate's parameters.
@@ -134,7 +142,6 @@ impl TypeChecker {
         bounds: &[TypeBoundPredicate],
         type_params: &[String],
         mut mapping: HashMap<String, Type>,
-        return_type: &Type,
         rank: (bool, usize),
         signature: S,
         span: Span,
@@ -142,12 +149,18 @@ impl TypeChecker {
         if !self.infer_assoc_bindings(bounds, type_params, &mut mapping) {
             return;
         }
-        if !self.bounds_hold_quietly(bounds, &mapping, span) {
-            fits.unmet.get_or_insert_with(|| (bounds.to_vec(), mapping));
+        // A parameter that is still open can become any type, but a bound that
+        // no type for it meets rules the candidate out already. The rest is
+        // checked once the parameter is bound.
+        let mut known = mapping.clone();
+        for param in type_params {
+            known.entry(param.clone()).or_insert(Type::Unknown);
+        }
+        if !self.bounds_hold_quietly(bounds, &known, span) {
+            fits.unmet.get_or_insert_with(|| (bounds.to_vec(), known));
             return;
         }
-        let return_type = return_type.substitute(&mapping);
-        fits.fits.push(Fit { rank, return_type, mapping, signature });
+        fits.fits.push(Fit { rank, mapping, signature });
     }
 
     /// The single best-ranked candidate; reports a tie.
@@ -168,6 +181,49 @@ impl TypeChecker {
             return None;
         }
         fits.pop()
+    }
+
+    /// Binds what the arguments leave open from the type the context expects,
+    /// and makes sure that every type parameter of the chosen candidate is bound
+    /// and that its bounds hold. A parameter that stayed open would keep its own
+    /// name, which the caller could take for a parameter of its own.
+    fn complete_bindings(
+        &mut self,
+        callee: &Callee,
+        expected: Option<&Type>,
+        mapping: &mut HashMap<String, Type>,
+        span: Span,
+    ) -> bool {
+        let Callee { name, is_method, type_params, bounds, return_type } = *callee;
+        let was_open = type_params.iter().any(|param| !mapping.contains_key(param));
+        if was_open && let Some(expected) = expected {
+            let mut inferred = mapping.clone();
+            if self.infer_type_params(return_type, expected, type_params, &mut inferred) {
+                inferred.retain(|param, ty| mapping.contains_key(param) || !ty.contains_unknown());
+                *mapping = inferred;
+            }
+            // A bound can tell more, now that the type it is about is known.
+            if !self.infer_assoc_bindings(bounds, type_params, mapping) {
+                self.error(msg::expected_type_breaks_bound(name, expected), span);
+                return false;
+            }
+        }
+        let open: Vec<&str> = type_params
+            .iter()
+            .filter(|param| mapping.get(*param).is_none_or(Type::contains_unknown))
+            .map(String::as_str)
+            .collect();
+        if !open.is_empty() {
+            // An argument that has an error of its own has no type to bind.
+            let is_reported = !self.errors.is_empty() && open.iter().all(|param| mapping.contains_key(*param));
+            if !is_reported {
+                let in_result =
+                    open.iter().all(|param| return_type.any(&|part| part.bare_name() == Some(*param)));
+                self.error(msg::uninferred_type_arguments(name, &open, !is_method, in_result), span);
+            }
+            return false;
+        }
+        !was_open || self.bounds_satisfied(bounds, mapping, Some(name), span)
     }
 
     /// Records the declaration a call resolved to, and what it borrows.
@@ -201,7 +257,7 @@ impl TypeChecker {
                 parameters: params.to_vec(),
                 return_type: declared_return.clone(),
                 argument_types: params.iter().map(|param| param.substitute(mapping)).collect(),
-                type_arguments: type_params.iter().filter_map(|param| mapping.get(param).cloned()).collect(),
+                type_arguments: type_params.iter().map(|param| mapping[param].clone()).collect(),
                 type_parameters: self.current_type_params.clone(),
             },
         );
@@ -230,17 +286,6 @@ impl TypeChecker {
         }
     }
 
-    pub(super) fn resolve_overload(
-        &mut self,
-        function_expr: &ast::Expression,
-        ident: &ast::Identifier,
-        arguments: &[ast::Expression],
-        span: Span,
-    ) -> Type {
-        self.resolve_overload_with_explicit(function_expr, ident, &[], arguments, span)
-            .0
-    }
-
     /// Resolves `ident` to the best matching overload and returns the call's
     /// return type together with the (already type-checked) argument types,
     /// so callers can run the Send gate on `launch` arguments.
@@ -249,6 +294,7 @@ impl TypeChecker {
         function_expr: &ast::Expression,
         ident: &ast::Identifier,
         explicit_types: &[Type],
+        expected: Option<&Type>,
         arguments: &[ast::Expression],
         span: Span,
     ) -> (Type, Vec<Type>) {
@@ -325,9 +371,8 @@ impl TypeChecker {
                     .count();
             }
             let rank = Self::initializer_rank(&candidate.params, arguments, variadic, score);
-            let (bounds, type_params, return_type) =
-                (candidate.bounds.clone(), candidate.type_params.clone(), candidate.return_type.clone());
-            self.admit(&mut found, &bounds, &type_params, mapping, &return_type, rank, candidate, span);
+            let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
+            self.admit(&mut found, &bounds, &type_params, mapping, rank, candidate, span);
         }
 
         if found.fits.is_empty() {
@@ -341,15 +386,30 @@ impl TypeChecker {
         let Some(fit) = self.best_fit(&ident.name, found.fits, |candidate| &candidate.params, span) else {
             return (Type::Unknown, arg_types);
         };
-        let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
+        let (candidate, mut mapping) = (fit.signature, fit.mapping);
+        let callee = Callee {
+            name: &ident.name,
+            is_method: false,
+            type_params: &candidate.type_params,
+            bounds: &candidate.bounds,
+            return_type: &candidate.return_type,
+        };
+        if !self.complete_bindings(&callee, expected, &mut mapping, span) {
+            return (Type::Unknown, arg_types);
+        }
+        let return_type = candidate.return_type.substitute(&mapping);
         let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
         self.record_callable(span, candidate.source.name.span, false, declared, &mapping, &return_type);
         self.record_function_monomorph(&candidate, &mapping, span);
         let params: Vec<Type> = candidate.params.iter().map(|param| param.substitute(&mapping)).collect();
-        set_expression_type(
-            function_expr,
-            Type::Function { params: params.clone(), return_type: Box::new(return_type.clone()) },
-        );
+        let callee = Type::Function { params: params.clone(), return_type: Box::new(return_type.clone()) };
+        if !candidate.type_params.is_empty() {
+            let arguments = candidate.type_params.iter().map(|param| mapping[param].to_ast()).collect();
+            // The rewrite reads the callee's type back from the tree.
+            let key = Type::from_ast(&callee.to_ast()).canonical_key();
+            self.call_type_arguments.entry(site_key(span)).or_default().insert(key, arguments);
+        }
+        set_expression_type(function_expr, callee);
         let variadic = candidate
             .source
             .parameters
@@ -829,9 +889,8 @@ impl TypeChecker {
                 variadic,
                 score + argument_score,
             );
-            let (bounds, type_params, return_type) =
-                (candidate.bounds.clone(), candidate.type_params.clone(), candidate.return_type.clone());
-            self.admit(&mut found, &bounds, &type_params, mapping, &return_type, rank, candidate, span);
+            let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
+            self.admit(&mut found, &bounds, &type_params, mapping, rank, candidate, span);
         }
 
         if found.fits.is_empty() {
@@ -841,7 +900,18 @@ impl TypeChecker {
             return None;
         }
         let fit = self.best_fit(name, found.fits, |candidate| &candidate.params, span)?;
-        let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
+        let (candidate, mut mapping) = (fit.signature, fit.mapping);
+        let callee = Callee {
+            name,
+            is_method: true,
+            type_params: &candidate.type_params,
+            bounds: &candidate.bounds,
+            return_type: &candidate.return_type,
+        };
+        if !self.complete_bindings(&callee, expected, &mut mapping, span) {
+            return Some(Type::Unknown);
+        }
+        let return_type = candidate.return_type.substitute(&mapping);
         let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
         self.record_callable(span, candidate.source_method.name.span, true, declared, &mapping, &return_type);
         if instance {

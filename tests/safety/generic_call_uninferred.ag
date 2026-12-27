@@ -1,0 +1,19 @@
+// safety: compile-fail
+// A call whose arguments and context leave a type parameter open is an error
+// where it is written. The caller's parameters do not decide it, also when one
+// has the same name (#322, #324).
+// error: cannot infer type parameter `T` of `same`: no argument and no expected type decides it; write the type arguments, as in `same<i32>(...)`, or give the result a type
+// error: cannot infer type parameter `T` of `renamed`
+// error: cannot infer type parameter `T` of `unused`: no argument and no expected type decides it; write the type arguments, as in `unused<i32>(...)`
+struct Tag<T> { i64 n; }
+Tag<T> same<T>() { return { .n = @size(T) }; }
+Tag<T> renamed<T>() { return { .n = @size(T) }; }
+i64 unused<T>() { return @size(T); }
+
+i64 relay_same<T>() { let tag = same(); return tag.n; }
+i64 relay_renamed<U>() { let tag = renamed(); return tag.n; }
+
+i32 main() {
+    i64 sizes = relay_same<i32>() + relay_same<i64>() + relay_renamed<i32>() + relay_renamed<i64>();
+    return (i32)(sizes + unused());
+}

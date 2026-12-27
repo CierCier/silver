@@ -4461,10 +4461,13 @@ mod tests {
         let mut checker = TypeChecker::new();
         let mut symbols = CompilerSymbolTable::new();
         let (types, mut monomorphs) = checker.check_program_with_table(&program, &mut symbols);
+        let rewrites = checker.take_rewrites();
+        program.items.iter_mut().for_each(|item| rewrites.write_type_arguments(item));
         let inferred_lets = checker.take_inferred_lets();
         crate::semantic::typeck::populate_inferred_let_types(&mut program, &inferred_lets);
         crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &program);
-        let items = crate::semantic::monomorph::append_monomorphs(&mut program, &monomorphs, &[], &Default::default(), &Default::default(), &checker);
+        let items = crate::semantic::monomorph::append_monomorphs(&mut program, &monomorphs, &[], &Default::default(), &Default::default(), &checker)
+            .unwrap_or_else(|errors| panic!("{}", errors[0].message));
         let instances = crate::parser::ast::Program {
             attributes: Vec::new(),
             items,
