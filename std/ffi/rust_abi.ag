@@ -148,8 +148,8 @@ RustFfiSlice rust_ffi_slice(const u8* data, i64 len) {
 
 /// Builds a borrowed view of NUL-terminated `text` (empty for null).
 RustFfiSlice rust_ffi_text(str text) {
-    if (text == (str)0) {
-        return rust_ffi_slice((const u8*)0, 0);
+    if (text == null) {
+        return rust_ffi_slice(null, 0);
     }
     return rust_ffi_slice((const u8*)text, strlen(text));
 }
@@ -157,7 +157,7 @@ RustFfiSlice rust_ffi_text(str text) {
 /// Creates an empty bridge buffer.
 RustFfiBuffer rust_ffi_buffer_new() {
     RustFfiBuffer result;
-    result.data = (u8*)0;
+    result.data = null;
     result.len = 0;
     result.cap = 0;
     return move result;
@@ -180,13 +180,13 @@ RustFfiError rust_ffi_error_new() {
 /// Creates a process value with no handle.
 RustFfiProcess rust_ffi_process_new() {
     RustFfiProcess result;
-    result.handle = (void*)0;
+    result.handle = null;
     return move result;
 }
 
 /// Frees the process handle if present. Does not wait for the process.
 void rust_ffi_process_close(RustFfiProcess* self) {
-    if (self.handle != (void*)0) {
+    if (self.handle != null) {
         silver_process_free(&self.handle);
     }
 }

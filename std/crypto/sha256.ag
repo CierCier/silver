@@ -168,7 +168,7 @@ impl Sha256 {
     /// Absorbs `len` bytes from `data`. Null data or non-positive lengths are
     /// ignored.
     void update(&mut self, u8* data, i64 len) {
-        if (data == (u8*)0 || len <= 0) {
+        if (data == null || len <= 0) {
             return;
         }
         self.total_len = self.total_len + (u64)len;
@@ -245,7 +245,7 @@ impl Sha256 {
 /// Compute SHA-256 digest over `len` bytes at `data`.
 /// Output is written to `out` (must be at least 32 bytes).
 bool sha256(u8* data, i64 len, u8* out) {
-    if (data == (u8*)0 && len != 0) {
+    if (data == null && len != 0) {
         return false;
     }
     Sha256 s = Sha256.new();
@@ -296,7 +296,7 @@ bool hmac_sha256(u8* key, i64 key_len, u8* msg, i64 msg_len, u8* out) {
 
     Sha256 inner = Sha256.new();
     inner.update(&i_pad[0], 64);
-    if (msg_len > 0 && msg != (u8*)0) {
+    if (msg_len > 0 && msg != null) {
         inner.update(msg, msg_len);
     }
     u8 inner_hash[32];

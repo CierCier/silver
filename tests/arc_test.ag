@@ -73,7 +73,7 @@ i32 main() {
         assert_eq_i64(1, a.strong_count(), "dropping a clone counts 1");
 
         assert_eq_i64(0, g_empty.strong_count(), "an empty handle counts 0");
-        assert_true(g_empty.get() == (i64*)0, "an empty handle has no value");
+        assert_true(g_empty.get() == null, "an empty handle has no value");
         Arc<i64> still_empty = g_empty.clone();
         assert_eq_i64(0, still_empty.strong_count(), "cloning empty stays empty");
     }

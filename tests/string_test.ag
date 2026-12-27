@@ -41,13 +41,13 @@ i32 main(){
     String s = String.new();
     assert_eq_i64(s.len, 0, "New string has length 0");
     assert_eq_i64(s.capacity, 0, "New string has initial capacity 0");
-    assert_true(s.data == (u8*)0, "New string has null data pointer");
+    assert_true(s.data == null, "New string has null data pointer");
     s.drop();
 
     String s1 = String.with_capacity(32);
     assert_eq_i64(s1.len, 0, "String with_capacity has length 0");
     assert_eq_i64(s1.capacity, 32, "String with_capacity has specified capacity 32");
-    assert_true(s1.data != (u8*)0, "String with_capacity has non-null data pointer");
+    assert_true(s1.data != null, "String with_capacity has non-null data pointer");
     s1.drop();
 
     // Test push
@@ -134,7 +134,7 @@ i32 main(){
         assert_true(sw.starts_with("h"), "starts_with 'h'");
         assert_false(sw.starts_with("world"), "starts_with 'world'");
         assert_true(sw.starts_with(""), "starts_with empty prefix");
-        assert_false(sw.starts_with((str)0), "starts_with null prefix");
+        assert_false(sw.starts_with(null), "starts_with null prefix");
         sw.drop();
     }
 
@@ -145,7 +145,7 @@ i32 main(){
         assert_true(ew.ends_with("d"), "ends_with 'd'");
         assert_false(ew.ends_with("hello"), "ends_with 'hello'");
         assert_true(ew.ends_with(""), "ends_with empty suffix");
-        assert_false(ew.ends_with((str)0), "ends_with null suffix");
+        assert_false(ew.ends_with(null), "ends_with null suffix");
         ew.drop();
     }
 
@@ -157,7 +157,7 @@ i32 main(){
         assert_true(cs.contains("lo wo"), "contains 'lo wo'");
         assert_false(cs.contains("xyz"), "contains 'xyz'");
         assert_true(cs.contains(""), "contains empty");
-        assert_false(cs.contains((str)0), "contains null");
+        assert_false(cs.contains(null), "contains null");
         cs.drop();
     }
 
@@ -169,7 +169,7 @@ i32 main(){
         assert_eq_i64(fs.find("o"), 4, "find first 'o' at 4");
         assert_eq_i64(fs.find("xyz"), -1, "find 'xyz' returns -1");
         assert_eq_i64(fs.find(""), 0, "find empty returns 0");
-        assert_eq_i64(fs.find((str)0), -1, "find null returns -1");
+        assert_eq_i64(fs.find(null), -1, "find null returns -1");
         fs.drop();
     }
 
@@ -268,7 +268,7 @@ i32 main(){
     test_start("split null delimiter");
     {
         String sp5 = String.from_str("hello");
-        SplitIter sit5 = sp5.split((str)0);
+        SplitIter sit5 = sp5.split(null);
         Optional<str> s0 = sit5.next();
         assert_true(s0.is_some(), "null delim yields one");
         assert_eq_str("hello", s0.unwrap(), "null delim yields whole string");
@@ -338,14 +338,14 @@ i32 main(){
     }
     {
         String s = String.from_str("unchanged");
-        String r = s.replace((str)0, "x");
+        String r = s.replace(null, "x");
         assert_eq_str("unchanged", (str)r.to_str(), "replace null needle -> clone");
         r.drop();
         s.drop();
     }
     {
         String s = String.from_str("cut--this");
-        String r = s.replace("--", (str)0);
+        String r = s.replace("--", null);
         assert_eq_str("cutthis", (str)r.to_str(), "replace '--' -> null (delete)");
         r.drop();
         s.drop();
@@ -603,7 +603,7 @@ i32 main(){
 
         assert_true(kv_slice.strip_prefix("value").is_none(), "strip_prefix without match is None");
         assert_true(kv_slice.strip_prefix("key=value!").is_none(), "strip_prefix longer than slice is None");
-        assert_true(kv_slice.strip_prefix((str)0).is_none(), "strip_prefix null prefix is None");
+        assert_true(kv_slice.strip_prefix(null).is_none(), "strip_prefix null prefix is None");
 
         Optional<Slice<u8>> empty_pre = kv_slice.strip_prefix("");
         assert_true(empty_pre.is_some(), "strip_prefix empty prefix is Some");
@@ -620,7 +620,7 @@ i32 main(){
 
         assert_true(kv_slice.strip_suffix("key").is_none(), "strip_suffix without match is None");
         assert_true(kv_slice.strip_suffix("xkey=value!!").is_none(), "strip_suffix longer than slice is None");
-        assert_true(kv_slice.strip_suffix((str)0).is_none(), "strip_suffix null suffix is None");
+        assert_true(kv_slice.strip_suffix(null).is_none(), "strip_suffix null suffix is None");
 
         Optional<Slice<u8>> empty_suf = kv_slice.strip_suffix("");
         assert_true(empty_suf.is_some(), "strip_suffix empty suffix is Some");

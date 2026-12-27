@@ -8,7 +8,7 @@ import std.slice;
 /// Sort Vec<T> ascending using in-place heapsort.
 /// The entire heap algorithm is inlined to avoid transitive generic calls.
 void sort<T>(Vec<T>* v) {
-    if (v.data == (T*)0 || v.len <= 1) {
+    if (v.data == null || v.len <= 1) {
         return;
     }
     T* data = v.data;
@@ -132,7 +132,7 @@ void sort_slice<T>(T* data, i64 len) {
 
 /// Check if slice `[data, data + len)` is sorted in non-descending order.
 bool is_sorted<T>(T* data, i64 len) {
-    if (data == (T*)0 || len <= 1) {
+    if (data == null || len <= 1) {
         return true;
     }
     i64 i = 1;
@@ -148,7 +148,7 @@ bool is_sorted<T>(T* data, i64 len) {
 /// Sort Vec<T> using a custom comparator function `cmp(a, b)`.
 /// `cmp(a, b)` returns < 0 when *a < *b, 0 when equal, > 0 when *a > *b.
 void sort_by<T>(Vec<T>* v, i32 (T*, T*) cmp) {
-    if (v.data == (T*)0 || v.len <= 1) {
+    if (v.data == null || v.len <= 1) {
         return;
     }
     sort_slice_by<T>(v.data, v.len, cmp);
@@ -216,7 +216,7 @@ void sort_slice_by<T>(T* data, i64 len, i32 (T*, T*) cmp) {
 
 /// Check if slice `[data, data + len)` is sorted according to `cmp(a, b)`.
 bool is_sorted_by<T>(T* data, i64 len, i32 (T*, T*) cmp) {
-    if (data == (T*)0 || len <= 1) {
+    if (data == null || len <= 1) {
         return true;
     }
     i64 i = 1;
@@ -253,7 +253,7 @@ bool is_sorted_by_slice<T>(Slice<T> s, i32 (T*, T*) cmp) {
 /// elements retain their input order, which is required for deterministic
 /// compiler symbol and diagnostic tables.
 void stable_sort_by<T>(Vec<T>* v, i32 (T*, T*) cmp) {
-    if (v.data == (T*)0 || v.len <= 1) {
+    if (v.data == null || v.len <= 1) {
         return;
     }
     i64 i = 1;
@@ -273,7 +273,7 @@ void stable_sort_by<T>(Vec<T>* v, i32 (T*, T*) cmp) {
 
 /// Stable natural-order sort for values with `<` defined.
 void stable_sort<T>(Vec<T>* v) {
-    if (v.data == (T*)0 || v.len <= 1) {
+    if (v.data == null || v.len <= 1) {
         return;
     }
     i64 i = 1;

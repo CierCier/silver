@@ -35,7 +35,7 @@ i32 main() {
 
         // builtin metadata
         Type* i64_ty = reg.get(TypeId.I64());
-        assert_true(i64_ty != (Type*)0, "get(I64) non-null");
+        assert_true(i64_ty != null, "get(I64) non-null");
         assert_true(i64_ty.kind == (i32)TYPE_KIND.INT, "I64 kind is INT");
         assert_eq_i64((i64)i64_ty.bits, 64, "I64 bits == 64");
         assert_true(i64_ty.is_signed, "I64 is signed");
@@ -46,8 +46,8 @@ i32 main() {
         assert_eq_i64((i64)f32_ty.bits, 32, "F32 bits == 32");
 
         // unknown ids
-        assert_true(reg.get(TypeId.from_raw((u32)9999)) == (Type*)0, "get(9999) is null");
-        assert_true(reg.name_of(TypeId.from_raw((u32)9999)) == (str)0, "name_of(9999) is null");
+        assert_true(reg.get(TypeId.from_raw((u32)9999)) == null, "get(9999) is null");
+        assert_true(reg.name_of(TypeId.from_raw((u32)9999)) == null, "name_of(9999) is null");
 
         reg.drop();
     }
@@ -167,7 +167,7 @@ i32 main() {
         i64 ok_idx = reg.enum_variant_index(result_ty.id, "Ok");
         assert_eq_i64(ok_idx, 0, "Ok variant index 0");
         EnumVariant* ok_var = reg.enum_variant(result_ty.id, ok_idx);
-        assert_true(ok_var != (EnumVariant*)0, "enum_variant(Ok) non-null");
+        assert_true(ok_var != null, "enum_variant(Ok) non-null");
         assert_eq_i64(ok_var.discriminant, 0, "Ok discriminant 0");
         assert_eq_i64(ok_var.payload.len(), 1, "Ok payload count 1");
         TypeId ok_payload_ty = ok_var.payload.get(0);
@@ -182,7 +182,7 @@ i32 main() {
 
         assert_eq_i64(reg.enum_variant_index(result_ty.id, "Missing"), -1,
                       "unknown variant index -1");
-        assert_true(reg.enum_variant(result_ty.id, 5) == (EnumVariant*)0,
+        assert_true(reg.enum_variant(result_ty.id, 5) == null,
                     "out-of-range variant is null");
         assert_eq_i64(reg.enum_variant_index(TypeId.I64(), "Ok"), -1,
                       "variant index on non-enum -1");

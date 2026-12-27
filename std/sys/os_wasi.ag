@@ -500,7 +500,7 @@ private bool wasi_at_preopen(i64 path, i32* base, u8** rel, i32* len) {
 /// `path_filestat_get` on `path`, into the 64-byte `st`. Returns 0 or -errno.
 private i64 wasi_filestat(i64 path, u8* st) {
     i32 base = -1;
-    u8* p = (u8*)0;
+    u8* p = null;
     i32 plen = 0;
     if (!wasi_at_preopen(path, &base, &p, &plen)) {
         return -WASI_ENOENT;
@@ -612,7 +612,7 @@ i64 sys_access(i64 path, i64 mode) {
 /// Seam: creates a directory under the preopen; `mode` is ignored.
 i64 sys_mkdir(i64 path, i64 mode) {
     i32 base = -1;
-    u8* p = (u8*)0;
+    u8* p = null;
     i32 plen = 0;
     if (!wasi_at_preopen(path, &base, &p, &plen)) {
         return -WASI_ENOENT;
@@ -623,7 +623,7 @@ i64 sys_mkdir(i64 path, i64 mode) {
 /// Seam: removes an empty directory under the preopen.
 i64 sys_rmdir(i64 path) {
     i32 base = -1;
-    u8* p = (u8*)0;
+    u8* p = null;
     i32 plen = 0;
     if (!wasi_at_preopen(path, &base, &p, &plen)) {
         return -WASI_ENOENT;
@@ -634,7 +634,7 @@ i64 sys_rmdir(i64 path) {
 /// Seam: deletes a file under the preopen.
 i64 sys_unlink(i64 path) {
     i32 base = -1;
-    u8* p = (u8*)0;
+    u8* p = null;
     i32 plen = 0;
     if (!wasi_at_preopen(path, &base, &p, &plen)) {
         return -WASI_ENOENT;
@@ -655,7 +655,7 @@ i64 sys_rename(i64 from, i64 to) {
 
 /// NUL-separated directory listing, mirroring the Linux getdents64 seam.
 i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
-    if (path == 0 || buf == (u8*)0 || cap <= 0) {
+    if (path == 0 || buf == null || cap <= 0) {
         return -WASI_EINVAL;
     }
     i32 base = wasi_preopen_fd();

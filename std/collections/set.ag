@@ -146,8 +146,8 @@ impl HashSet<K> {
     /// Empty set — no allocation until first insert.
     HashSet<K> new() {
         HashSet<K> s;
-        s.keys = (K*)0;
-        s.ctrl = (u8*)0;
+        s.keys = null;
+        s.ctrl = null;
         s.capacity = 0;
         s.len = 0;
         return s;
@@ -187,7 +187,7 @@ impl HashSet<K> {
         K* new_keys = alloc_uninit_n<K>(new_cap);
         u8* new_ctrl = alloc_uninit_n<u8>(new_cap + 16);
         silver_rt_memset(new_ctrl, SET_CTRL_EMPTY, new_cap + 16);
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             i64 mask = new_cap - 1;
             for (i64 i = 0; i < self.capacity; i = i + 1) {
                 if (self.ctrl[i] < (u8)0x80) {
@@ -392,10 +392,10 @@ impl HashSet<K> {
 
     /// Remove all entries and release backing memory after dropping active keys.
     void clear(&mut self) {
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             set_free_table<K>(self.keys, self.ctrl, 0, self.capacity);
-            self.keys = (K*)0;
-            self.ctrl = (u8*)0;
+            self.keys = null;
+            self.ctrl = null;
         }
         self.capacity = 0;
         self.len = 0;
@@ -409,8 +409,8 @@ impl HashSet<K> {
         d.ctrl = self.ctrl;
         d.capacity = self.capacity;
         d.idx = 0;
-        self.keys = (K*)0;
-        self.ctrl = (u8*)0;
+        self.keys = null;
+        self.ctrl = null;
         self.capacity = 0;
         self.len = 0;
         return d;
@@ -527,10 +527,10 @@ impl<K{Clone}> HashSet<K> {
 impl<K> Drop for HashSet<K> {
     /// Frees backing memory after dropping contained keys.
     void drop(*self) {
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             set_free_table<K>(self.keys, self.ctrl, 0, self.capacity);
-            self.keys = (K*)0;
-            self.ctrl = (u8*)0;
+            self.keys = null;
+            self.ctrl = null;
         }
         self.capacity = 0;
         self.len = 0;
@@ -568,7 +568,7 @@ impl<K> IntoIterator for HashSetIter<K> {
 impl<K> Iterator for HashSetIter<K> {
     type Item = K;
     Optional<K> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return None;
         }
         while (self.idx < self.capacity) {
@@ -593,10 +593,10 @@ struct HashSetDrain<K> {
 }
 impl<K> Drop for HashSetDrain<K> {
     void drop(*self) {
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             set_free_table<K>(self.keys, self.ctrl, self.idx, self.capacity);
-            self.keys = (K*)0;
-            self.ctrl = (u8*)0;
+            self.keys = null;
+            self.ctrl = null;
         }
         self.capacity = 0;
         self.idx = 0;
@@ -613,7 +613,7 @@ impl<K> IntoIterator for HashSetDrain<K> {
 impl<K> Iterator for HashSetDrain<K> {
     type Item = K;
     Optional<K> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return None;
         }
         while (self.idx < self.capacity) {
@@ -649,8 +649,8 @@ impl<K> IntoIterator for HashSet<K> {
         it.ctrl = move self.ctrl;
         it.capacity = self.capacity;
         it.idx = 0;
-        self.keys = (K*)0;
-        self.ctrl = (u8*)0;
+        self.keys = null;
+        self.ctrl = null;
         self.capacity = 0;
         self.len = 0;
         return it;
@@ -659,10 +659,10 @@ impl<K> IntoIterator for HashSet<K> {
 
 impl<K> Drop for HashSetIntoIter<K> {
     void drop(*self) {
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             set_free_table<K>(self.keys, self.ctrl, self.idx, self.capacity);
-            self.keys = (K*)0;
-            self.ctrl = (u8*)0;
+            self.keys = null;
+            self.ctrl = null;
         }
         self.capacity = 0;
         self.idx = 0;
@@ -682,7 +682,7 @@ impl<K> Iterator for HashSetIntoIter<K> {
     /// Consuming iterator — moves each key out so owned K transfers;
     /// `Copy` K bitwise-copies via the same `move`.
     Optional<K> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return None;
         }
         while (self.idx < self.capacity) {

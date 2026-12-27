@@ -27,7 +27,7 @@ Result<i64, Error> discard_write(void* _ctx, u8* _buf, i64 len) {
 
 void check_route(ServeMux* mux, str method, str path, i32 status, str allow) {
     StreamIo io;
-    io.ctx = (void*)0;
+    io.ctx = null;
     io.write = discard_write;
     HttpRequest request = HttpRequest.new(HttpVersion.Http11, method, path, "localhost");
     ResponseWriter writer = ResponseWriter.new(io, HttpVersion.Http11, true);
@@ -44,12 +44,12 @@ void check_route_methods() {
     mux.get("/prefix/", handle_hello);
     mux.handle_func("*", "/wildcard", handle_hello);
     mux.handle_func("", "/empty/", handle_hello);
-    mux.handle_func((str)0, "/null", handle_hello);
+    mux.handle_func(null, "/null", handle_hello);
 
     check_route(&mut mux, "PATCH", "/wildcard", 200, "");
     check_route(&mut mux, "DELETE", "/empty/child", 200, "");
     check_route(&mut mux, "PUT", "/null", 200, "");
-    check_route(&mut mux, (str)0, "/exact", 200, "");
+    check_route(&mut mux, null, "/exact", 200, "");
     check_route(&mut mux, "HEAD", "/exact", 200, "");
     check_route(&mut mux, "HEAD", "/prefix/child", 200, "");
     check_route(&mut mux, "GET", "/prefix/child", 200, "");

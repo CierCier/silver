@@ -88,7 +88,7 @@ i32 main() {
     i32 default_val = 999;
     i32 actual_val = 123;
     i32* non_null = &actual_val;
-    i32* null_ptr = (i32*)0;
+    i32* null_ptr = null;
 
     i32* r1 = non_null ? &default_val;
     assert_eq_i32(*r1, 123, "non_null ? &default yields non_null");

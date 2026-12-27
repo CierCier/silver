@@ -136,7 +136,7 @@ impl Epoll {
     /// Remove a file descriptor from this epoll instance.
     bool delete(*self, i32 target_fd) {
         if (!self.is_open || self.fd < 0) { return false; }
-        Result<i64, Error> r = try_epoll_ctl(self.fd, EPOLL_CTL_DEL, target_fd, (EpollEvent*)0);
+        Result<i64, Error> r = try_epoll_ctl(self.fd, EPOLL_CTL_DEL, target_fd, null);
         return r.is_ok();
     }
 

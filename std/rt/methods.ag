@@ -225,7 +225,7 @@ impl MethodRegistry {
     MethodResult method_not_found(TypeRegistry* types, u32 type_raw, str name) {
         String m = rt_type_str_owned("method not found: ");
         str type_name = types.name_of(TypeId.from_raw(type_raw));
-        if (type_name == (str)0) {
+        if (type_name == null) {
             m.push_str("<unknown>");
         } else {
             m.push_str(type_name);
@@ -299,7 +299,7 @@ impl MethodRegistry {
         u32 type_raw = receiver.type_id();
         str name = types.name_of(TypeId.from_raw(type_raw));
         String text = String.new();
-        if (name == (str)0) {
+        if (name == null) {
             text.push_str("<unknown>");
         } else {
             text.push_str(name);
@@ -341,7 +341,7 @@ impl MethodRegistry {
     MethodResult op_vec_len(*self, TypeRegistry* types, Heap* heap, RtValue receiver) {
         u32 type_raw = receiver.type_id();
         Type* info = types.get(TypeId.from_raw(type_raw));
-        if (info == (Type*)0) {
+        if (info == null) {
             String m = rt_type_str_owned("type mismatch: expected known type, found unknown type id: ");
             rt_type_append_u32(&m, type_raw);
             return MethodResult.error((i32)RT_ERR.TYPE_MISMATCH, move m);
@@ -369,7 +369,7 @@ impl MethodRegistry {
     MethodResult op_vec_push(*self, TypeRegistry* types, Heap* heap, RtValue receiver, RtValue* args, i64 args_len) {
         u32 vec_raw = receiver.type_id();
         Type* info = types.get(TypeId.from_raw(vec_raw));
-        if (info == (Type*)0) {
+        if (info == null) {
             String m = rt_type_str_owned("type mismatch: expected known type, found unknown type id: ");
             rt_type_append_u32(&m, vec_raw);
             return MethodResult.error((i32)RT_ERR.TYPE_MISMATCH, move m);
@@ -389,14 +389,14 @@ impl MethodRegistry {
             // Rust: "type mismatch: expected {elem}, found {item}"
             String m = rt_type_str_owned("type mismatch: expected ");
             str elem_name = types.name_of(elem_ty);
-            if (elem_name == (str)0) {
+            if (elem_name == null) {
                 m.push_str("<unknown>");
             } else {
                 m.push_str(elem_name);
             }
             m.push_str(", found ");
             str item_name = types.name_of(TypeId.from_raw(item_raw));
-            if (item_name == (str)0) {
+            if (item_name == null) {
                 m.push_str("<unknown>");
             } else {
                 m.push_str(item_name);

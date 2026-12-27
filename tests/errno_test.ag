@@ -104,7 +104,7 @@ i32 main() {
     // --- mmap / mremap / munmap success paths ---
     STDOUT.write_str("\n--- try_mmap / try_mremap / try_munmap ---\n");
     {
-        Result<i64, Error> m = try_mmap((void*)0, 4096, PROT_READ | PROT_WRITE,
+        Result<i64, Error> m = try_mmap(null, 4096, PROT_READ | PROT_WRITE,
                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         assert_true(m.is_ok(), "anonymous mmap of one page succeeds");
         assert_true(m.value() != 0, "mmap returns non-null address");
@@ -208,7 +208,7 @@ i32 main() {
         assert_true(s.err_is(EBADF), "lseek on bad fd errno == EBADF");
 
         // mmap with neither MAP_PRIVATE nor MAP_SHARED -> EINVAL
-        Result<i64, Error> m = try_mmap((void*)0, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0);
+        Result<i64, Error> m = try_mmap(null, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0);
         assert_true(m.is_err(), "mmap without sharing flags fails");
         assert_eq_i64(m.errno(), EINVAL, "mmap without sharing flags errno == EINVAL");
 

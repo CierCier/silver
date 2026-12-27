@@ -41,11 +41,11 @@ i32 main() {
     assert_eq_i64(0, h2_send_preface(&c), "preface sent");
 
     H2Response resp;
-    i64 rc = h2_request(&c, "GET", "https", "127.0.0.1:18445", "/hello", (HpackField*)0, 0, &resp);
+    i64 rc = h2_request(&c, "GET", "https", "127.0.0.1:18445", "/hello", null, 0, &resp);
     assert_eq_i64(0, rc, "h2 over tls request");
     assert_eq_i64(200, resp.status, ":status is 200");
     assert_eq_i64(8, resp.body_len, "body length");
-    assert_true(resp.body != (u8*)0, "body present");
+    assert_true(resp.body != null, "body present");
     assert_true(memcmp((const void*)resp.body, (const void*)"hello h2", 8) == 0, "body is hello h2");
     free(resp.body);
     hpack_free_fields(&resp.headers[0], resp.header_count);

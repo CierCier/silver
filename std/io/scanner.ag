@@ -39,7 +39,7 @@ impl Scanner {
         s.ok = true;
         s.fd = STDIN_FD;
         s.eof = false;
-        s.token_buf = (u8*)0;
+        s.token_buf = null;
         s.token_cap = 0;
         s.refill();
         if (s.len >= 3 && s.buf[0] == (u8)0xEF && s.buf[1] == (u8)0xBB && s.buf[2] == (u8)0xBF) {
@@ -63,7 +63,7 @@ impl Scanner {
         s.ok = true;
         s.fd = -1;
         s.eof = true;
-        s.token_buf = (u8*)0;
+        s.token_buf = null;
         s.token_cap = 0;
         if (s.len >= 3 && s.buf[0] == (u8)0xEF && s.buf[1] == (u8)0xBB && s.buf[2] == (u8)0xBF) {
             s.pos = 3;
@@ -135,7 +135,7 @@ impl Scanner {
         if (!self.has_next()) {
             self.ok = false;
             Slice<u8> empty;
-            empty.data = (u8*)0;
+            empty.data = null;
             empty.len = 0;
             return empty;
         }
@@ -191,7 +191,7 @@ impl Scanner {
             }
         }
         Slice<u8> empty;
-        empty.data = (u8*)0;
+        empty.data = null;
         empty.len = 0;
         return empty;
     }
@@ -201,11 +201,11 @@ impl Scanner {
     /// Does NOT mutate the source buffer in place.
     str next(&mut self) {
         Slice<u8> tok = self.next_slice();
-        if (!self.ok || tok.data == (u8*)0) {
-            return (str)0;
+        if (!self.ok || tok.data == null) {
+            return null;
         }
-        if (self.token_buf == (u8*)0 || self.token_cap <= tok.len) {
-            if (self.token_buf != (u8*)0) {
+        if (self.token_buf == null || self.token_cap <= tok.len) {
+            if (self.token_buf != null) {
                 free(self.token_buf);
             }
             self.token_cap = tok.len + 64;
@@ -221,7 +221,7 @@ impl Scanner {
     /// Return the next token as an owned String.
     String next_string(&mut self) {
         Slice<u8> tok = self.next_slice();
-        if (!self.ok || tok.data == (u8*)0) {
+        if (!self.ok || tok.data == null) {
             return String.new();
         }
         return tok.to_string();
@@ -622,7 +622,7 @@ impl Scanner {
             if (self.fd < 0 || self.eof) {
                 self.ok = false;
                 Slice<u8> empty;
-                empty.data = (u8*)0;
+                empty.data = null;
                 empty.len = 0;
                 return empty;
             }
@@ -630,7 +630,7 @@ impl Scanner {
             if (self.pos >= self.len && self.eof) {
                 self.ok = false;
                 Slice<u8> empty;
-                empty.data = (u8*)0;
+                empty.data = null;
                 empty.len = 0;
                 return empty;
             }
@@ -648,7 +648,7 @@ impl Scanner {
         if (self.pos >= self.len) {
             self.ok = false;
             Slice<u8> empty;
-            empty.data = (u8*)0;
+            empty.data = null;
             empty.len = 0;
             return empty;
         }
@@ -720,7 +720,7 @@ impl Scanner {
             }
         }
         Slice<u8> empty;
-        empty.data = (u8*)0;
+        empty.data = null;
         empty.len = 0;
         return empty;
     }
@@ -731,11 +731,11 @@ impl Scanner {
     /// and clears `ok` at end of input. Does NOT mutate the source buffer.
     str next_line(&mut self) {
         Slice<u8> line = self.next_line_slice();
-        if (!self.ok || line.data == (u8*)0) {
-            return (str)0;
+        if (!self.ok || line.data == null) {
+            return null;
         }
-        if (self.token_buf == (u8*)0 || self.token_cap <= line.len) {
-            if (self.token_buf != (u8*)0) {
+        if (self.token_buf == null || self.token_cap <= line.len) {
+            if (self.token_buf != null) {
                 free(self.token_buf);
             }
             self.token_cap = line.len + 64;
@@ -757,13 +757,13 @@ impl Scanner {
 impl Drop for Scanner {
     /// Free the internal buffer.
     void drop(*self) {
-        if (self.buf != (u8*)0) {
+        if (self.buf != null) {
             free(self.buf);
-            self.buf = (u8*)0;
+            self.buf = null;
         }
-        if (self.token_buf != (u8*)0) {
+        if (self.token_buf != null) {
             free(self.token_buf);
-            self.token_buf = (u8*)0;
+            self.token_buf = null;
             self.token_cap = 0;
         }
     }

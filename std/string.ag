@@ -109,7 +109,7 @@ impl String {
             s.data = alloc_uninit_n<u8>(capacity);
             s.data[0] = (u8)0;
         } else {
-            s.data = (u8*)0;
+            s.data = null;
         }
         return s;
     }
@@ -161,7 +161,7 @@ impl String {
     /// Sets the length to 0 and keeps the allocation.
     void clear(&mut self) {
         self.len = 0;
-        if (self.data != (u8*)0) {
+        if (self.data != null) {
             self.data[0] = (u8)0;
         }
     }
@@ -178,7 +178,7 @@ impl String {
     /// Append `len` raw bytes from `bytes` with a single bulk copy.
     #[inline(always)]
     void push_bytes(&mut self, u8* bytes, i64 len) {
-        if (len <= 0 || bytes == (u8*)0) { return; }
+        if (len <= 0 || bytes == null) { return; }
         i64 required_capacity = self.len + len + 1;
         string_reserve_append(self, required_capacity);
         silver_rt_memcpy(&self.data[self.len], bytes, len);
@@ -189,7 +189,7 @@ impl String {
     /// Appends the bytes of NUL-terminated `text`; null is ignored. `text` must
     /// not point into this string: growing the buffer can free it first.
     void push_str(&mut self, str text) {
-        if (text == (str)0) {
+        if (text == null) {
             return;
         }
         i64 text_len = strlen(text);
@@ -211,7 +211,7 @@ impl String {
         // into an owned buffer that the writer releases after the append.
         BufWriter writer = {
             .data = (i64)&scratch[0], .len = 0, .cap = -64, .fd = -1,
-            .list_next = (BufWriter*)0, .list_prev = (BufWriter*)0,
+            .list_next = null, .list_prev = null,
             .mode = IOMODE_MEMORY
         };
         value.fmt(&writer);
@@ -220,7 +220,7 @@ impl String {
 
     /// Returns true when the contents equal `other` byte for byte; false for null.
     bool equals(&self, str other) {
-        if (other == (str)0) {
+        if (other == null) {
             return false;
         }
         return self.__eq(other);
@@ -229,7 +229,7 @@ impl String {
     /// Returns the contents as a borrowed C string ("" when unallocated). The view
     /// is invalidated by any call that grows, clears, or drops the string.
     str to_str(&self) {
-        if (self.data == (u8*)0) {
+        if (self.data == null) {
             return "";
         }
         return (str)self.data;
@@ -249,7 +249,7 @@ impl String {
     /// compiler does not run the by-value `self` copy's destructor, so the
     /// String keeps ownership and no explicit hand-off is needed.
     cast str(String self) {
-        if (self.data == (u8*)0) {
+        if (self.data == null) {
             return "";
         }
         return (str)self.data;
@@ -270,7 +270,7 @@ impl String {
 
     /// Returns true when the contents start with `prefix`; false for null.
     bool starts_with(&self, str prefix) {
-        if (prefix == (str)0) {
+        if (prefix == null) {
             return false;
         }
         i64 prefix_len = strlen(prefix);
@@ -285,7 +285,7 @@ impl String {
 
     /// Returns true when the contents end with `suffix`; false for null.
     bool ends_with(&self, str suffix) {
-        if (suffix == (str)0) {
+        if (suffix == null) {
             return false;
         }
         i64 suffix_len = strlen(suffix);
@@ -306,7 +306,7 @@ impl String {
     /// Returns the byte index of the first `needle`, 0 for an empty needle, or
     /// -1 when absent or null.
     i64 find(&self, str needle) {
-        if (needle == (str)0) {
+        if (needle == null) {
             return -1;
         }
         i64 needle_len = strlen(needle);
@@ -327,7 +327,7 @@ impl String {
 
     /// Find last occurrence of `needle`. Returns index, or -1 if not found.
     i64 rfind(&self, str needle) {
-        if (needle == (str)0) {
+        if (needle == null) {
             return -1;
         }
         i64 needle_len = strlen(needle);
@@ -361,7 +361,7 @@ impl String {
 
     /// Count occurrences of `needle` in the string.
     i64 count(&self, str needle) {
-        if (needle == (str)0 || self.len == 0) {
+        if (needle == null || self.len == 0) {
             return 0;
         }
         i64 needle_len = strlen(needle);
@@ -435,7 +435,7 @@ impl String {
         it.delim = delimiter;
         it.delim_len = strlen(delimiter);
         it.done = false;
-        it.token_buf = (u8*)0;
+        it.token_buf = null;
         it.token_cap = 0;
         return it;
     }
@@ -502,7 +502,7 @@ impl String {
     /// Returns a copy with every non-overlapping `needle` replaced, left to
     /// right. A null needle returns a plain copy.
     String replace(&self, str needle, str replacement) {
-        if (needle == (str)0 || self.len == 0) {
+        if (needle == null || self.len == 0) {
             return self.clone();
         }
         i64 needle_len = strlen(needle);
@@ -510,7 +510,7 @@ impl String {
             return self.clone();
         }
         i64 repl_len = 0;
-        if (replacement != (str)0) {
+        if (replacement != null) {
             repl_len = strlen(replacement);
         }
         // First pass: size the result from the number of occurrences.
@@ -553,7 +553,7 @@ impl String {
 
     /// Returns true when the contents are valid UTF-8; false when unallocated.
     bool is_valid_utf8(&self) {
-        if (self.data == (u8*)0) { return false; }
+        if (self.data == null) { return false; }
         i64 i = 0;
         while (i + 16 <= self.len) {
             i64 non_ascii = 0;
@@ -627,7 +627,7 @@ impl String {
     /// Returns the number of UTF-8 codepoints, stepping by each lead byte's
     /// sequence width. Invalid UTF-8 gives an approximate count.
     i64 char_len(&self) {
-        if (self.data == (u8*)0) { return 0; }
+        if (self.data == null) { return 0; }
         i64 count = 0;
         i64 i = 0;
         while (i < self.len) {
@@ -659,13 +659,13 @@ impl String {
     }
     /// Parses the contents as a decimal i64 (see `parse_i64`).
     Optional<i64> parse_i64(&self) {
-        if (self.len == 0 || self.data == (u8*)0) { return None; }
+        if (self.len == 0 || self.data == null) { return None; }
         return parse_i64((str)self.data);
     }
 
     /// Parses the contents as an i64 in `radix` (see `parse_i64_radix`).
     Optional<i64> parse_i64_radix(&self, i64 radix) {
-        if (self.len == 0 || self.data == (u8*)0) { return None; }
+        if (self.len == 0 || self.data == null) { return None; }
         return parse_i64_radix((str)self.data, radix);
     }
 
@@ -690,7 +690,7 @@ impl String {
 
     /// Returns every signed integer found in the contents (see `extract_ints`).
     Vec<i64> extract_ints(&self) {
-        if (self.len == 0 || self.data == (u8*)0) {
+        if (self.len == 0 || self.data == null) {
             return Vec<i64>.new();
         }
         return extract_ints((str)self.data);
@@ -700,7 +700,7 @@ impl String {
     /// final newline does not add an empty last line.
     Vec<String> lines(&self) {
         Vec<String> res = Vec<String>.new();
-        if (self.len == 0 || self.data == (u8*)0) {
+        if (self.len == 0 || self.data == null) {
             return res;
         }
         i64 start = 0;
@@ -722,7 +722,7 @@ impl String {
     /// Returns copies of the runs separated by ASCII space, tab, CR, or LF.
     Vec<String> words(&self) {
         Vec<String> res = Vec<String>.new();
-        if (self.len == 0 || self.data == (u8*)0) {
+        if (self.len == 0 || self.data == null) {
             return res;
         }
         i64 i = 0;
@@ -828,9 +828,9 @@ impl Display for String {
 
 impl Drop for String {
     void drop(*self) {
-        if (self.data != (u8*)0) {
+        if (self.data != null) {
             free(self.data);
-            self.data = (u8*)0;
+            self.data = null;
         }
         self.len = 0;
         self.capacity = 0;
@@ -904,7 +904,7 @@ impl String {
     /// Returns true when the contents equal `other`; a null `other` equals an
     /// empty string.
     bool __eq(&self, str other) {
-        if (other == (str)0) { return self.len == 0; }
+        if (other == null) { return self.len == 0; }
         return string_bytes_equal(self.data, self.len, (u8*)other, strlen(other));
     }
 
@@ -996,7 +996,7 @@ impl IntoIterator for SplitIter {
 impl Iterator for SplitIter {
     type Item = str;
     Optional<str> next(*self) {
-        if (self.data == (u8*)0) {
+        if (self.data == null) {
             if (!self.done && self.pos == 0) {
                 self.done = true;
                 return Some((str)"");
@@ -1006,7 +1006,7 @@ impl Iterator for SplitIter {
         if (self.done && self.pos >= self.len) {
             return None;
         }
-        if (self.delim_len == 0 || self.delim == (str)0) {
+        if (self.delim_len == 0 || self.delim == null) {
             if (self.pos == 0 && !self.done) {
                 self.done = true;
                 self.pos = self.len;
@@ -1020,7 +1020,7 @@ impl Iterator for SplitIter {
         i64 tok_len = end - start;
         // Geometric growth: the old path freed and reallocated per token
         // once tokens outgrew the buffer.
-        if (self.token_buf == (u8*)0) {
+        if (self.token_buf == null) {
             self.token_cap = tok_len + 64;
             if (self.token_cap < 64) { self.token_cap = 64; }
             self.token_buf = alloc<u8>(self.token_cap);
@@ -1039,9 +1039,9 @@ impl Iterator for SplitIter {
 }
 impl Drop for SplitIter {
     void drop(*self) {
-        if (self.token_buf != (u8*)0) {
+        if (self.token_buf != null) {
             free(self.token_buf);
-            self.token_buf = (u8*)0;
+            self.token_buf = null;
             self.token_cap = 0;
         }
     }
@@ -1068,11 +1068,11 @@ impl IntoIterator for SplitSliceIter {
 impl Iterator for SplitSliceIter {
     type Item = Slice<u8>;
     Optional<Slice<u8>> next(*self) {
-        if (self.data == (u8*)0) {
+        if (self.data == null) {
             if (!self.done && self.pos == 0) {
                 self.done = true;
                 Slice<u8> empty;
-                empty.data = (u8*)0;
+                empty.data = null;
                 empty.len = 0;
                 return Some(empty);
             }
@@ -1081,7 +1081,7 @@ impl Iterator for SplitSliceIter {
         if (self.done && self.pos >= self.len) {
             return None;
         }
-        if (self.delim_len == 0 || self.delim == (str)0) {
+        if (self.delim_len == 0 || self.delim == null) {
             if (self.pos == 0 && !self.done) {
                 self.done = true;
                 self.pos = self.len;
@@ -1113,7 +1113,7 @@ struct LineSliceIter {
 impl Iterator for LineSliceIter {
     type Item = Slice<u8>;
     Optional<Slice<u8>> next(*self) {
-        if (self.data == (u8*)0 || self.pos >= self.len) {
+        if (self.data == null || self.pos >= self.len) {
             return None;
         }
         i64 start = self.pos;
@@ -1197,9 +1197,9 @@ impl Iterator for StringIntoIter {
 
 impl Drop for StringIntoIter {
     void drop(*self) {
-        if (self.data != (u8*)0) {
+        if (self.data != null) {
             free(self.data);
-            self.data = (u8*)0;
+            self.data = null;
         }
         self.len = 0;
         self.capacity = 0;
@@ -1216,7 +1216,7 @@ impl IntoIterator for String {
         it.len = self.len;
         it.capacity = self.capacity;
         it.idx = 0;
-        self.data = (u8*)0;
+        self.data = null;
         self.len = 0;
         self.capacity = 0;
         return it;
@@ -1247,7 +1247,7 @@ Optional<i64> parse_i64(str s) {
 
 /// Parse an integer with given radix (2..36), with optional leading '-' or '+'.
 Optional<i64> parse_i64_radix(str s, i64 radix) {
-    if (s == (str)0 || radix < 2 || radix > 36) {
+    if (s == null || radix < 2 || radix > 36) {
         return None;
     }
     u8* p = (u8*)s;
@@ -1319,7 +1319,7 @@ Optional<i64> parse_i64_radix(str s, i64 radix) {
 /// Extract all signed integer values found in string `s` (e.g. "x=10, y=-25" -> [10, -25]).
 Vec<i64> extract_ints(str s) {
     Vec<i64> result = Vec<i64>.new();
-    if (s == (str)0) { return result; }
+    if (s == null) { return result; }
     u8* p = (u8*)s;
     i64 len = strlen(s);
     i64 i = 0;
@@ -1366,7 +1366,7 @@ impl Slice<u8> {
     /// Convert a byte slice to an owned heap String with trailing null terminator.
     String to_string(&self) {
         String s = String.with_capacity(self.len + 1);
-        if (self.len > 0 && self.data != (u8*)0) {
+        if (self.len > 0 && self.data != null) {
             s.push_bytes(self.data, self.len);
         }
         return move s;

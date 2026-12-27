@@ -175,7 +175,7 @@ impl Pty {
                 String* a = args.get_ptr(i);
                 argv[i + 1] = a.to_str();
             }
-            argv[argc - 1] = (str)0;
+            argv[argc - 1] = null;
             str* envp = (str*)silver_envp();
             sys_execve((i64)prog, (i64)&argv[0], (i64)envp);
             sys_exit(127);

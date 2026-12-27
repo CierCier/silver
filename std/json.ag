@@ -121,8 +121,8 @@ impl JsonWriter {
         writer.output.len = 0;
         writer.output.cap = 0;
         writer.output.fd = -1;
-        writer.output.list_next = (BufWriter*)0;
-        writer.output.list_prev = (BufWriter*)0;
+        writer.output.list_next = null;
+        writer.output.list_prev = null;
         writer.output.mode = IOMODE_BLOCK;
         writer.depth = 0;
         writer.first = true;
