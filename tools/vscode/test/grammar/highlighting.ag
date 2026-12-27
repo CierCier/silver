@@ -89,3 +89,18 @@ void count(&shared i64 total) {
 
 shared create() { return made; }
 // <- - storage.modifier.silver
+
+Ptr<const u8> ptr_demo(Ptr<void> raw) {
+// <- entity.name.type.silver
+//  ^^^^^ storage.modifier.silver
+//        ^^ support.type.primitive.silver
+//            ^^^^^^^^ entity.name.function.silver
+    Ptr<u8> p = null;
+//  ^^^ entity.name.type.silver
+//              ^^^^ constant.language.null.silver
+    if (p == null) { return Ptr<const u8>(raw); }
+//           ^^^^ constant.language.null.silver
+//                          ^^^ entity.name.type.silver
+//                              ^^^^^ storage.modifier.silver
+    return Ptr<const u8>(p);
+}

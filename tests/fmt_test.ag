@@ -215,10 +215,10 @@ i32 main() {
         s_bad.len = 2;
         silver_rt_print_bytes(s_bad);
 
-        s.ptr = (u8*)0;
+        s.ptr = null;
         s.len = 0;
         silver_rt_print_bytes(s);
-        silver_rt_print_cstr((str)0);
+        silver_rt_print_cstr(null);
     }
 
     return done();

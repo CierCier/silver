@@ -107,7 +107,7 @@ u32 ntoh32(u32 net) {
 /// Parses a decimal port (0-65535) from a NUL-terminated string. Returns -1
 /// for an empty string, a non-digit, more than five digits, or overflow.
 i64 inet_parse_port(u8* p) {
-    if (p == (u8*)0 || p[0] == (u8)0) { return -1; }
+    if (p == null || p[0] == (u8)0) { return -1; }
     i64 value = 0;
     i64 i = 0;
     while (p[i] != (u8)0) {
@@ -142,7 +142,7 @@ private i64 inet_parse_port_field(u8* p) {
 /// Returns false, leaving `*out` unchanged, for null pointers or malformed
 /// input (leading zeros are accepted).
 bool inet_pton4(str s, u32* out) {
-    if (s == (str)0 || out == (u32*)0) { return false; }
+    if (s == null || out == null) { return false; }
     u8* p = (u8*)s;
     i64 result = 0;
     i64 octet = 0;
@@ -226,7 +226,7 @@ impl SockAddrIn6 {
 /// Handles :: compression, but NOT embedded IPv4 (::ffff:1.2.3.4).
 /// Returns true on success.
 bool inet_pton6(str s, u8* out_bytes) {
-    if (s == (str)0 || out_bytes == (u8*)0) { return false; }
+    if (s == null || out_bytes == null) { return false; }
     u8* p = (u8*)s;
 
     // 8 × 16-bit hextets stored in host order during parse.
@@ -370,7 +370,7 @@ impl SocketAddr {
     /// above 107 bytes.
     Result<SocketAddr, AddrError> unix(str path) {
         u8* p = (u8*)path;
-        if (path == (str)0 || p[0] == (u8)0) {
+        if (path == null || p[0] == (u8)0) {
             return Err(AddrError.InvalidFormat);
         }
 
@@ -416,7 +416,7 @@ impl SocketAddr {
     /// Parses `unix:<path>`, `[v6]:port`, or `a.b.c.d:port`. Host names are not
     /// resolved; an unbracketed host must be an IPv4 literal.
     Result<SocketAddr, AddrError> parse(str endpoint) {
-        if (endpoint == (str)0) {
+        if (endpoint == null) {
             return Err(AddrError.InvalidFormat);
         }
         u8* p = (u8*)endpoint;

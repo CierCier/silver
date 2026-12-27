@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: ambiguous overload for 'pick'
+i32 pick(Ptr<i32> p) { return 1; }
+i32 pick(str s) { return 2; }
+
+i32 main() {
+    return pick(null);
+}

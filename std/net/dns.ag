@@ -140,7 +140,7 @@ void dns_scan_system() {
     // FIXED_INFO (x64): DnsServerList is an IP_ADDR_STRING at offset 272;
     // each entry is { IP_ADDR_STRING* Next; char IpAddress[16]; ... }.
     u8* entry = (u8*)&buf[0] + 272;
-    while (entry != (u8*)0 && g_ns_count < DNS_MAX_NS) {
+    while (entry != null && g_ns_count < DNS_MAX_NS) {
         i64 ip = inet_addr((str)&entry[8]);
         if (ip != 0) { g_ns_ips[g_ns_count] = (i32)ip; g_ns_count += 1; }
         u8** next = (u8**)entry;
@@ -195,7 +195,7 @@ i32 dns_cache_get(str hostname) {
     i64 now_sec = 0;
     i64 i = 0;
     while (i < DNS_CACHE_CAP) {
-        if (g_cache[i].key.data != (u8*)0 && g_cache[i].key.equals(hostname)) {
+        if (g_cache[i].key.data != null && g_cache[i].key.equals(hostname)) {
             if (now_sec == 0) { Instant inst = now(); now_sec = inst.ts.sec; }
             if (g_cache[i].expires == 0 || now_sec < g_cache[i].expires) {
                 i32 ip = g_cache[i].ip;
@@ -203,7 +203,7 @@ i32 dns_cache_get(str hostname) {
                 return ip;
             }
             g_cache[i].key.drop();
-            g_cache[i].key = String.new(); g_cache[i].key.data = (u8*)0;
+            g_cache[i].key = String.new(); g_cache[i].key.data = null;
             g_cache[i].expires = 0;
             g_dns_lock.unlock();
             return 0;
@@ -223,7 +223,7 @@ void dns_cache_put(str hostname, i32 ip, i64 ttl_sec) {
 
     i64 i = 0;
     while (i < DNS_CACHE_CAP) {
-        if (g_cache[i].key.data != (u8*)0 && g_cache[i].key.equals(hostname)) {
+        if (g_cache[i].key.data != null && g_cache[i].key.equals(hostname)) {
             g_cache[i].ip = ip; g_cache[i].expires = expires;
             g_dns_lock.unlock();
             return;
@@ -232,7 +232,7 @@ void dns_cache_put(str hostname, i32 ip, i64 ttl_sec) {
     }
     i = 0;
     while (i < DNS_CACHE_CAP) {
-        if (g_cache[i].key.data == (u8*)0) {
+        if (g_cache[i].key.data == null) {
             g_cache[i].key = String.with_capacity(64);
             g_cache[i].key.push_str(hostname);
             // Process-lifetime cache: excluded from leak-check reports.
@@ -265,7 +265,7 @@ void dns_cache_put(str hostname, i32 ip, i64 ttl_sec) {
 /// Encode hostname as DNS labels. "google.com" -> {6,g,o,o,g,l,e,3,c,o,m,0}
 i64 dns_encode_name(u8* buf, str hostname) {
     u8* p = (u8*)hostname;
-    if (p == (u8*)0) { return 0; }
+    if (p == null) { return 0; }
     i64 wpos = 0;
     i64 seg = 0;
     i64 i = 0;
@@ -385,7 +385,7 @@ i32 dns_try_ns(str hostname, i32 ns_ip, u16 txid, u8* query, i64 qlen) {
     if (sent < 0) { return 0; }
 
     u8 resp[512];
-    i64 received = sock.recv_from(resp, 512, (SocketAddr*)0);
+    i64 received = sock.recv_from(resp, 512, null);
     if (received < 0) { return 0; }
 
     return dns_parse_a(resp, received, txid);
@@ -394,7 +394,7 @@ i32 dns_try_ns(str hostname, i32 ns_ip, u16 txid, u8* query, i64 qlen) {
 /// as `inet_pton4` returns it). 0 on failure.
 /// Tries each nameserver in order; first response wins.
 i32 dns_resolve(str hostname) {
-    if (hostname == (str)0) { return 0; }
+    if (hostname == null) { return 0; }
     dns_init();
 
     i32 cached = dns_cache_get(hostname);
@@ -420,7 +420,7 @@ i32 dns_resolve(str hostname) {
 /// Resolve and return dotted-quad string. null on failure.
 str dns_resolve_str(str hostname) {
     i32 ip = dns_resolve(hostname);
-    if (ip == 0) { return (str)0; }
+    if (ip == 0) { return null; }
     return ip_to_str((u32)ip);
 }
 
@@ -489,7 +489,7 @@ bool dns_parse_aaaa(u8* buf, i64 len, u16 expected_id, u64* hi, u64* lo) {
 /// Resolve hostname to an IPv6 address. Returns true on success; fills
 /// `hi` and `lo` with the 16-byte address in network byte order.
 bool dns_resolve6(str hostname, u64* hi, u64* lo) {
-    if (hostname == (str)0) { return false; }
+    if (hostname == null) { return false; }
     dns_init();
 
     u8 query[512];
@@ -512,7 +512,7 @@ bool dns_resolve6(str hostname, u64* hi, u64* lo) {
         if (sent < 0) { ni += 1; continue; }
 
         u8 resp[512];
-        i64 received = sock.recv_from(resp, 512, (SocketAddr*)0);
+        i64 received = sock.recv_from(resp, 512, null);
         if (received < 0) { ni += 1; continue; }
 
         if (dns_parse_aaaa(resp, received, txid, hi, lo)) { return true; }

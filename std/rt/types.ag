@@ -293,7 +293,7 @@ impl TypeRegistry {
     Type* get(*self, TypeId id) {
         i64 index = (i64)id.raw;
         if (index < 0 || index >= self.types.len()) {
-            return (Type*)0;
+            return null;
         }
         return self.types.get_ptr(index);
     }
@@ -302,8 +302,8 @@ impl TypeRegistry {
     /// by the registry and is stable for the registry's lifetime.
     str name_of(*self, TypeId id) {
         Type* ty = self.get(id);
-        if (ty == (Type*)0) {
-            return (str)0;
+        if (ty == null) {
+            return null;
         }
         return (str)ty.name.to_str();
     }
@@ -325,7 +325,7 @@ impl TypeRegistry {
             return TypeResult.ok_id(TypeId.from_raw(self.vec_cache.get(elem.raw)));
         }
         str elem_name = self.name_of(elem);
-        if (elem_name == (str)0) {
+        if (elem_name == null) {
             return self.unknown_type_id_error(elem.raw);
         }
         String name = rt_type_str_owned("vec<");
@@ -346,7 +346,7 @@ impl TypeRegistry {
             return TypeResult.ok_id(TypeId.from_raw(self.optional_cache.get(inner.raw)));
         }
         str inner_name = self.name_of(inner);
-        if (inner_name == (str)0) {
+        if (inner_name == null) {
             return self.unknown_type_id_error(inner.raw);
         }
         String name = rt_type_str_owned("optional<");
@@ -386,7 +386,7 @@ impl TypeRegistry {
 
         // Display name: "bool(i64, string)"
         str ret_name = self.name_of(ret);
-        if (ret_name == (str)0) {
+        if (ret_name == null) {
             key.drop();
             return self.unknown_type_id_error(ret.raw);
         }
@@ -399,7 +399,7 @@ impl TypeRegistry {
             }
             TypeId param_id = params.get(i);
             str param_name = self.name_of(param_id);
-            if (param_name == (str)0) {
+            if (param_name == null) {
                 name.drop();
                 key.drop();
                 return self.unknown_type_id_error(param_id.raw);
@@ -455,7 +455,7 @@ impl TypeRegistry {
                 }
                 j += 1;
             }
-            if (self.get(fi.ty) == (Type*)0) {
+            if (self.get(fi.ty) == null) {
                 return self.unknown_type_id_error(fi.ty.raw);
             }
             i += 1;
@@ -574,7 +574,7 @@ impl TypeRegistry {
             i64 p = 0;
             while (p < vi.payload.len()) {
                 TypeId payload_ty = vi.payload.get(p);
-                if (self.get(payload_ty) == (Type*)0) {
+                if (self.get(payload_ty) == null) {
                     rt_free_variant_defs(&defs);
                     return self.unknown_type_id_error(payload_ty.raw);
                 }
@@ -605,7 +605,7 @@ impl TypeRegistry {
     /// no such variant).
     i64 enum_variant_index(*self, TypeId enum_ty, str name) {
         Type* ty = self.get(enum_ty);
-        if (ty == (Type*)0) {
+        if (ty == null) {
             return -1;
         }
         if (ty.kind != (i32)TYPE_KIND.ENUM) {
@@ -626,14 +626,14 @@ impl TypeRegistry {
     /// The pointer is invalidated by the next type definition.
     EnumVariant* enum_variant(*self, TypeId enum_ty, i64 index) {
         Type* ty = self.get(enum_ty);
-        if (ty == (Type*)0) {
-            return (EnumVariant*)0;
+        if (ty == null) {
+            return null;
         }
         if (ty.kind != (i32)TYPE_KIND.ENUM) {
-            return (EnumVariant*)0;
+            return null;
         }
         if (index < 0 || index >= ty.enum_data.variants.len()) {
-            return (EnumVariant*)0;
+            return null;
         }
         return ty.enum_data.variants.get_ptr(index);
     }
@@ -641,7 +641,7 @@ impl TypeRegistry {
     /// Index of the variant with `discriminant`, or -1.
     i64 enum_variant_by_discriminant(*self, TypeId enum_ty, i64 discriminant) {
         Type* ty = self.get(enum_ty);
-        if (ty == (Type*)0) {
+        if (ty == null) {
             return -1;
         }
         if (ty.kind != (i32)TYPE_KIND.ENUM) {

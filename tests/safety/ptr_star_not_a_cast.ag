@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: binary operator requires numeric operands
+//
+// `Node*(p)` is not a pointer cast; it parses as multiplication.
+struct Node { i32 x; }
+
+i32 main() {
+    Ptr<void> raw = null;
+    let p = Node*(raw);
+    return p == null ? 0 : 1;
+}

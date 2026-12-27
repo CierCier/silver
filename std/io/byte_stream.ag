@@ -162,9 +162,9 @@ impl ByteStream {
 
 impl Drop for ByteStream {
     void drop(*self) {
-        if (self.buf != (u8*)0) {
+        if (self.buf != null) {
             free(self.buf);
-            self.buf = (u8*)0;
+            self.buf = null;
         }
         self.file.close();
         self.len = 0;
@@ -219,7 +219,7 @@ impl File {
         String s = String.new();
         while (true) {
             if (self.read_pos >= self.read_len) {
-                if (self.read_buf == (u8*)0) {
+                if (self.read_buf == null) {
                     self.read_buf = alloc<u8>(4096);
                 }
                 self.read_pos = 0;

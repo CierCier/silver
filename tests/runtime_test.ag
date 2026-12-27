@@ -130,11 +130,11 @@ i32 main() {
         i32 values[4] = { 9, -3, 7, 1 };
         i32(&i32, &i32) compare = compare_reference_values;
         qsort((void*)&values[0], 4, @size(i32), compare);
-        u8* end = (u8*)0;
+        u8* end = null;
         f64 parsed = strtod("123x", &mut end);
         assert_true(parsed == 123.0 && end[0] == (u8)'x',
             "scalar C result does not retain an output-slot borrow");
-        end = (u8*)0;
+        end = null;
         assert_eq_i32(-3, values[0], "C reference callback sorts first value");
         assert_eq_i32(1, values[1], "C reference callback sorts second value");
         assert_eq_i32(7, values[2], "C reference callback sorts third value");
@@ -252,7 +252,7 @@ i32 main() {
     {
         Runtime rt = Runtime.new();
         RtValue s = rt.alloc_string("hello");
-        RtValue* args = (RtValue*)0;
+        RtValue* args = null;
         MethodResult res = rt.call_method(s, "len", args, 0);
         assert_true(res.ok, "string.len() returns ok");
         assert_eq_i32((i32)res.err, (i32)RT_ERR.NONE, "no method error");
@@ -279,7 +279,7 @@ i32 main() {
         push_res.drop();
 
         // check len is 1
-        MethodResult len_res = rt.call_method(v, "len", (RtValue*)0, 0);
+        MethodResult len_res = rt.call_method(v, "len", null, 0);
         assert_true(len_res.ok, "vec.len() returns ok");
         assert_true(len_res.value.kind == RT_KIND_INT, "result is an int");
         assert_eq_i64((i64)len_res.value.int_val, 1, "vec len is 1 after push");

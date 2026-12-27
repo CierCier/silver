@@ -29,9 +29,9 @@ impl Buffer {
 
 impl Drop for Buffer {
     void drop(Buffer* self) {
-        if (self.data != (i32*)0) {
+        if (self.data != null) {
             free(self.data);
-            self.data = (i32*)0;
+            self.data = null;
         }
         live_count = live_count - 1;
         @println("  [destroy] Buffer(len={})  live={}",

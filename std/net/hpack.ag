@@ -61,8 +61,8 @@ u8* hpack_dup(u8* src, i64 len) {
 
 /// Free one field's buffers (idempotent).
 void hpack_free_field(HpackField* f) {
-    if (f.name != (u8*)0) { free(f.name); f.name = (u8*)0; }
-    if (f.value != (u8*)0) { free(f.value); f.value = (u8*)0; }
+    if (f.name != null) { free(f.name); f.name = null; }
+    if (f.value != null) { free(f.value); f.value = null; }
     f.name_len = 0;
     f.value_len = 0;
 }
@@ -337,7 +337,7 @@ bool hpack_resolve(HpackDecoder* d, i64 idx, HpackField* out) {
 
 /// Like hpack_resolve but only the name (value left null for the caller).
 bool hpack_resolve_name(HpackDecoder* d, i64 idx, HpackField* out) {
-    out.value = (u8*)0;
+    out.value = null;
     out.value_len = 0;
     if (idx >= 1 && idx <= HPACK_STATIC_COUNT) {
         str name = hpack_static_names[idx];
@@ -363,7 +363,7 @@ bool hpack_resolve_name(HpackDecoder* d, i64 idx, HpackField* out) {
 private bool hpack_decode_literal(HpackDecoder* d, u8* data, i64* pos, i64 len, i64 prefix, HpackField* f) {
     i64 idx = hpack_int_decode(data, pos, len, prefix);
     if (idx < 0) { return false; }
-    f.name = (u8*)0; f.name_len = 0; f.value = (u8*)0; f.value_len = 0;
+    f.name = null; f.name_len = 0; f.value = null; f.value_len = 0;
     if (idx == 0) {
         if (hpack_string_decode(data, pos, len, &f.name, &f.name_len) != 0) { return false; }
     } else {

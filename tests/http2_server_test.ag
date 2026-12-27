@@ -95,10 +95,10 @@ i32 main() {
     assert_eq_i64(0, h2_send_preface(&c1), "h2 preface sent");
 
     H2Response resp1;
-    i64 rc1 = h2_request(&c1, "GET", "http", "127.0.0.1", "/hello", (HpackField*)0, 0, &resp1);
+    i64 rc1 = h2_request(&c1, "GET", "http", "127.0.0.1", "/hello", null, 0, &resp1);
     assert_eq_i64(0, rc1, "h2 request succeeded");
     assert_eq_i64(200, resp1.status, "status is 200");
-    assert_true(resp1.body != (u8*)0, "body non-null");
+    assert_true(resp1.body != null, "body non-null");
     assert_true(memcmp((const void*)resp1.body, (const void*)"hello h2 world", 14) == 0, "body content");
     h2_free_response(&resp1);
     c1.drop();
@@ -120,10 +120,10 @@ i32 main() {
 
     H2Response resp2;
     str echo_body = "fast silver";
-    i64 rc2 = h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", (HpackField*)0, 0, (u8*)echo_body, strlen(echo_body), &resp2);
+    i64 rc2 = h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", null, 0, (u8*)echo_body, strlen(echo_body), &resp2);
     assert_eq_i64(0, rc2, "h2 POST request succeeded");
     assert_eq_i64(200, resp2.status, "status is 200");
-    assert_true(resp2.body != (u8*)0, "echo body non-null");
+    assert_true(resp2.body != null, "echo body non-null");
     assert_true(memcmp((const void*)resp2.body, (const void*)echo_body, strlen(echo_body)) == 0, "echo body matches");
     h2_free_response(&resp2);
     c2.drop();

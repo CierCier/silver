@@ -108,7 +108,7 @@ CastKindInfo classify_cast(TypeRegistry* reg, TypeId from, TypeId to) {
     }
     Type* from_ty = reg.get(from);
     Type* to_ty = reg.get(to);
-    if (from_ty == (Type*)0 || to_ty == (Type*)0) {
+    if (from_ty == null || to_ty == null) {
         return CastKindInfo.none();
     }
     CastKindInfo k = CastKindInfo.none();
@@ -636,9 +636,9 @@ impl CastRegistry {
             str from_name = reg.name_of(TypeId.from_raw(from));
             str to_name = reg.name_of(to);
             String m = rt_type_str_owned("cast not found: ");
-            if (from_name == (str)0) { m.push_str("<unknown>"); } else { m.push_str(from_name); }
+            if (from_name == null) { m.push_str("<unknown>"); } else { m.push_str(from_name); }
             m.push_str(" -> ");
-            if (to_name == (str)0) { m.push_str("<unknown>"); } else { m.push_str(to_name); }
+            if (to_name == null) { m.push_str("<unknown>"); } else { m.push_str(to_name); }
             return CastResult.error((i32)CAST_ERR.CAST_NOT_FOUND, move m);
         }
         return CastResult.ok_value(rt_cast_exec_opcode(opcode, from, value));
@@ -673,9 +673,9 @@ CastResult rt_cast_value(TypeRegistry* reg, CastValue value, TypeId to) {
         str from_name = reg.name_of(from);
         str to_name = reg.name_of(to);
         String m = rt_type_str_owned("cannot cast ");
-        if (from_name == (str)0) { m.push_str("<unknown>"); } else { m.push_str(from_name); }
+        if (from_name == null) { m.push_str("<unknown>"); } else { m.push_str(from_name); }
         m.push_str(" to ");
-        if (to_name == (str)0) { m.push_str("<unknown>"); } else { m.push_str(to_name); }
+        if (to_name == null) { m.push_str("<unknown>"); } else { m.push_str(to_name); }
         return CastResult.error((i32)CAST_ERR.CANNOT_CAST, move m);
     }
 
@@ -692,7 +692,7 @@ CastResult rt_cast_value(TypeRegistry* reg, CastValue value, TypeId to) {
         String m = rt_type_str_owned("type mismatch: expected ");
         if (want_int) { m.push_str("int"); } else { m.push_str("float"); }
         m.push_str(", found ");
-        if (found_name == (str)0) { m.push_str("<unknown>"); } else { m.push_str(found_name); }
+        if (found_name == null) { m.push_str("<unknown>"); } else { m.push_str(found_name); }
         return CastResult.error((i32)CAST_ERR.TYPE_MISMATCH, move m);
     }
 

@@ -610,4 +610,33 @@ mod tests {
         );
         assert_eq!(found, ["unsafe operation: calls C function `abs`"]);
     }
+
+    #[test]
+    fn ptr_casts_keep_pointer_safety_rules() {
+        let found = warnings(
+            "Ptr<i64> forge(i64 addr) { return Ptr<i64>(addr); }
+             Ptr<f64> pun(Ptr<i64> p) { return Ptr<f64>(p); }
+             void safe_ones(Ptr<i64> p, Ptr<i8> b) {
+                 Ptr<i64> n = null;
+                 let n2 = Ptr<i64>(null);
+                 Ptr<void> v = Ptr<void>(p);
+                 Ptr<const i64> c = Ptr<const i64>(p);
+                 Ptr<i64> m = Ptr<i64>(c);
+                 Ptr<u8> u = Ptr<u8>(b);
+                 bool eq = n == n2 && v != null && m != null && u != null;
+             }
+             i32 main() {
+                 Ptr<i64> p = forge(4096);
+                 return p == null ? 1 : 0;
+             }",
+        );
+        assert_eq!(
+            found,
+            [
+                "unsafe operation: casts an integer to pointer `i64*`",
+                "unsafe operation: reinterprets `i64*` as `f64*`",
+                "unsafe operation: calls `forge`, which returns a raw pointer it forged",
+            ]
+        );
+    }
 }

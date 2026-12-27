@@ -45,6 +45,8 @@ pub enum Type {
         params: Vec<Type>,
         return_type: Box<Type>,
     },
+    /// Untyped `null` literal during overload/argument resolution; never reaches codegen.
+    Null,
     Unknown,
 }
 
@@ -76,9 +78,18 @@ impl Type {
         self.any(&|ty| matches!(ty, Type::Primitive(ast::PrimitiveType::F80 | ast::PrimitiveType::C80)))
     }
 
-    /// True when any part of the type is still unknown.
+    /// True when `null` may adopt this type (raw pointer, function pointer, or `str`).
+    /// References are never nullable.
+    pub fn is_nullable(&self) -> bool {
+        matches!(
+            self,
+            Type::Pointer { .. } | Type::Function { .. } | Type::Primitive(ast::PrimitiveType::Str)
+        )
+    }
+
+    /// True when any part of the type is still unknown (or an unresolved `null`).
     pub fn contains_unknown(&self) -> bool {
-        self.any(&|ty| *ty == Type::Unknown)
+        self.any(&|ty| matches!(ty, Type::Unknown | Type::Null))
     }
 
     /// Whether `matches` holds for this type or any part of it.
@@ -97,7 +108,7 @@ impl Type {
                 Type::Function { params, return_type } => {
                     params.iter().any(|param| param.any(matches)) || return_type.any(matches)
                 }
-                Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => false,
+                Type::Primitive(_) | Type::Unit | Type::Never | Type::Null | Type::Unknown => false,
             }
     }
 }
@@ -209,7 +220,7 @@ impl TypeContext {
                 }
             }
             Type::Tuple(items) => struct_layout(self, items, &StructAttributes::default()),
-            Type::Unknown => TypeLayout::UNKNOWN,
+            Type::Null | Type::Unknown => TypeLayout::UNKNOWN,
         }
     }
 }
@@ -482,7 +493,7 @@ impl Type {
                     parameters: params.iter().map(Type::to_ast).collect(),
                     return_type: Box::new(return_type.to_ast()),
                 }),
-                Type::Unknown => ast::TypeKind::Named(ast::NamedType {
+                Type::Null | Type::Unknown => ast::TypeKind::Named(ast::NamedType {
                     path: vec![ident("unknown")],
                     generics: None,
                 }),
@@ -539,7 +550,7 @@ impl Type {
                 params: params.iter().map(|inner| *boxed(inner)).collect(),
                 return_type: boxed(return_type),
             },
-            Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => self.clone(),
+            Type::Primitive(_) | Type::Unit | Type::Never | Type::Null | Type::Unknown => self.clone(),
         }
     }
 
@@ -579,6 +590,7 @@ impl Type {
             Type::Function { params, return_type } => {
                 format!("fn({}) -> {}", list(params), return_type.canonical_key())
             }
+            Type::Null => "!null".to_string(),
             Type::Unknown => "!unknown".to_string(),
         }
     }
@@ -608,6 +620,7 @@ impl fmt::Display for Type {
             Type::Optional { inner } => write!(f, "Optional<{}>", inner),
             Type::Tuple(items) => write!(f, "[{}]", list(items)),
             Type::Function { params, return_type } => write!(f, "{}({})", return_type, list(params)),
+            Type::Null => write!(f, "null"),
             Type::Unknown => write!(f, "unknown"),
         }
     }

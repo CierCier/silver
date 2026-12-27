@@ -62,7 +62,7 @@ i32 main() {
     test_start("extend empty");
     {
         Bytes b = Bytes.new();
-        b.extend((u8*)0, 0);
+        b.extend(null, 0);
         assert_eq_i64(b.len(), 0, "extend with empty is no-op");
         b.drop();
     }
@@ -84,7 +84,7 @@ i32 main() {
         Bytes b = Bytes.new();
         b.push((u8)42);
         u8* ptr = b.as_ptr();
-        assert_true(ptr != (u8*)0, "as_ptr returns non-null");
+        assert_true(ptr != null, "as_ptr returns non-null");
         assert_eq_i32((i32)ptr[0], 42, "ptr[0] = 42");
         b.drop();
     }

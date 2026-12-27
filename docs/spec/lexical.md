@@ -17,8 +17,8 @@ item directly below it. A blank line in between detaches it. A line
 
 ```text
 as asm break cast comptime const continue defer else enum extern false for if
-impl import in launch let macro match move mut private return Self static struct
-trait true type volatile wait while
+impl import in launch let macro match move mut null private return Self static
+struct trait true type volatile wait while
 bool char str void  i8 i16 i32 i64 i128  u8 u16 u32 u64 u128
 f32 f64 f80  c32 c64 c80
 ```

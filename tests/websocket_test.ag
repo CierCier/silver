@@ -83,7 +83,7 @@ i32 main() {
         && memcmp((const void*)msg5.payload.data, (const void*)"frag-ping", 9) == 0;
     assert_true(ping_ok, "server ping payload intact");
     msg5.payload.drop();
-    Result<i64, Error> s5 = ws2.close(1000, (str)0);
+    Result<i64, Error> s5 = ws2.close(1000, null);
     assert_true(s5.success(), "frag close send ok");
     assert_true(expect_close(&ws2, 1000), "frag close echo received");
 

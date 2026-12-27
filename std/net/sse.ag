@@ -65,7 +65,7 @@ impl SseStream {
     /// Open an SSE stream for `url` through the HTTP client. Accepts any
     /// 2xx response; the caller may inspect the headers via `headers()`.
     Result<SseStream, Error> open(HttpClient* client, str url) {
-        Result<HttpStream, Error> opened = client.request_stream("GET", url, (str)0, (str)0);
+        Result<HttpStream, Error> opened = client.request_stream("GET", url, null, null);
         if (opened.failed()) { return Err(opened.get_error()); }
         HttpStream stream = opened.unwrap();
         if (stream.status() < 200 || stream.status() >= 300) {
@@ -198,7 +198,7 @@ SseRecv event_recv(String event, String id, String data) {
 /// A non-owning empty String (drop-safe: data == null).
 String zero_string() {
     String s;
-    s.data = (u8*)0;
+    s.data = null;
     s.len = 0;
     s.capacity = 0;
     return s;

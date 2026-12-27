@@ -17,7 +17,7 @@ i64 g_callback_bytes = 0;
 i64 slice_length(RustFfiSlice chunk) { return chunk.len; }
 
 i32 collect_bytes(void* userdata, const RustFfiSlice* chunk) {
-    if (userdata == (void*)0 || chunk == (const RustFfiSlice*)0) {
+    if (userdata == null || chunk == null) {
         return 1;
     }
     i64* total = (i64*)userdata;

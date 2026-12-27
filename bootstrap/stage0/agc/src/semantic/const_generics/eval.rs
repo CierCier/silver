@@ -263,6 +263,7 @@ fn literal(lit: &L, span: Span, hint: Option<&Type>) -> Result<Value> {
         L::String(_) => P::Str,
         L::Char(_) => P::Char,
         L::Bool(_) => P::Bool,
+        L::Null => return fail(span, msg::UNSUPPORTED),
     };
     let ty = primitive(p, span);
     Value {

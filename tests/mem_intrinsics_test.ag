@@ -60,7 +60,7 @@ i32 main() {
     hay[4096 * 8 - 3] = (u8)'Z';
     @assert(!(mem_find_byte(hay, (u8)'Z', 4096 * 8) != 4096 * 8 - 3), "mem_find_byte(hay, (u8)'Z', 4096 * 8) != 4096 * 8 - 3");
     @assert(!(memchr(hay, (i32)'Z', 4096 * 8) != (u8*)((i64)hay + 4096 * 8 - 3)), "memchr pointer match");
-    @assert(!(memchr(hay, (i32)'?', 4096 * 8) != (u8*)0), "memchr null when absent");
+    @assert(!(memchr(hay, (i32)'?', 4096 * 8) != null), "memchr null when absent");
 
     // String single-byte search fast paths (SSE2 memchr).
     String q = String.from_str("the quick brown fox");

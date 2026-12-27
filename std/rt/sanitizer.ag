@@ -31,7 +31,7 @@ str __silver_asan_default_options() {
 /// Internal: raw byte length of a NUL-terminated string.
 #[no_sanitize("address")]
 private i64 san_cstr_len(const u8* s) {
-    if (s == (const u8*)0) { return 0; }
+    if (s == null) { return 0; }
     i64 n = 0;
     while (s[n] != (u8)0) { n = n + 1; }
     return n;
@@ -40,14 +40,14 @@ private i64 san_cstr_len(const u8* s) {
 /// Internal: writes raw bytes to stderr without allocating.
 #[no_sanitize("address")]
 private void san_write_bytes(const u8* ptr, i64 len) {
-    if (ptr == (const u8*)0 || len <= 0) { return; }
+    if (ptr == null || len <= 0) { return; }
     sys_write(2, (i64)ptr, len);
 }
 
 /// Internal: writes a NUL-terminated string to stderr without allocating.
 #[no_sanitize("address")]
 private void san_write_str(str s) {
-    if (s == (str)0) { return; }
+    if (s == null) { return; }
     san_write_bytes((const u8*)s, san_cstr_len((const u8*)s));
 }
 
@@ -271,7 +271,7 @@ private void san_print_target_line(u8* line_buf, i64 line_len, i64 line, str lab
     san_write_str("^");
     s = 1;
     while (s < span_len) { san_write_str("~"); s = s + 1; }
-    if (label != (str)0 && san_cstr_len((const u8*)label) > 0) {
+    if (label != null && san_cstr_len((const u8*)label) > 0) {
         san_write_str(" ");
         san_write_str(label);
     }
@@ -285,7 +285,7 @@ private void san_print_target_line(u8* line_buf, i64 line_len, i64 line, str lab
 private bool san_print_source_snippet(const u8* path, i64 target_line, str label,
                                       bool color, u8* out_line_text, i64 line_cap) {
     out_line_text[0] = (u8)0;
-    if (path == (const u8*)0 || path[0] == (u8)0 || target_line <= 0) { return false; }
+    if (path == null || path[0] == (u8)0 || target_line <= 0) { return false; }
     i64 fd = sys_open((i64)path, 0, 0);
     if (fd < 0) { return false; }
 
@@ -459,7 +459,7 @@ private void san_print_review_and_fix(const u8* kind, i64 kind_len,
 /// and fix recommendation straight to stderr.
 #[no_sanitize("address")]
 void __silver_asan_report_cb(const u8* report) {
-    if (report == (const u8*)0) { return; }
+    if (report == null) { return; }
     i64 len = san_cstr_len(report);
     if (len == 0) { return; }
     bool color = sys_is_tty(2) != 0;

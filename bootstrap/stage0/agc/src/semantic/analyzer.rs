@@ -540,6 +540,25 @@ impl<'ast> Visit<'ast> for Analyzer {
                     if self.is_type_param(&name.name) {
                         return;
                     }
+                    if name.name == "Ptr" {
+                        match named.generics.as_deref() {
+                            None => self.errors.push(SemanticError {
+                                message: msg::PTR_NEEDS_TYPE_ARG.to_string(),
+                                span: ty.span,
+                            }),
+                            Some([arg]) if matches!(*arg.kind, ast::TypeKind::Value(_)) => {
+                                self.errors.push(SemanticError {
+                                    message: msg::const_generics::TYPE.to_string(),
+                                    span: arg.span,
+                                });
+                            }
+                            Some(args) => self.errors.push(SemanticError {
+                                message: msg::ptr_arity(args.len()),
+                                span: ty.span,
+                            }),
+                        }
+                        return;
+                    }
                     // `Task<T>` is the builtin handle type of `launch`.
                     Some(name).filter(|name| name.name != "Task")
                 }

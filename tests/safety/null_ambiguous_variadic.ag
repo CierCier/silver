@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: cannot infer type for `null`
+extern "C" i32 printf(const u8* fmt, ...);
+
+i32 main() {
+    printf("%p\n", null);
+    return 0;
+}

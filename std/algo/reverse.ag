@@ -6,7 +6,7 @@ import std.slice;
 
 /// Reverse a Vec<T> in-place.
 void reverse<T>(Vec<T>* v) {
-    if (v.data == (T*)0 || v.len <= 1) {
+    if (v.data == null || v.len <= 1) {
         return;
     }
     i64 i = 0;

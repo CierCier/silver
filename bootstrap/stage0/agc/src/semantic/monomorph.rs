@@ -220,7 +220,7 @@ fn type_size(ty: &Type) -> usize {
         | Type::Optional { inner }
         | Type::Task(inner) => type_size(inner),
         Type::Function { params, return_type } => sum(params) + type_size(return_type),
-        Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => 0,
+        Type::Primitive(_) | Type::Unit | Type::Never | Type::Null | Type::Unknown => 0,
     }
 }
 
@@ -1992,7 +1992,7 @@ fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
                 .collect(),
             return_type: Box::new(type_to_ast(return_type, span)),
         }),
-        Type::Unknown => ast::TypeKind::Named(ast::NamedType {
+        Type::Null | Type::Unknown => ast::TypeKind::Named(ast::NamedType {
             path: vec![ast::Identifier {
                 name: "_".to_string(),
                 span,
@@ -2118,7 +2118,7 @@ fn is_concrete_type(ty: &Type, scopes: &Vec<HashSet<String>>) -> bool {
                 && is_concrete_type(return_type, scopes)
         }
         Type::Primitive(_) | Type::Unit | Type::Never => true,
-        Type::Unknown => false,
+        Type::Null | Type::Unknown => false,
     }
 }
 
@@ -2352,7 +2352,7 @@ fn is_concrete(ty: &Type) -> bool {
             return_type,
         } => params.iter().all(is_concrete) && is_concrete(return_type),
         Type::Array { element, .. } => is_concrete(element),
-        Type::Unknown => false,
+        Type::Null | Type::Unknown => false,
     }
 }
 
@@ -2474,7 +2474,7 @@ pub(crate) fn type_mentions_vars(ty: &Type, vars: &HashSet<String>) -> bool {
             params.iter().any(|t| type_mentions_vars(t, vars))
                 || type_mentions_vars(return_type, vars)
         }
-        Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => false,
+        Type::Primitive(_) | Type::Unit | Type::Never | Type::Null | Type::Unknown => false,
     }
 }
 

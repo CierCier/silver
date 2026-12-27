@@ -1,0 +1,6 @@
+// safety: compile-fail
+// error: `Ptr` expects 1 pointee type argument, found 2
+i32 main() {
+    Ptr<i32, u8> p = null;
+    return 0;
+}

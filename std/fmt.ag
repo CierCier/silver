@@ -985,7 +985,7 @@ bool is_valid_utf8(u8* p, i64 len) {
 
 /// Returns the length of the NUL-terminated byte string `p`; 0 for null.
 i64 cstr_len(u8* p) {
-    if (p == (u8*)0) {
+    if (p == null) {
         return 0;
     }
     i64 n = 0;
@@ -1045,7 +1045,7 @@ void silver_rt_print_f64(f64 v) {
 /// Prints the string and a newline to stdout, unbuffered. Prints `<null>`
 /// for null and `<non-utf8>` for invalid UTF-8 instead of the bytes.
 void silver_rt_print_cstr(str ptr) {
-    if (ptr == (str)0) {
+    if (ptr == null) {
         write_stdout((u8*)"<null>\n", 7);
         return;
     }
@@ -1068,7 +1068,7 @@ struct SilverSlice {
 /// NB: unlike the other print functions this does NOT append a newline for
 /// valid payloads (print! not println! in ffi.rs); the null case does.
 void silver_rt_print_bytes(SilverSlice s) {
-    if (s.ptr == (u8*)0) {
+    if (s.ptr == null) {
         write_stdout((u8*)"<null>\n", 7);
         return;
     }
@@ -1091,7 +1091,7 @@ void silver_rt_abort() {
 /// Prints `ptr` and a newline to stderr when it is valid UTF-8, then aborts
 /// via `silver_rt_abort`. Never returns.
 void silver_rt_abort_cstr(str ptr) {
-    if (ptr != (str)0) {
+    if (ptr != null) {
         u8* p = (u8*)ptr;
         i64 len = cstr_len(p);
         // ffi.rs prints the message only when it is valid UTF-8.

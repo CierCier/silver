@@ -11,6 +11,9 @@
 ((identifier) @variable.special
   (#eq? @variable.special "self"))
 
+((identifier) @constant.builtin
+  (#eq? @constant.builtin "null"))
+
 (self) @variable.special
 
 ; A name directly followed by an argument list is a call.

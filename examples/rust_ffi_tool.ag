@@ -12,7 +12,7 @@ import std.ffi;
 i64 g_bytes_read = 0;
 
 i32 count_bytes(void* userdata, const RustFfiSlice* chunk) {
-    if (userdata == (void*)0 || chunk == (const RustFfiSlice*)0) {
+    if (userdata == null || chunk == null) {
         return 1;
     }
     i64* total = (i64*)userdata;

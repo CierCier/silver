@@ -125,7 +125,7 @@ fn structural_send_inner(
         Type::Slice { .. } => {
             Err("slice views are not Send: they borrow memory owned elsewhere".to_string())
         }
-        Type::Unknown => Err("the type is unknown (a prior type error)".to_string()),
+        Type::Null | Type::Unknown => Err("the type is unknown (a prior type error)".to_string()),
         Type::Named { path, generics } => {
             let Some(name) = path.last() else {
                 return Err(format!("type '{}' has no name", path.join("::")));

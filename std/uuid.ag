@@ -119,7 +119,7 @@ impl Uuid {
     /// Constructs a UUID by copying 16 raw bytes from `src`.
     Uuid from_bytes(u8* src) {
         Uuid u;
-        if (src != (u8*)0) {
+        if (src != null) {
             memcpy((void*)&u.bytes[0], (const void*)src, 16);
         } else {
             for (i64 i = 0; i < 16; i = i + 1) {
@@ -149,7 +149,7 @@ impl Uuid {
     ///   - URN 45-char: `urn:uuid:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
     /// Hex characters are case-insensitive.
     Result<Uuid, Error> parse(str text) {
-        if (text == (str)0) {
+        if (text == null) {
             Error err = Error.new(22, "invalid uuid: null pointer");
             return Result<Uuid, Error>.Err(move err);
         }

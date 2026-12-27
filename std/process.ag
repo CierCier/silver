@@ -200,10 +200,10 @@ impl Command {
                 String* s = self.args.get_ptr(i);
                 argv[i + 1] = s.to_str();
             }
-            argv[argc - 1] = (str)0;
+            argv[argc - 1] = null;
 
             // Construct envp
-            str* envp = (str*)0;
+            str* envp = null;
             if (self.env_vars.len() > 0) {
                 i64 envc = self.env_vars.len() + 1;
                 envp = (str*)alloc<str>(envc);
@@ -211,7 +211,7 @@ impl Command {
                     String* e = self.env_vars.get_ptr(i);
                     envp[i] = e.to_str();
                 }
-                envp[envc - 1] = (str)0;
+                envp[envc - 1] = null;
             } else if (!self.clear_env) {
                 envp = (str*)silver_envp();
             }
@@ -256,8 +256,8 @@ impl Command {
         pi[1] = 0;
         pi[2] = 0;
 
-        i32 ok = win_CreateProcessW((u16*)0, wline, (u8*)0, (u8*)0, 1,
-            WIN_CREATE_UNICODE_ENVIRONMENT, wenv, (u16*)0, (u8*)&si[0], (u8*)&pi[0]);
+        i32 ok = win_CreateProcessW(null, wline, null, null, 1,
+            WIN_CREATE_UNICODE_ENVIRONMENT, wenv, null, (u8*)&si[0], (u8*)&pi[0]);
         i64 err = win_last_errno();
         free((void*)wline);
         free((void*)wenv);
@@ -401,8 +401,8 @@ void win_append_quoted_arg(String* line, str arg) {
 u16* win_env_block(&Command cmd) {
     Vec<String> entries = Vec<String>.new();
     i8** env = silver_envp();
-    if (!cmd.clear_env && env != (i8**)0) {
-        for (i64 i = 0; env[i] != (i8*)0; i = i + 1) {
+    if (!cmd.clear_env && env != null) {
+        for (i64 i = 0; env[i] != null; i = i + 1) {
             str entry = (str)env[i];
             if (!win_env_overrides(cmd, entry)) {
                 entries.push(String.from_str(entry));
