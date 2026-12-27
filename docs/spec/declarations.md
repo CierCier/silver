@@ -178,7 +178,7 @@ used with makes one instance, and the program holds all of them. A generic may
 call itself with other type arguments if that leads to finitely many instances. A
 chain of calls that comes back to the same function or method with larger types
 each time has no end, even if a run would stop, and is an error. The compiler
-stops after 64 levels, or earlier if the types get very large.
+stops after 64 levels, or earlier if the types get very large or very many.
 
 ```silver error="generic recursion never stops making new types"
 struct Tag<T> { T value; }

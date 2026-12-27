@@ -61,6 +61,10 @@ const MAX_GROWTH_LEVELS: usize = 64;
 /// doubles at each level and would run out of memory long before the last.
 const MAX_GROWN_TYPE_SIZE: usize = 4096;
 
+/// How many larger instances of its own template one instance may lead to.
+/// Recursion into two larger types doubles them at each level.
+const MAX_GROWN_INSTANCES: usize = 256;
+
 /// One generic instance, for telling a chain that grows forever.
 struct Instance {
     /// Where the template is declared.
@@ -68,6 +72,8 @@ struct Instance {
     name: String,
     size: usize,
     caller: Option<String>,
+    /// The larger instances of the same template that this one led to.
+    grown: usize,
 }
 
 /// Which instance's body asked for each instance first.
@@ -103,21 +109,27 @@ impl Lineage {
         let caller = caller.filter(|caller| self.0.contains_key(*caller)).map(str::to_string);
         let size = mapping.values().map(type_size).sum();
         let mut smaller = Vec::new();
+        let mut origin = None;
         let mut next = caller.as_ref();
-        while let Some(ancestor) = next.and_then(|key| self.0.get(key)) {
+        while let Some((key, ancestor)) = next.and_then(|key| self.0.get_key_value(key)) {
             if ancestor.template == template && ancestor.size < size {
                 smaller.push(ancestor);
+                origin = Some(key.clone());
             }
             next = ancestor.caller.as_ref();
         }
         let too_large = !smaller.is_empty() && size > MAX_GROWN_TYPE_SIZE;
-        if smaller.len() >= MAX_GROWTH_LEVELS || too_large {
+        let too_many = smaller.last().is_some_and(|origin| origin.grown >= MAX_GROWN_INSTANCES);
+        if smaller.len() >= MAX_GROWTH_LEVELS || too_large || too_many {
             let mut first: Vec<&str> = smaller.iter().rev().map(|instance| instance.name.as_str()).collect();
             first.push(&name);
             first.truncate(3);
             return Err(msg::generic_growth_without_end(&first, smaller.len()));
         }
-        self.0.insert(key.clone(), Instance { template, name, size, caller });
+        if let Some(origin) = origin.and_then(|key| self.0.get_mut(&key)) {
+            origin.grown += 1;
+        }
+        self.0.insert(key.clone(), Instance { template, name, size, caller, grown: 0 });
         Ok(key)
     }
 }

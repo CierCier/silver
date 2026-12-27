@@ -1,6 +1,6 @@
 // safety: compile-fail
-// A method that calls itself on a larger type has no last instance either. The
-// types double here, so their size ends the chain before its length does.
+// A method that calls itself on a larger type has no last instance either. Each
+// type holds the previous one twice, which must not double the `Copy` check.
 // error: generic recursion never stops making new types: Pair<Pair<i32>>.grow ->
 struct Pair<T> { T a; T b; }
 

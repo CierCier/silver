@@ -183,8 +183,8 @@ ownership analysis. The existing monomorphizer handles type-only templates.
   - Discovers template types (structs, enums, impls, functions) matching type signatures in `MonomorphRequest`.
   - Replaces type variables with concrete types and mangles the new struct/method names.
   - Instantiates nested generic calls inside monomorphized code to fixpoint.
-- Copies of one body share source spans. A call is matched to an instance by the callee type that the checker recorded on it, never by span alone, and templates are left as written.
-- `Lineage` records which instance asked for each new one, and rejects a chain whose types grow for `MAX_GROWTH_LEVELS`. `check_instance_calls` compares every call of a generic function's instance with the recorded callee type before codegen.
+- Copies of one body share source spans. A call without written type arguments is matched to an instance by the callee type that the checker recorded on it, never by span alone; a call with them is matched by those arguments. Templates are left as written.
+- `Lineage` records which instance asked for each new one, and rejects a chain whose types grow for `MAX_GROWTH_LEVELS`, or that reaches too large a type or too many instances first. `check_instance_calls` compares every call of a generic function's instance with the recorded callee type before codegen. Method calls record no callee type, so it does not cover them.
 
 #### 8. Codegen (`codegen/llvm_ir/`)
 - Leverages the `inkwell` LLVM bindings wrapper.

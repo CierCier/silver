@@ -1,0 +1,19 @@
+// safety: compile-fail
+// Two larger types at each step double the instances long before one chain is
+// long, so their number ends the recursion as well.
+// error: generic recursion never stops making new types: grow<
+struct Left<T> { T value; }
+struct Right<T> { T value; }
+
+void grow<T{Copy}>(&T value) {
+    Left<T> left = { .value = *value };
+    Right<T> right = { .value = *value };
+    grow(&left);
+    grow(&right);
+}
+
+i32 main() {
+    i32 start = 1;
+    grow(&start);
+    return 0;
+}
