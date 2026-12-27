@@ -820,6 +820,10 @@ pub fn duplicate_generic_parameter(name: &str) -> String {
     format!("duplicate generic parameter '{name}'")
 }
 
+pub fn hidden_generic_parameter(name: &str, method: &str, owner: &str) -> String {
+    format!("generic parameter '{name}' of `{method}` hides the one of its {owner}; rename one of them")
+}
+
 pub fn duplicate_lifetime_parameter(name: &str) -> String {
     format!("duplicate lifetime parameter `'{name}`")
 }

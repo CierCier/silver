@@ -164,6 +164,19 @@ struct Pair<T, const i64 T> { T value; }
 i32 main() { return 0; }
 ```
 
+**`generic.hidden`** A method's type or constant parameter cannot have the name of
+one of its `impl` or trait, also of one that the `impl`'s type introduces without
+a list (`impl Box<T>`). Another type can have the name: inside the generic it
+means the parameter.
+
+```silver error="hides the one of its impl"
+struct Box<T> { T value; }
+impl<T> Box<T> { i64 size<T>(&self, T _x) { return @size(T); } }
+i32 main() { return 0; }
+```
+
+Tests: `generic_hidden_parameter`, `trait_default_parameter_names_ok`
+
 **`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. `where T{A}` after
 the signature says the same. Each call checks that the type arguments implement
 the bounds.

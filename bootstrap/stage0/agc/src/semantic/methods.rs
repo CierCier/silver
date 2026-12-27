@@ -4,10 +4,11 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::mangling;
+use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
 use crate::semantic::monomorph::{mangle_name, settle_late_calls, type_param_names};
 use crate::semantic::typeck::TypeChecker;
@@ -59,6 +60,60 @@ fn generics_key(generics: Option<&ast::Generics>) -> String {
     format!("<{}>", parts.join(", "))
 }
 
+/// The methods whose own type or const parameters have the name of one of their
+/// impl or trait. The body could not name that one, and a call could not say
+/// which of the two it binds.
+pub(crate) fn hidden_params(program: &ast::Program, modules: &[ModuleArtifact]) -> Vec<Diagnostic> {
+    // The parser takes a type of another file for an implicit parameter.
+    let declared = program.items.iter().filter_map(|item| match &item.kind {
+        ast::ItemKind::Struct(item) => Some(&item.name.name),
+        ast::ItemKind::Enum(item) => Some(&item.name.name),
+        ast::ItemKind::TypeAlias(item) => Some(&item.name.name),
+        _ => None,
+    });
+    let exports = modules.iter().flat_map(|module| &module.exports);
+    let exported = exports.filter(|export| export.is_type()).map(|export| &export.name);
+    let types: HashSet<&String> = declared.chain(exported).collect();
+    let mut errors = Vec::new();
+    let mut check = |owner: &str, outer: &[String], method: &str, generics: Option<&ast::Generics>| {
+        for param in param_names(generics).filter(|param| outer.contains(&param.name)) {
+            let message = msg::hidden_generic_parameter(&param.name, method, owner);
+            errors.push(Diagnostic::error(param.span, message));
+        }
+    };
+    for item in &program.items {
+        match &item.kind {
+            ast::ItemKind::Impl(impl_item) => {
+                let mut outer: Vec<_> = param_names(impl_item.generics.as_ref()).map(|param| param.name.clone()).collect();
+                outer.extend(impl_item.implicit_type_params.iter().filter(|name| !types.contains(name)).cloned());
+                for member in &impl_item.items {
+                    if let ast::ImplItemKind::Function(method) = member {
+                        check("impl", &outer, &method.name.name, method.generics.as_ref());
+                    }
+                }
+            }
+            ast::ItemKind::Trait(trait_item) => {
+                let outer: Vec<_> = param_names(trait_item.generics.as_ref()).map(|param| param.name.clone()).collect();
+                for member in &trait_item.items {
+                    if let ast::TraitItemKind::Function(method) = member {
+                        check("trait", &outer, &method.name.name, method.generics.as_ref());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    errors
+}
+
+fn param_names(generics: Option<&ast::Generics>) -> impl Iterator<Item = &ast::Identifier> {
+    generics.into_iter().flat_map(|generics| &generics.params).filter_map(|param| match param {
+        ast::GenericParam::Type(param) => Some(&param.name),
+        ast::GenericParam::Const { name, .. } => Some(name),
+        ast::GenericParam::Lifetime(_) => None,
+    })
+}
+
 /// The type parameters that a call of `method` binds: those of the impl, then
 /// the method's own.
 pub(crate) fn method_type_params(impl_item: &ast::ImplItem, method: &ast::ImplFunction) -> Vec<String> {
@@ -66,11 +121,7 @@ pub(crate) fn method_type_params(impl_item: &ast::ImplItem, method: &ast::ImplFu
     if params.is_empty() {
         params = impl_item.implicit_type_params.clone();
     }
-    for param in type_param_names(method.generics.as_ref()) {
-        if !params.contains(&param) {
-            params.push(param);
-        }
-    }
+    params.extend(type_param_names(method.generics.as_ref()));
     params
 }
 

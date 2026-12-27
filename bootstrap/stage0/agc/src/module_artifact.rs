@@ -162,6 +162,10 @@ pub struct ModuleTraitRef {
 }
 
 impl ModuleExport {
+    pub fn is_type(&self) -> bool {
+        matches!(self.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+    }
+
     /// An export with nothing but its identity; callers fill in the rest.
     pub fn new(kind: ExportKind, name: impl Into<String>, signature: impl Into<String>) -> Self {
         Self {
@@ -365,10 +369,7 @@ impl ModuleArtifact {
         // Each was parsed without the module's other declarations, so it took
         // their names for type parameters.
         let is_type = |name: &String| {
-            self.exports.iter().any(|export| {
-                matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
-                    && export.name == *name
-            })
+            self.exports.iter().any(|export| export.is_type() && export.name == *name)
         };
         for (_, item) in &mut items {
             if let ast::ItemKind::Impl(impl_item) = &mut item.kind {

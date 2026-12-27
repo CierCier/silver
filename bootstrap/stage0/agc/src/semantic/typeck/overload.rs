@@ -874,9 +874,12 @@ impl TypeChecker {
             let Some(mut mapping) = self.bind_owner(&candidate, target, expected) else {
                 continue;
             };
-            for own in Self::type_param_names(candidate.source_method.generics.as_ref()) {
-                let decided = site.type_arguments.iter().find(|(name, _)| *name == own);
-                mapping.extend(decided.cloned());
+            // An impl can list the trait's names in another order. A copied
+            // default can have others, in the trait's order.
+            let own: Vec<_> = Self::type_param_names(candidate.source_method.generics.as_ref()).collect();
+            for (index, (name, argument)) in site.type_arguments.iter().enumerate() {
+                let param = if own.contains(name) { Some(name) } else { own.get(index) };
+                mapping.extend(param.map(|param| (param.clone(), argument.clone())));
             }
             let variadic = candidate.has_variadic_parameter();
             let takes_receiver = instance && (variadic || candidate.params.len() == arg_types.len() + 1);

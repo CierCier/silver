@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::parser::ast;
 use crate::types::Type;
 
-use super::monomorph::{substitute_ast_type, substitute_block_types};
+use super::monomorph::{substitute_ast_type, substitute_block_types, type_param_names};
 
 /// Gives every trait impl in `program` the default methods it lacks.
 pub fn materialize_trait_defaults(program: &mut ast::Program) {
@@ -169,7 +169,8 @@ fn copy_defaults(
         if declared || !bounds_hold(function, &mapping, &impl_params, implemented) {
             continue;
         }
-        copies.push(instantiate(function, body, &impl_item.self_type, &mapping, &impl_params));
+        let own = own_param_names(function, &mapping, &impl_params);
+        copies.push(instantiate(function, body, &impl_item.self_type, &mapping, &impl_params, &own));
     }
     impl_item.items.extend(copies.into_iter().map(|mut f| {
         if instance {
@@ -178,6 +179,30 @@ fn copy_defaults(
         }
         ast::ImplItemKind::Function(Box::new(f))
     }));
+}
+
+/// New names for the type parameters of `function` that mean something else in
+/// the impl: they are its own, one of its parameters, or in a type that replaces
+/// a name of the trait.
+fn own_param_names(
+    function: &ast::TraitFunction,
+    mapping: &HashMap<String, Type>,
+    impl_params: &[String],
+) -> HashMap<String, String> {
+    let own = type_param_names(function.generics.as_ref());
+    let is_taken = |name: &String| {
+        impl_params.contains(name)
+            || mapping.iter().any(|(from, to)| from == name || mentions_any(to, std::slice::from_ref(name)))
+    };
+    let mut names = HashMap::default();
+    for param in own.iter().filter(|param| is_taken(param)) {
+        let mut name = format!("{param}__own");
+        while is_taken(&name) || own.contains(&name) {
+            name.push('_');
+        }
+        names.insert(param.clone(), name);
+    }
+    names
 }
 
 /// The type parameters an impl declares, explicitly or implicitly.
@@ -269,14 +294,20 @@ fn mentions_any(ty: &Type, params: &[String]) -> bool {
 }
 
 /// Returns the impl method that trait default `function` becomes under
-/// `mapping`.
+/// `mapping`, with the names in `own` for its type parameters.
 fn instantiate(
     function: &ast::TraitFunction,
     body: &ast::Block,
     self_type: &ast::Type,
     mapping: &HashMap<String, Type>,
     impl_params: &[String],
+    own: &HashMap<String, String>,
 ) -> ast::ImplFunction {
+    let mut mapping = mapping.clone();
+    for (param, name) in own {
+        mapping.insert(param.clone(), Type::Named { path: vec![name.clone()], generics: Vec::new() });
+    }
+    let mapping = &mapping;
     // Receivers still spell `Self` here, which classification expects.
     let method_kind = crate::parser::classify_impl_method(&function.parameters, self_type);
     let parameters = function
@@ -303,6 +334,9 @@ fn instantiate(
     if let Some(generics) = generics.as_mut() {
         for param in &mut generics.params {
             if let ast::GenericParam::Type(param) = param {
+                if let Some(name) = own.get(&param.name.name) {
+                    param.name.name = name.clone();
+                }
                 for bound in &mut param.bounds {
                     substitute_trait_ref(&mut bound.trait_ref, mapping);
                 }
@@ -311,8 +345,15 @@ fn instantiate(
     }
     let mut body_bounds = Vec::new();
     if let Some(clause) = generics.as_mut().and_then(|g| g.where_clause.as_mut()) {
-        clause.predicates.retain(|predicate| {
-            if mapped_bounded_name(predicate, mapping).is_none() {
+        clause.predicates.retain_mut(|predicate| {
+            let is_own = match mapped_bounded_name(predicate, mapping) {
+                Some(name) => own.contains_key(name),
+                None => return true,
+            };
+            if let ast::WherePredicate::Type { bounded_type, .. } = predicate
+                && is_own
+            {
+                *bounded_type = substitute_ast_type(bounded_type, mapping);
                 return true;
             }
             if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {

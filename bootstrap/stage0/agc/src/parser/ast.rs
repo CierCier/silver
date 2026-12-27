@@ -890,8 +890,8 @@ pub struct BoundMethod {
     pub is_static: bool,
     /// The types of the arguments, as they decide between overloads.
     pub arguments: Vec<crate::types::Type>,
-    /// The method's own type parameters, which each impl of the trait names
-    /// alike, with what the call bound them to.
+    /// The type parameters that the trait's method has, and what the call bound
+    /// them to.
     pub type_arguments: Vec<(String, crate::types::Type)>,
 }
 

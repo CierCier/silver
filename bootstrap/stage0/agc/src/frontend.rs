@@ -322,6 +322,11 @@ impl Frontend {
     fn run(&mut self, input: &Path, loader: &ModuleLoader, options: &FrontendOptions) -> Phase {
         self.lower_imports(input, loader, options)?;
         let cfg_set = self.configure(loader)?;
+        let hidden_params = semantic::methods::hidden_params(&self.program, &self.imported_modules);
+        if options.tooling.is_none() && !hidden_params.is_empty() {
+            return Err(hidden_params);
+        }
+        semantic::trait_defaults::materialize_trait_defaults(&mut self.program);
         self.link_libs = collect_program_link_libraries(&self.program)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.expand_macros()?;
@@ -355,7 +360,7 @@ impl Frontend {
         let name_errors = match self.resolve_names() {
             Err(errors) if options.tooling.is_none() => return Err(errors),
             // An editor still wants the types of everything else.
-            result => result.err().unwrap_or_default(),
+            result => hidden_params.into_iter().chain(result.err().unwrap_or_default()).collect::<Vec<_>>(),
         };
         let mut checker = TypeChecker::new().with_imported_modules(&self.imported_modules);
         checker.const_obligations = const_generics.obligations;
@@ -495,7 +500,6 @@ impl Frontend {
                 .collect(),
         )?;
         semantic::cfg_hook::fold_and_prune(&mut self.program, &cfg_set);
-        semantic::trait_defaults::materialize_trait_defaults(&mut self.program);
         profiler::end_phase("cfg");
         Ok(cfg_set)
     }
