@@ -25,12 +25,12 @@ void server_h2_worker(i32 fd) {
         w.set_header("Content-Type", "text/plain");
         w.set_header("X-Proto-Echo", r.proto());
         w.write_header(200);
-        w.write_str("hello h2 world");
+        @assert(w.write_str("hello h2 world").is_ok());
     });
     s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
         w.set_header("Content-Type", "text/plain");
         w.write_header(200);
-        w.write_str(r.body_str());
+        @assert(w.write_str(r.body_str()).is_ok());
     });
 
     // Serve 3 connections: 2 HTTP/2 connections and 1 HTTP/1.1 connection
@@ -71,7 +71,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i32 lfd = listener.take_fd();

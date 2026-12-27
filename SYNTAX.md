@@ -2069,6 +2069,18 @@ arithmetic, and linear algebra.
 
 ### Error Handling
 
+Handle a `Result` before continuing, return it to the caller, or bind it.
+A bare `save();` is an error if `save` returns a `Result`. The same rule applies
+to `wait task;`, loop increments and unused match arms. Use `let _ = save();`
+only when both outcomes can safely be ignored. Each `let _` holds its value
+until the block ends. You can repeat it, but cannot read the value through `_`.
+
+**Migration for `stmt.expr` and `decl.var`.** Replace a bare `save();` with
+`return save();` when the caller expects the same result, or check the error
+locally with `if (save().is_err()) { return 1; }`. When cleanup must preserve
+an earlier error, write `let _ = try_close(fd);`. Give an old `let _` binding
+a name if you need to refer to it later.
+
 Silver uses explicit return values for recoverable failures. `Optional<T>` and
 `Result<T, E>` are payload enums; inspect them with `match` or their predicate
 methods before extracting a value. There is no exception mechanism.

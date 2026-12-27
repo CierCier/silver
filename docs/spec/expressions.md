@@ -280,4 +280,15 @@ i32 main() {
 Tests: `defer_*`, `view_defer_after_drop`
 
 **`stmt.expr`** An expression followed by `;` is a statement. Its result is
-destroyed at once. Ignoring a result is allowed.
+destroyed at once. A discarded expression of type `Result<T, E>` is an error.
+This includes a `wait`, a loop increment and each arm (including its block
+tail) of a discarded `match`. An assignment stores the value. A binding,
+including `let _ = expression;`, also counts as a use.
+
+```silver error="ignored Result"
+import std.result;
+Result<i32, i32> save() { return Ok(1); }
+i32 main() { save(); return 0; }
+```
+
+Tests: `ignored_result*`

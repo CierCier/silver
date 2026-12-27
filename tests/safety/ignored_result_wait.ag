@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: ignored Result
+import std.result;
+import std.thread;
+
+Result<i32, i32> save() { return Ok(1); }
+
+i32 main() {
+    let task = launch save();
+    wait task;
+    return 0;
+}

@@ -806,7 +806,7 @@ impl String {
         while (true) {
             Result<i64, Error> r_read = try_read(fd, &buf[0], 4096);
             if (r_read.is_err()) {
-                try_close(fd);
+                let _ = try_close(fd);
                 out.drop();
                 return Err(r_read.errno(), r_read.err_name());
             }
@@ -816,7 +816,8 @@ impl String {
             }
             out.push_bytes(&buf[0], n);
         }
-        try_close(fd);
+        // The whole text is read, so a failed close loses nothing.
+        let _ = try_close(fd);
         return Ok(move out);
     }
 }

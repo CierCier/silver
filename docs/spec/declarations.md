@@ -55,6 +55,8 @@ Tests: `extern_call_result`, `cast_c_*`
 
 **`decl.var`** `T name = value;` declares a variable, and `let name = value;` takes
 the type from the value. Variables can change. There is no `mut` on a variable.
+`let _ = value;` keeps the value until the block ends but gives it no name, so one
+block can have several.
 
 **`decl.const`** A `const` variable cannot change after it is initialized, directly
 or through a `&mut` borrow. On a pointer, `const` applies to the value pointed

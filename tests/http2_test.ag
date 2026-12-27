@@ -33,12 +33,12 @@ void server_worker(i32 fd) {
     s.get("/hello", (ResponseWriter* w, HttpRequest* _r) => {
         w.set_header("content-type", "text/plain");
         w.write_header(200);
-        w.write_str("hello h2");
+        @assert(w.write_str("hello h2").is_ok());
     });
     s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
         w.set_header("content-type", "text/plain");
         w.write_header(200);
-        w.write_str(r.body_str());
+        @assert(w.write_str(r.body_str()).is_ok());
     });
 
     Result<i64, Error> a = listener.accept();
@@ -64,7 +64,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i32 lfd = listener.take_fd();

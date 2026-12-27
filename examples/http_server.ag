@@ -23,24 +23,24 @@ i32 main() {
         w.set_header("Content-Type", "text/plain; charset=utf-8");
         w.set_header("Content-Length", "144");
         w.write_header(200);
-        w.write_str("Welcome to Silver HTTP Server!\nEndpoints:\n  /plaintext - Fast throughput benchmark\n  /json      - JSON payload\n  /echo      - Echo request body\n");
+        let _ = w.write_str("Welcome to Silver HTTP Server!\nEndpoints:\n  /plaintext - Fast throughput benchmark\n  /json      - JSON payload\n  /echo      - Echo request body\n");
     });
     server.get("/plaintext", (ResponseWriter* w, HttpRequest* _r) => {
         w.set_header("Content-Type", "text/plain");
         w.set_header("Content-Length", "14");
         w.write_header(200);
-        w.write_str("Hello, World!\n");
+        let _ = w.write_str("Hello, World!\n");
     });
     server.get("/json", (ResponseWriter* w, HttpRequest* _r) => {
         w.set_header("Content-Type", "application/json");
         w.set_header("Content-Length", "28");
         w.write_header(200);
-        w.write_str("{\"message\":\"Hello, World!\"}\n");
+        let _ = w.write_str("{\"message\":\"Hello, World!\"}\n");
     });
     server.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
         w.set_header("Content-Type", "text/plain");
         w.write_header(200);
-        w.write_str(r.body_str());
+        let _ = w.write_str(r.body_str());
     });
 
     @println("=========================================================");
