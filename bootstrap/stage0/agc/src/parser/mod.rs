@@ -62,16 +62,12 @@ fn parse_with(tokens: Vec<LexToken>, names: Names) -> Result<Program, ParseError
     Ok(program)
 }
 
-/// The names that are types in `source`, which `parse_published` needs to read
-/// one of its declarations. `source` has parsed before.
+/// The names that are types everywhere in `source`, which `parse_published`
+/// needs to read one of its declarations.
 pub fn type_names(source: &str) -> Vec<String> {
-    let Ok(tokens) = lex_with_source(source, 0) else {
-        return Vec::new();
-    };
-    let (tokens, _) = split_comments(tokens);
-    let mut parser = Parser::new(&tokens, Names::default());
-    let _ = parser.program();
-    let mut names: Vec<String> = parser.names.types.into_iter().collect();
+    let mut seeded = Names::default();
+    seeded.seed(&split_comments(lex_with_source(source, 0).unwrap_or_default()).0);
+    let mut names: Vec<String> = seeded.types.into_iter().collect();
     names.sort_unstable();
     names
 }

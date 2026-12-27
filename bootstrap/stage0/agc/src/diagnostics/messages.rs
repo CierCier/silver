@@ -1098,6 +1098,11 @@ pub fn invalid_published_declaration(text: &str, reason: &str) -> String {
     format!("invalid module interface: published declaration `{start}` cannot be read: {reason}")
 }
 
+/// The note says what is wrong.
+pub fn invalid_published_use(module: &str) -> String {
+    format!("cannot import `{module}`: a declaration that it publishes is invalid; rebuild the module")
+}
+
 pub fn published_syntax_error(line: u32, column: u32, error: &str) -> String {
     format!("{error} (line {line}, column {column} of the declaration)")
 }

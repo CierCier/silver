@@ -25,7 +25,8 @@ use crate::lexer::{LexToken, Span, Token};
 /// Names that decide whether `name ...` starts a declaration.
 #[derive(Default)]
 pub(crate) struct Names {
-    /// Structs, enums, traits, imported names and type parameters seen so far.
+    /// The file's structs, enums, traits and imported names, wherever they are,
+    /// and the type parameters in scope.
     pub types: FxHashSet<String>,
     /// Types declared in this file, without type parameters: a bare name in an
     /// impl's self type that is not one of these is a parameter.

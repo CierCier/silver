@@ -65,6 +65,8 @@ pub struct FileImportResolverHook<'a> {
     seen_modules: HashSet<String>,
     seen_files: HashSet<PathBuf>,
     module_imports: Vec<(String, ModuleArtifact)>,
+    /// Where the source imports each of those, unless another module does.
+    import_spans: HashMap<String, lexer::Span>,
     file_cache: Option<&'a Mutex<FileItemCache>>,
     /// Whether the default `std.sys.entry` import (the `_start` entry point)
     /// is injected. Libraries emitted as modules have no entry point of
@@ -87,6 +89,7 @@ impl<'a> FileImportResolverHook<'a> {
             seen_modules: HashSet::default(),
             seen_files: HashSet::default(),
             module_imports: Vec::new(),
+            import_spans: HashMap::default(),
             file_cache: None,
             include_entry_import: true,
             pending_selections: Vec::new(),
@@ -198,8 +201,11 @@ impl<'a> FileImportResolverHook<'a> {
         // bring the module's macros into the importing program before expansion.
         let cfg_set = self.cfg_set();
         let mut imported_macros = Vec::new();
-        for (_, artifact) in &mut self.module_imports {
-            artifact.set_active_cfg(cfg_set.clone())?;
+        for (module_path, artifact) in &mut self.module_imports {
+            artifact.set_active_cfg(cfg_set.clone()).map_err(|errors| {
+                let import = self.import_spans.get(module_path).copied();
+                errors.into_iter().map(|error| in_module(error, module_path, import)).collect::<Vec<_>>()
+            })?;
             imported_macros.extend_from_slice(artifact.macro_items());
         }
         program.items.splice(0..0, imported_macros);
@@ -283,6 +289,13 @@ impl<'a> FileImportResolverHook<'a> {
             }
         }
         Ok(())
+    }
+
+    fn import_module(&mut self, path: &[ast::Identifier], module: String, artifact: ModuleArtifact) {
+        if let Some(span) = import_span(path) {
+            self.import_spans.insert(module.clone(), span);
+        }
+        self.module_imports.push((module, artifact));
     }
 
     /// Lowers an import that no source spells, giving what it pulls in.
@@ -407,7 +420,7 @@ impl<'a> FileImportResolverHook<'a> {
                                         cached.key.hash_hex
                                     ));
                                 }
-                                self.module_imports.push((resolved.module_path.clone(), artifact));
+                                self.import_module(&import_item.path, resolved.module_path, artifact);
                                 continue;
                             }
                         }
@@ -470,8 +483,7 @@ impl<'a> FileImportResolverHook<'a> {
                 ResolvedSourceImportKind::Module => {
                     let artifact = ModuleArtifact::from_path(&resolved.source_path)
                         .map_err(|error| vec![import_error(&import_item.path, error)])?;
-                    self.module_imports
-                        .push((resolved.module_path.clone(), artifact));
+                    self.import_module(&import_item.path, resolved.module_path, artifact);
                 }
             }
         }
@@ -533,12 +545,24 @@ fn cfg_diagnostics(errors: Vec<crate::cfg::CfgError>) -> Vec<Diagnostic> {
 }
 
 /// An implicit import has no source location.
+fn import_span(path: &[ast::Identifier]) -> Option<lexer::Span> {
+    let first = path.first().filter(|first| !first.span.is_synthetic())?;
+    Some(first.span.extend_to(&path.last()?.span))
+}
+
 fn import_error(path: &[ast::Identifier], message: String) -> Diagnostic {
-    match (path.first(), path.last()) {
-        (Some(first), Some(last)) if !first.span.is_synthetic() => {
-            Diagnostic::error(first.span.extend_to(&last.span), message)
-        }
-        _ => Diagnostic::unlocated(message),
+    match import_span(path) {
+        Some(span) => Diagnostic::error(span, message),
+        None => Diagnostic::unlocated(message),
+    }
+}
+
+/// `error`, in a declaration that the module publishes, at the module's import.
+fn in_module(error: Diagnostic, module: &str, import: Option<lexer::Span>) -> Diagnostic {
+    match import {
+        Some(span) => Diagnostic::error(span, msg::invalid_published_use(module))
+            .with_note(error.span, Some(error.message)),
+        None => error,
     }
 }
 

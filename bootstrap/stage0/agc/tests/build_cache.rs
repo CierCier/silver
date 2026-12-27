@@ -783,6 +783,7 @@ fn an_invalid_published_declaration_fails_the_import() {
     for main in [uses, unused] {
         let (success, stderr) = check(main);
         assert!(!success && stderr.contains("twice") && !stderr.contains("unknown builtin"), "{stderr}");
+        assert!(stderr.contains("main.ag:1:8") && stderr.contains("cannot import `helper`"), "{stderr}");
     }
 }
 
@@ -860,19 +861,23 @@ fn published_bodies_are_read_with_the_type_names_of_their_module() {
          i64 suffix<T>(T n) { Foo a = { .x = 5 }; Foo* p[2]; p[1] = &a; return p[1].x + (i64)n; }\n\
          i64 imported<T>(T n) { Shape a = { .sides = 4 }; Shape*[2] p; p[1] = &a; return p[1].sides + (i64)n; }\n\
          i64 parameter<T>(T n) { T*[2] p; p[1] = &n; return (i64)*p[1]; }\n\
-         i64 sized<const i64 N>() { Foo a = { .x = N }; Foo*[2] p; p[1] = &a; return p[1].x; }\n",
+         i64 sized<const i64 N>() { Foo a = { .x = N }; Foo*[2] p; p[1] = &a; return p[1].x; }\n\
+         i64 tick() { return 1; }\n\
+         i64 product<T>(T _v, i64 n) { n * tick(); return n; }\n\
+         struct Later<n> { n value; }\n",
     );
     p.write(
         "main.ag",
         "import helper;\n\
          i32 main() {\n\
-             return (i32)(local<i32>(1) + suffix<i32>(2) + imported<i32>(3) + parameter<i32>(4) + sized<6>());\n\
+             return (i32)(local<i32>(1) + suffix<i32>(2) + imported<i32>(3) + parameter<i32>(4) + sized<6>()\n\
+                 + product<i32>(1, 5));\n\
          }\n",
     );
     for cache in [&["--no-cache"][..], &["--cache-dir", "cache"], &["--cache-dir", "cache"]] {
         let (build, bin) = p.link(cache, "program");
         assert_success(&build, &format!("{cache:?}"));
-        assert_exit(&bin, 30, &format!("{cache:?}"));
+        assert_exit(&bin, 35, &format!("{cache:?}"));
     }
 }
 

@@ -26,7 +26,7 @@ Rust name, such as `"Function"`.
 | `native_libs`, `native_lib_paths` | Libraries to link and where to look for them |
 | `generic_templates`, `const_templates` | Source text of declarations that importers specialize |
 | `template_facts` | What type checking decided about the expressions in `generic_templates` |
-| `type_names` | The names that are types in the module's source |
+| `type_names` | The names that are types everywhere in the module's source |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
 
 Change the version byte with any change to these types or to what their strings mean.
@@ -42,8 +42,9 @@ implementations with no methods. Bound checking uses these templates rather than
 the optional trait name on a method export.
 
 Each text in `generic_templates` and `const_templates` is exactly one
-declaration that the module's source writes out. Generic instances and lowered
-lambdas are not published. Whether `Name*[2] p;` declares `p` depends on `Name`
+declaration that the module's source writes out, except that `const_templates`
+also holds `type <symbol> = <spelling>;` for each const instance that an export
+names. Other instances and lowered lambdas are not published. Whether `Name*[2] p;` declares `p` depends on `Name`
 being a type, so the text is parsed with the module's `type_names`.
 
 An interface with a text that does not parse, or that is not one declaration, is
