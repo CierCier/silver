@@ -149,14 +149,15 @@ impl TypeChecker {
         if !self.infer_assoc_bindings(bounds, type_params, &mut mapping) {
             return;
         }
-        // A bound of a parameter that is still open is checked once it is bound.
-        let open: HashSet<String> =
-            type_params.iter().filter(|param| !mapping.contains_key(*param)).cloned().collect();
-        let decided: Vec<TypeBoundPredicate> =
-            bounds.iter().filter_map(|predicate| predicate.without(&open)).collect();
-        let bounds = &decided;
-        if !self.bounds_hold_quietly(bounds, &mapping, span) {
-            fits.unmet.get_or_insert_with(|| (bounds.to_vec(), mapping));
+        // A parameter that is still open can become any type, but a bound that
+        // no type for it meets rules the candidate out already. The rest is
+        // checked once the parameter is bound.
+        let mut known = mapping.clone();
+        for param in type_params {
+            known.entry(param.clone()).or_insert(Type::Unknown);
+        }
+        if !self.bounds_hold_quietly(bounds, &known, span) {
+            fits.unmet.get_or_insert_with(|| (bounds.to_vec(), known));
             return;
         }
         fits.fits.push(Fit { rank, mapping, signature });

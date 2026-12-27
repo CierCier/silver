@@ -373,12 +373,8 @@ impl TypeChecker {
         let [param] = path.as_slice() else {
             return false;
         };
-        // An argument that is not inferred yet matches any.
         let matches = |declared: &[Type]| {
-            declared.is_empty()
-                || declared.iter().zip(args).all(|(declared, wanted)| {
-                    declared == wanted || matches!(wanted, Type::Unknown)
-                })
+            declared.is_empty() || declared.iter().zip(args).all(|(declared, wanted)| self.could_be(wanted, declared))
         };
         generics.is_empty()
             && self.current_bounds.contains_key(param)
