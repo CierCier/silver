@@ -10,7 +10,7 @@ repository = "https://github.com/CierCier/silver"
 # contains the generated parser; `tools/check.sh` fails when it falls behind.
 [grammars.silver]
 repository = "https://github.com/CierCier/silver"
-rev = "63a78840861d961e1b6934ab8516ff7ec5a2cd95"
+rev = "a255b72f6a977b0c766383c2f553b985f0097394"
 path = "tools/tree-sitter-silver"
 
 [language_servers.aglsp]
