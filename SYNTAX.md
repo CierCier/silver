@@ -630,7 +630,7 @@ enum SYSCALL {
 // Algebraic data type
 enum Shape {
     Circle(f64);                          // tuple variant
-    Rectangle { f64 width; f64 height; }  // struct variant
+    Rectangle { f64 width; f64 height; }; // struct variant
     Point;                                // unit variant
 }
 ```

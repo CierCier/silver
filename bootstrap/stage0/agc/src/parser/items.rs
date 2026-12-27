@@ -876,12 +876,12 @@ impl<'t> Parser<'t> {
             return Ok(None);
         };
         let Some(text) = tag.strip_prefix("display:").filter(|text| !text.is_empty()) else {
-            return self.error(format!("invalid variant tag \"{tag}\"; expected \"display:text\""));
+            return self.error(msg::invalid_variant_tag(tag));
         };
         let text = text.to_string();
         self.pos += 1;
         if matches!(self.peek(), Some(Token::StringLiteral(_))) {
-            return self.error("a variant has at most one tag");
+            return self.error(msg::ONE_VARIANT_TAG);
         }
         Ok(Some(text))
     }

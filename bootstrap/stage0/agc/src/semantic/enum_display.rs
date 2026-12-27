@@ -102,8 +102,9 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
             None => format!("{}({})", variant.name.name, vec!["{}"; values.len()].join(", ")),
         };
         let operands: String = values.iter().map(|value| format!(", {value}")).collect();
+        // Qualified: a bare lowercase name is a variable that matches anything.
         source.push_str(&format!(
-            "            {}{pattern} : {{ @fprint(out, \"{text}\"{operands}); }},\n",
+            "            {name}.{}{pattern} : {{ @fprint(out, \"{text}\"{operands}); }},\n",
             variant.name.name
         ));
     }

@@ -1675,6 +1675,7 @@ fn an_imported_enum_prints_its_display_tags() {
         "failure.ag",
         r#"enum Failure { At(i64) "display:bad byte at {}"; TooLong; }
 enum Slot<T> { Full(T) "display:slot holds {}"; Free; }
+enum block<T, const i64 N> { empty; first(T) "display:first {}"; }
 Failure late() { return Failure.At(17); }
 "#,
     );
@@ -1687,6 +1688,10 @@ i32 main() {
     Slot<i64> full = Slot<i64>.Full(8);
     String text = @format("{}, {}, {}, {}", late(), Failure.TooLong, full, show(Failure.At(9)));
     if (!text.equals("bad byte at 17, TooLong, slot holds 8, [bad byte at 9]")) { return 1; }
+    block<i64, 4> first = block<i64, 4>.first(8);
+    block<i64, 4> empty = block<i64, 4>.empty;
+    String lower = @format("{}, {}", first, empty);
+    if (!lower.equals("first 8, empty")) { return 2; }
     return 0;
 }
 "#,

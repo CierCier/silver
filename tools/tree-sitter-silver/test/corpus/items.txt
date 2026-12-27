@@ -68,7 +68,7 @@ Enum variants
 
 enum Shape {
     Circle(f64);
-    Rectangle { f64 width; f64 height; }
+    Rectangle { f64 width; f64 height; };
     Point;
     Tagged = 0x10;
 }
@@ -733,6 +733,7 @@ enum Failure {
   At(i64) "display:invalid byte at {}";
   Code = 3 "display:code three";
   Pair { i64 a; } "display:pair {}";
+  Known { i64 a; } = 9 "display:known {}";
 }
 
 --------------------------------------------------------------------------------
@@ -760,4 +761,12 @@ enum Failure {
           (field_declaration
             (primitive_type)
             (identifier)))
+        (string_literal))
+      (enum_variant
+        (identifier)
+        (field_list
+          (field_declaration
+            (primitive_type)
+            (identifier)))
+        (number_literal)
         (string_literal)))))

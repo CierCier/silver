@@ -167,8 +167,9 @@ module.exports = grammar({
       seq(
         field('name', $.identifier),
         field('payload', $.field_list),
+        optional(seq('=', optional('-'), field('value', $.number_literal))),
         optional(field('tag', $.string_literal)),
-        optional(';'),
+        ';',
       ),
     ),
 

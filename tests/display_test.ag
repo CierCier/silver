@@ -32,6 +32,8 @@ enum Failure {
     READ_ONLY;
 }
 
+enum lower { empty; first(i64) "display:first {}"; second(i64) "display:second {}"; }
+
 enum Slot<T, const i64 N> { Full(T) "display:slot holds {}"; Free; }
 
 enum Signed { Neg = -1; Zero = 0; }
@@ -285,6 +287,12 @@ i32 main() {
         Slot<i64, 4> free = Slot<i64, 4>.Free;
         String generic = @format("{}, {}", full, free);
         assert_true(generic.equals("slot holds 8, Free"), "generic enum");
+    }
+
+    // 12. Lowercase names are variants too, not variables that match anything.
+    {
+        String s = @format("{} {} {}", lower.empty, lower.first(1), lower.second(2));
+        assert_true(s.equals("empty first 1 second 2"), "lowercase enum and variants");
     }
 
     return done();
