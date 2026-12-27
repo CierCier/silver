@@ -224,18 +224,16 @@ pub fn refresh_monomorph_bodies(monomorphs: &mut [MonomorphRequest], program: &a
             MonomorphRequest::ImplMethod {
                 impl_item, method, ..
             } => {
-                // Each impl block contributes its first same-named method;
-                // the last such block wins.
+                // An overload has the name of another method, and the copies of a
+                // trait's default method have one place, in different impls.
+                let declared = &method.name;
+                let is_declared = |func: &ast::ImplFunction| func.name == *declared;
                 let Some(body) = program.items.iter().rev().find_map(|item| match &item.kind {
                     ast::ItemKind::Impl(impl_item_ast)
                         if impl_item_ast.self_type == impl_item.self_type =>
                     {
                         impl_item_ast.items.iter().find_map(|member| match member {
-                            ast::ImplItemKind::Function(func)
-                                if func.name.name == method.name.name =>
-                            {
-                                Some(&func.body)
-                            }
+                            ast::ImplItemKind::Function(func) if is_declared(func) => Some(&func.body),
                             _ => None,
                         })
                     }
@@ -243,12 +241,11 @@ pub fn refresh_monomorph_bodies(monomorphs: &mut [MonomorphRequest], program: &a
                 }) else {
                     continue;
                 };
-                let name = &method.name.name;
-                let impl_key = (Arc::as_ptr(impl_item), name.clone());
+                let impl_key = (Arc::as_ptr(impl_item), Arc::as_ptr(method));
                 update_shared(&mut impls, impl_key, impl_item, |impl_item| {
                     for source_member in &mut impl_item.items {
                         if let ast::ImplItemKind::Function(source_func) = source_member
-                            && source_func.name.name == *name
+                            && is_declared(source_func)
                         {
                             source_func.body = body.clone();
                             break;
