@@ -22,6 +22,23 @@ pub(super) struct Callable<'a> {
     pub(super) body: Option<&'a ast::Block>,
     /// It is called on a receiver, its first parameter.
     pub(super) takes_receiver: bool,
+    /// Its own type parameters, then its impl's.
+    generics: [Option<&'a ast::Generics>; 2],
+}
+
+/// Where a view that a lambda keeps came from.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Source {
+    Capture(String),
+    /// By position, without the lambda's environment.
+    Parameter(usize),
+}
+
+/// A lambda's body stores a view from `source` in what `capture` lends it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Kept {
+    pub(super) capture: String,
+    pub(super) source: Source,
 }
 
 impl Callable<'_> {
@@ -68,6 +85,8 @@ pub(super) struct Index<'a> {
     resolved: &'a FxHashMap<CallSiteKey, ResolvedCallable>,
     consuming: &'a FxHashMap<MethodCallKey, bool>,
     holds: RefCell<FxHashMap<(String, Holds), bool>>,
+    /// What each lambda's body keeps, by the lambda's type.
+    kept: RefCell<FxHashMap<String, Vec<Kept>>>,
     owned: RefCell<FxHashMap<String, bool>>,
     /// The type parameters of the body being checked.
     type_parameters: RefCell<FxHashSet<String>>,
@@ -114,6 +133,7 @@ impl<'a> Index<'a> {
             resolved,
             consuming,
             holds: RefCell::default(),
+            kept: RefCell::default(),
             owned: RefCell::default(),
             type_parameters: RefCell::default(),
         };
@@ -137,6 +157,7 @@ impl<'a> Index<'a> {
                         return_type: function.return_type.as_ref(),
                         body: Some(&function.body),
                         takes_receiver: false,
+                        generics: [function.generics.as_ref(), None],
                     });
             }
             ast::ItemKind::ExternFunction(function) => self.add_extern(function),
@@ -164,6 +185,7 @@ impl<'a> Index<'a> {
                         return_type: method.return_type.as_ref(),
                         body: Some(&method.body),
                         takes_receiver: method.method_kind != ast::MethodKind::Static,
+                        generics: [method.generics.as_ref(), implementation.generics.as_ref()],
                     };
                     self.callables
                         .entry(CallableIdentity::from_decl_span(method.name.span, true))
@@ -189,6 +211,7 @@ impl<'a> Index<'a> {
                         return_type: method.return_type.as_ref(),
                         body: method.default_body.as_ref(),
                         takes_receiver,
+                        generics: [method.generics.as_ref(), None],
                     };
                     self.callables
                         .entry(CallableIdentity::from_decl_span(method.name.span, true))
@@ -242,6 +265,7 @@ impl<'a> Index<'a> {
             return_type: function.signature.return_type.as_ref(),
             body: None,
             takes_receiver: false,
+            generics: [None, None],
         });
     }
 
@@ -308,7 +332,7 @@ impl<'a> Index<'a> {
     /// view: an expired one is reported by its owner's name.
     pub(super) fn holds_slice(&self, ty: &Type) -> bool {
         self.holds(ty, Holds::Slice, &mut FxHashSet::default())
-            || (is_closure(ty) && self.carries(ty))
+            || (closure_name(ty).is_some() && self.carries(ty))
     }
 
     /// Whether a value of `ty` can hold a `&mut` reference.
@@ -322,6 +346,67 @@ impl<'a> Index<'a> {
     pub(super) fn returns_view(&self, callable: Callable) -> bool {
         callable.return_type.is_some_and(|ty| {
             self.holds(&Type::from_ast(ty), Holds::Declared, &mut FxHashSet::default())
+        })
+    }
+
+    /// The captures of lambda type `ty`, each with the type it is kept as.
+    pub(super) fn captures(&self, ty: &Type) -> Vec<(String, Type)> {
+        closure_name(ty).and_then(|name| self.facts.struct_fields.get(name)).map_or_else(Vec::new, |info| {
+            info.fields.iter().map(|(name, ty)| (name.clone(), Type::from_ast(ty))).collect()
+        })
+    }
+
+    pub(super) fn keep(&self, lambda: &str, kept: Vec<Kept>) {
+        if !kept.is_empty() {
+            self.kept.borrow_mut().insert(lambda.to_string(), kept);
+        }
+    }
+
+    /// What the lambda named `name` keeps when it is called.
+    pub(super) fn kept(&self, name: &str) -> Vec<Kept> {
+        self.kept.borrow().get(name).cloned().unwrap_or_default()
+    }
+
+    /// The parameters whose views a lambda in `ty` keeps: `ty` itself, or one
+    /// that `ty` stores, as an iterator adapter does.
+    pub(super) fn kept_parameters(&self, ty: &Type) -> Vec<usize> {
+        let mut found = Vec::new();
+        self.collect_kept_parameters(ty, &mut found, &mut FxHashSet::default());
+        found
+    }
+
+    fn collect_kept_parameters(&self, ty: &Type, found: &mut Vec<usize>, seen: &mut FxHashSet<String>) {
+        if self.kept.borrow().is_empty() || !seen.insert(ty.canonical_key()) {
+            return;
+        }
+        match ty {
+            Type::Named { path, generics } => {
+                let name = path.last().map(String::as_str).unwrap_or_default();
+                found.extend(self.kept(name).into_iter().filter_map(|kept| match kept.source {
+                    Source::Parameter(position) => Some(position),
+                    Source::Capture(_) => None,
+                }));
+                generics.iter().for_each(|ty| self.collect_kept_parameters(ty, found, seen));
+                self.member_types(name, generics).iter().for_each(|ty| self.collect_kept_parameters(ty, found, seen));
+            }
+            Type::Reference { inner, .. } | Type::Optional { inner } | Type::Array { element: inner, .. } => {
+                self.collect_kept_parameters(inner, found, seen);
+            }
+            Type::Tuple(items) => items.iter().for_each(|ty| self.collect_kept_parameters(ty, found, seen)),
+            _ => {}
+        }
+    }
+
+    /// Whether `callable` may pass a view of its own locals as argument
+    /// `position` of a function it is given: its bound takes a reference
+    /// there, as `Pred{bool(&Item)}` does.
+    pub(super) fn lends_argument(&self, callable: Callable, position: usize) -> bool {
+        callable.generics.iter().flatten().flat_map(|generics| &generics.params).any(|parameter| {
+            let ast::GenericParam::Type(parameter) = parameter else { return false };
+            parameter.bounds.iter().flat_map(|bound| bound.trait_ref.generics.iter().flatten()).any(|bound| {
+                let Type::Function { params, .. } = Type::from_ast(bound) else { return false };
+                params.get(position).is_some_and(|ty| self.holds(ty, Holds::Declared, &mut FxHashSet::default()))
+            })
         })
     }
 
@@ -432,10 +517,12 @@ pub(super) fn holds_task(ty: &Type) -> bool {
     }
 }
 
-/// A closure's generated environment type.
-fn is_closure(ty: &Type) -> bool {
-    matches!(ty, Type::Named { path, .. }
-        if path.last().is_some_and(|name| name.starts_with(LAMBDA_TYPE_PREFIX)))
+/// The name of a closure's generated environment type.
+pub(super) fn closure_name(ty: &Type) -> Option<&str> {
+    match ty {
+        Type::Named { path, .. } => path.last().map(String::as_str).filter(|name| name.starts_with(LAMBDA_TYPE_PREFIX)),
+        _ => None,
+    }
 }
 
 /// A view of storage `ty` owns dies with the value: an array, a tuple or a

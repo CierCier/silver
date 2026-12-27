@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: this lambda keeps a view that it is lent only for one call
+//
+// `show` lends the lambda its own local. `kept` would hold on to it (#331).
+import std.mem.vec;
+
+void show<F{void(&i64)}>(F f) {
+    i64 local = 2;
+    f(&local);
+}
+
+i32 main() {
+    Vec<&i64> kept;
+    show((&i64 x) => { kept.push(x); });
+    return (i32)*kept[0];
+}

@@ -175,6 +175,23 @@ i32 main() {
 }
 ```
 
+A lambda can store a view in something it captured, which then holds that borrow. It
+cannot store one that its caller lends for a single call, which is what a reference in a
+callable bound is (`borrow.live`).
+
+```silver error="this lambda keeps a view that it is lent only for one call"
+import std.mem.vec;
+void show<F{void(&i64)}>(F f) {
+    i64 local = 2;
+    f(&local);
+}
+i32 main() {
+    Vec<&i64> kept;
+    show((&i64 x) => { kept.push(x); });
+    return 0;
+}
+```
+
 **`call.lambda-result`** Without a type to return, a lambda that returns `&place` returns
 a reference, not a raw pointer. As for any function, it cannot refer to something the
 lambda owns (`borrow.live`).

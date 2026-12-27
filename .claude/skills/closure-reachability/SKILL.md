@@ -83,6 +83,23 @@ i32 main() {
 }
 ```
 
+A closure can also store one capture, or an argument, in another capture. Its body is
+checked first and leaves a summary (`Kept`). The function around it applies the summary
+when it makes the closure, and for an argument when it calls the closure or passes it on:
+
+```silver error="cannot assign to 'b' because it is borrowed"
+struct Holder { &i64 r; }
+i32 main() {
+    i64 a = 1;
+    i64 b = 2;
+    Holder h = { .r = &a };
+    let set = (&i64 x) => { h.r = x; };
+    set(&b);
+    b = 3;
+    return (i32)*h.r;
+}
+```
+
 Rule 2. The paper accepts two closures that change one variable, as long as they
 are not run in parallel. Silver does not, because each one holds a `&mut`:
 
@@ -173,6 +190,21 @@ i32 main() {
 nothing". This is why a view can outlive a `lock` block. The examples are in
 [unsafe-obligations](../unsafe-obligations/SKILL.md), because a library's contract is the
 other half of the problem.
+
+**A struct that stores one of its fields through another** has no summary, unlike a
+closure. This should be an error, since `h` borrows `b` after the call:
+
+```silver accepted
+struct Holder { &i64 r; }
+struct Setter { &mut Holder h; &i64 value; }
+impl Setter { void set(&mut self) { self.h.r = self.value; } }
+i32 main() {
+    i64 a = 1;
+    Holder h = { .r = &a };
+    { i64 b = 2; Setter s = { .h = &mut h, .value = &b }; s.set(); }
+    return (i32)*h.r;
+}
+```
 
 **Two borrows in one struct or tuple literal** are not checked against each other. See
 [borrow-origins](../borrow-origins/SKILL.md).

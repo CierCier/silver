@@ -26,6 +26,10 @@
 //! A conflict is reported once the older view is used again, not where it is
 //! made. Using a view also uses the views in what it points at. A raw pointer
 //! is the unchecked escape hatch, not a view.
+//!
+//! A lambda's body is checked before the function that makes it, and leaves a
+//! list of the views it stores in its captures (`Kept`). The function applies
+//! that where it makes, calls or passes on the lambda.
 
 mod index;
 mod state;
@@ -40,10 +44,11 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
+use crate::semantic::LAMBDA_TYPE_PREFIX;
 use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
 use crate::types::Type;
 
-use index::{Callable, Index, holds_task, owns_storage};
+use index::{Callable, Index, Kept, Source, closure_name, holds_task, owns_storage};
 use state::{
     CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, Root, Roots, SlotId, State, add_root, add_roots,
     is_marker,
@@ -70,11 +75,18 @@ pub fn check_program(
     let index = Index::new(program, imported_modules, resolved, consuming);
     let mut errors = Vec::new();
     type Generics<'a> = [Option<&'a ast::Generics>];
+    // A lambda's caller needs to know what its body keeps. An inner lambda
+    // comes before the one around it.
+    let is_lambda = |item: &&ast::Item| {
+        matches!(&item.kind, ast::ItemKind::Impl(implementation)
+            if closure_name(&Type::from_ast(&implementation.self_type)).is_some())
+    };
+    let (lambdas, others): (Vec<_>, Vec<_>) = program.items.iter().take(items).partition(is_lambda);
     let mut check = |generics: &Generics, parameters: &[ast::Parameter], returns: Option<&ast::Type>, body: &ast::Block, is_cast: bool| {
         index.enter_body(generics);
         errors.extend(Walker::new(&index, returns).check_body(parameters, body, is_cast));
     };
-    for item in program.items.iter().take(items) {
+    for item in lambdas.into_iter().chain(others) {
         match &item.kind {
             ast::ItemKind::Function(function) => {
                 check(&[function.generics.as_ref()], &function.parameters, function.return_type.as_ref(), &function.body, false);
@@ -252,6 +264,9 @@ struct Walker<'a> {
     /// The first is a placeholder for markers.
     loans: Vec<Loan>,
     errors: Vec<BorrowError>,
+    /// In a lambda's body, what each capture and parameter views.
+    sources: Vec<(SlotId, Source)>,
+    kept: Vec<Kept>,
 }
 
 /// The value each named field of an initializer takes, when every entry
@@ -303,6 +318,8 @@ impl<'a> Walker<'a> {
             pins: FxHashMap::default(),
             loans: vec![Loan { span: Span::default(), is_mutable: false, is_partial: false }],
             errors: Vec::new(),
+            sources: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -314,33 +331,56 @@ impl<'a> Walker<'a> {
     ) -> Vec<BorrowError> {
         let mut state = State { reachable: true, ..State::default() };
         self.push_scope();
-        for parameter in parameters {
+        let lambda = parameters.first().and_then(|environment| {
+            let ty = Type::from_ast(&environment.param_type);
+            closure_name(ty.strip_refs()).map(|name| (name.to_string(), self.index.captures(ty.strip_refs())))
+        });
+        for (position, parameter) in parameters.iter().enumerate() {
             let ty = Rc::new(Type::from_ast(&parameter.param_type));
-            let lends = self.index.carries(&ty);
             let slot = self.declare(&mut state, node(parameter), &parameter.name.name, ty.clone());
             self.slots[slot as usize].is_cast_operand = is_cast && self.index.is_owned(&ty);
-            // A parameter's views point into storage the caller lends.
-            if lends {
-                state.add(slot, &[Root::marker(CALLER)]);
+            let lent = self.lend(&mut state, slot, &parameter.name.name, &ty, parameter.name.span);
+            let Some((_, captures)) = &lambda else { continue };
+            if position > 0 {
+                self.sources.extend(lent.map(|lent| (lent, Source::Parameter(position - 1))));
+                continue;
             }
-            if let Type::Reference { inner, is_mutable } = ty.as_ref() {
-                let name = &parameter.name.name;
-                let lent = Slot { lent: true, ..Slot::local(name, Rc::new(inner.as_ref().clone())) };
-                let pointee = self.new_slot(lent);
-                self.pointees.insert(slot, pointee);
-                let loan = self.loan(Loan {
-                    span: parameter.name.span,
-                    is_mutable: *is_mutable,
-                    is_partial: false,
-                });
-                state.add(slot, &[Root { slot: pointee, loan }]);
+            // Each capture lends its own storage, so the body tells them
+            // apart as the function around it does.
+            let environment = self.pointees.get(&slot).copied().unwrap_or(slot);
+            for (name, ty) in captures {
+                let field = self.field_slot(environment, name, Rc::new(ty.clone()));
+                let lent = self.lend(&mut state, field, name, ty, parameter.name.span);
+                self.sources.extend(lent.map(|lent| (lent, Source::Capture(name.clone()))));
             }
         }
         for statement in &body.statements {
             self.statement(&mut state, statement);
         }
         self.pop_scope(&mut state);
+        if let Some((name, _)) = lambda {
+            self.index.keep(&name, self.kept);
+        }
         self.errors
+    }
+
+    /// Gives `slot`, a parameter or a lambda's capture of type `ty`, the views
+    /// that the caller lends with it, and returns the storage they point into.
+    fn lend(&mut self, state: &mut State, slot: SlotId, name: &str, ty: &Type, span: Span) -> Option<SlotId> {
+        if !self.index.carries(ty) {
+            return None;
+        }
+        let (viewed, is_mutable) = match ty {
+            Type::Reference { inner, is_mutable } => (inner.as_ref(), *is_mutable),
+            ty => (ty, false),
+        };
+        let pointee = self.new_slot(Slot { lent: true, ..Slot::local(name, Rc::new(viewed.clone())) });
+        if matches!(ty, Type::Reference { .. }) {
+            self.pointees.insert(slot, pointee);
+        }
+        let loan = self.loan(Loan { span, is_mutable, is_partial: false });
+        state.add(slot, &[Root::marker(CALLER), Root { slot: pointee, loan }]);
+        Some(pointee)
     }
 
     // ---- Types ------------------------------------------------------------
@@ -499,15 +539,24 @@ impl<'a> Walker<'a> {
                 self.lookup(&name.name).filter(|slot| !self.slot(*slot).is_static)
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
-                if matches!(*self.ty(object), Type::Pointer { .. } | Type::Reference { .. }) {
-                    return None;
-                }
-                let parent = self.holder(object)?;
+                let parent = match self.environment(object) {
+                    Some(environment) => environment,
+                    None if matches!(*self.ty(object), Type::Pointer { .. } | Type::Reference { .. }) => return None,
+                    None => self.holder(object)?,
+                };
                 let ty = self.ty(expr);
                 Some(self.field_slot(parent, &field.name, ty))
             }
             _ => None,
         }
+    }
+
+    /// The storage of a lambda's captures when `expr` names the reference to
+    /// them that its body gets.
+    fn environment(&self, expr: &ast::Expression) -> Option<SlotId> {
+        let ast::ExpressionKind::Identifier(name) = expr.kind.as_ref() else { return None };
+        let pointee = *self.pointees.get(&self.lookup(&name.name)?)?;
+        closure_name(&self.slot(pointee).ty).map(|_| pointee)
     }
 
     /// The marker for global `name`'s storage when it is `const`.
@@ -659,16 +708,13 @@ impl<'a> Walker<'a> {
     }
 
     /// The slot `expr` names without passing through a view: a local, what a
-    /// reference parameter points at, or a field path of either.
+    /// reference parameter or a lambda's capture points at, or a field path
+    /// of either.
     fn named_storage(&mut self, state: &State, expr: &ast::Expression) -> Option<SlotId> {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(name) => {
                 let slot = self.lookup(&name.name)?;
-                if !matches!(*self.slot(slot).ty, Type::Reference { .. }) {
-                    return Some(slot);
-                }
-                let pointee = *self.pointees.get(&slot)?;
-                state.roots_of(slot).any(|root| root.slot == pointee).then_some(pointee)
+                self.referent(state, slot)
             }
             ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand }
                 if matches!(*self.ty(operand), Type::Reference { .. }) =>
@@ -678,10 +724,21 @@ impl<'a> Walker<'a> {
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let parent = self.named_storage(state, object)?;
                 let ty = self.ty(expr);
-                Some(self.field_slot(parent, &field.name, ty))
+                let field = self.field_slot(parent, &field.name, ty);
+                if self.pointees.contains_key(&field) { self.referent(state, field) } else { Some(field) }
             }
             _ => None,
         }
+    }
+
+    /// `slot`, or what it points at if it is a reference that still points
+    /// where the caller made it.
+    fn referent(&self, state: &State, slot: SlotId) -> Option<SlotId> {
+        if !matches!(*self.slot(slot).ty, Type::Reference { .. }) {
+            return Some(slot);
+        }
+        let pointee = *self.pointees.get(&slot)?;
+        state.roots_of(slot).any(|root| root.slot == pointee).then_some(pointee)
     }
 
     /// Records an access at `span` to what `expr` names. The views it does
@@ -1252,6 +1309,7 @@ impl<'a> Walker<'a> {
                 };
                 let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
                 let roots = self.arguments(state, arguments, parameters);
+                self.keep_operands(state, callable, arguments, &roots);
                 if carries {
                     for (position, roots) in roots.iter().enumerate() {
                         if sources.as_ref().is_none_or(|sources| sources.contains(&position)) {
@@ -1298,6 +1356,7 @@ impl<'a> Walker<'a> {
                 for field in fields {
                     self.eval_into(state, &field.value, None, out);
                 }
+                self.capture(state, expr);
             }
             E::Initializer { items } => {
                 for item in items {
@@ -1478,10 +1537,10 @@ impl<'a> Walker<'a> {
             // `Vec.new()`, or a variant that holds what it is given.
             let callable = self.index.function(expr.span).filter(|callable| callable.name == method);
             let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
-            for roots in self.arguments(state, arguments, parameters) {
-                if carries {
-                    add_roots(out, &roots);
-                }
+            let roots = self.arguments(state, arguments, parameters);
+            self.keep_operands(state, callable, arguments, &roots);
+            if carries {
+                roots.iter().for_each(|roots| add_roots(out, roots));
             }
             return;
         }
@@ -1523,6 +1582,15 @@ impl<'a> Walker<'a> {
         }
         if mutates {
             self.access(state, receiver, receiver.span, Access::Borrow);
+        }
+        if let Some(lambda) = closure_name(receiver_ty.strip_refs()).filter(|_| method == "__call") {
+            self.keep_arguments(state, lambda, receiver, &receiver_roots, &roots, expr.span);
+        } else {
+            let operands = std::iter::once(receiver).chain(arguments);
+            let roots: Vec<Roots> = std::iter::once(&receiver_roots).chain(&roots).cloned().collect();
+            // `callable` can be an instance, which has no bounds left.
+            let declared = self.index.function(expr.span).or(callable);
+            self.keep_operands(state, declared, operands, &roots);
         }
         // A mutable receiver that can hold a view may keep an argument's, as
         // `Vec<Slice<i64>>.push` does.
@@ -1673,6 +1741,7 @@ impl<'a> Walker<'a> {
         storage: &Type,
         span: Span,
     ) {
+        self.record_kept(&place.roots, roots);
         let local = self.first_local(roots);
         let escaping = local
             .or(roots.iter().any(|root| root.slot == CALLER).then_some(CALLER))
@@ -1691,6 +1760,116 @@ impl<'a> Walker<'a> {
             } else if let Some(escaping) = escaping {
                 return self.report_escape(span, escaping);
             }
+        }
+    }
+
+    /// In a lambda's body, notes for its callers that it stores `roots` in
+    /// `targets`.
+    fn record_kept(&mut self, targets: &[SlotId], roots: &[Root]) {
+        let source = |slot: SlotId| {
+            self.enclosing(slot).find_map(|slot| self.sources.iter().find(|(known, _)| *known == slot))
+        };
+        let mut kept = Vec::new();
+        for (_, target) in targets.iter().filter_map(|slot| source(*slot)) {
+            let Source::Capture(capture) = target else { continue };
+            for (_, source) in roots.iter().filter_map(|root| source(root.slot)).filter(|(_, source)| source != target) {
+                kept.push(Kept { capture: capture.clone(), source: source.clone() });
+            }
+        }
+        kept.retain(|kept| !self.kept.contains(kept));
+        self.kept.extend(kept);
+    }
+
+    /// Records that a call may store `roots` in whatever a value that has the
+    /// roots `holder` can write to.
+    fn store_behind(&mut self, state: &mut State, holder: &[Root], roots: &[Root], span: Span) {
+        let mut reached: Vec<SlotId> = Vec::new();
+        let mut pending = holder.to_vec();
+        while let Some(root) = pending.pop() {
+            if root.is_marker() || !self.loans[root.loan as usize].is_mutable || reached.contains(&root.slot) {
+                continue;
+            }
+            reached.push(root.slot);
+            self.holder_roots(state, root.slot, &mut pending);
+        }
+        for slot in reached {
+            let ty = self.slot(slot).ty.clone();
+            let apart = |root: &&Root| {
+                !self.enclosing(root.slot).any(|other| other == slot) && !self.enclosing(slot).any(|other| other == root.slot)
+            };
+            let roots: Vec<Root> = roots.iter().filter(apart).copied().collect();
+            if !roots.is_empty() && self.index.carries(&ty) {
+                let place = Place { roots: vec![slot], ..Place::default() };
+                self.store(state, &place, self.slot(slot).lent, &roots, &ty, span);
+            }
+        }
+    }
+
+    /// Applies what a new lambda's body keeps of one capture in another.
+    fn capture(&mut self, state: &mut State, lambda: &'a ast::Expression) {
+        let ast::ExpressionKind::StructLiteral { path, fields } = lambda.kind.as_ref() else { return };
+        let kept = path.last().map(|name| self.index.kept(&name.name)).unwrap_or_default();
+        for Kept { capture, source } in kept {
+            let Source::Capture(source) = source else { continue };
+            let mut roots = [Roots::new(), Roots::new()];
+            for (name, roots) in [capture, source].iter().zip(&mut roots) {
+                if let Some(field) = fields.iter().find(|field| field.name.name == *name) {
+                    self.value_roots(state, &field.value, roots);
+                }
+            }
+            self.store_behind(state, &roots[0], &roots[1], lambda.span);
+        }
+    }
+
+    /// Applies what a call of `lambda` with arguments that have `roots` keeps
+    /// of them.
+    fn keep_arguments(
+        &mut self,
+        state: &mut State,
+        lambda: &str,
+        value: &ast::Expression,
+        value_roots: &[Root],
+        roots: &[Roots],
+        span: Span,
+    ) {
+        for Kept { capture, source } in self.index.kept(lambda) {
+            let Source::Parameter(position) = source else { continue };
+            let field = self.holder(value).and_then(|holder| {
+                self.children(holder)
+                    .into_iter()
+                    .find(|child| matches!(&self.slot(*child).parent, Some((_, name)) if *name == capture))
+            });
+            let mut holder = value_roots.to_vec();
+            if let Some(field) = field {
+                holder.clear();
+                self.read_roots(state, field, &mut holder);
+            }
+            self.store_behind(state, &holder, roots.get(position).map_or(&[], Vec::as_slice), span);
+        }
+    }
+
+    /// Applies what the lambdas among a call's operands keep of the others:
+    /// the function it calls may pass any of them on.
+    fn keep_operands(
+        &mut self,
+        state: &mut State,
+        callable: Option<Callable>,
+        operands: impl IntoIterator<Item = &'a ast::Expression>,
+        roots: &[Roots],
+    ) {
+        for (position, operand) in operands.into_iter().enumerate() {
+            let ty = self.ty(operand);
+            let kept = self.index.kept_parameters(&ty);
+            if kept.is_empty() {
+                continue;
+            }
+            if callable.is_some_and(|callable| kept.iter().any(|kept| self.index.lends_argument(callable, *kept))) {
+                self.report(operand.span, msg::LAMBDA_KEEPS_PARAMETER.to_string());
+                continue;
+            }
+            let others = roots.iter().enumerate().filter(|(other, _)| *other != position);
+            let others: Vec<Root> = others.flat_map(|(_, roots)| roots.iter().copied()).collect();
+            self.store_behind(state, &roots[position], &others, operand.span);
         }
     }
 
@@ -2144,6 +2323,7 @@ impl<'a> Walker<'a> {
                 out.push((vec![name], self.ty(value), roots));
             }
         }
+        self.capture(state, value);
         true
     }
 
@@ -2216,7 +2396,8 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
-            place = Place { roots: vec![holder], ..Place::default() };
+            // A lambda's captures outlive the call that assigns one.
+            place = Place { roots: vec![holder], external: self.slot(holder).lent, ..Place::default() };
         }
         if by_field {
             self.store_fields(state, place.roots[0], &fields, target.span);
@@ -2239,9 +2420,11 @@ fn indexed(expr: &ast::Expression) -> Option<&ast::Expression> {
 fn place_name(expr: &ast::Expression) -> String {
     match expr.kind.as_ref() {
         ast::ExpressionKind::Identifier(name) => name.name.clone(),
-        ast::ExpressionKind::FieldAccess { object, field } => {
-            format!("{}.{}", place_name(object), field.name)
-        }
+        ast::ExpressionKind::FieldAccess { object, field } => match place_name(object) {
+            // A capture goes by the name it was captured under.
+            owner if owner.starts_with(LAMBDA_TYPE_PREFIX) => field.name.clone(),
+            owner => format!("{owner}.{}", field.name),
+        },
         ast::ExpressionKind::Unary { operand, .. } => place_name(operand),
         _ => String::new(),
     }
