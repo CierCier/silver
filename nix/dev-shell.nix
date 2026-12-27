@@ -22,5 +22,13 @@ pkgs.mkShell {
   OPENSSL_LIB_DIR = "${pkgs.lib.getLib pkgs.openssl}/lib";
   OPENSSL_DIR = "${pkgs.openssl.dev}";
   RUSTFLAGS = silver.passthru.rustflags;
+
+  # FHS sessions (appimage-run, buildFHSEnv) export -L/usr/lib here, which links
+  # the host's glibc into binaries that load this shell's older one.
+  NIX_CFLAGS_LINK = "";
+  # kache leaves that variable out of its key by default, so it would still serve
+  # binaries that another shell linked with those flags.
+  KACHE_KEY_ENV_VARS = "NIX_CFLAGS_LINK";
+
   SILVER_SYSROOT = builtins.toString ../.;
 }
