@@ -21,9 +21,8 @@ String text = String(42);
 (`C4`).
 
 A function cannot have the name of a type, which is already an error. A local can:
-with `struct Node`, `i32 Node = 3;` is valid today, and `Node*(p)` multiplies. A
-variable, parameter or field with the name of a visible type becomes an error, so that
-`Node(x)` and `Node*(p)` always mean the cast.
+with `struct Node`, `i32 Node = 3;` is valid today. A variable or parameter with the name
+of a visible type becomes an error, so that `Node(x)` always means the cast.
 
 ### 2. The two types decide whether it can fail
 
@@ -46,13 +45,25 @@ The type of the operand is worked out first, and then the cast is classified. In
 `r` is needed as a `Result` never decides anything about `n`. A cast is not a use that
 gives a plain number its type, except for a literal written inside it: `u8(200)`.
 
-A cast that always gave a `Result` would need an unwrap in `i64(n)`, where nothing
+A cast that always gave a `Result` would need a `Result` handled in `i64(n)`, where nothing
 can go wrong.
 
-### 3. Keeping the low bits has its own name
+### 3. Changing a number on purpose has a name that says how
 
-`(u8)hash` cuts bits off on purpose today. That becomes `u8.wrap(hash)`, which
-never fails. It is also how an `i32` becomes the `u32` with the same bits.
+`(u8)hash` cuts bits off today, and `(u32)n` turns -1 into 4294967295. Both become a call
+that never fails:
+
+| Call | Meaning | Places today |
+| --- | --- | --- |
+| `u8.low_bits(hash)` | Keeps the lowest 8 bits. The source has to be wider | 662 |
+| `u32.same_bits(n)` | The same 32 bits, read as a `u32`. The source has to be as wide | 138 |
+
+```silver
+out[17] = u8.low_bits(h4 >> 16);
+i64 at = i64(u32.same_bits(high)) << 32;
+```
+
+Using the wrong one of the two is an error that names the other.
 
 ### 4. A failure is a value
 
@@ -89,19 +100,34 @@ uses it.
 
 A body has to mean the same for every `T`, so what the type parameter could be decides:
 
-- Between pointers, as in `T*(malloc(size))`: `T*`. These are 118 of the 131 casts
+- Between pointers, as in `Ptr<T>(malloc(size))`: `Ptr<T>`. These are 118 of the 131 casts
   with a type parameter.
 - A literal, as in `T(0)`: `T`. Each instance checks that it fits.
 - A value to or from a bare `T`: an error in the body, unless both types are the same.
-  `T.wrap(x)` is allowed where `T` is an integer.
 
-An earlier version made all of these a `Result`. That would have broken every
-`data == (T*)0`.
+### 7. Pointers: `Ptr<T>` and `null`
 
-### 7. Pointers
+`Ptr<T>` is another name for `T*`, as `Array<T, N>` is for `T[N]`. They are one type, and
+both can be written anywhere. `Ptr<const T>` is `const T*`.
 
-The same form: `u8*(p)` and `Node*(p)`. In `Node*(p)`, `Node` is a type, so this is
-a cast, by the rule that `a * b;` follows today.
+A pointer cast uses that name:
+
+```silver
+Ptr<Node> node = Ptr<Node>(malloc(@size(Node)));
+i64 address = i64(node);
+```
+
+`Node*(p)` is not a cast. It would read as a multiplication, and is one if `Node` is a
+number. A pointer cast never fails: it says nothing about what is at the address. What is
+unsafe about it stays as `safe.ops` has it.
+
+`null` is a new literal for the null pointer. It takes its type from its use, like a
+number, and `let p = null;` alone is an error. It fits a raw pointer, a function pointer
+and a `str`, and never a reference.
+
+```silver
+if (v.data == null) { return; }
+```
 
 ## Text
 
@@ -120,17 +146,14 @@ Counted with a compiler that reports each cast in the 695 `.ag` files:
 
 | Kind | Places | Becomes |
 | --- | --- | --- |
-| Of a literal, `(i64)0` | 2611 | Mostly nothing: a literal takes its type from its use |
-| With a pointer or `str` | 2123 | `T*(p)` |
-| To a wider type | 930 | `T(x)` |
-| To a type that may not hold the value | 823 | `T.wrap(x)`, or `T(x)` where a failure is possible |
-| Of an enum to a number | 581 | `T(x)` |
+| Of a number literal, `(u8)0` | 2609 | Nothing: a literal takes its type from its use |
+| Null, `(T*)0` and `(str)0` | 918 | `null` |
 | To the same type | 269 | Nothing |
-| With a type parameter | 131 | By hand |
-| To a float, from a `bool` | 73 | `T(x)` |
-| Defined by a type | 41 | `T(x)` |
-| Float to integer, integer to enum | 38 | By hand |
+| Other pointers and `str` | 1309 | `Ptr<T>(p)` |
+| To a wider type, from an enum or a `bool`, to a float | 1584 | `T(x)` |
+| To a type that may not hold the value | 823 | `T.low_bits(x)`, `T.same_bits(x)`, or `T(x)` where a failure is possible |
+| The rest: floats to integers, integers to enums, casts that a type defines | 104 | By hand |
 
-A script can rewrite all but the ones marked "by hand". It uses `wrap` for the 823,
-which keeps what they do today. Which of them should fail instead is a review of its
-own.
+About half of the 7616 casts go away. A script can rewrite all but the last row. For the
+823 it uses `low_bits` and `same_bits`, which keep what they do today. Which of them
+should fail instead is a review of its own.
