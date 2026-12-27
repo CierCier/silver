@@ -125,6 +125,11 @@ impl Analyzer {
     }
 
     fn insert_symbol(&mut self, ident: &ast::Identifier, kind: SymbolKind) {
+        // `Ptr<T>` always means `T*`, so a declaration would never be used.
+        if ident.name == "Ptr" {
+            self.errors.push(SemanticError { message: msg::PTR_IS_BUILT_IN.to_string(), span: ident.span });
+            return;
+        }
         if let Some(existing) = self.symbols.get(&ident.name) {
             if matches!(existing, SymbolKind::Function) && matches!(kind, SymbolKind::Function) {
                 return;

@@ -194,7 +194,8 @@ i32 main() {
 ```
 
 **`call.lambda-result`** Without a type to return, a lambda that returns `&place` returns
-a reference, not a raw pointer. As for any function, it cannot refer to something the
+a reference, not a raw pointer. If it chooses between that and `null` or another raw
+pointer, the result is a raw pointer. As for any function, it cannot refer to something the
 lambda owns (`borrow.live`).
 
 ```silver error="returned reference does not outlive the function"

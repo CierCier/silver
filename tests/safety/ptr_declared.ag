@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: 5:8: `Ptr` is a built-in type and cannot be declared
+//
+// The declaration was accepted, and `Ptr<i64>` still meant `i64*`.
+struct Ptr<T> { T value; }
+
+i32 main() { return 0; }

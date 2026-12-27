@@ -3025,13 +3025,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !left {
             // A named array decays to a pointer, but the join holds the array itself.
             self.load_moved_array(&mut value, Some(result))?;
-            // `&x` evaluates to a reference carrier; unwrap to its raw pointer
-            // when the join's type is a raw pointer (e.g. `flag ? &v : null`).
-            if matches!(result.kind.as_ref(), ast::TypeKind::Pointer(_))
-                && value.get_type() == self.reference_type().as_basic_type_enum()
-            {
-                value = self.reference_data(value, arm.span)?.as_basic_value_enum();
-            }
         }
         let is_number = |ty: BasicTypeEnum| ty.is_int_type() || ty.is_float_type();
         if left
@@ -3051,10 +3044,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
         err_msg: &str,
     ) -> CodegenResult<BasicTypeEnum<'ctx>> {
-        let phi_ty = incoming[0].0.get_type();
+        // `&x` is a reference until it joins a raw pointer, as in `flag ? &v : null`.
+        let raw = incoming.iter().map(|(value, _)| value.get_type()).find(|ty| ty.is_pointer_type());
+        let phi_ty = raw.unwrap_or_else(|| incoming[0].0.get_type());
 
         for (value, bb) in incoming.iter_mut() {
             if value.get_type() == phi_ty {
+                continue;
+            }
+            if raw.is_some() && value.get_type() == self.reference_type().as_basic_type_enum() {
+                let branch = bb
+                    .get_terminator()
+                    .ok_or_else(|| CodegenError::new("expression arm has no branch"))?;
+                self.builder.position_before(&branch);
+                *value = self.reference_data(*value, *span)?.as_basic_value_enum();
                 continue;
             }
             if phi_ty.is_int_type() && value.get_type().is_int_type() {
@@ -3179,8 +3182,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 generator.clear_yielded_value_flags(&arm.body)?;
                 value = generator.convert_arm(value, Some(&arm.body), result)?;
                 // Arms may differ in integer width; the first one decides.
+                // `coerce_phi_incoming` joins references with raw pointers.
                 if let Some((first, _)) = incoming.first()
                     && value.get_type() != first.get_type()
+                    && !(value.is_pointer_value() || first.is_pointer_value())
                 {
                     let target = first.get_type();
                     value = generator.cast_value_to_basic_type(value, target, &arm.body.span)?;

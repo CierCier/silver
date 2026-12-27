@@ -58,7 +58,7 @@ i64 main() {
     i64 nthreads = 4;
     for (i64 t = 0; t < nthreads; t = t + 1) {
         u8* stack = mem_sys_alloc(65536);
-        @assert(!(stack == null), "stack == (u8*)0");
+        @assert(!(stack == null), "stack == null");
         u8* top = (u8*)((i64)stack + 65536);
         i64 tid = thread_spawn_raw(CLONE_FLAGS, top, (i64)worker, t, null);
         @assert(!(tid < 0), "tid < 0");
@@ -77,7 +77,7 @@ i64 main() {
     // Post-fray sanity: the allocator must still hand out coherent blocks.
     for (i64 i = 0; i < 1000; i = i + 1) {
         u8* p = alloc<u8>(256);
-        @assert(!(p == null), "p == (u8*)0");
+        @assert(!(p == null), "p == null");
         p[0] = (u8)7;
         @assert(!(p[0] != (u8)7), "p[0] != (u8)7");
         free((void*)p);

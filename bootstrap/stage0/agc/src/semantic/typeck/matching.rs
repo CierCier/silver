@@ -200,7 +200,14 @@ impl TypeChecker {
                     self.error(format!("match guard expression must have type 'bool', found '{ty}'"), guard.span);
                 }
             }
-            arm_types.push(self.check_match_arm_body(&arm.body, &arm_types, expected));
+            // `null` takes the type of the other arms, which can come later.
+            let is_open_null = expected.is_none() && is_null(&arm.body);
+            arm_types.push(if is_open_null {
+                Type::Null
+            } else {
+                let known: Vec<Type> = arm_types.iter().filter(|ty| **ty != Type::Null).cloned().collect();
+                self.check_match_arm_body(&arm.body, &known, expected)
+            });
             // Yielding an owning payload binding would give the match result a
             // second owner of the locked storage.
             if locked
@@ -210,6 +217,10 @@ impl TypeChecker {
                 self.error(msg::move_out_of_lock(&name.name), arm.body.span);
             }
             self.pop_scope();
+        }
+        let known = arm_types.iter().find(|ty| !matches!(ty, Type::Null | Type::Never)).cloned();
+        for (ty, arm) in arm_types.iter_mut().zip(arms).filter(|(ty, _)| **ty == Type::Null) {
+            *ty = self.check_expr(&arm.body, known.as_ref());
         }
         self.unify_match_arms(&arm_types, arms, expected)
     }
@@ -338,4 +349,8 @@ impl TypeChecker {
             self.error(msg::pattern_does_not_fit(&value.to_string(), scrutinee_ty), span);
         }
     }
+}
+
+fn is_null(expression: &ast::Expression) -> bool {
+    matches!(expression.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null))
 }

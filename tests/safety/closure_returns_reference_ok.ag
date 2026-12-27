@@ -18,6 +18,14 @@ i32 main() {
     *slot = 9;
     if (n != 9) { return 2; }
 
+    // An arm that is a raw pointer makes the result one, in either order.
+    bool found = false;
+    let find = () => found ? &m : null;
+    let lose = () => found ? null : &m;
+    let search = () => match found { true: &m, false: null };
+    let hunt = () => match found { true: null, false: &m };
+    if (find() != null || lose() == null || search() != null || hunt() == null) { return 4; }
+
     let global = () => &counter;
     &i64 count = global();
     return (i32)(*count - 40);

@@ -406,7 +406,7 @@ private void san_print_review_and_fix(const u8* kind, i64 kind_len,
         if (color) { san_write_str("\x1b[1;32m"); }
         san_write_str("fix:    ");
         if (color) { san_write_str("\x1b[0m"); }
-        san_write_str("Keep ownership in `Box<T>`, `Vec<T>`, or `Arc<T>` instead of caching raw pointers across frees/reallocations, or clear the pointer to `(T*)0` right after `free()`.\n");
+        san_write_str("Keep ownership in `Box<T>`, `Vec<T>`, or `Arc<T>` instead of caching raw pointers across frees/reallocations, or clear the pointer to `null` right after `free()`.\n");
         return;
     }
 
@@ -425,7 +425,7 @@ private void san_print_review_and_fix(const u8* kind, i64 kind_len,
         if (color) { san_write_str("\x1b[1;32m"); }
         san_write_str("fix:    ");
         if (color) { san_write_str("\x1b[0m"); }
-        san_write_str("Assign `ptr = (T*)0;` immediately after `free(ptr);`, or let a single `defer free(ptr);` / `Box<T>` own cleanup. Remember struct fields drop automatically after `Drop.drop`.\n");
+        san_write_str("Assign `ptr = null;` immediately after `free(ptr);`, or let a single `defer free(ptr);` / `Box<T>` own cleanup. Remember struct fields drop automatically after `Drop.drop`.\n");
         return;
     }
 
@@ -439,11 +439,11 @@ private void san_print_review_and_fix(const u8* kind, i64 kind_len,
     }
 
     if (san_find(kind, kind_len, 0, "SEGV") >= 0) {
-        san_write_str("Invalid memory access (most commonly dereferencing a null `(T*)0` or uninitialized raw pointer).\n");
+        san_write_str("Invalid memory access (most commonly dereferencing a null or uninitialized raw pointer).\n");
         if (color) { san_write_str("\x1b[1;32m"); }
         san_write_str("fix:    ");
         if (color) { san_write_str("\x1b[0m"); }
-        san_write_str("Check `if (ptr != (T*)0)` before dereferencing raw pointers, or represent absent values with `Optional<T>`.\n");
+        san_write_str("Check `if (ptr != null)` before dereferencing raw pointers, or represent absent values with `Optional<T>`.\n");
         return;
     }
 

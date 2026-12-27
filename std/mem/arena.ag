@@ -15,7 +15,7 @@
 //   - Does not call per-element destructors on drop (same as Vec).
 //     Use with POD types or types that manage their own resources.
 //   - No per-object free — individual allocations cannot be recycled.
-//   - Returns null (T*)0 on OOM.
+//   - Returns null on OOM.
 import std.mem.alloc;
 import std.mem.drop;
 
@@ -70,7 +70,7 @@ i64 align_up(i64 value, i64 alignment) {
 }
 
 /// Allocate space for one `T` from arena `a`.
-/// Returns `(T*)0` if out of memory.
+/// Returns `null` if out of memory.
 T* arena_alloc<T>(Arena* a) {
     i64 alignment = 16;
     i64 aligned_offset = align_up(a.offset, alignment);

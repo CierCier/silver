@@ -1241,7 +1241,7 @@ pub fn sanitizer_bounds_note(length: i64) -> String {
 
 pub const SANITIZER_NULL_LITERAL: &str = "sanitizer[null-deref]: dereferencing a literal null pointer";
 pub const SANITIZER_NULL_LITERAL_NOTE: &str =
-    "review: dereferencing `(T*)0` traps immediately with SEGV; fix: check `ptr != (T*)0` before dereferencing or use `Optional<T>`";
+    "review: dereferencing `null` traps immediately with SEGV; fix: check `ptr != null` before dereferencing or use `Optional<T>`";
 
 pub fn sanitizer_null(name: &str) -> String {
     format!("sanitizer[null-deref]: dereferencing null raw pointer '{name}'")
@@ -1249,7 +1249,7 @@ pub fn sanitizer_null(name: &str) -> String {
 
 pub fn sanitizer_null_note(name: &str) -> String {
     format!(
-        "review: '{name}' is null here and will trap with SEGV; fix: guard with `if ({name} != (T*)0)` or assign a valid allocation first"
+        "review: '{name}' is null here and will trap with SEGV; fix: guard with `if ({name} != null)` or assign a valid allocation first"
     )
 }
 
@@ -1259,7 +1259,7 @@ pub fn sanitizer_use_after_free(name: &str) -> String {
 
 pub fn sanitizer_use_after_free_note(name: &str) -> String {
     format!(
-        "previously freed here; fix: stop using '{name}' after `free({name})`, set `{name} = (T*)0;`, or manage ownership with `Box<T>` / `Vec<T>`"
+        "previously freed here; fix: stop using '{name}' after `free({name})`, set `{name} = null;`, or manage ownership with `Box<T>` / `Vec<T>`"
     )
 }
 
@@ -1269,7 +1269,7 @@ pub fn sanitizer_double_free(name: &str) -> String {
 
 pub fn sanitizer_double_free_note(name: &str) -> String {
     format!(
-        "first freed here; fix: remove the duplicate `free({name})`, set `{name} = (T*)0;` after freeing, or use `Box<T>` / `defer free({name})`"
+        "first freed here; fix: remove the duplicate `free({name})`, set `{name} = null;` after freeing, or use `Box<T>` / `defer free({name})`"
     )
 }
 
@@ -1336,4 +1336,5 @@ pub fn ptr_arity(found: usize) -> String {
     format!("`Ptr` expects 1 pointee type argument, found {found}")
 }
 
+pub const PTR_IS_BUILT_IN: &str = "`Ptr` is a built-in type and cannot be declared";
 pub const PTR_NEEDS_TYPE_ARG: &str = "`Ptr` requires a pointee type argument, as in `Ptr<T>`";
