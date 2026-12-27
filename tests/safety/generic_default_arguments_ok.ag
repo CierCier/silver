@@ -1,0 +1,30 @@
+// safety: run-pass
+// `Box<T>` and `Box<T, i32>` are one type wherever they are written, also in
+// what a call returns and passes on (#324).
+struct Box<T, D = i32> { T value; }
+enum Maybe<T, D = u8> { Yes(T); No; }
+struct Pair<T> { Box<T> first; Box<Box<T>, i64> second; }
+impl<T, D> Box<T, D> { i64 tag(&self) { return @size(D); } }
+
+Box<T> direct<T>(T x) { return { .value = x }; }
+Box<T> nested<T>(T x) { return direct(x); }
+Box<T> declared<T>(T x) { Box<T> box = { .value = x }; return box; }
+Box<T, i32> written_out<T>(T x) { return nested(x); }
+Box<Box<T>> twice<T>(T x) { return direct(direct(x)); }
+Maybe<T> yes<T>(T x) { return Maybe.Yes(x); }
+T same<T>(T x) { return x; }
+
+i32 main() {
+    if (direct(7).value != 7 || nested(7).value != 7 || declared(7).value != 7) { return 1; }
+    let through = same(nested((i64)7));
+    Box<i64, i32> full = through;
+    if (full.value != 7 || written_out(full.value).value != 7) { return 2; }
+    let deep = twice((i32)3);
+    if (deep.value.value != 3 || deep.tag() != 4) { return 3; }
+    Pair<i32> pair = { .first = direct(1), .second = { .value = direct(2) } };
+    if (pair.first.tag() != 4 || pair.second.tag() != 8 || pair.second.value.value != 2) { return 4; }
+    Box<i32, u8> other = { .value = 9 };
+    if (other.tag() != 1) { return 5; }
+    i32 found = match yes((i32)5) { Yes(v) : v, No : 0 };
+    return found == 5 ? 0 : 6;
+}

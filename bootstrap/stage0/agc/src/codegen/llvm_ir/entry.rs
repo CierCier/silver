@@ -179,6 +179,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             impl_applies: input.impl_applies,
             imported_templates: input.imported_templates,
             generic_function_templates: HashMap::default(),
+            late_instances: Default::default(),
+            late_caller: None,
             kernel_entries: Vec::new(),
             kernel_ptx_placeholder: None,
             drop_trait_impl_owners: HashSet::default(),

@@ -51,7 +51,7 @@ impl TypeChecker {
             return Type::Unknown;
         };
         let (call_ty, arg_types) =
-            self.resolve_overload_with_explicit(function, ident, &explicit_types, arguments, inner.span);
+            self.resolve_overload_with_explicit(function, ident, &explicit_types, None, arguments, inner.span);
         // The structural Send gate runs on every argument: launch MOVES its
         // args into the child thread, so shared-ownership (Rc), GC-handle and
         // raw-pointer types are rejected. A reference passed to a reference
@@ -142,7 +142,7 @@ impl TypeChecker {
         // A local or parameter shadows a global function of the same name for
         // its whole scope.
         if self.functions.contains_key(&ident.name) && !self.is_local_binding(&ident.name) {
-            return self.resolve_overload(function, ident, arguments, expr.span);
+            return self.resolve_overload_with_explicit(function, ident, &[], expected, arguments, expr.span).0;
         }
         // The callee may be a fn pointer variable, or a callable-bound
         // parameter called through its bound (`f(x)` with `F{U(T)}`, #217).
@@ -225,7 +225,7 @@ impl TypeChecker {
                 [ident] if self.functions.contains_key(&ident.name) => {
                     let explicit: Vec<Type> = named.generics.iter().flatten().map(Type::from_ast).collect();
                     return self
-                        .resolve_overload_with_explicit(function, ident, &explicit, arguments, expr.span)
+                        .resolve_overload_with_explicit(function, ident, &explicit, None, arguments, expr.span)
                         .0;
                 }
                 [ident] => msg::type_not_callable(&ident.name).into(),

@@ -470,6 +470,7 @@ pub fn published_templates(program: &ast::Program, lib_file: u32) -> impl Iterat
             impl_item.trait_ref.is_some()
                 || impl_item.generics.is_some()
                 || is_type_or_named_generic(&impl_item.self_type)
+                || impl_item.items.iter().any(has_type_params)
         }
         ast::ItemKind::Struct(s) => s.generics.is_some(),
         ast::ItemKind::Enum(e) => e.generics.is_some(),
@@ -480,6 +481,11 @@ pub fn published_templates(program: &ast::Program, lib_file: u32) -> impl Iterat
     };
     let own = program.items.iter().filter(move |item| item.span.file == lib_file && item.span.start < item.span.end);
     own.filter(is_template)
+}
+
+/// Whether an importer has to make the instances of `member` itself.
+fn has_type_params(member: &ast::ImplItemKind) -> bool {
+    matches!(member, ast::ImplItemKind::Function(func) if !type_params(func.generics.as_ref()).is_empty())
 }
 
 fn recorded_target(triple: &str) -> Option<&str> {
@@ -837,7 +843,7 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
         .map(|id| id.name.clone());
     let mut owner_params = Vec::new();
     collect_implicit_type_params(&impl_item.self_type, &mut owner_params);
-    for member in &impl_item.items {
+    for member in impl_item.items.iter().filter(|member| !has_type_params(member)) {
         let (name, parameters, return_type) = match member {
             ast::ImplItemKind::Function(func) if !matches!(func.visibility, ast::Visibility::Private) => {
                 (func.name.name.clone(), &func.parameters, func.return_type.as_ref())
@@ -860,10 +866,8 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
             || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic),
             str::to_string,
         );
-        let mut type_params_of_method = owner_params.clone();
-        type_params_of_method.extend(type_params(func.and_then(|func| func.generics.as_ref())));
         exports.push(ModuleExport {
-            type_params: type_params_of_method,
+            type_params: owner_params.clone(),
             link_name: Some(link_name),
             abi: Some(ModuleAbi::Silver),
             is_variadic,

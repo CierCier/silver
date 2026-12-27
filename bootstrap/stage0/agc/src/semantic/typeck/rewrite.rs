@@ -13,7 +13,14 @@ pub struct Rewrites {
     pub casts: ImplicitCasts,
     pub loops: HashMap<CallSiteKey, IterationType>,
     pub constructors: HashMap<CallSiteKey, BareConstructorRewrite>,
+    pub type_arguments: CallTypeArguments,
 }
+
+/// The type arguments of each call of a generic function, in declaration order.
+/// Copies of one body share their spans, so the callee's checked type, by its
+/// canonical key, tells the copies of a call apart. It decides the arguments:
+/// they come from the parameters, the result and the bounds on those.
+pub type CallTypeArguments = HashMap<CallSiteKey, HashMap<String, Vec<ast::Type>>>;
 
 impl Rewrites {
     /// Writes out the user-defined casts that convert a stored value on their own,
@@ -22,6 +29,15 @@ impl Rewrites {
     pub fn write_casts(&self, item: &mut ast::Item) {
         if !self.casts.is_empty() {
             WrittenCasts(&self.casts).item(item);
+        }
+    }
+
+    /// Writes out the type arguments that a call left to be inferred. They are in
+    /// the terms of the calling body, so an instance of that body gets its own by
+    /// substitution, and nothing has to infer them again.
+    pub fn write_type_arguments(&self, item: &mut ast::Item) {
+        if !self.type_arguments.is_empty() {
+            TypeArguments(&self.type_arguments).item(item);
         }
     }
 
@@ -35,6 +51,29 @@ impl Rewrites {
         if !self.constructors.is_empty() {
             BareConstructors(&self.constructors).item(item);
         }
+    }
+}
+
+/// Writes `name(..)` as `name<A, B>(..)`.
+pub(crate) fn write_type_arguments(function: &mut ast::Expression, arguments: &[ast::Type]) {
+    let ast::ExpressionKind::Identifier(name) = function.kind.as_ref() else { return };
+    let named = ast::NamedType { path: vec![name.clone()], generics: Some(arguments.to_vec()) };
+    let ty = ast::Type { kind: Box::new(ast::TypeKind::Named(named)), span: function.span };
+    *function.kind = ast::ExpressionKind::TypeName(ty);
+}
+
+struct TypeArguments<'a>(&'a CallTypeArguments);
+
+impl VisitMut for TypeArguments<'_> {
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
+            && let Some(copies) = self.0.get(&site_key(expr.span))
+            && let Some(callee) = function.ty.get()
+            && let Some(arguments) = copies.get(&Type::from_ast(&callee).canonical_key())
+        {
+            write_type_arguments(function, arguments);
+        }
+        walk_expression_mut(self, expr);
     }
 }
 

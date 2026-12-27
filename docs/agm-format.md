@@ -33,8 +33,10 @@ Change the version byte with any change to these types or to what their strings 
 
 ## Templates
 
-The compiler stores source declarations in `generic_templates` for generic items and
-all trait implementations. Complete implementation declarations preserve trait
+The compiler stores source declarations in `generic_templates` for generic items,
+all trait implementations, and each implementation with a method that has type
+parameters of its own. Such a method has no export; the others of its
+implementation have one. Complete implementation declarations preserve trait
 arguments, owner parameters, and bounds, including implementations with no methods.
 Bound checking uses these templates rather than inferring an implementation from
 the optional trait name on a method export.

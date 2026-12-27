@@ -1207,6 +1207,78 @@ i32 main() {
     }
 }
 
+/// An importer binds the type parameters of what it calls as the module itself
+/// does: from arguments, expected types and defaults, and never by name.
+#[test]
+fn imported_generics_keep_their_type_arguments_and_defaults() {
+    let project = Project::new("imported-bindings");
+    project.write(
+        "helper.ag",
+        r#"struct Tag<T> { i64 n; }
+struct Box<T, D = i32> { T value; }
+impl<T, D> Box<T, D> { i64 tag(&self) { return @size(D); } }
+impl<T> Tag<T> { Tag<T> make() { return { .n = @size(T) }; } }
+Tag<T> blank<T>() { return { .n = @size(T) }; }
+Tag<T> returned<T>() { return blank(); }
+Tag<U> renamed<U>() { return blank(); }
+i64 width<T>() { return @size(T); }
+i64 widths<A, B>() { return 10 * width<A>() + width<B>(); }
+Box<T> direct<T>(T x) { return { .value = x }; }
+Box<T> nested<T>(T x) { return direct(x); }
+Box<T> declared<T>(T x) { Box<T> box = { .value = x }; return box; }
+struct Source { i64 n; }
+impl Source { Tag<U> tagged<U>(&self) { return { .n = @size(U) + self.n }; }
+    i64 size<U>(&self, U _x) { return @size(U) + self.n; }
+    i64 plain(&self) { return self.n; }
+    i64 count(&self) { return 7; }
+    i64 count<U>(&self, U _x) { return 70 + @size(U); }
+    i64 through_plain<U>(&self, U _x) { return 100 * self.plain() + @size(U); }
+    i64 through_generic(&self) { return self.size((i64)1) + self.count((u8)1); }
+}
+"#,
+    );
+    let main = r#"import helper;
+Tag<T> relay<T>() { return blank(); }
+Tag<U> relay_renamed<U>() { return returned(); }
+Box<T> forward<T>(T x) { Box<T> box = nested(x); return box; }
+i32 main() {
+    Tag<i32> small = relay();
+    Tag<i64> large = relay_renamed();
+    Tag<i16> middle = renamed();
+    if (small.n != 4 || large.n != 8 || middle.n != 2) { return 1; }
+    if (widths<i32, i64>() != 48 || widths<i64, i32>() != 84) { return 2; }
+    Box<i32, i32> full = nested(7);
+    if (full.value != 7 || direct(7).tag() != 4 || declared(7).value != 7 || forward((i64)7).value != 7) { return 3; }
+    Source source = { .n = 1 };
+    Tag<i32> from_method = source.tagged();
+    Tag<i16> from_static = Tag.make();
+    if (from_method.n != 5 || from_static.n != 2) { return 4; }
+    return source.size((i64)3) == 9 && source.size((u8)3) == 2 && source.plain() == 1 && source.count() == 7
+        && source.count((i32)1) == 74 && source.through_plain((i16)1) == 102 && source.through_generic() == 80 ? 0 : 5;
+}
+"#;
+    let open = r#"import helper;
+i64 relay<T>() { let tag = blank(); return tag.n; }
+i32 main() { Source source = { .n = 1 }; let open = source.tagged(); return (i32)(relay<i32>() + open.n); }
+"#;
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let args = [&["--no-progress"], cache].concat();
+        project.write("main.ag", main);
+        for round in ["first", "second"] {
+            let (build, program) = project.link(&args, "program");
+            assert_success(&build, &format!("{cache:?} {round}"));
+            assert_exit(&program, 0, &format!("{cache:?} {round}"));
+        }
+        project.write("main.ag", open);
+        let (build, _) = project.link(&args, "program");
+        assert!(!build.status.success(), "{cache:?}");
+        let errors = text(&build.stderr);
+        for message in ["cannot infer type parameter `T` of `blank`", "cannot infer type parameter `U` of `tagged`"] {
+            assert!(errors.contains(message), "{cache:?}: {errors}");
+        }
+    }
+}
+
 #[test]
 fn an_imported_generic_body_calls_what_the_checker_chose() {
     let project = Project::new("imported-choice");
