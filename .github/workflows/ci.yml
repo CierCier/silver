@@ -168,8 +168,8 @@ jobs:
       - uses: actions/checkout@v5
 
       # The LLVM installer has no llvm-config.exe or static libraries, so agc
-      # links LLVM-C.dll through scripts/llvm-config-shim (docs/windows-port.md
-      # §2). The release tarball also carries the llvm-c and generated Config
+      # links LLVM-C.dll through scripts/llvm-config-shim (see
+      # docs/windows-port.md). The release tarball also carries the llvm-c and generated Config
       # headers that the installer omits; keep only what the build needs.
       - name: Cache LLVM 22
         id: llvm-cache

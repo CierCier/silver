@@ -104,7 +104,7 @@ void failing_server_main(i64 silent) {
         s.sock.set_recv_timeout(5);
         if (read_head(&s)) {
             g_requests += 1;
-            s.write((u8*)OK_WIRE, strlen(OK_WIRE));
+            @assert(s.write((u8*)OK_WIRE, strlen(OK_WIRE)).is_ok());
             if (read_head(&s)) {
                 g_requests += 1;
                 if (silent != 0) { read_head(&s); }
@@ -416,10 +416,10 @@ i32 main() {
             HttpStream a = first.unwrap();
             HttpStream b = second.unwrap();
             u8 body[8];
-            a.read(&body[0], 8);
-            a.read(&body[0], 8);
-            b.read(&body[0], 8);
-            b.read(&body[0], 8);
+            @assert(a.read(&body[0], 8).is_ok());
+            @assert(a.read(&body[0], 8).is_ok());
+            @assert(b.read(&body[0], 8).is_ok());
+            @assert(b.read(&body[0], 8).is_ok());
         }
         assert_eq_i64(client.pool.entries.len, 2, "two idle connections");
         while (client.pool.entries.data[0].conn.stream.pending() != 0

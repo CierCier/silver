@@ -525,7 +525,11 @@ impl WebSocket {
                     if (!self.close_sent) {
                         // Echo the close (RFC 6455 §5.5.1), then treat the
                         // connection as closed.
-                        self.write_frame(WS_OP_CLOSE, true, m.payload.data, m.payload.len);
+                        let reply = self.write_frame(WS_OP_CLOSE, true, m.payload.data, m.payload.len);
+                        if (reply.is_err()) {
+                            self.closed = true;
+                            return Err(reply.get_error());
+                        }
                     }
                     self.close_sent = true;
                     self.closed = true;

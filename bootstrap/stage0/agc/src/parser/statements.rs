@@ -321,7 +321,12 @@ impl<'t> Parser<'t> {
             }
         } else {
             let name = self.ident("expected a binding name after 'let'")?;
-            binding(&name.name, name.span)
+            match name.name.as_str() {
+                // Keeps the value to the end of the scope under a name that no
+                // source can spell, so one scope can have several.
+                "_" => binding(&format!("_.{}", name.span.start), name.span),
+                _ => binding(&name.name, name.span),
+            }
         };
         let mut initializer = None;
         if self.eat(&Token::Assign) {

@@ -132,7 +132,7 @@ void test_io_uring_file_io() {
 
     assert_true(memcmp((void*)&read_buf[0], (void*)text, 33) == 0, "file contents match");
 
-    try_close(fd);
+    @assert(try_close(fd).is_ok());
     sys_unlink((i64)path);
 }
 
@@ -148,7 +148,7 @@ void test_io_uring_socket_io() {
     TcpListener listener = TcpListener.bind(&addr, 16);
     SockAddrIn sa;
     u32 slen = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &slen);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &slen).is_ok());
     SocketAddr local = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     Result<TcpStream, Error> client_res = TcpStream.connect(&local);

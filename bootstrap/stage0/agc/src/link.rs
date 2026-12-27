@@ -51,7 +51,7 @@ impl LinkFlavor {
 }
 
 const MINGW_UNSUPPORTED_ERR: &str = "MinGW targets are not yet supported: the Win64 ABI codegen \
-     is correct, but no GNU-ld-on-PE link flavor exists yet (see docs/windows-port.md §3.3). \
+     is correct, but no GNU-ld-on-PE link flavor exists yet (see docs/windows-port.md). \
      Use an MSVC triple instead, e.g. --target x86_64-pc-windows-msvc";
 
 /// Locates the COFF linker (lld-link, or the MSVC link.exe as a drop-in).

@@ -2192,7 +2192,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         if is_windows && Self::normalized_asm_contains_syscall(code) {
             return Err(CodegenError::with_span(
-                "inline asm(): the `syscall` instruction is not available to user mode on Windows targets (no stable syscall contract; WoW64 breaks it) — use the std.sys.win API instead (docs/windows-port.md §4.2)",
+                "inline asm(): the `syscall` instruction is not available to user mode on Windows targets (no stable syscall contract; WoW64 breaks it) — use the std.sys.os API instead (docs/windows-port.md)",
                 *span,
             ));
         }

@@ -17,7 +17,7 @@ i32 main() {
         assert_true(r.is_ok(), "open ptmx");
         i32 fd = (i32)r.value();
         assert_true(term_is_tty(fd), "ptmx master is a tty");
-        try_close(fd);
+        @assert(try_close(fd).is_ok());
     }
 
     test_start("raw enable and restore");
@@ -50,7 +50,7 @@ i32 main() {
         assert_true(try_tcgetattr(fd, &back).is_ok(), "getattr after drop");
         assert_true(lflag_has(&back, ICANON), "ICANON restored");
         assert_true(lflag_has(&back, ECHO), "ECHO restored");
-        try_close(fd);
+        @assert(try_close(fd).is_ok());
     }
 
     test_start("raw enable rejects non-tty");
