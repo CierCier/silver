@@ -554,6 +554,11 @@ i64 forward<U>(&U value) { return show(value); }
 //        add it to the bound set of `U`
 ```
 
+The compiler makes one instance of a generic for each set of type arguments it is
+used with, so recursion must not need a larger type at every step. A
+`grow<T>` that calls `grow<Tag<T>>` is an error, even if the program would stop at
+run time: pass the same type on, or use a loop.
+
 A function type in a bound set is a callable bound: `F{Out(Item)}` means a
 value of type `F` can be called any number of times with an `Item` and returns
 an `Out`. A named function satisfies it, and so does a lambda, including one

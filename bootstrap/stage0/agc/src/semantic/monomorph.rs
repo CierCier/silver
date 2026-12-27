@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::diagnostics::{self, Severity};
+use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer::Span;
 use crate::module_artifact::{
     ExportKind, ModuleArtifact, ModuleField, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
@@ -49,19 +49,110 @@ pub(crate) fn is_monomorph_instance(attributes: &[ast::Attribute]) -> bool {
         .any(|attr| attr.name.name == MONOMORPH_INSTANCE_ATTR)
 }
 
-/// Report a non-converging monomorphization fixpoint at `span` and stop
-/// expanding. We deliberately do not abort the process: the missing
-/// instantiations surface as ordinary downstream errors (and the LSP shares
-/// this code path).
-fn report_nonconvergence(what: &str, generation: usize, span: Span) {
-    crate::build_record::emit_diagnostic(diagnostics::render(
-        span,
-        &format!(
-            "monomorphization for {what} did not converge after {generation} \
-             generations; recursive generic expansion is too deep"
-        ),
-        Severity::Error,
-    ));
+fn did_not_converge(span: Span) -> Vec<Diagnostic> {
+    vec![Diagnostic::error(span, msg::generic_requests_did_not_converge(MAX_FIXPOINT_GENERATIONS))]
+}
+
+/// How often a template may lead back to itself with larger type arguments.
+/// Such a chain has no end, because every instance exists at compile time.
+const MAX_GROWTH_LEVELS: usize = 64;
+
+/// The largest type arguments that a growing chain may reach. `Pair<T, T>`
+/// doubles at each level and would run out of memory long before the last.
+const MAX_GROWN_TYPE_SIZE: usize = 4096;
+
+/// One generic instance, for telling a chain that grows forever.
+struct Instance {
+    /// Where the template is declared.
+    template: Span,
+    name: String,
+    size: usize,
+    caller: Option<String>,
+}
+
+/// Which instance's body asked for each instance first.
+#[derive(Default)]
+pub(crate) struct Lineage(HashMap<String, Instance>);
+
+impl Lineage {
+    /// Adds the instance that `caller` requests, unless it is one more step of
+    /// an endless chain. Returns the key of the instance, or the error message.
+    pub(crate) fn add(&mut self, caller: Option<&str>, request: &MonomorphRequest) -> Result<String, String> {
+        let (key, template, name, mapping) = match request {
+            MonomorphRequest::Function { source, type_params, mapping, .. } => {
+                let generics = ordered_args(type_params, mapping);
+                let key = mangle_function_instance(source, &generics, mapping);
+                let name = Type::Named { path: vec![source.name.name.clone()], generics }.to_string();
+                (key, source.name.span, name, mapping)
+            }
+            MonomorphRequest::ImplMethod { impl_item, method, type_params, mapping, .. } => {
+                let owner = Type::from_ast(&impl_item.self_type).substitute(mapping);
+                let declared = method.name.span;
+                let own = type_param_names(method.generics.as_ref());
+                let generics = ordered_args(&own, mapping);
+                let key = method_instance(&owner, &concrete_method_name(method, type_params, mapping), declared);
+                let method = Type::Named { path: vec![method.name.name.clone()], generics };
+                (key, declared, format!("{owner}.{method}"), mapping)
+            }
+        };
+        if self.0.contains_key(&key) {
+            return Ok(key);
+        }
+        // A caller that is not recorded starts a chain. Callers always come
+        // before what they ask for, so the chains have no cycle.
+        let caller = caller.filter(|caller| self.0.contains_key(*caller)).map(str::to_string);
+        let size = mapping.values().map(type_size).sum();
+        let mut smaller = Vec::new();
+        let mut next = caller.as_ref();
+        while let Some(ancestor) = next.and_then(|key| self.0.get(key)) {
+            if ancestor.template == template && ancestor.size < size {
+                smaller.push(ancestor);
+            }
+            next = ancestor.caller.as_ref();
+        }
+        let too_large = !smaller.is_empty() && size > MAX_GROWN_TYPE_SIZE;
+        if smaller.len() >= MAX_GROWTH_LEVELS || too_large {
+            let mut first: Vec<&str> = smaller.iter().rev().map(|instance| instance.name.as_str()).collect();
+            first.push(&name);
+            first.truncate(3);
+            return Err(msg::generic_growth_without_end(&first, smaller.len()));
+        }
+        self.0.insert(key.clone(), Instance { template, name, size, caller });
+        Ok(key)
+    }
+}
+
+/// The key of a method's instance in the lineage.
+fn method_instance(owner: &Type, name: &str, declared: Span) -> String {
+    format!("{}.{name} {}:{}:{}", owner.canonical_key(), declared.file, declared.start, declared.expansion)
+}
+
+/// The name of a method's instance, which spells out its own type arguments.
+fn concrete_method_name(method: &ast::ImplFunction, type_params: &[String], mapping: &HashMap<String, Type>) -> String {
+    if method.generics.is_none() {
+        return method.name.name.clone();
+    }
+    let concrete = |ty: &ast::Type| Type::from_ast(ty).substitute(mapping).canonical_key();
+    let args: Vec<String> = ordered_args(type_params, mapping).iter().map(Type::canonical_key).collect();
+    let params: Vec<String> = method.parameters.iter().map(|param| concrete(&param.param_type)).collect();
+    let return_type = method.return_type.as_ref().map(concrete);
+    crate::mangling::generic_instance_symbol(&method.name.name, &args, &params, return_type.as_deref(), method.is_variadic)
+}
+
+/// The number of types that `ty` is built from, itself included.
+fn type_size(ty: &Type) -> usize {
+    let sum = |items: &[Type]| items.iter().map(type_size).sum::<usize>();
+    1 + match ty {
+        Type::Named { generics: items, .. } | Type::Tuple(items) => sum(items),
+        Type::Reference { inner, .. }
+        | Type::Pointer { inner, .. }
+        | Type::Slice { element: inner }
+        | Type::Array { element: inner, .. }
+        | Type::Optional { inner }
+        | Type::Task(inner) => type_size(inner),
+        Type::Function { params, return_type } => sum(params) + type_size(return_type),
+        Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => 0,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -217,7 +308,7 @@ pub fn append_monomorphs(
     imported_templates: &ImportedTemplates,
     resolved: &HashMap<CallSiteKey, ResolvedCallable>,
     checker: &TypeChecker,
-) -> Vec<ast::Item> {
+) -> Result<Vec<ast::Item>, Vec<Diagnostic>> {
     let imported_generic_items = &imported_templates.items[..];
     let defaults = collect_local_generic_defaults(program);
     let mut fill = FillDefaults::new(&defaults);
@@ -273,7 +364,7 @@ pub fn append_monomorphs(
     let mut all_new_items = Vec::new();
 
     let mut instantiations = HashMap::default();
-    collect_struct_instantiations(program, &generic_types, &mut instantiations);
+    collect_struct_instantiations(program, &generic_types, &mut instantiations)?;
 
     for (key, inst) in instantiations.iter() {
         if generated.insert(key.clone()) {
@@ -293,7 +384,8 @@ pub fn append_monomorphs(
     let mut impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false, checker);
     // The copies of a method share their spans, so its calls are resolved here,
     // where each copy's types are known.
-    let mut found_requests = discover_bare_generic_calls(&mut impl_items, program, resolved, &imported_fn_templates, imported_templates, &methods, checker, &generated);
+    let mut lineage = Lineage::default();
+    let mut found_requests = discover_bare_generic_calls(&mut impl_items, program, resolved, &imported_fn_templates, imported_templates, &methods, checker, &generated, &mut lineage)?;
     // Collect all newly generated items for remaining-call scanning
     all_new_items.reserve(impl_items.len());
     for item in &impl_items {
@@ -314,8 +406,7 @@ pub fn append_monomorphs(
         generation += 1;
         if generation > MAX_FIXPOINT_GENERATIONS {
             let span = current_requests.first().map(MonomorphRequest::call_span);
-            report_nonconvergence("function instances", generation, span.unwrap_or_default());
-            break;
+            return Err(did_not_converge(span.unwrap_or_default()));
         }
         let mut new_items = instantiate_requests(
             program,
@@ -337,7 +428,8 @@ pub fn append_monomorphs(
             &methods,
             checker,
             &generated,
-        );
+            &mut lineage,
+        )?;
         for item in &new_items {
             all_new_items.push(item.clone());
             program.items.push(item.clone());
@@ -354,10 +446,11 @@ pub fn append_monomorphs(
         );
         current_requests.append(&mut bare_requests);
         if !whole_impls.is_empty() {
-            collect_struct_instantiations(program, &generic_types, &mut instantiations);
+            collect_struct_instantiations(program, &generic_types, &mut instantiations)?;
         }
     }
-    all_new_items
+    check_instance_calls(program)?;
+    Ok(all_new_items)
 }
 
 /// The default of each type parameter. Lifetimes are erased at use sites, so
@@ -622,7 +715,7 @@ fn collect_struct_instantiations(
     program: &ast::Program,
     generic_structs: &HashMap<String, GenericTypeItem>,
     instantiations: &mut HashMap<String, TypeInstance>,
-) {
+) -> Result<(), Vec<Diagnostic>> {
     let defaults = generic_structs
         .iter()
         .map(|(name, item)| (name.clone(), type_param_defaults(item.generics())))
@@ -648,14 +741,14 @@ fn collect_struct_instantiations(
             break;
         }
         if generation > MAX_FIXPOINT_GENERATIONS {
-            report_nonconvergence("nested struct instances", generation, Span::default());
-            break;
+            return Err(did_not_converge(pending[0].1.span));
         }
         for (key, item) in pending {
             processed.insert(key);
             collector.item(&item);
         }
     }
+    Ok(())
 }
 
 /// Records an instance for every concrete use of a generic struct or enum.
@@ -992,6 +1085,7 @@ fn instantiate_requests(
                         mangled: mangled.clone(),
                         span: *call_span,
                         param_count: source.parameters.len(),
+                        callee: callee_key(&source.parameters, source.return_type.as_ref(), mapping),
                     });
 
                 if !generated.insert(key) {
@@ -1056,7 +1150,6 @@ fn instantiate_requests(
                 let impl_item = impl_item.as_ref();
                 let method = method.as_ref();
                 let has_method_generics = method.generics.is_some();
-                let args = ordered_args(type_params, mapping);
                 let base = impl_self_base_name(&impl_item.self_type).unwrap_or_default();
                 let concrete_self_type = substitute_ast_type(&impl_item.self_type, mapping);
                 let (concrete_owner, owner_args) = impl_self_owner(&concrete_self_type);
@@ -1077,7 +1170,6 @@ fn instantiate_requests(
                             && func.span.start <= call_span.start
                             && func.span.end >= call_span.end
                     });
-                let method_args = args.iter().map(Type::canonical_key).collect::<Vec<_>>();
                 let concrete_params = method
                     .parameters
                     .iter()
@@ -1091,17 +1183,7 @@ fn instantiate_requests(
                     .return_type
                     .as_ref()
                     .map(|ty| Type::from_ast(ty).substitute(mapping).canonical_key());
-                let concrete_method_name = if has_method_generics {
-                    crate::mangling::generic_instance_symbol(
-                        &method.name.name,
-                        &method_args,
-                        &concrete_params,
-                        concrete_return.as_deref(),
-                        method.is_variadic,
-                    )
-                } else {
-                    method.name.name.clone()
-                };
+                let concrete_method_name = concrete_method_name(method, type_params, mapping);
                 let specialized_name = crate::mangling::method_symbol(
                     &concrete_owner,
                     &concrete_method_name,
@@ -1280,11 +1362,25 @@ struct FunctionCallRewrite {
     /// A `Name<T...>(...)` call elsewhere matches by its type arguments and
     /// arity, if only one instance does.
     param_count: usize,
+    /// The instance's function type. Copies of one body share spans, and only
+    /// the callee type that each copy's call recorded tells them apart.
+    callee: String,
 }
 
-/// Rewrites for every function request, keyed by the template's name. A call
-/// takes the first matching rule in request order, as when each request
-/// rewrote the whole program in turn.
+/// The type of a function, as the checker records it for a callee.
+fn callee_key(parameters: &[ast::Parameter], return_type: Option<&ast::Type>, mapping: &HashMap<String, Type>) -> String {
+    let concrete = |ty: &ast::Type| Type::from_ast(ty).substitute(mapping);
+    let params = parameters.iter().map(|param| concrete(&param.param_type)).collect();
+    let return_type = Box::new(return_type.map_or(Type::Unit, concrete));
+    recorded_key(&Type::Function { params, return_type }.to_ast())
+}
+
+/// `ty` read back from the tree, so that types compare as the checker's do.
+fn recorded_key(ty: &ast::Type) -> String {
+    Type::from_ast(ty).canonical_key()
+}
+
+/// Rewrites for every function request, keyed by the template's name.
 type FunctionCallRewrites = HashMap<String, Vec<FunctionCallRewrite>>;
 
 fn rewrite_function_calls(program: &mut ast::Program, rewrites: &FunctionCallRewrites) {
@@ -1295,13 +1391,36 @@ fn rewrite_function_calls(program: &mut ast::Program, rewrites: &FunctionCallRew
 struct RewriteFunctionCalls<'a>(&'a FunctionCallRewrites);
 
 impl VisitMut for RewriteFunctionCalls<'_> {
+    /// A template keeps its calls as written: each instance is a copy of it,
+    /// and an instance named here would become the callee of all of them.
+    fn item(&mut self, item: &mut ast::Item) {
+        if item_type_params(item).is_empty() {
+            walk_item_mut(self, item);
+        }
+    }
+
+    fn function(
+        &mut self,
+        generics: Option<&ast::Generics>,
+        parameters: &mut [ast::Parameter],
+        return_type: Option<&mut ast::Type>,
+        body: Option<&mut ast::Block>,
+    ) {
+        if type_params(generics).is_empty() {
+            walk_function_mut(self, parameters, return_type, body);
+        }
+    }
+
     fn expression(&mut self, expr: &mut ast::Expression) {
         if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_mut() {
+            let callee = function.ty.get().map(|ty| recorded_key(&ty));
             let rule = match function.kind.as_ref() {
                 ast::ExpressionKind::Identifier(ident) => self
                     .0
                     .get(&ident.name)
-                    .and_then(|rules| rules.iter().find(|rule| rule.span == expr.span)),
+                    .and_then(|rules| {
+                        rules.iter().find(|rule| rule.span == expr.span && callee.as_ref() == Some(&rule.callee))
+                    }),
                 ast::ExpressionKind::TypeName(ty) => match ty.kind.as_ref() {
                     ast::TypeKind::Named(named) if named.path.len() == 1 => {
                         self.0.get(&named.path[0].name).and_then(|rules| {
@@ -1327,6 +1446,62 @@ impl VisitMut for RewriteFunctionCalls<'_> {
         }
         walk_expression_mut(self, expr);
     }
+}
+
+/// Compares each call of an instance with the callee type the checker recorded
+/// for that call. A difference would run another instance's code.
+pub(crate) fn check_instance_calls(program: &ast::Program) -> Result<(), Vec<Diagnostic>> {
+    struct InstanceCalls<'a> {
+        instances: HashMap<&'a str, String>,
+        errors: Vec<Diagnostic>,
+    }
+    impl<'ast> Visit<'ast> for InstanceCalls<'_> {
+        fn item(&mut self, item: &'ast ast::Item) {
+            if item_type_params(item).is_empty() {
+                walk_item(self, item);
+            }
+        }
+
+        fn function(
+            &mut self,
+            generics: Option<&'ast ast::Generics>,
+            parameters: &'ast [ast::Parameter],
+            return_type: Option<&'ast ast::Type>,
+            body: Option<&'ast ast::Block>,
+        ) {
+            if type_params(generics).is_empty() {
+                walk_function(self, parameters, return_type, body);
+            }
+        }
+
+        fn expression(&mut self, expr: &'ast ast::Expression) {
+            if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref()
+                && let ast::ExpressionKind::Identifier(callee) = function.kind.as_ref()
+                && let Some(instance) = self.instances.get(callee.name.as_str())
+                && let Some(checked) = function.ty.get()
+                && recorded_key(&checked) != *instance
+            {
+                let message = msg::wrong_generic_instance(&recorded_key(&checked), instance);
+                self.errors.push(Diagnostic::error(expr.span, message));
+            }
+            walk_expression(self, expr);
+        }
+    }
+    let instances = program
+        .items
+        .iter()
+        .filter(|item| is_monomorph_instance(&item.attributes))
+        .filter_map(|item| match &item.kind {
+            ast::ItemKind::Function(func) => {
+                let callee = callee_key(&func.parameters, func.return_type.as_ref(), &HashMap::default());
+                Some((func.name.name.as_str(), callee))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut calls = InstanceCalls { instances, errors: Vec::new() };
+    program.items.iter().for_each(|item| calls.item(item));
+    if calls.errors.is_empty() { Ok(()) } else { Err(calls.errors) }
 }
 
 /// Points a call at an instance. Renaming the callee does not change its type.
@@ -1786,13 +1961,7 @@ fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
 }
 
 fn type_params(generics: Option<&ast::Generics>) -> HashSet<String> {
-    let params = generics.into_iter().flat_map(|generics| &generics.params);
-    params
-        .filter_map(|param| match param {
-            ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-            _ => None,
-        })
-        .collect()
+    type_param_names(generics).into_iter().collect()
 }
 
 /// The type parameters `item` puts in scope for all it contains.
@@ -2387,22 +2556,17 @@ fn unify_call_arg(
 
 /// Source-ordered type parameter names of a generic function template.
 pub(crate) fn template_type_params(source: &ast::FunctionItem) -> Vec<String> {
-    source
-        .generics
-        .as_ref()
-        .map(|g| {
-            g.params
-                .iter()
-                .filter_map(|p| {
-                    if let ast::GenericParam::Type(tp) = p {
-                        Some(tp.name.name.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+    type_param_names(source.generics.as_ref())
+}
+
+fn type_param_names(generics: Option<&ast::Generics>) -> Vec<String> {
+    let params = generics.into_iter().flat_map(|generics| &generics.params);
+    params
+        .filter_map(|param| match param {
+            ast::GenericParam::Type(param) => Some(param.name.name.clone()),
+            _ => None,
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// Walker discovering bare-Identifier calls to generic functions inside
@@ -2457,9 +2621,44 @@ struct BareCallDiscoverer<'a> {
     seen: HashSet<String>,
     requests: Vec<MonomorphRequest>,
     scope: BareCallScope,
+    lineage: &'a mut Lineage,
+    /// The instance whose body is being walked.
+    caller: String,
+    errors: Vec<Diagnostic>,
 }
 
 impl<'a> BareCallDiscoverer<'a> {
+    /// Walks one instance, or each method of an impl's instance.
+    fn instance(&mut self, item: &mut ast::Item) {
+        let ast::ItemKind::Impl(impl_item) = &mut item.kind else {
+            if let ast::ItemKind::Function(func) = &item.kind {
+                self.caller = func.name.name.clone();
+            }
+            return self.item(item);
+        };
+        let owner = Type::from_ast(&impl_item.self_type);
+        for member in &mut impl_item.items {
+            match member {
+                ast::ImplItemKind::Function(func) => {
+                    self.caller = method_instance(&owner, &func.name.name, func.name.span);
+                    self.function(func.generics.as_ref(), &mut func.parameters, func.return_type.as_mut(), Some(&mut func.body));
+                }
+                ast::ImplItemKind::Cast(cast) => {
+                    self.caller = format!("{} cast", owner.canonical_key());
+                    self.function(None, &mut cast.parameters, None, Some(&mut cast.body));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn request(&mut self, request: MonomorphRequest) {
+        match self.lineage.add(Some(&self.caller), &request) {
+            Ok(_) => self.requests.push(request),
+            Err(message) => self.errors.push(Diagnostic::error(request.call_span(), message)),
+        }
+    }
+
     /// The generic function that the call at `span` names, and whether it is
     /// imported. The checker's choice tells overloads apart, which an imported
     /// module exports for its templates.
@@ -2565,13 +2764,14 @@ impl<'a> BareCallDiscoverer<'a> {
             let mut type_params: Vec<String> = mapping.keys().cloned().collect();
             type_params.sort();
             if self.seen.insert(format!("{:p}::{}", Arc::as_ptr(method), owner.canonical_key())) {
-                self.requests.push(MonomorphRequest::ImplMethod {
+                let request = MonomorphRequest::ImplMethod {
                     impl_item: item.clone(),
                     method: method.clone(),
                     type_params,
                     mapping,
                     call_span: span,
-                });
+                };
+                self.request(request);
             }
         }
     }
@@ -2609,6 +2809,7 @@ impl<'a> BareCallDiscoverer<'a> {
         let Some((source, is_imported, param_types, vars, type_params)) = resolved else {
             return;
         };
+        let callee = function_expr.ty.get().map(|ty| Type::from_ast(&ty));
         let explicit: HashMap<String, Type> = type_params.iter().cloned().zip(explicit).collect();
         let is_bound = |mapping: &HashMap<String, Type>| type_params.iter().all(|param| mapping.contains_key(param));
         let inferred = || {
@@ -2627,6 +2828,20 @@ impl<'a> BareCallDiscoverer<'a> {
             }
             is_bound(&mapping).then_some(mapping)
         };
+        // The checker recorded the callee's type, with this instance's types.
+        let recorded = || {
+            let Some(Type::Function { params, return_type }) = &callee else { return None };
+            let mut mapping = explicit.clone();
+            let declared = source.return_type.as_ref().map(Type::from_ast);
+            let result = declared.iter().zip(std::iter::once(return_type.as_ref()));
+            let fits = param_types
+                .iter()
+                .zip(params)
+                .chain(result)
+                .filter(|(declared, _)| type_mentions_vars(declared, &vars))
+                .all(|(declared, found)| unify_call_arg(declared, found, &vars, &mut mapping));
+            (fits && is_bound(&mapping) && mapping.values().all(is_concrete)).then_some(mapping)
+        };
         // A literal or a conversion can tell a type argument that is unknown here.
         let checked = || {
             let chosen = self.resolved.get(&(span.file, span.start, span.end, span.expansion))?;
@@ -2634,7 +2849,7 @@ impl<'a> BareCallDiscoverer<'a> {
             (is_bound(&mapping) && !chosen.type_arguments.iter().any(|ty| type_mentions_vars(ty, &chosen.type_parameters)))
                 .then_some(mapping)
         };
-        let Some(mapping) = inferred().or_else(checked) else { return };
+        let Some(mapping) = recorded().or_else(inferred).or_else(checked) else { return };
         if type_params.is_empty() || mapping.values().any(|ty| !is_concrete(ty)) {
             return;
         }
@@ -2647,13 +2862,9 @@ impl<'a> BareCallDiscoverer<'a> {
         if self.generated.contains(&key) || !self.seen.insert(key) {
             return;
         }
-        self.requests.push(MonomorphRequest::Function {
-            source: Arc::new(source),
-            type_params,
-            mapping,
-            call_span: span,
-            is_imported,
-        });
+        let request =
+            MonomorphRequest::Function { source: Arc::new(source), type_params, mapping, call_span: span, is_imported };
+        self.request(request);
     }
 }
 
@@ -2731,7 +2942,8 @@ fn discover_bare_generic_calls(
     methods: &GenericMethods,
     checker: &TypeChecker,
     generated: &HashSet<String>,
-) -> Vec<MonomorphRequest> {
+    lineage: &mut Lineage,
+) -> Result<Vec<MonomorphRequest>, Vec<Diagnostic>> {
     let mut functions: HashMap<&str, Vec<&ast::FunctionItem>> = HashMap::default();
     let mut structs = HashMap::default();
     for item in &program.items {
@@ -2757,7 +2969,12 @@ fn discover_bare_generic_calls(
         seen: HashSet::default(),
         requests: Vec::new(),
         scope: BareCallScope::default(),
+        lineage,
+        caller: String::new(),
+        errors: Vec::new(),
     };
-    new_items.iter_mut().for_each(|item| discoverer.item(item));
-    discoverer.requests
+    for item in new_items {
+        discoverer.instance(item);
+    }
+    if discoverer.errors.is_empty() { Ok(discoverer.requests) } else { Err(discoverer.errors) }
 }

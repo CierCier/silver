@@ -1,0 +1,18 @@
+// safety: compile-fail
+// A method that calls itself on a larger type has no last instance either. The
+// types double here, so their size ends the chain before its length does.
+// error: generic recursion never stops making new types: Pair<Pair<i32>>.grow ->
+struct Pair<T> { T a; T b; }
+
+impl<T{Copy}> Pair<T> {
+    i64 grow(&self, i32 n) {
+        if (n == 0) { return @size(T); }
+        Pair<Pair<T>> larger = { .a = { .a = self.a, .b = self.b }, .b = { .a = self.a, .b = self.b } };
+        return larger.grow(n - 1);
+    }
+}
+
+i32 main() {
+    Pair<i32> pair = { .a = 1, .b = 2 };
+    return (i32)pair.grow(1);
+}

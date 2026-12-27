@@ -1,0 +1,41 @@
+// safety: run-pass
+// Every instance of a generic body calls the instances for its own types,
+// however late the compiler makes it (#321).
+i64 size_of<T>(&T _value) { return @size(T); }
+
+i64 leaf<T>(&T value) { return size_of(value); }
+i64 one<T>(&T value) { return leaf(value); }
+i64 two<T>(&T value) { return one(value); }
+i64 three<T>(&T value) { return two(value); }
+
+// Three instances call each other in a ring.
+i64 rotate<A, B, C>(&A a, &B b, &C c, i32 turns) {
+    i64 size = size_of(a);
+    return turns == 0 ? size : size + 10 * rotate(b, c, a, turns - 1);
+}
+
+// Each type gets its own copy of a default method.
+trait Measure { i64 bytes(&self) { return size_of(self); } }
+struct Small { u8 v; }
+struct Large { i64 v; }
+impl Measure for Small {}
+impl Measure for Large {}
+
+// The method's instances exist only because of the generic functions.
+struct Holder<T> { T held; }
+impl Holder<T> { i64 bytes(&self) { return size_of(&self.held); } }
+i64 held<T{Copy}>(&T value) { Holder<T> holder = { .held = *value }; return holder.bytes(); }
+i64 held_below<T{Copy}>(&T value) { return held(value); }
+
+i32 main() {
+    u8 a = 1;
+    i32 b = 2;
+    i64 c = 3;
+    if (leaf(&b) != 4 || three(&c) != 8 || two(&a) != 1) { return 1; }
+    if (rotate(&a, &b, &c, 5) != 841841) { return 2; }
+    Small small = { .v = 1 };
+    Large large = { .v = 1 };
+    if (small.bytes() != 1 || large.bytes() != 8) { return 3; }
+    if (held(&b) != 4 || held_below(&c) != 8 || held_below(&a) != 1) { return 4; }
+    return 0;
+}

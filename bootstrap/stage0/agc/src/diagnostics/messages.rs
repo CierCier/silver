@@ -315,6 +315,23 @@ pub fn generic_requests_did_not_converge(generations: usize) -> String {
     )
 }
 
+/// `first` are the first instances of the chain.
+pub fn generic_growth_without_end(first: &[&str], levels: usize) -> String {
+    format!(
+        "generic recursion never stops making new types: {} -> ... (stopped after {levels} levels); \
+         every instance is compiled, even if a run would stop earlier, \
+         so pass the same type on or use a loop",
+        first.join(" -> ")
+    )
+}
+
+pub fn wrong_generic_instance(checked: &str, instance: &str) -> String {
+    format!(
+        "compiler bug: this call was checked as `{checked}` but would run the generic instance `{instance}`; \
+         please report it"
+    )
+}
+
 pub const INFERRED_LET_NEEDS_INITIALIZER: &str =
     "inferred 'let' binding needs an initializer; annotate the type ('T x;') or add '= expr'";
 

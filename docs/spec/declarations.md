@@ -173,6 +173,28 @@ i32 main() { return 0; }
 
 Tests: `generic_*`, `bound_*`
 
+**`generic.instances`** Each set of type arguments that a generic declaration is
+used with makes one instance, and the program holds all of them. A generic may
+call itself with other type arguments if that leads to finitely many instances. A
+chain of calls that comes back to the same function or method with larger types
+each time has no end, even if a run would stop, and is an error. The compiler
+stops after 64 levels, or earlier if the types get very large.
+
+```silver error="generic recursion never stops making new types"
+struct Tag<T> { T value; }
+
+i64 depth<T{Copy}>(&T value, i32 n) {
+    if (n == 0) { return 0; }
+    Tag<T> larger = { .value = *value };
+    return 1 + depth(&larger, n - 1); // depth<Tag<T>>, depth<Tag<Tag<T>>>, ...
+}
+
+i32 main() {
+    i32 start = 1;
+    return (i32)depth(&start, 3);
+}
+```
+
 **`generic.callable`** `F{Out(In)}` means a value of type `F` can be called many
 times with an `In` and returns an `Out`. Functions and lambdas fit, except a
 lambda that moves a captured value out.

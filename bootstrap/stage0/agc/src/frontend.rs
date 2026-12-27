@@ -608,7 +608,7 @@ impl Frontend {
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
         self.imported_templates = semantic::monomorph::imported_templates(&self.imported_modules);
-        semantic::monomorph::append_monomorphs(
+        let instances = semantic::monomorph::append_monomorphs(
             program,
             &monomorphs,
             &self.imported_modules,
@@ -616,6 +616,7 @@ impl Frontend {
             checker.resolved_callables(),
             &checker,
         );
+        ensure_none(instances.err().unwrap_or_default())?;
         typeck::remove_same_type_casts(program, &self.imported_modules);
         profiler::end_phase("append_monomorphs fixpoint");
         profiler::end_phase("monomorph");

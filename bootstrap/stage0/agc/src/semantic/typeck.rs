@@ -8,7 +8,7 @@ use crate::module_artifact::{
 };
 use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
-use crate::semantic::monomorph::MonomorphRequest;
+use crate::semantic::monomorph::{Lineage, MonomorphRequest};
 use crate::semantic::send_check::{self, DefView};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::traits::validate_traits_with_imports;
@@ -603,53 +603,51 @@ impl TypeChecker {
         // body only knew through a bound (`v.echo(5)` on `T{Echo}`). Those
         // requests used to be discarded, so codegen never saw `S.echo<i32>`
         // (#198). Drain them to a fixpoint, once each.
-        let mut pending = std::mem::take(&mut self.monomorph_requests);
+        // Each request can lead to a deeper type (`W<W<S>>` from `W<S>`), which
+        // the seen-set never stops. The lineage stops it, as in monomorphization.
+        let found = std::mem::take(&mut self.monomorph_requests);
+        let mut pending: std::collections::VecDeque<_> = found.into_iter().map(|request| (None, request)).collect();
         let mut requests = Vec::new();
         let mut seen = HashSet::default();
-        // Each round can request a deeper type (`W<W<S>>` from `W<S>`),
-        // which the seen-set never stops. Bound it as monomorphization does.
-        let mut generation = 0usize;
-        while !pending.is_empty() {
-            generation += 1;
-            if generation > crate::semantic::monomorph::MAX_FIXPOINT_GENERATIONS {
-                self.errors.push(TypeError {
-                    message: msg::generic_requests_did_not_converge(generation - 1),
-                    span: pending[0].call_span(),
-                });
-                break;
+        let mut lineage = Lineage::default();
+        while let Some((caller, request)) = pending.pop_front() {
+            if !seen.insert(Self::monomorph_request_key(&request)) {
+                continue;
             }
-            for request in pending.drain(..) {
-                let key = Self::monomorph_request_key(&request);
-                if !seen.insert(key) {
-                    continue;
+            let instance = match lineage.add(caller.as_deref(), &request) {
+                Ok(instance) => instance,
+                Err(message) => {
+                    self.errors.push(TypeError { message, span: request.call_span() });
+                    break;
                 }
-                match &request {
-                    MonomorphRequest::Function {
-                        source,
-                        mapping,
-                        call_span,
-                        ..
-                    } => {
-                        let key = Self::free_fn_key(source);
-                        self.check_implicit_guards(&key, mapping, *call_span);
-                        self.check_implicit_method_guards(&key, mapping, *call_span);
-                    }
-                    MonomorphRequest::ImplMethod {
-                        impl_item,
-                        method,
-                        mapping,
-                        call_span,
-                        ..
-                    } => {
-                        let self_ty = Type::from_ast(&impl_item.self_type);
-                        let key = Self::impl_method_key(&self_ty, method);
-                        self.check_implicit_guards(&key, mapping, *call_span);
-                        self.check_implicit_method_guards(&key, mapping, *call_span);
-                    }
+            };
+            match &request {
+                MonomorphRequest::Function {
+                    source,
+                    mapping,
+                    call_span,
+                    ..
+                } => {
+                    let key = Self::free_fn_key(source);
+                    self.check_implicit_guards(&key, mapping, *call_span);
+                    self.check_implicit_method_guards(&key, mapping, *call_span);
                 }
-                requests.push(request);
+                MonomorphRequest::ImplMethod {
+                    impl_item,
+                    method,
+                    mapping,
+                    call_span,
+                    ..
+                } => {
+                    let self_ty = Type::from_ast(&impl_item.self_type);
+                    let key = Self::impl_method_key(&self_ty, method);
+                    self.check_implicit_guards(&key, mapping, *call_span);
+                    self.check_implicit_method_guards(&key, mapping, *call_span);
+                }
             }
-            pending = std::mem::take(&mut self.monomorph_requests);
+            requests.push(request);
+            let found = std::mem::take(&mut self.monomorph_requests);
+            pending.extend(found.into_iter().map(|request| (Some(instance.clone()), request)));
         }
         (std::mem::take(&mut self.errors), requests)
     }
@@ -6207,7 +6205,8 @@ mod tests {
     /// Adds the requested specializations to `program`.
     fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
         monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &Default::default(), &TypeChecker::new());
+        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &Default::default(), &TypeChecker::new())
+            .unwrap_or_else(|errors| panic!("{}", errors[0].message));
     }
 
     /// `source`, which must check cleanly, with its specializations added.
@@ -6428,8 +6427,34 @@ mod tests {
         );
     }
 
+    /// Both instances of `outer` call the `inner` of their own type. A call
+    /// renamed to the other one is reported before code generation (#321).
+    #[test]
+    fn a_call_of_another_types_instance_is_reported() {
+        let source = "i64 inner<T>(&T v) { return 1; }\n\
+             i64 outer<T>(&T v) { return inner(v); }\n\
+             i32 main() { i32 a = 1; i64 b = 2; return (i32)(outer(&a) + outer(&b)); }\n";
+        let mut program = specialized(source);
+        assert!(monomorph::check_instance_calls(&program).is_ok());
+        let mut names = Vec::new();
+        crate::parser::visit::expressions_in_program(&mut program, &mut |expr| {
+            if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
+                && let ast::ExpressionKind::Identifier(callee) = function.kind.as_mut()
+                && callee.name.starts_with("inner__")
+            {
+                names.push(callee.name.clone());
+                callee.name = names[0].clone();
+            }
+        });
+        assert_eq!(names.len(), 2);
+        assert_ne!(names[0], names[1]);
+        let errors = monomorph::check_instance_calls(&program).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("generic instance"), "{}", errors[0].message);
+    }
+
     /// A bound call whose argument type grows each round (`W<V>` passed on
-    /// as `V`) is reported once the request loop exceeds its bound, rather
+    /// as `V`) is reported once the chain exceeds its bound, rather
     /// than expanding until the checker runs out of stack.
     #[test]
     fn growing_bound_requests_stop_with_an_error() {
@@ -6440,7 +6465,7 @@ mod tests {
              impl<A> R for W<A> { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
              i32 main() { S s = { .n = 0 }; s.next(s); return 0; }\n";
         let errors = type_errors_in(source);
-        assert!(errors.iter().any(|message| message.contains("did not converge")), "{errors:?}");
+        assert!(errors.iter().any(|message| message.contains("generic recursion never stops making new types: W<S>.next<W<W<S>>> -> ")), "{errors:?}");
     }
 
     /// `i32` passed to a fixed `i64` parameter is a conversion the checker

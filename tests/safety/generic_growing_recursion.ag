@@ -1,0 +1,18 @@
+// safety: compile-fail
+// Each call needs an instance for a larger type, and all instances exist at
+// compile time, so the run-time bound on `n` does not end the chain (#321).
+// error: generic recursion never stops making new types: grow<Tag<i32>> -> grow<Tag<Tag<i32>>> ->
+struct Tag<T> { i32 n; T v; }
+
+void grow<T{Copy}>(&Tag<T> tag, i32 n) {
+    if (n > 0) {
+        Tag<Tag<T>> larger = { .n = 1, .v = { .n = 2, .v = tag.v } };
+        grow(&larger, n - 1);
+    }
+}
+
+i32 main() {
+    Tag<i32> tag = { .n = 1, .v = 9 };
+    grow(&tag, 3);
+    return 0;
+}
