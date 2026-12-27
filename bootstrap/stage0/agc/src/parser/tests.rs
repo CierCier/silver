@@ -84,6 +84,7 @@ fn render_expr(expr: &ast::Expression) -> String {
     match expr.kind.as_ref() {
         E::Literal(ast::Literal::Integer(value)) => value.to_string(),
         E::Literal(ast::Literal::Bool(value)) => value.to_string(),
+        E::Literal(ast::Literal::Null) => "null".to_string(),
         E::Identifier(identifier) => identifier.name.clone(),
         E::TypeName(ty) => render_type(ty),
         E::Binary { left, operator, right } => {
@@ -712,6 +713,72 @@ fn supertraits_use_equals() {
 fn stray_semicolons_are_empty_statements() {
     let program = program("i32 f(bool c) { ; if (c) { return 1; }; match c { _: {} };; return 0; }");
     assert_eq!(function(&program, "f").body.statements.len(), 3);
+}
+
+#[test]
+fn ptr_types_casts_and_null_parse() {
+    let program = program(
+        "struct Node { i32 v; }
+         Ptr<Node> f(Ptr<const u8> a, Ptr<volatile u32> b, Ptr<Ptr<const Node>> c, Ptr<const Ptr<Node>> d) {
+             Ptr<Node> p = null;
+             let q = Ptr<Node>(a);
+             let r = Ptr<const Node>(p);
+             let prod = Node*(a);
+             return p;
+         }",
+    );
+    let func = function(&program, "f");
+    let ret = func.return_type.as_ref().expect("return type");
+    assert!(matches!(
+        ret.kind.as_ref(),
+        ast::TypeKind::Pointer(ptr) if ptr.is_mutable && !ptr.is_volatile
+    ));
+    assert!(matches!(
+        func.parameters[0].param_type.kind.as_ref(),
+        ast::TypeKind::Pointer(ptr) if !ptr.is_mutable && !ptr.is_volatile
+    ));
+    assert!(matches!(
+        func.parameters[1].param_type.kind.as_ref(),
+        ast::TypeKind::Pointer(ptr) if ptr.is_mutable && ptr.is_volatile
+    ));
+    // Ptr<Ptr<const Node>>: outer mutable, inner const
+    assert!(matches!(
+        func.parameters[2].param_type.kind.as_ref(),
+        ast::TypeKind::Pointer(outer) if outer.is_mutable
+            && matches!(outer.inner.kind.as_ref(), ast::TypeKind::Pointer(inner) if !inner.is_mutable)
+    ));
+    // Ptr<const Ptr<Node>>: outer const, inner mutable
+    assert!(matches!(
+        func.parameters[3].param_type.kind.as_ref(),
+        ast::TypeKind::Pointer(outer) if !outer.is_mutable
+            && matches!(outer.inner.kind.as_ref(), ast::TypeKind::Pointer(inner) if inner.is_mutable)
+    ));
+    // `let p = null`
+    let ast::StatementKind::Let(p_stmt) = &func.body.statements[0].kind else { panic!("let p") };
+    assert!(matches!(
+        p_stmt.initializer.as_ref().map(|e| e.kind.as_ref()),
+        Some(ast::ExpressionKind::Literal(ast::Literal::Null))
+    ));
+    // `let q = Ptr<Node>(a)` parses as Cast
+    let ast::StatementKind::Let(q_stmt) = &func.body.statements[1].kind else { panic!("let q") };
+    assert!(matches!(
+        q_stmt.initializer.as_ref().map(|e| e.kind.as_ref()),
+        Some(ast::ExpressionKind::Cast { target_type, .. })
+            if matches!(target_type.kind.as_ref(), ast::TypeKind::Pointer(ptr) if ptr.is_mutable)
+    ));
+    // `let r = Ptr<const Node>(p)` parses as const pointer Cast
+    let ast::StatementKind::Let(r_stmt) = &func.body.statements[2].kind else { panic!("let r") };
+    assert!(matches!(
+        r_stmt.initializer.as_ref().map(|e| e.kind.as_ref()),
+        Some(ast::ExpressionKind::Cast { target_type, .. })
+            if matches!(target_type.kind.as_ref(), ast::TypeKind::Pointer(ptr) if !ptr.is_mutable)
+    ));
+    // `Node*(a)` parses as multiplication, NOT a cast
+    let ast::StatementKind::Let(prod_stmt) = &func.body.statements[3].kind else { panic!("let prod") };
+    assert!(matches!(
+        prod_stmt.initializer.as_ref().map(|e| e.kind.as_ref()),
+        Some(ast::ExpressionKind::Binary { operator: ast::BinaryOperator::Multiply, .. })
+    ));
 }
 
 #[test]

@@ -60,6 +60,9 @@ impl TypeChecker {
         expression: Option<&ast::Expression>,
         lends: bool,
     ) -> Option<usize> {
+        if *found == Type::Null {
+            return param.is_nullable().then_some(0);
+        }
         if self.is_assignable(param, found) {
             let borrowed = lends && matches!(param, Type::Reference { inner, .. } if inner.as_ref() == found);
             return Some(usize::from(param != found && !borrowed));
@@ -94,6 +97,19 @@ impl TypeChecker {
             return None;
         }
         let mut inferred = mapping.clone();
+        if *found == Type::Null {
+            if self.infer_type_params(param, found, type_params, &mut inferred) {
+                let substituted = param.substitute(&inferred);
+                let open_param = substituted
+                    .bare_name()
+                    .is_some_and(|name| type_params.iter().any(|p| p == name));
+                if substituted.is_nullable() || open_param {
+                    *mapping = inferred;
+                    return Some(0);
+                }
+            }
+            return None;
+        }
         if self.infer_type_params(param, found, type_params, &mut inferred)
             && let Some(score) = self.conversion_score(&param.substitute(&inferred), found, expression, arguments.lends)
         {
@@ -130,6 +146,25 @@ impl TypeChecker {
                 params.get(index)?
             };
             score += self.argument_score(param, index, arguments, type_params, mapping)?;
+        }
+        // Re-check any `null` argument whose parameter type was an open type
+        // parameter when scored, once later arguments have bound `mapping`.
+        for index in 0..count {
+            if arguments.types[index] != Type::Null {
+                continue;
+            }
+            let param = if variadic && index + 1 >= params.len() {
+                params.last()?
+            } else {
+                params.get(index)?
+            };
+            let substituted = param.substitute(mapping);
+            let open_param = substituted
+                .bare_name()
+                .is_some_and(|name| type_params.iter().any(|p| p == name));
+            if !substituted.is_nullable() && !open_param {
+                return None;
+            }
         }
         Some(score)
     }
@@ -275,6 +310,10 @@ impl TypeChecker {
             }
         }
         record_contextual_literal_types(arguments, params, variadic);
+        for (index, argument) in arguments.iter().enumerate() {
+            let param = params.get(index).or(variadic);
+            self.validate_null_argument(argument, param);
+        }
         if self.lambdas.frames.is_empty() {
             return;
         }
@@ -283,6 +322,31 @@ impl TypeChecker {
                 break;
             };
             self.capture_argument(argument, param);
+        }
+    }
+
+    /// Ensures every `null` passed in a call argument received a valid
+    /// nullable parameter type (rejecting untyped C variadic `null` or a
+    /// generic parameter resolved to a non-nullable / reference type).
+    fn validate_null_argument(&mut self, argument: &ast::Expression, param: Option<&Type>) {
+        match argument.kind.as_ref() {
+            ast::ExpressionKind::Literal(ast::Literal::Null) => match param {
+                Some(ty) if ty.is_nullable() => {}
+                Some(ty @ Type::Reference { .. }) => self.error(msg::null_for_reference(ty), argument.span),
+                Some(Type::Unknown) => {}
+                Some(other) => self.error(msg::null_for_non_pointer(other), argument.span),
+                None => self.error(msg::AMBIGUOUS_NULL, argument.span),
+            },
+            ast::ExpressionKind::Tuple(items) => {
+                let elem_tys = match param {
+                    Some(Type::Tuple(tys)) => tys.as_slice(),
+                    _ => &[],
+                };
+                for (index, item) in items.iter().enumerate() {
+                    self.validate_null_argument(item, elem_tys.get(index));
+                }
+            }
+            _ => {}
         }
     }
 

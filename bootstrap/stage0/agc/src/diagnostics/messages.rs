@@ -1288,3 +1288,26 @@ pub fn sanitizer_stack_escape_note(target: Option<&str>) -> String {
         "{what} destroyed when this function returns; fix: return the value directly or heap-allocate with `Box<T>.new(...)`"
     )
 }
+
+pub const AMBIGUOUS_NULL: &str =
+    "cannot infer type for `null`; specify a raw pointer, function pointer, or `str` type";
+
+pub fn null_for_reference(expected: &impl Display) -> String {
+    format!("cannot use `null` for reference type `{expected}`; references are never null")
+}
+
+pub fn null_for_non_pointer(expected: &impl Display) -> String {
+    format!(
+        "cannot use `null` with type `{expected}`; `null` requires a raw pointer, function pointer, or `str`"
+    )
+}
+
+pub fn pointer_cast_arity(found: usize) -> String {
+    format!("pointer cast expects 1 argument, found {found}")
+}
+
+pub fn ptr_arity(found: usize) -> String {
+    format!("`Ptr` expects 1 pointee type argument, found {found}")
+}
+
+pub const PTR_NEEDS_TYPE_ARG: &str = "`Ptr` requires a pointee type argument, as in `Ptr<T>`";

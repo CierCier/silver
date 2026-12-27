@@ -732,6 +732,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Literal(ast::Literal::String(value)) => {
                 self.intern_const_string_global(value).as_basic_value_enum()
             }
+            ast::ExpressionKind::Literal(ast::Literal::Null) => match target {
+                BasicTypeEnum::PointerType(ptr_ty) => ptr_ty.const_null().as_basic_value_enum(),
+                BasicTypeEnum::StructType(struct_ty)
+                    if matches!(target_type.kind.as_ref(), ast::TypeKind::Function(_)) =>
+                {
+                    struct_ty.const_zero().as_basic_value_enum()
+                }
+                _ => {
+                    return Err(CodegenError::with_span(
+                        "`null` requires a pointer, function pointer, or `str` type",
+                        expr.span,
+                    ));
+                }
+            },
             ast::ExpressionKind::Unary { operator, operand } => {
                 let inner = self.emit_const_value_for_type(operand, target_type)?;
                 match (operator, inner) {
@@ -1069,6 +1083,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Literal(ast::Literal::String(value)) => self
                 .intern_string_literal(value)
                 .map(|ptr| ptr.as_basic_value_enum()),
+            ast::ExpressionKind::Literal(ast::Literal::Null) => {
+                if let Some(ty) = self.recorded_expr_type(expr).or_else(|| expr.ty.get())
+                    && let ast::TypeKind::Function(function) = ty.kind.as_ref()
+                    && Self::function_has_reference_abi(
+                        &function.parameters,
+                        Some(&function.return_type),
+                    )
+                {
+                    return Ok(self.callable_type().const_zero().as_basic_value_enum());
+                }
+                Ok(self
+                    .context
+                    .ptr_type(AddressSpace::default())
+                    .const_null()
+                    .as_basic_value_enum())
+            }
             ast::ExpressionKind::Identifier(identifier) => {
                 if let Some((ptr, ty)) = self.lookup_storage(&identifier.name) {
                     // Array-to-pointer decay: emit pointer to first element,
@@ -2995,6 +3025,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !left {
             // A named array decays to a pointer, but the join holds the array itself.
             self.load_moved_array(&mut value, Some(result))?;
+            // `&x` evaluates to a reference carrier; unwrap to its raw pointer
+            // when the join's type is a raw pointer (e.g. `flag ? &v : null`).
+            if matches!(result.kind.as_ref(), ast::TypeKind::Pointer(_))
+                && value.get_type() == self.reference_type().as_basic_type_enum()
+            {
+                value = self.reference_data(value, arm.span)?.as_basic_value_enum();
+            }
         }
         let is_number = |ty: BasicTypeEnum| ty.is_int_type() || ty.is_float_type();
         if left

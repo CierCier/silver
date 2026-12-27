@@ -203,7 +203,10 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(index, arg)| {
-                if matches!(arg.kind.as_ref(), ast::ExpressionKind::Lambda { .. }) {
+                if matches!(
+                    arg.kind.as_ref(),
+                    ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Literal(ast::Literal::Null)
+                ) {
                     self.check_expr(arg, params.get(index))
                 } else {
                     self.check_expr_with_literal_naturals(arg)
@@ -227,6 +230,10 @@ impl TypeChecker {
                     return self
                         .resolve_overload_with_explicit(function, ident, &explicit, None, arguments, expr.span)
                         .0;
+                }
+                [ident] if ident.name == "Ptr" => {
+                    let count = named.generics.as_ref().map_or(0, Vec::len);
+                    msg::ptr_arity(count)
                 }
                 [ident] => msg::type_not_callable(&ident.name).into(),
                 _ => "cannot call a namespaced type path; calls must use a single function name".into(),
@@ -355,9 +362,19 @@ impl TypeChecker {
         };
         let receiver_mapping: HashMap<String, Type> =
             type_params.iter().cloned().zip(generics.iter().cloned()).collect();
+        let mut arg_mapping = receiver_mapping.clone();
+        if arg_mapping.is_empty()
+            && let Some(Type::Named { path: expected_path, generics: expected_args }) = expected
+            && expected_path == path
+            && expected_args.len() == type_params.len()
+        {
+            for (param, argument) in type_params.iter().zip(expected_args) {
+                arg_mapping.insert(param.clone(), argument.clone());
+            }
+        }
         let expected_types: Vec<Type> = payload
             .iter()
-            .map(|ty| Type::from_ast(ty).substitute(&receiver_mapping))
+            .map(|ty| Type::from_ast(ty).substitute(&arg_mapping))
             .collect();
         if arguments.len() != payload.len() {
             self.error(msg::variant_arg_count_mismatch(&variant.name, payload.len(), arguments.len()), expr.span);

@@ -64,6 +64,7 @@ pub enum Token {
     In,
     True,
     False,
+    Null,
     // Spawn/join keywords (fearless concurrency): `launch` starts a detached
     // OS thread running the wrapped call; `wait` joins a Task and reads its
     // result.
@@ -757,6 +758,7 @@ impl Lexer {
             "macro" => Token::Macro,
             "true" => Token::True,
             "false" => Token::False,
+            "null" => Token::Null,
             "launch" => Token::Launch,
             "wait" => Token::Wait,
 
@@ -968,6 +970,7 @@ impl fmt::Display for Token {
             Token::CharLiteral(c) => write!(f, "'{}'", c),
             Token::Lifetime(l) => write!(f, "'{}", l),
             Token::BoolLiteral(b) => write!(f, "{}", b),
+            Token::Null => write!(f, "null"),
             Token::Identifier(s) => write!(f, "{}", s),
             _ => write!(f, "{:?}", self),
         }

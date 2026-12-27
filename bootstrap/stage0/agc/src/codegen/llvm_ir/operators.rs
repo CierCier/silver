@@ -1462,27 +1462,74 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual
                 ) =>
             {
-                let reference_operands =
+                let (reference_operands, function_operands) =
                     if let ast::ExpressionKind::Binary { left, right, .. } =
                         whole_expr.kind.as_ref()
                     {
-                        self.resolve_argument_type(left).is_some_and(|ty| {
-                            matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_))
-                        }) && self.resolve_argument_type(right).is_some_and(|ty| {
-                            matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_))
-                        })
+                        let left_ty = self.resolve_argument_type(left);
+                        let right_ty = self.resolve_argument_type(right);
+                        let refs = left_ty
+                            .as_ref()
+                            .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)))
+                            && right_ty.as_ref().is_some_and(|ty| {
+                                matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_))
+                            });
+                        let funcs = left_ty
+                            .as_ref()
+                            .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Function(_)))
+                            && right_ty.as_ref().is_some_and(|ty| {
+                                matches!(ty.kind.as_ref(), ast::TypeKind::Function(_))
+                            });
+                        (refs, funcs)
                     } else {
-                        false
+                        (false, false)
                     };
-                if !reference_operands {
-                    return Err(CodegenError::with_span(
-                        "comparison requires matching numeric types",
-                        whole_expr.span,
-                    ));
+                if reference_operands {
+                    let lhs_data = self.extract_field(*lhs, 0, "reference.cmp.lhs")?;
+                    let rhs_data = self.extract_field(*rhs, 0, "reference.cmp.rhs")?;
+                    return self.emit_compare_values(
+                        &lhs_data,
+                        operator,
+                        &rhs_data,
+                        whole_expr,
+                        is_unsigned,
+                    );
                 }
-                let lhs_data = self.extract_field(*lhs, 0, "reference.cmp.lhs")?;
-                let rhs_data = self.extract_field(*rhs, 0, "reference.cmp.rhs")?;
-                self.emit_compare_values(&lhs_data, operator, &rhs_data, whole_expr, is_unsigned)
+                if function_operands {
+                    let lhs_int = self.extract_field(*lhs, 0, "fn.cmp.lhs.internal")?;
+                    let rhs_int = self.extract_field(*rhs, 0, "fn.cmp.rhs.internal")?;
+                    let lhs_for = self.extract_field(*lhs, 1, "fn.cmp.lhs.foreign")?;
+                    let rhs_for = self.extract_field(*rhs, 1, "fn.cmp.rhs.foreign")?;
+                    let eq_int = self
+                        .emit_compare_values(
+                            &lhs_int,
+                            &ast::BinaryOperator::Equal,
+                            &rhs_int,
+                            whole_expr,
+                            is_unsigned,
+                        )?
+                        .into_int_value();
+                    let eq_for = self
+                        .emit_compare_values(
+                            &lhs_for,
+                            &ast::BinaryOperator::Equal,
+                            &rhs_for,
+                            whole_expr,
+                            is_unsigned,
+                        )?
+                        .into_int_value();
+                    let both_eq = self.builder.build_and(eq_int, eq_for, "fn.cmp.eq")?;
+                    let result = if *operator == ast::BinaryOperator::NotEqual {
+                        self.builder.build_not(both_eq, "fn.cmp.ne")?
+                    } else {
+                        both_eq
+                    };
+                    return Ok(result.as_basic_value_enum());
+                }
+                return Err(CodegenError::with_span(
+                    "comparison requires matching numeric types",
+                    whole_expr.span,
+                ));
             }
             _ => Err(CodegenError::with_span(
                 "comparison requires matching numeric types",
