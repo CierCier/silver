@@ -37,41 +37,21 @@ const i64 KERNEL_PRINT_EDGE = 3;
 enum KernelError {
     /// The outputs of one launch, or the inputs that give a kernel returning
     /// its element its grid, have different shapes.
-    ShapeMismatch;
+    ShapeMismatch "display:the tensors that define the grid have different shapes";
     /// The grid or launch descriptor has a negative or unsupported size.
-    InvalidSize(str);
+    InvalidSize(str) "display:invalid kernel size: {}";
     /// The program has no device code, or it was built for a 32-bit host.
-    NoDeviceCode;
+    NoDeviceCode "display:program has no kernel device code";
     /// A GPU device was used from a thread other than the one that opened it.
-    WrongThread;
+    WrongThread "display:kernel device used from another thread";
     /// One tensor buffer was bound as an output more than once, or as both an
     /// input and an output in the same launch.
-    AliasedBuffer;
+    AliasedBuffer "display:kernel launch aliases an output buffer";
     /// A failed launch may have partially overwritten device-only contents;
     /// the tensor cannot be read until a proven full overwrite replaces it.
-    Poisoned;
+    Poisoned "display:tensor contents invalidated by a failed kernel launch";
     /// The device or backend rejected or failed the launch.
-    Device(str);
-}
-
-impl Display for KernelError {
-    void fmt(*self, BufWriter* out) {
-        match *self {
-            ShapeMismatch : out.write_str("the tensors that define the grid have different shapes"),
-            InvalidSize(msg) : {
-                out.write_str("invalid kernel size: ");
-                out.write_str(msg);
-            },
-            NoDeviceCode : out.write_str("program has no kernel device code"),
-            WrongThread : out.write_str("kernel device used from another thread"),
-            AliasedBuffer : out.write_str("kernel launch aliases an output buffer"),
-            Poisoned : out.write_str("tensor contents invalidated by a failed kernel launch"),
-            Device(msg) : {
-                out.write_str("kernel device error: ");
-                out.write_str(msg);
-            },
-        }
-    }
+    Device(str) "display:kernel device error: {}";
 }
 
 /// Where the authoritative bytes of a tensor buffer currently live.
