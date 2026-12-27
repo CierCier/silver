@@ -89,8 +89,8 @@ others through.
 
 ## The standard library
 
-Sockets, `epoll`, `pty` and the raw syscalls are Linux-only. `Command.spawn` returns
-an error, and `launch` is a compile error.
+Sockets, `epoll`, `pty` and the raw syscalls are not available. `Command.status`
+returns an error, `Command.spawn` does not exist, and `launch` is a compile error.
 
 ## The test suite
 
