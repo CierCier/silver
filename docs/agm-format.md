@@ -1,12 +1,12 @@
 # AGM module artifact format
 
-The compiler reads and writes **v24**. Rebuild modules and their compiled
+The compiler reads and writes **v25**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 
 ## Layout
 
-1. Six bytes `41 47 4d 00 00 18` in hex. The last one is the version.
+1. Six bytes `41 47 4d 00 00 19` in hex. The last one is the version.
 2. One JSON object, UTF-8, up to the end of the file. Bytes after it are an error.
 
 The object is the `ModuleArtifact` struct in the
@@ -55,10 +55,17 @@ a published body that does not fit its macro fails the import as well.
 
 An importer does not check the bodies of `generic_templates`. `template_facts`
 tells it the type of each expression, which function a call means and with which
-type arguments, what a `for` loop iterates with, which enum a bare `Some(x)`
-builds, and where a user-defined cast converts a stored value. A fact names the
-template, the place where the expression is written, and how many expressions
-from that place come before it, since each use of a macro makes one.
+type arguments, which method with type parameters a call, an index, a slice, an
+operator or a loop means and with which type arguments, what a `for` loop iterates
+with, which enum a bare `Some(x)` builds, and where a user-defined cast converts a
+stored value. A fact names the template, the place where the expression is written,
+and how many expressions from that place come before it, since each use of a macro
+makes one.
+
+A method is named by its declaration without the body: the trait, type, type
+parameters and bounds of its `impl`, and its own name, type parameters and
+signature. A method of a type parameter has the types of its receiver and
+arguments instead, since each instance finds the method in its own type.
 
 `const_templates` holds the const generic declarations. Each retains its
 parameter kinds, declared types, dependent expressions and body. A consumer

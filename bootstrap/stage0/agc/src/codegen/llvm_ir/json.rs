@@ -108,6 +108,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             kind: Box::new(ast::ExpressionKind::TypeName(Self::json_type(name, span))),
             span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 
@@ -206,6 +207,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }),
             span: expression.span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 
@@ -216,6 +218,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ))),
             span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 }

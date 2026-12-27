@@ -28,6 +28,7 @@ use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::semantic::methods::ImplTemplate;
 use crate::semantic::monomorph::{impl_type_params, signature};
 use crate::types::choose_enum_backing_type;
 pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
@@ -782,7 +783,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !impl_type_params(impl_item).is_empty()
             && let Some(named) = Self::extract_named_type_owned(&impl_item.self_type) {
             let of_type = self.generic_impl_templates.entry(Self::named_type_name(&named)).or_default();
-            of_type.push(std::rc::Rc::new(impl_item.clone()));
+            of_type.push(std::sync::Arc::new(ImplTemplate::new(impl_item)));
         }
     }
 
@@ -1744,6 +1745,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     item_type.as_deref(),
                     iterator_type.as_deref(),
                     *mode,
+                    &expr.methods,
                     &statement.span,
                 ),
                 _ => self.emit_expression_statement(expr),

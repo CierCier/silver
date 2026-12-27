@@ -3,6 +3,7 @@
 
 use super::calls::{argument_description, signature_text};
 use super::*;
+use crate::semantic::methods::{MethodInstance, method_declaration};
 
 /// A candidate that fits the call: its rank, the type arguments it binds, and
 /// itself.
@@ -39,6 +40,27 @@ struct Arguments<'a> {
     expressions: Option<&'a [ast::Expression]>,
     /// Methods lend a value to a `&T` parameter.
     lends: bool,
+}
+
+/// Where a method is called.
+#[derive(Clone, Copy)]
+pub(super) struct MethodSite<'a> {
+    pub span: Span,
+    /// Takes the chosen method, unless this only asks whether there is one.
+    pub methods: Option<&'a ast::MethodSlot>,
+    /// The type parameters of the method that are decided already.
+    pub type_arguments: &'a [(String, Type)],
+}
+
+impl<'a> MethodSite<'a> {
+    /// `expr` calls the method. Errors point at `span`.
+    pub fn of(expr: &'a ast::Expression, span: Span) -> Self {
+        Self { span, methods: Some(&expr.methods), type_arguments: &[] }
+    }
+
+    pub fn probe(span: Span) -> Self {
+        Self { span, methods: None, type_arguments: &[] }
+    }
 }
 
 impl MethodSig {
@@ -457,8 +479,9 @@ impl TypeChecker {
         style: MethodCallStyle,
         expected: Option<&Type>,
         chain: Option<&ChainExpectation>,
-        span: Span,
+        site: MethodSite,
     ) -> Type {
+        let span = site.span;
         // An array method hides a Slice method of the same name, as an
         // inherent method does; other sequence calls borrow receiver[:].
         // Codegen applies the same name rule.
@@ -512,7 +535,7 @@ impl TypeChecker {
                 Some(arguments),
                 style,
                 expected,
-                span,
+                site,
             )
         };
         if let Some(ty) = resolved {
@@ -522,19 +545,13 @@ impl TypeChecker {
         // (#179): typed from the trait, or an error.
         let bound = self.bounded_receiver_name(receiver_ty);
         if bound.is_some() || self.is_bare_type_param(receiver_ty) {
-            let ty = match bound {
+            let (ty, type_arguments) = match bound {
                 Some(param) => {
                     self.resolve_bound_method(receiver_ty, &param, method, arguments, &arg_types, style, span)
                 }
-                None => expected.cloned().unwrap_or(Type::Unknown),
+                None => (expected.cloned().unwrap_or(Type::Unknown), Vec::new()),
             };
-            self.current_implicit_method_reqs.push(ImplicitMethodReq {
-                receiver: receiver_ty.clone(),
-                name: method.name.clone(),
-                args: arg_types,
-                style,
-                origin_span: span,
-            });
+            self.require_method(receiver_ty, &method.name, arg_types, type_arguments, style, site);
             return ty;
         }
         if let Some(problem) = self.missing_slice_view(written_ty, Some(&method.name)) {
@@ -552,7 +569,7 @@ impl TypeChecker {
                     Some(arguments),
                     style,
                     expected,
-                    span,
+                    MethodSite::probe(span),
                 )
                 .is_some()
             {
@@ -838,8 +855,9 @@ impl TypeChecker {
         arg_exprs: Option<&[ast::Expression]>,
         style: MethodCallStyle,
         expected: Option<&Type>,
-        span: Span,
+        site: MethodSite,
     ) -> Option<Type> {
+        let span = site.span;
         let key = (self.method_key(receiver_ty), name.to_string());
         let candidate_ids = self.methods.get(&key).cloned()?;
         let instance = style == MethodCallStyle::Instance;
@@ -856,6 +874,10 @@ impl TypeChecker {
             let Some(mut mapping) = self.bind_owner(&candidate, target, expected) else {
                 continue;
             };
+            for own in Self::type_param_names(candidate.source_method.generics.as_ref()) {
+                let decided = site.type_arguments.iter().find(|(name, _)| *name == own);
+                mapping.extend(decided.cloned());
+            }
             let variadic = candidate.has_variadic_parameter();
             let takes_receiver = instance && (variadic || candidate.params.len() == arg_types.len() + 1);
             if !variadic && !takes_receiver && candidate.params.len() != arg_types.len() {
@@ -923,6 +945,19 @@ impl TypeChecker {
                 .or_default() |= candidate.source_method.method_kind == ast::MethodKind::InstanceValue;
         }
         self.record_method_monomorph(&candidate, &mapping, span);
+        if let Some(methods) = site.methods
+            && !candidate.type_params.is_empty()
+        {
+            let instance = MethodInstance::new(&candidate.source_impl, &candidate.source_method, mapping.clone());
+            methods.set(ast::MethodCallee {
+                name: name.to_string(),
+                choice: ast::MethodChoice::Declared(ast::DeclaredMethod {
+                    declaration: method_declaration(&candidate.source_impl, &candidate.source_method),
+                    type_arguments: candidate.type_params.iter().map(|param| mapping[param].clone()).collect(),
+                    signature: instance.signature(),
+                }),
+            });
+        }
         // The parameters after the receiver, as this call binds them.
         let params: Vec<Type> = candidate
             .params

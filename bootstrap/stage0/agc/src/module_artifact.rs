@@ -15,7 +15,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x18";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x19";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleArtifact {

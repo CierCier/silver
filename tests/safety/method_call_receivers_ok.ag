@@ -1,0 +1,55 @@
+// safety: run-pass
+// A generic method called in a generic body gets the instance of that body for
+// each kind of receiver, for an owner with a constant, and for a method that
+// calls itself or another one.
+import std.string;
+
+struct S { i64 n; }
+impl S {
+    i64 shared<U>(&self, U _x) { return self.n * 10 + @size(U); }
+    i64 changed<U>(*self, U _x) { self.n += 1; return self.n * 10 + @size(U); }
+    i64 copied<U>(self, U _x) { return self.n * 10 + @size(U); }
+    i64 repeat<U{Copy}>(&self, U x, i32 n) { if (n == 0) { return @size(U); } return self.repeat(x, n - 1); }
+    i64 even<U>(&self, U x, i32 n) { if (n == 0) { return 1; } return self.odd(x, n - 1); }
+    i64 odd<V>(&self, V x, i32 n) { if (n == 0) { return 0; } return self.even(x, n - 1); }
+    i64 apply<F{i64(i64)}, U>(&self, F f, U x) { return f(self.shared(x)); }
+}
+i64 by_ref<T>(&S s, T x) { return s.shared(x) * 100 + s.copied(x); }
+i64 by_mut<T>(&mut S s, T x) { return s.changed(x) * 100 + s.shared(x); }
+i64 by_pointer<T>(S* s, T x) { return s.changed(x) * 100 + s.shared(x); }
+i64 by_value<T>(S s, T x) { return s.changed(x) * 100 + s.copied(x); }
+i64 behind_two<T>(S** s, T x) { return (*s).shared(x) * 100 + (**s).copied(x); }
+i64 recursive<T{Copy}>(&S s, T x) { return s.repeat(x, 3) * 100 + s.even(x, 4) * 10 + s.odd(x, 4); }
+i64 applied<T{Copy}, F{i64(i64)}>(&S s, T x, F f) { return s.apply(f, x); }
+
+struct Owned<T> { String text; T value; }
+impl<T> Owned<T> {
+    Owned<T> pass<U>(self, U _x) { return move self; }
+    i64 eat<U>(self, U _x) { return self.text.len() * 10 + @size(U); }
+}
+i64 consumed<T{Copy}, U>(T x, U _y) {
+    Owned<T> owned = { .text = String.from_str("abcd"), .value = x };
+    return owned.pass(x).pass(1).eat(x);
+}
+
+struct Row<T, const i64 N> { T[N] data; }
+impl<T{Copy}, const i64 N> Row<T, N> {
+    i64 size<U>(&self, U _u) { return N * 100 + @size(T) * 10 + @size(U); }
+}
+i64 row<U{Copy}, T>(U x, T y) { Row<U, 3> row = { .data = {x, x, x} }; return row.size(y); }
+
+i32 main() {
+    S s = { .n = 1 };
+    S* p = &s;
+    i16 x = 1;
+    i64 y = 1;
+    if (by_ref(&s, x) != 1212 || by_ref(&s, y) != 1818) { return 1; }
+    if (by_mut(&mut s, x) != 2222 || by_pointer(&s, y) != 3838) { return 2; }
+    if (by_value(s, x) != 4242 || behind_two(&p, x) != 3232) { return 3; }
+    if (recursive(&s, x) != 210 || recursive(&s, y) != 810) { return 4; }
+    i64 extra = 7;
+    if (applied(&s, x, (i64 n) => n + extra) != 39 || applied(&s, y, (i64 n) => n * 2) != 76) { return 5; }
+    if (consumed(x, y) != 42 || consumed(y, x) != 48) { return 6; }
+    if (row(x, y) != 328 || row(y, x) != 382) { return 7; }
+    return 0;
+}

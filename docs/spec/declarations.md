@@ -238,7 +238,9 @@ i32 main() { return (i32)relay<i32>(); }
 Tests: `generic_call_bindings_ok`, `generic_call_uninferred`,
 `generic_method_uninferred`, `generic_expected_type_unmet_bound`,
 `generic_param_named_like_type_ok`, `generic_overload_partly_open_ok`,
-`generic_overload_open_bound_ok`
+`generic_overload_open_bound_ok`, `method_call_type_arguments_ok`,
+`method_call_receivers_ok`, `method_call_through_bound_ok`,
+`method_call_implicit_ok`, `index_set_type_arguments_ok`
 
 **`generic.defaults`** A type argument that a written type leaves out is its
 parameter's default. `Box<T>` and `Box<T, i32>` are one type if that default is

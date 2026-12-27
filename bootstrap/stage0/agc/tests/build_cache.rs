@@ -1473,6 +1473,88 @@ i32 main() {
 }
 
 #[test]
+fn imported_generic_bodies_call_methods_with_their_type_arguments() {
+    let project = Project::new("imported-method-arguments");
+    project.write(
+        "deep.ag",
+        r#"import std.io;
+import std.ops;
+trait Tell { i64 tell<U>(&self, U x); }
+struct Meter { i64 n; }
+impl Meter {
+    i64 size<U>(&self, U _x) { return @size(U) + self.n; }
+    private i64 hidden<U>(&self, U _x) { return @size(U) + 1000; }
+    i64 shown<U>(&self, U x) { return self.hidden(x); }
+    Meter __mul<U>(&self, U _x) { return { .n = @size(U) }; }
+}
+impl Tell for Meter { i64 tell<U>(&self, U x) { return 100 + self.size(x); } }
+struct Tag<T> { i64 n; }
+impl<T> Tag<T> {
+    Tag<T> make() { return { .n = @size(T) }; }
+    Tag<T> wider(&self) { Tag<T> other = Tag.make(); return { .n = self.n + other.n }; }
+    i64 with<U>(&self, U _x) { return self.n * 10 + @size(U); }
+}
+struct Loud<T> { T value; }
+impl<T{Tell}> Drop for Loud<T> { void drop(*self) { u8 one = 1; @println("drop {}", self.value.tell(one)); } }
+"#,
+    );
+    project.write(
+        "helper.ag",
+        r#"import deep;
+import std.mem.vec;
+import std.iter;
+macro sized(m, x) { return m.size(x) + m.size(1); }
+i64 relay<T>(&Meter m, T x) { return m.size(x) * 100 + m.shown(x); }
+i64 built<T>() { Tag<T> tag = Tag.make(); return tag.wider().n; }
+i64 mixed<T, U>(T _t, U u) { Tag<T> tag = Tag.make(); return tag.wider().with(u); }
+i64 told<P{Tell}, U>(&P p, U u) { return p.tell(u) * 3; }
+i64 told_on<P{Tell}, U>(&P p, U u) { return told(p, u); }
+i64 expanded<T>(&Meter m, T x) { return @sized(m, x) * 1000 + @sized(m, @sized(m, x)); }
+i64 times<T>(&Meter m, T x) { Meter n = *m * x; return n.n; }
+void loud<P{Copy, Tell}>(P p) { Loud<P> held = { .value = p }; }
+i64 counted<T{Copy}>(T x) { Vec<T> all = Vec.new(); all.push(x); all.push(x); i64 n = 0; for _v in all.iter() { n += 1; } return n; }
+struct Pair<A, B> { A a; B b; }
+impl<A{Copy}, B{Copy}> Pair<A, B> {
+    Pair<B, A> swap(&self) { return { .a = self.b, .b = self.a }; }
+    i64 id<C>(&self, C c) { Tag<C> tag = Tag.make(); return @size(A) * 100 + @size(B) * 10 + tag.with(c); }
+    i64 swapped<C>(&self, C c) { return self.swap().id(c); }
+}
+"#,
+    );
+    let main = r#"import std.io;
+import deep;
+import helper;
+struct T { i64 a; i64 b; i64 c; }
+impl Tell for T { i64 tell<U>(&self, U _x) { return 7000 + @size(U); } }
+i64 local<T{Copy}, U{Copy}>(T x, U y) { Pair<T, U> pair = { .a = x, .b = y }; return pair.swapped(y); }
+i32 main() {
+    Meter m = { .n = 0 };
+    i16 small = 1;
+    T own = { .a = 1, .b = 2, .c = 3 };
+    @println("{} {}", relay(&m, small), relay(&m, own));
+    @println("{} {} {}", built<i16>(), built<T>(), mixed(small, own));
+    @println("{} {} {}", told(&m, small), told_on(&m, own), told_on(&own, small));
+    @println("{} {}", expanded(&m, small), times(&m, small));
+    loud(m);
+    loud(own);
+    @println("{} {}", counted(small), local(small, own));
+    return 0;
+}
+"#;
+    let expected = "1202 3424\n4 48 64\n306 372 21006\n6012 2\ndrop 101\ndrop 7001\n2 2684\n";
+    // The second cached build reads the modules that the first one made.
+    let cached = &["--cache-dir", "cache"][..];
+    for (case, cache, end) in [("cold", cached, ""), ("warm", cached, "// again\n"), ("no cache", &["--no-cache"], "")] {
+        project.write("main.ag", &format!("{main}{end}"));
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, case);
+        let run = Command::new(&program).output().expect("run program");
+        assert_success(&run, case);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{case}");
+    }
+}
+
+#[test]
 fn an_imported_type_replaces_the_automatic_import() {
     let project = Project::new("imported-optional");
     project.write("custom.ag", "struct Optional { i64 value; }\n");

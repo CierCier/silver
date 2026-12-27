@@ -122,8 +122,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 method,
                 arguments,
             } => {
-                let value = self
-                    .emit_method_call_expression(receiver, method, arguments, true, &expr.span)?;
+                let value = self.emit_recorded_method_call(
+                    &expr.methods, receiver, method, arguments, true, &expr.span,
+                )?;
                 self.drop_discarded_value(expr, marker, value)
             }
             ast::ExpressionKind::Block(block) => self.generate_block(block),
@@ -1130,7 +1131,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         allow_void: bool,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        self.emit_method_call_with_values(receiver, method, arguments, allow_void, span, None)
+        self.emit_method_call_with_values(&Default::default(), receiver, method, arguments, allow_void, span, None)
+    }
+
+    /// Calls what type checking recorded in `methods` for `method`. Without a
+    /// record, the method has no type parameters.
+    pub(crate) fn emit_recorded_method_call(
+        &mut self,
+        methods: &ast::MethodSlot,
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        allow_void: bool,
+        span: &Span,
+    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        self.emit_method_call_with_values(methods, receiver, method, arguments, allow_void, span, None)
     }
 
     /// An array value such as `(flag ? a : b)` lowers to the address of the
@@ -1216,6 +1231,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// collected impl metadata / function signature.
     pub(crate) fn emit_method_call_with_values(
         &mut self,
+        methods: &ast::MethodSlot,
         receiver: &ast::Expression,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
@@ -1255,6 +1271,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }),
                 span: receiver.span,
                 ty: Default::default(),
+                methods: Default::default(),
             };
             view.ty.set(
                 Type::Slice {
@@ -1263,10 +1280,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .to_ast(),
             );
             return self
-                .emit_method_call_with_values(&view, method, arguments, allow_void, span, None);
+                .emit_method_call_with_values(methods, &view, method, arguments, allow_void, span, None);
         }
-        let (call_name, function) = self
-            .select_method_overload(receiver, method, arguments)?
+        let selected = match methods.get(&method.name).map(|callee| callee.choice) {
+            Some(ast::MethodChoice::Declared(chosen)) => Some(self.chosen_method(&chosen)?),
+            _ => self.select_method_overload(receiver, method, arguments)?,
+        };
+        let (call_name, function) = selected
             .ok_or_else(|| CodegenError::with_span(format!("unknown method `{}`", method.name), method.span))?;
         let signature = self.signature_for_name(&call_name);
         let shape = CalleeShape::new(signature.as_ref(), Some(function));

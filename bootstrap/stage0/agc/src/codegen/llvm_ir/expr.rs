@@ -141,6 +141,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             span,
         };
         match self.emit_method_call_with_values(
+            &expression.methods,
             expression,
             &method,
             std::slice::from_ref(&literal),
@@ -1312,8 +1313,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &expr.span,
                     );
                 }
-                let value = self
-                    .emit_method_call_expression(receiver, method, arguments, false, &expr.span)?;
+                let value = self.emit_recorded_method_call(
+                    &expr.methods, receiver, method, arguments, false, &expr.span,
+                )?;
                 value.ok_or_else(|| {
                     CodegenError::with_span("void method call cannot be used as a value", expr.span)
                 })
@@ -1545,7 +1547,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     name: "__index_get".to_string(),
                     span: expr.span,
                 };
-                let result = self.emit_method_call_expression(
+                let result = self.emit_recorded_method_call(
+                    &expr.methods,
                     object,
                     &method_ident,
                     &[*index.clone()],
@@ -1666,7 +1669,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     name: "__slice_get".to_string(),
                     span: expr.span,
                 };
-                let result = self.emit_method_call_expression(
+                let result = self.emit_recorded_method_call(
+                    &expr.methods,
                     object,
                     &method_ident,
                     &[start_arg, end_arg],

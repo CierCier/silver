@@ -8,8 +8,10 @@ use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue};
 use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::semantic::methods::ImplTemplate;
 use crate::semantic::typeck::TypeChecker;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
 use crate::semantic::monomorph::{declaration_key, impl_arguments, mangle_function_instance, signature, template_type_params};
@@ -685,7 +687,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 receiver,
                 method,
                 arguments,
-            } => self.method_call_return_type(receiver, method, arguments),
+            } => Self::chosen_return_type(expr, &method.name)
+                .or_else(|| self.method_call_return_type(receiver, method, arguments)),
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let mut obj_ty = self.resolve_argument_type(object)?;
                 loop {
@@ -712,6 +715,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
                 None
+            }
+            ast::ExpressionKind::Index { .. } if let Some(element) = Self::chosen_return_type(expr, "__index_get") => {
+                Some(element)
             }
             ast::ExpressionKind::Index { object, index } => {
                 let obj_ty = self.resolve_argument_type(object)?;
@@ -1020,6 +1026,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     })),
                     span: function.span,
                     ty: Default::default(),
+                    methods: Default::default(),
                 };
             }
         }
@@ -1103,6 +1110,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(ret) = &mut func.return_type {
                 *ret = Self::substitute_generic_type(ret, &mapping);
             }
+            self.settle_calls(&mut func.body, &sem_mapping)?;
             Self::substitute_block_types(&mut func.body, &mapping);
             ConcreteGenericCalls(&mut pending).block(&func.body);
             callers.resize(pending.len(), Some(instance.clone()));
@@ -1395,7 +1403,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let named = Self::extract_named_type_owned(&template.self_type)?;
         let types = |types: &[ast::Type]| types.iter().map(Type::from_ast).collect::<Vec<_>>();
         let mapping = impl_arguments(template, &types(named.generics.as_ref()?), &types(args), Default::default())?;
-        (self.impl_applies)(template, &mapping)
+        self.methods
+            .impl_applies(template, &mapping)
             .then(|| mapping.into_iter().map(|(param, arg)| (param, arg.to_ast())).collect())
     }
 
@@ -1414,68 +1423,99 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Vec::new();
         };
         let base = Self::named_type_name(&named);
-        let owner = Self::monomorph_owner_name_from_named(&named);
         let mut methods = Vec::new();
         for template in self.generic_impl_templates.get(&base).into_iter().flatten() {
-            let trait_name = || template.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
+            let trait_name = || template.impl_item.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
             if required_trait.is_some_and(|required| trait_name().is_none_or(|name| name.name != required)) {
                 continue;
             }
             let mut mapping = None;
-            for (index, item) in template.items.iter().enumerate() {
-                let ast::ImplItemKind::Function(function) = item else { continue };
+            for (index, function) in template.methods.iter().enumerate() {
                 if function.name.name != method_name || function.generics.is_some() {
                     continue;
                 }
-                let Some(mapping) = mapping.get_or_insert_with(|| self.impl_mapping(template, args)) else {
+                let Some(mapping) = mapping.get_or_insert_with(|| self.impl_mapping(&template.impl_item, args)) else {
                     break;
                 };
-                let mut parameters = function.parameters.clone();
-                for param in &mut parameters {
-                    param.param_type = Self::substitute_generic_type(&param.param_type, mapping);
-                }
-                let return_type = function
-                    .return_type
-                    .as_ref()
-                    .map(|return_ty| Self::substitute_generic_type(return_ty, mapping));
-                // The symbol carries a hash of the substituted signature; it must
-                // agree with the declaration emitted from the monomorphized impl.
-                let symbol = self.method_symbol_from_ast(
-                    &owner,
-                    method_name,
-                    &parameters,
-                    return_type.as_ref(),
-                    function.is_variadic,
-                );
-                methods.push(GenericMethod {
-                    template: template.clone(),
-                    index,
-                    base: base.clone(),
-                    owner: owner.clone(),
-                    mapping: mapping.clone(),
-                    parameters,
-                    return_type,
-                    is_variadic: function.is_variadic,
-                    symbol,
-                });
+                methods.push(self.generic_method(template, index, mapping));
             }
         }
         methods
     }
 
+    /// The method `index` of `template` with `mapping` for its type parameters.
+    fn generic_method(
+        &self,
+        template: &std::sync::Arc<ImplTemplate>,
+        index: usize,
+        mapping: &HashMap<String, ast::Type>,
+    ) -> GenericMethod {
+        let function = &template.methods[index];
+        let types = mapping.iter().map(|(param, ty)| (param.clone(), Type::from_ast(ty))).collect();
+        let instance = template.instance(index, types);
+        let self_type = Self::substitute_generic_type(&template.impl_item.self_type, mapping);
+        let base = Self::extract_named_type_owned(&self_type).map(|named| Self::named_type_name(&named));
+        let mut parameters = function.parameters.clone();
+        for param in &mut parameters {
+            param.param_type = Self::substitute_generic_type(&param.param_type, mapping);
+        }
+        let return_type =
+            function.return_type.as_ref().map(|return_ty| Self::substitute_generic_type(return_ty, mapping));
+        GenericMethod {
+            template: template.clone(),
+            index,
+            base: base.unwrap_or_default(),
+            owner: Self::owner_name_from_type(&self_type).unwrap_or_default(),
+            mapping: mapping.clone(),
+            parameters,
+            return_type,
+            is_variadic: function.is_variadic,
+            // It carries a hash of the substituted signature, and agrees with the
+            // declaration of the instance in the program.
+            symbol: instance.symbol(),
+        }
+    }
+
+    /// The method that type checking chose for a call, which has an instance
+    /// in the program unless the call is in a body that is instantiated here.
+    pub(crate) fn chosen_method(&mut self, method: &ast::DeclaredMethod) -> CodegenResult<(String, FunctionValue<'ctx>)> {
+        let templates = self.methods.templates();
+        let Some((template, index, types)) = templates.find(method) else {
+            return Err(CodegenError::new(msg::missing_generic_instance(&method.declaration)));
+        };
+        let symbol = template.instance(index, types.clone()).symbol();
+        if self.module.get_function(&symbol).is_none() {
+            let mapping = types.iter().map(|(param, ty)| (param.clone(), ty.to_ast())).collect();
+            let method = self.generic_method(template, index, &mapping);
+            self.instantiate_generic_method(method)?;
+        }
+        let function = self.module.get_function(&symbol);
+        let missing = || CodegenError::new(msg::missing_generic_instance(&symbol));
+        function.ok_or_else(missing).map(|function| (symbol, function))
+    }
+
+    /// The type of `expr`, if it is the result of the chosen method `name`.
+    fn chosen_return_type(expr: &ast::Expression, name: &str) -> Option<ast::Type> {
+        match expr.methods.get(name)?.choice {
+            ast::MethodChoice::Declared(ast::DeclaredMethod {
+                signature: Type::Function { return_type, .. }, ..
+            }) if *return_type != Type::Unit => Some(return_type.to_ast()),
+            _ => None,
+        }
+    }
+
     /// Emits a generic impl's method for one type, unless the module has it.
     pub(crate) fn instantiate_generic_method(&mut self, method: GenericMethod) -> CodegenResult<()> {
         let GenericMethod { base: base_name, owner, mapping, symbol: mangled_name, .. } = method;
-        let ast::ImplItemKind::Function(function) = &method.template.items[method.index] else {
-            return Ok(());
-        };
+        let function = &method.template.methods[method.index];
         if self.module.get_function(&mangled_name).is_some() {
             return Ok(());
         }
         let arguments: std::collections::BTreeMap<_, _> =
             mapping.iter().map(|(param, ty)| (param, Type::from_ast(ty))).collect();
-        let named = arguments.iter().map(|(param, ty)| ((*param).clone(), ty.clone())).collect();
-        let owner_type = Type::from_ast(&method.template.self_type).substitute(&named);
+        let types: HashMap<_, _> = arguments.iter().map(|(param, ty)| ((*param).clone(), ty.clone())).collect();
+        let instance = method.template.instance(method.index, types.clone());
+        let (owner_type, name) = (instance.owner(), instance.name());
         self.late_instances
             .insert(
                 self.late_caller.as_deref(),
@@ -1487,6 +1527,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map_err(|growth| CodegenError { message: growth.message(), span: Some(function.name.span) })?;
         let caller = self.late_caller.replace(mangled_name.clone());
         let mut func = function.clone();
+        func.name.name = name;
+        self.settle_calls(&mut func.body, &types)?;
         func.parameters = method.parameters;
         func.return_type = method.return_type;
         // Rewrite bare references to the enum's own base name inside
@@ -1590,6 +1632,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         )?;
         self.late_caller = caller;
         Ok(())
+    }
+
+    /// Finds the methods that a body calls once it is instantiated with `types`.
+    fn settle_calls(&self, body: &mut ast::Block, types: &HashMap<String, Type>) -> CodegenResult<()> {
+        let settled = self.methods.settle(body, types);
+        settled.map_err(|error| CodegenError { message: error.message, span: error.span })
     }
 
     /// Emits a function in the middle of another, whose state it keeps.
@@ -1832,7 +1880,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 receiver,
                 method,
                 arguments,
-            } => self.method_call_return_type(receiver, method, arguments),
+            } => Self::chosen_return_type(expr, &method.name)
+                .or_else(|| self.method_call_return_type(receiver, method, arguments)),
             ast::ExpressionKind::Binary { left, operator, .. } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))

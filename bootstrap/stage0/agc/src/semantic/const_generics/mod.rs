@@ -49,6 +49,7 @@ fn expr(kind: E, span: Span) -> Expression {
         kind: Box::new(kind),
         span,
         ty: Default::default(),
+        methods: Default::default(),
     }
 }
 fn named(name: &str, span: Span) -> Type {

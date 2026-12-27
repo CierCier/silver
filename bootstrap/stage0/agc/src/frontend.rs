@@ -625,8 +625,7 @@ impl Frontend {
             &monomorphs,
             &self.imported_modules,
             &self.imported_templates,
-            checker.resolved_callables(),
-            &checker,
+            checker,
         );
         ensure_none(instances.err().unwrap_or_default())?;
         typeck::remove_same_type_casts(program, &self.imported_modules);

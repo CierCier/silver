@@ -60,7 +60,7 @@ fn identifier(name: &str, span: Span) -> ast::Identifier {
 }
 
 fn expression(kind: ast::ExpressionKind, span: Span) -> ast::Expression {
-    ast::Expression { kind: Box::new(kind), span, ty: Default::default() }
+    ast::Expression { kind: Box::new(kind), span, ty: Default::default(), methods: Default::default() }
 }
 
 /// A generated node that carries the type the checker would give it (#179).

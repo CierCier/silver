@@ -82,6 +82,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })),
             span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 
@@ -102,6 +103,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         operator: &ast::BinaryOperator,
         right: &ast::Expression,
         whole_expr: &ast::Expression,
+        methods: &ast::MethodSlot,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.push_scope();
         let result = (|| {
@@ -156,6 +158,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }),
                 span: whole_expr.span,
                 ty: Default::default(),
+                methods: methods.clone(),
             };
             let value_ty = self.resolve_argument_type(&target).ok_or_else(|| {
                 CodegenError::with_span("unknown indexed value type", target.span)
@@ -208,7 +211,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         name: method_name.to_string(),
                         span: whole_expr.span,
                     };
-                    let result = self.emit_method_call_expression(
+                    let result = self.emit_recorded_method_call(
+                        &whole_expr.methods,
                         operand,
                         &method_ident,
                         &[],
@@ -456,7 +460,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             name: "__index_set".to_string(),
                             span: left.span,
                         };
-                        let call_result = self.emit_method_call_expression(
+                        let call_result = self.emit_recorded_method_call(
+                            &left.methods,
                             object,
                             &method_ident,
                             &[(**index).clone(), right.clone()],
@@ -550,7 +555,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 {
                     return self.emit_index_compound_assignment(
-                        object, index, &object_ty, &bin_op, right, whole_expr,
+                        object, index, &object_ty, &bin_op, right, whole_expr, &left.methods,
                     );
                 }
                 let target_place = self.resolve_lvalue_place(left)?;
@@ -575,6 +580,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: whole_expr.span,
                     };
                     self.emit_method_call_with_values(
+                        &whole_expr.methods,
                         left,
                         &method_ident,
                         std::slice::from_ref(right),
@@ -652,7 +658,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         name: method_name.to_string(),
                         span: whole_expr.span,
                     };
-                    let result = self.emit_method_call_expression(
+                    let result = self.emit_recorded_method_call(
+                        &whole_expr.methods,
                         left,
                         &method_ident,
                         std::slice::from_ref(right),
@@ -862,6 +869,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }),
             span: operand.span,
             ty: Default::default(),
+            methods: Default::default(),
         })
     }
 

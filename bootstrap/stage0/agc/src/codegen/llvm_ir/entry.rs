@@ -176,7 +176,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             free_function_sigs: HashMap::default(),
             source_function_symbols: HashMap::default(),
             generic_impl_templates: HashMap::default(),
-            impl_applies: input.impl_applies,
+            methods: input.methods,
             imported_templates: input.imported_templates,
             generic_function_templates: HashMap::default(),
             late_instances: Default::default(),
@@ -2098,6 +2098,7 @@ pub(super) fn synthetic(kind: ast::ExpressionKind, span: Span) -> ast::Expressio
         kind: Box::new(kind),
         span,
         ty: Default::default(),
+        methods: Default::default(),
     }
 }
 

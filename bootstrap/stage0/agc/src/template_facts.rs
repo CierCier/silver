@@ -26,12 +26,14 @@ pub struct TemplateSite {
 /// What the checker decided about the published templates.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TemplateFacts {
-    /// The types that expressions have, which `TemplateFact::Type` counts.
+    /// The types that the facts name by index.
     types: Vec<String>,
+    /// The method declarations that the facts name by index.
+    methods: Vec<String>,
     facts: Vec<(TemplateSite, TemplateFact)>,
 }
 
-/// Types are canonical keys.
+/// Types are canonical keys, or indices of them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum TemplateFact {
     /// The type of the expression.
@@ -42,6 +44,16 @@ enum TemplateFact {
         return_type: String,
         /// In declaration order. Empty when one has no name outside the module.
         type_arguments: Vec<String>,
+    },
+    /// A method with type parameters that the expression calls as `name`.
+    Method { name: String, declaration: usize, type_arguments: Vec<usize>, signature: usize },
+    /// A method of a type parameter that the expression calls as `name`.
+    BoundMethod {
+        name: String,
+        receiver: usize,
+        is_static: bool,
+        arguments: Vec<usize>,
+        type_arguments: Vec<(String, usize)>,
     },
     /// What a `for in` loop iterates with, and the type it binds.
     Loop { iterator: String, item: Option<String> },
@@ -65,11 +77,58 @@ fn types(keys: &[String]) -> Option<Vec<Type>> {
     keys.iter().map(|key| Type::from_canonical_key(key).ok()).collect()
 }
 
+/// Strings by the order in which they were first met.
+#[derive(Default)]
+struct Table {
+    texts: Vec<String>,
+    indices: HashMap<String, usize>,
+}
+
+impl Table {
+    fn add(&mut self, text: String) -> usize {
+        *self.indices.entry(text).or_insert_with_key(|text| {
+            self.texts.push(text.clone());
+            self.texts.len() - 1
+        })
+    }
+
+    fn add_type(&mut self, ty: &Type) -> Option<usize> {
+        key(ty).map(|key| self.add(key))
+    }
+
+    fn add_types(&mut self, types: &[Type]) -> Option<Vec<usize>> {
+        types.iter().map(|ty| self.add_type(ty)).collect()
+    }
+}
+
+/// `None` if a type has no name outside the module.
+fn method_fact(callee: ast::MethodCallee, types: &mut Table, methods: &mut Table) -> Option<TemplateFact> {
+    let name = callee.name;
+    Some(match callee.choice {
+        ast::MethodChoice::Declared(method) => TemplateFact::Method {
+            name,
+            type_arguments: types.add_types(&method.type_arguments)?,
+            signature: types.add_type(&method.signature)?,
+            declaration: methods.add(method.declaration),
+        },
+        ast::MethodChoice::Bound(method) => TemplateFact::BoundMethod {
+            name,
+            receiver: types.add_type(&method.receiver)?,
+            is_static: method.is_static,
+            arguments: types.add_types(&method.arguments)?,
+            type_arguments: method
+                .type_arguments
+                .into_iter()
+                .map(|(param, argument)| Some((param, types.add_type(&argument)?)))
+                .collect::<Option<_>>()?,
+        },
+    })
+}
+
 /// The facts about the expressions in `templates`, as they are before
 /// `rewrites` change them.
 pub fn collect(templates: &[&ast::Item], checker: &TypeChecker, rewrites: &Rewrites) -> TemplateFacts {
-    let mut types = Vec::new();
-    let mut indices: HashMap<String, usize> = HashMap::default();
+    let (mut types, mut methods) = (Table::default(), Table::default());
     let mut facts = Vec::new();
     for (template, item) in templates.iter().enumerate() {
         let mut places = Places::default();
@@ -82,17 +141,15 @@ pub fn collect(templates: &[&ast::Item], checker: &TypeChecker, rewrites: &Rewri
             let start = templates[written].span.start;
             let place = (written, expr.span.start - start, expr.span.end - start);
             let mut add = |fact| facts.push((TemplateSite { template, place, copy }, fact));
-            if let Some(key) = expr.ty.get().and_then(|ty| key(&Type::from_ast(&ty))) {
-                let index = *indices.entry(key).or_insert_with_key(|key| {
-                    types.push(key.clone());
-                    types.len() - 1
-                });
+            if let Some(index) = expr.ty.get().and_then(|ty| types.add_type(&Type::from_ast(&ty))) {
                 add(TemplateFact::Type(index));
             }
+            let called = expr.methods.all().into_iter();
+            called.filter_map(|callee| method_fact(callee, &mut types, &mut methods)).for_each(&mut add);
             decisions_at(expr, checker, rewrites).into_iter().flatten().for_each(add);
         });
     }
-    TemplateFacts { types, facts }
+    TemplateFacts { types: types.texts, methods: methods.texts, facts }
 }
 
 fn decisions_at(expr: &ast::Expression, checker: &TypeChecker, rewrites: &Rewrites) -> [Option<TemplateFact>; 4] {
@@ -135,8 +192,7 @@ struct Decisions {
 /// Writes `facts` into `templates`, each given with its index. `files` holds
 /// the file that each template was parsed as.
 pub fn apply(templates: &mut [(usize, ast::Item)], files: &[u32], facts: &TemplateFacts) -> ChosenCalls {
-    let types: Vec<Option<ast::Type>> =
-        facts.types.iter().map(|key| Type::from_canonical_key(key).ok().map(|ty| ty.to_ast())).collect();
+    let types: Vec<Option<Type>> = facts.types.iter().map(|key| Type::from_canonical_key(key).ok()).collect();
     let mut by_site: HashMap<&TemplateSite, Vec<&TemplateFact>> = HashMap::default();
     for (site, fact) in &facts.facts {
         by_site.entry(site).or_default().push(fact);
@@ -151,12 +207,20 @@ pub fn apply(templates: &mut [(usize, ast::Item)], files: &[u32], facts: &Templa
             let Some(written) = files.get(&span.file) else { return };
             let site = TemplateSite { template: *template, place: (*written, span.start, span.end), copy };
             for fact in by_site.get(&site).into_iter().flatten() {
-                if let TemplateFact::Type(index) = fact {
-                    if let Some(Some(ty)) = types.get(*index) {
-                        expr.ty.set(ty.clone());
+                match fact {
+                    TemplateFact::Type(index) => {
+                        if let Some(Some(ty)) = types.get(*index) {
+                            expr.ty.set(ty.to_ast());
+                        }
                     }
-                } else {
-                    decisions.read(fact, site_key(span));
+                    TemplateFact::Method { .. } | TemplateFact::BoundMethod { .. } => {
+                        if let Some(callee) = read_method(fact, &types, &facts.methods) {
+                            expr.methods.set(callee);
+                        }
+                    }
+                    _ => {
+                        decisions.read(fact, site_key(span));
+                    }
                 }
             }
         });
@@ -166,6 +230,32 @@ pub fn apply(templates: &mut [(usize, ast::Item)], files: &[u32], facts: &Templa
         decisions.rewrites.write_loops_and_constructors(item);
     }
     decisions.calls
+}
+
+fn read_method(fact: &TemplateFact, types: &[Option<Type>], methods: &[String]) -> Option<ast::MethodCallee> {
+    let ty = |index: &usize| types.get(*index).cloned().flatten();
+    let (name, choice) = match fact {
+        TemplateFact::Method { name, declaration, type_arguments, signature } => {
+            let method = ast::DeclaredMethod {
+                declaration: methods.get(*declaration)?.clone(),
+                type_arguments: type_arguments.iter().map(ty).collect::<Option<_>>()?,
+                signature: ty(signature)?,
+            };
+            (name, ast::MethodChoice::Declared(method))
+        }
+        TemplateFact::BoundMethod { name, receiver, is_static, arguments, type_arguments } => {
+            let type_arguments = type_arguments.iter().map(|(param, argument)| Some((param.clone(), ty(argument)?)));
+            let method = ast::BoundMethod {
+                receiver: ty(receiver)?,
+                is_static: *is_static,
+                arguments: arguments.iter().map(ty).collect::<Option<_>>()?,
+                type_arguments: type_arguments.collect::<Option<_>>()?,
+            };
+            (name, ast::MethodChoice::Bound(method))
+        }
+        _ => return None,
+    };
+    Some(ast::MethodCallee { name: name.clone(), choice })
 }
 
 /// `let x = value;` declares `x` with the type that checking gave the value.
@@ -208,7 +298,7 @@ impl Decisions {
     fn read(&mut self, fact: &TemplateFact, site: CallSiteKey) -> Option<()> {
         let ty = |key: &String| Type::from_canonical_key(key).ok();
         match fact {
-            TemplateFact::Type(_) => {}
+            TemplateFact::Type(_) | TemplateFact::Method { .. } | TemplateFact::BoundMethod { .. } => {}
             TemplateFact::Call { parameters, return_type, type_arguments } => {
                 self.calls.insert(site, (types(parameters)?, ty(return_type)?));
                 if !type_arguments.is_empty() {

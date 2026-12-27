@@ -8,6 +8,7 @@ use crate::module_artifact::{
 };
 use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
+use crate::semantic::methods::method_type_params;
 use crate::semantic::monomorph::{Lineage, MonomorphRequest};
 use crate::semantic::send_check::{self, DefView};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
@@ -27,6 +28,8 @@ mod lambda;
 mod matching;
 mod operators;
 mod overload;
+
+use overload::MethodSite;
 
 const MAX_TYPE_CHECK_DEPTH: usize = 32;
 
@@ -328,10 +331,8 @@ struct ImplicitReq {
 
 #[derive(Debug, Clone)]
 struct ImplicitMethodReq {
-    receiver: Type,
     name: String,
-    args: Vec<Type>,
-    style: MethodCallStyle,
+    method: ast::BoundMethod,
     origin_span: Span,
 }
 
@@ -1874,7 +1875,7 @@ impl TypeChecker {
             },
             ast::ExpressionKind::TypeName(ty) => Type::from_ast(ty),
             ast::ExpressionKind::Unary { operator, operand } => {
-                self.check_unary(operator, operand, expr.span, expected)
+                self.check_unary(operator, operand, expr, expected)
             }
             ast::ExpressionKind::Postfix { operator, operand } => self.check_postfix(operator, operand, expr.span),
             ast::ExpressionKind::Binary { .. } => self.check_binary(expr, expected),
@@ -2126,7 +2127,7 @@ impl TypeChecker {
                             MethodCallStyle::Instance,
                             None,
                             None,
-                            iterable.span,
+                            MethodSite::of(expr, iterable.span),
                         );
 
                         let item = if iterator_ty == Type::Unknown {
@@ -2146,7 +2147,7 @@ impl TypeChecker {
                                 None,
                                 MethodCallStyle::Instance,
                                 None,
-                                expr.span,
+                                MethodSite::of(expr, expr.span),
                             );
                             match next_ret {
                                 Some(Type::Named { path, generics })
@@ -3336,7 +3337,6 @@ impl TypeChecker {
         self.monomorph_requests.push(MonomorphRequest::ImplMethod {
             impl_item: candidate.source_impl.clone(),
             method: candidate.source_method.clone(),
-            type_params: candidate.type_params.clone(),
             mapping: mapping.clone(),
             call_span: span,
         });
@@ -5235,62 +5235,72 @@ impl TypeChecker {
         let Some(reqs) = self.implicit_method_reqs.get(key).cloned() else {
             return;
         };
-        for req in reqs {
-            let receiver = req.receiver.substitute(mapping);
-            let args = req
-                .args
-                .iter()
-                .map(|arg| arg.substitute(mapping))
-                .collect::<Vec<_>>();
-            if !self.is_concrete_type(&receiver)
-                || args.iter().any(|arg| !self.is_concrete_type(arg))
-            {
+        for ImplicitMethodReq { name, mut method, origin_span } in reqs {
+            method.update_types(|ty| *ty = ty.substitute(mapping));
+            let is_concrete = |ty: &Type| self.is_concrete_type(ty);
+            if !is_concrete(&method.receiver) || !method.arguments.iter().all(is_concrete) {
                 continue;
             }
-            // Record the method instance at the call inside the generic
-            // body, so monomorphization rewrites `v.echo` to the concrete
-            // specialization. That span is shared with the instance. The
-            // callable map is restored: borrow checking still sees the
-            // bound's signature, not one concrete impl (#198).
-            let site = (
-                req.origin_span.file,
-                req.origin_span.start,
-                req.origin_span.end,
-                req.origin_span.expansion,
-            );
-            let saved_consuming: Vec<_> = self
-                .consuming_method_calls
-                .iter()
-                .filter(|(key, _)| key.0 == site)
-                .map(|(key, value)| (key.clone(), *value))
-                .collect();
-            let (resolved, _) = self.probing_at(req.origin_span, |checker| {
-                checker.resolve_method_overload_types(
-                    &receiver,
-                    &req.name,
-                    &args,
-                    None,
-                    req.style,
-                    None,
-                    req.origin_span,
-                )
+            let found = self.resolve_for_instance(origin_span, |checker| {
+                checker.resolve_method_of_bound(&name, &method, MethodSite::probe(origin_span))
             });
-            self.consuming_method_calls.retain(|key, _| key.0 != site);
-            for (key, value) in saved_consuming {
-                self.consuming_method_calls.insert(key, value);
-            }
-            if resolved.is_none() {
-                let arg_strings = args.iter().map(ToString::to_string).collect::<Vec<_>>();
-                self.error(
-                    msg::implicit_method_guard_missing(&req.name, &receiver, &arg_strings),
-                    span,
-                );
-                self.error(
-                    msg::implicit_method_guard_origin(&req.name),
-                    req.origin_span,
-                );
+            if found.is_none() {
+                let arg_strings = method.arguments.iter().map(ToString::to_string).collect::<Vec<_>>();
+                self.error(msg::implicit_method_guard_missing(&name, &method.receiver, &arg_strings), span);
+                self.error(msg::implicit_method_guard_origin(&name), origin_span);
             }
         }
+    }
+
+    /// The method of a concrete type that a call through a bound means.
+    fn resolve_method_of_bound(&mut self, name: &str, method: &ast::BoundMethod, site: MethodSite) -> Option<Type> {
+        let ast::BoundMethod { receiver, is_static, arguments, type_arguments } = method;
+        let style = if *is_static { MethodCallStyle::Static } else { MethodCallStyle::Instance };
+        let site = MethodSite { type_arguments, ..site };
+        self.resolve_method_overload_types(receiver, name, arguments, None, style, None, site)
+    }
+
+    /// Runs `resolve` for one instance of the body that holds the call at `span`.
+    /// The instances share that place, and what checking recorded for it stays:
+    /// borrow checking sees the bound's signature, not one concrete impl (#198).
+    fn resolve_for_instance<R>(&mut self, span: Span, resolve: impl FnOnce(&mut Self) -> R) -> R {
+        let site = site_key(span);
+        let is_here = |key: &MethodCallKey| key.0 == site;
+        let consuming = self.consuming_method_calls.iter().filter(|(key, _)| is_here(key));
+        let consuming: Vec<_> = consuming.map(|(key, value)| (key.clone(), *value)).collect();
+        let (resolved, _) = self.probing_at(span, resolve);
+        self.consuming_method_calls.retain(|key, _| !is_here(key));
+        self.consuming_method_calls.extend(consuming);
+        resolved
+    }
+
+    /// The method that `expr`, in an instance's body, calls as `name` on what was
+    /// a type parameter there. `None` if the types have no such method with type
+    /// parameters, as for an operator on numbers.
+    pub(crate) fn method_of_instance(
+        &mut self,
+        expr: &ast::Expression,
+        name: &str,
+        method: &ast::BoundMethod,
+    ) -> Option<ast::DeclaredMethod> {
+        let chosen = ast::MethodSlot::default();
+        let site = MethodSite { span: expr.span, methods: Some(&chosen), type_arguments: &[] };
+        let known = (self.errors.len(), self.monomorph_requests.len());
+        self.resolve_for_instance(expr.span, |checker| match (expr.kind.as_ref(), method.arguments.as_slice()) {
+            (ast::ExpressionKind::Binary { operator, .. }, [right]) => {
+                let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
+                checker.operator_is_supported(&method.receiver, right, &operator, site)
+            }
+            _ => checker.resolve_method_of_bound(name, method, site),
+        });
+        // Monomorphization makes the instance, and code generation reports what
+        // an instance that it emits lacks.
+        self.errors.truncate(known.0);
+        self.monomorph_requests.truncate(known.1);
+        chosen.get(name).and_then(|callee| match callee.choice {
+            ast::MethodChoice::Declared(method) => Some(method),
+            ast::MethodChoice::Bound(_) => None,
+        })
     }
 
     fn method_call_style(&self, receiver: &ast::Expression) -> MethodCallStyle {
@@ -5380,10 +5390,7 @@ impl TypeChecker {
                         {
                             continue;
                         }
-                        let mut type_params = impl_type_params.clone();
-                        type_params.extend(Self::type_param_names(func.generics.as_ref()));
-                        let mut seen = HashSet::default();
-                        type_params.retain(|param| seen.insert(param.clone()));
+                        let type_params = method_type_params(impl_item, func);
 
                         let mut func_bounds = bounds.clone();
                         func_bounds.extend(self.collect_bounds(func.generics.as_ref()));
@@ -6191,31 +6198,44 @@ mod tests {
     }
 
     /// Type checks `source`: the program, the error messages and the
-    /// requested specializations.
-    fn checked(source: &str) -> (ast::Program, Vec<String>, Vec<MonomorphRequest>) {
+    /// requested specializations, which `Checked` keeps with their checker.
+    fn checked(source: &str) -> (ast::Program, Vec<String>, Checked) {
         check_parsed(parsed(source))
     }
 
-    fn check_parsed(mut program: ast::Program) -> (ast::Program, Vec<String>, Vec<MonomorphRequest>) {
+    fn check_parsed(mut program: ast::Program) -> (ast::Program, Vec<String>, Checked) {
         let mut checker = TypeChecker::new();
         let (errors, requests) = checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());
         let rewrites = checker.take_rewrites();
         program.items.iter_mut().for_each(|item| rewrites.write_type_arguments(item));
-        (program, errors.into_iter().map(|error| error.message).collect(), requests)
+        (program, errors.into_iter().map(|error| error.message).collect(), Checked { requests, checker })
     }
 
-    /// Adds the requested specializations to `program`.
-    fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
-        monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &Default::default(), &TypeChecker::new())
-            .unwrap_or_else(|errors| panic!("{}", errors[0].message));
+    struct Checked {
+        requests: Vec<MonomorphRequest>,
+        checker: TypeChecker,
+    }
+
+    impl Checked {
+        /// Adds the requested specializations to `program`, and returns them.
+        fn specialize(&mut self, program: &mut ast::Program) -> Result<Vec<ast::Item>, Vec<crate::diagnostics::Diagnostic>> {
+            monomorph::refresh_monomorph_bodies(&mut self.requests, program);
+            monomorph::append_monomorphs(program, &self.requests, &[], &Default::default(), &mut self.checker)
+        }
+    }
+
+    /// The errors of the calls in `program`.
+    fn call_errors(program: &ast::Program) -> Vec<String> {
+        let methods = crate::semantic::methods::MethodTemplates::new(program.items.iter());
+        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods).err();
+        errors.into_iter().flatten().map(|error| error.message).collect()
     }
 
     /// `source`, which must check cleanly, with its specializations added.
     fn specialized(source: &str) -> ast::Program {
-        let (mut program, errors, mut requests) = checked(source);
+        let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
-        specialize(&mut program, &mut requests);
+        checked.specialize(&mut program).unwrap_or_else(|errors| panic!("{}", errors[0].message));
         program
     }
 
@@ -6323,17 +6343,17 @@ mod tests {
              impl Echo for S { U echo<U>(&self, U value) { return value; } }\n\
              i64 go<T{Echo}>(&T v) { return v.echo(5); }\n\
              i32 main() { S s = { .x = 4 }; return (i32)go(&s) - 5; }\n";
-        let (mut program, errors, mut requests) = checked(source);
+        let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(
-            requests.iter().any(|request| matches!(
+            checked.requests.iter().any(|request| matches!(
                 request,
                 MonomorphRequest::ImplMethod { method, .. } if method.name.name == "echo"
             )),
             "expected a monomorph request for echo, got {} requests",
-            requests.len()
+            checked.requests.len()
         );
-        specialize(&mut program, &mut requests);
+        checked.specialize(&mut program).unwrap_or_else(|errors| panic!("{}", errors[0].message));
         assert!(
             concrete_roots(&program).iter().any(|(_, root)| matches!(
                 root.kind.as_ref(),
@@ -6361,9 +6381,10 @@ mod tests {
         let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut program);
         assert!(macro_errors.is_empty(), "{macro_errors:?}");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
-        let (mut program, errors, mut requests) = check_parsed(program);
+        let (mut program, errors, mut checked) = check_parsed(program);
         assert!(errors.is_empty(), "{errors:?}");
-        let id_sites = requests
+        let id_sites = checked
+            .requests
             .iter()
             .filter(|request| {
                 matches!(
@@ -6373,7 +6394,7 @@ mod tests {
             })
             .count();
         assert_eq!(id_sites, 2, "each expansion is its own monomorph request");
-        specialize(&mut program, &mut requests);
+        checked.specialize(&mut program).unwrap_or_else(|errors| panic!("{}", errors[0].message));
         let specialized = concrete_roots(&program)
             .iter()
             .filter(|(name, root)| {
@@ -6432,7 +6453,7 @@ mod tests {
              i64 outer<T>(&T v) { return inner(v); }\n\
              i32 main() { i32 a = 1; i64 b = 2; return (i32)(outer(&a) + outer(&b)); }\n";
         let mut program = specialized(source);
-        assert!(monomorph::check_instance_calls(&program, &Default::default()).is_ok());
+        assert_eq!(call_errors(&program), [""; 0]);
         let mut names = Vec::new();
         crate::parser::visit::expressions_in_program(&mut program, &mut |expr| {
             if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
@@ -6445,9 +6466,58 @@ mod tests {
         });
         assert_eq!(names.len(), 2);
         assert_ne!(names[0], names[1]);
-        let errors = monomorph::check_instance_calls(&program, &Default::default()).unwrap_err();
+        let errors = call_errors(&program);
         assert_eq!(errors.len(), 1);
-        assert!(errors[0].message.contains("generic instance"), "{}", errors[0].message);
+        assert!(errors[0].contains("generic instance"), "{errors:?}");
+    }
+
+    /// As for functions, also where the method is a type parameter's (#322).
+    #[test]
+    fn a_method_call_of_another_types_instance_is_reported() {
+        let source = "struct S { i64 n; }\n\
+             impl S { i64 size<U>(&self, U v) { return @size(U); } }\n\
+             i64 relay<T>(&S s, T v) { return s.size(v); }\n\
+             i32 main() { S s = { .n = 0 }; return (i32)(relay(&s, (i32)1) + relay(&s, (i64)2)); }\n";
+        let mut program = specialized(source);
+        assert_eq!(call_errors(&program), [""; 0]);
+        // The call of `relay<i32>`: the record of another instance, another
+        // name, and an instance that is gone.
+        let edit = |program: &mut ast::Program, edit: &mut dyn FnMut(&mut ast::Expression)| {
+            for item in &mut program.items {
+                if let ast::ItemKind::Function(function) = &mut item.kind
+                    && function.name.name.starts_with("relay__1_i32")
+                {
+                    crate::parser::visit::expressions_in_block(&mut function.body, &mut |expr| {
+                        if matches!(expr.kind.as_ref(), ast::ExpressionKind::MethodCall { .. }) {
+                            edit(expr);
+                        }
+                    });
+                }
+            }
+        };
+        let mut wrong = program.clone();
+        edit(&mut wrong, &mut |expr| {
+            let ast::MethodChoice::Declared(mut chosen) = expr.methods.take().remove(0).choice else { unreachable!() };
+            chosen.type_arguments = vec![crate::types::Type::Primitive(ast::PrimitiveType::I64)];
+            let templates = crate::semantic::methods::MethodTemplates::new(program.items.iter());
+            let name = templates.instance(&chosen).unwrap().name();
+            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else { unreachable!() };
+            method.name = name.clone();
+            expr.methods.set(ast::MethodCallee { name, choice: ast::MethodChoice::Declared(chosen) });
+        });
+        let errors = call_errors(&wrong);
+        assert!(errors.len() == 1 && errors[0].contains("would run the generic instance"), "{errors:?}");
+        let mut renamed = program.clone();
+        edit(&mut renamed, &mut |expr| {
+            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else { unreachable!() };
+            method.name = "size".to_string();
+        });
+        let errors = call_errors(&renamed);
+        assert!(errors.len() == 1 && errors[0].contains("no instance of"), "{errors:?}");
+        program.items.retain(|item| !matches!(&item.kind, ast::ItemKind::Impl(item)
+            if matches!(&item.items[0], ast::ImplItemKind::Function(method) if method.name.name.starts_with("size__1_i32"))));
+        let errors = call_errors(&program);
+        assert!(errors.len() == 1 && errors[0].contains("no instance of"), "{errors:?}");
     }
 
     /// A generic call that no request names an instance for is reported, rather
@@ -6456,10 +6526,10 @@ mod tests {
     fn a_generic_call_without_an_instance_is_reported() {
         let source = "i64 size<T>(&T v) { return @size(T); }\n\
              i32 main() { i32 a = 1; return (i32)size(&a); }\n";
-        let (mut program, errors, _) = checked(source);
+        let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
-        let errors = monomorph::append_monomorphs(&mut program, &[], &[], &Default::default(), &Default::default(), &TypeChecker::new())
-            .unwrap_err();
+        checked.requests.clear();
+        let errors = checked.specialize(&mut program).unwrap_err();
         assert!(errors[0].message.contains("no instance of `size`"), "{}", errors[0].message);
     }
 
@@ -6478,9 +6548,9 @@ mod tests {
             )
         };
         for param in ["T", "W"] {
-            let (_, errors, requests) = checked(&source(param));
+            let (_, errors, checked) = checked(&source(param));
             assert!(errors.is_empty(), "{errors:?}");
-            let methods = requests.iter().filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
+            let methods = checked.requests.iter().filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
             assert_eq!(methods.count(), 0, "{param}");
         }
     }
@@ -6502,10 +6572,9 @@ mod tests {
             )
         };
         let instances = |width: usize| {
-            let (mut program, errors, mut requests) = checked(&chain(width));
+            let (mut program, errors, mut checked) = checked(&chain(width));
             assert!(errors.is_empty(), "{errors:?}");
-            monomorph::refresh_monomorph_bodies(&mut requests, &program);
-            monomorph::append_monomorphs(&mut program, &requests, &[], &Default::default(), &Default::default(), &TypeChecker::new())
+            checked.specialize(&mut program)
         };
         assert_eq!(instances(64).unwrap().len(), 65 + 1);
         let errors = instances(65).unwrap_err();

@@ -1,5 +1,6 @@
 //! Indexing, slicing and field reads.
 
+use super::overload::MethodSite;
 use super::*;
 
 const I64: Type = Type::Primitive(ast::PrimitiveType::I64);
@@ -72,11 +73,11 @@ impl TypeChecker {
                     Some(std::slice::from_ref(index)),
                     MethodCallStyle::Instance,
                     None,
-                    object.span,
+                    MethodSite::of(expr, object.span),
                 ) {
                     self.record_indexed_element(expr.span, &object_ty, &element);
                     element
-                } else if let Some(element) = self.index_through_bound(&object_ty, index, expr.span) {
+                } else if let Some(element) = self.index_through_bound(&object_ty, index, MethodSite::of(expr, expr.span)) {
                     element
                 } else {
                     self.error(
@@ -146,7 +147,7 @@ impl TypeChecker {
                     None,
                     MethodCallStyle::Instance,
                     None,
-                    object.span,
+                    MethodSite::of(expr, object.span),
                 )
                 .unwrap_or_else(|| {
                     self.error(format!("cannot slice type {object_ty}"), object.span);
