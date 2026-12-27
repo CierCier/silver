@@ -468,11 +468,185 @@ fn bad_generic_syntax_is_reported() {
         ),
         ("struct S { i32 data[]; }", "expected array size expression", "]"),
         ("struct S { i32 data[N =]; }", "expected array size expression", "N"),
+        // Empty generic parameter lists.
+        ("struct S<> { i32 x; }", "generic parameter list cannot be empty", "<>"),
+        ("enum E<> { A; }", "generic parameter list cannot be empty", "<>"),
+        ("trait Tr<> { i32 f(&self); }", "generic parameter list cannot be empty", "<>"),
+        ("i32 f<>() { return 0; }", "generic parameter list cannot be empty", "<>"),
+        ("impl<> S { void f(&self) {} }", "generic parameter list cannot be empty", "<>"),
+        ("impl<> Box<T> { void f(&self) {} }", "generic parameter list cannot be empty", "<>"),
+        ("trait Tr { void f<>(); }", "generic parameter list cannot be empty", "<>"),
+        ("impl S { void f<>(&self) {} }", "generic parameter list cannot be empty", "<>"),
+        ("macro <> m(x) { return x; }", "generic parameter list cannot be empty", "<>"),
+        ("macro m<>(x) { return x; }", "generic parameter list cannot be empty", "<>"),
+        ("macro [] m(x) { return x; }", "generic parameter list cannot be empty", "[]"),
+        // Empty generic argument lists.
+        (
+            "struct W { S<> s; }",
+            "expected a generic argument; empty slots are not allowed",
+            ">",
+        ),
+        (
+            "i32 g<T{Tr<>}>(&T x) { return 0; }",
+            "trait generic argument list cannot be empty",
+            "<>",
+        ),
+        (
+            "impl Tr<> for S { }",
+            "trait generic argument list cannot be empty",
+            "<>",
+        ),
+        (
+            "trait B = A<>;",
+            "trait generic argument list cannot be empty",
+            "<>",
+        ),
+        // The error in a type that is no name either.
+        (
+            "macro i32(Foo<, i32>) m() {}",
+            "expected a generic argument; empty slots are not allowed",
+            ",",
+        ),
+        (
+            "trait Tr<T{i32(Foo<, i32>)}> {}",
+            "expected a generic argument; empty slots are not allowed",
+            ",",
+        ),
+        // Duplicate generic parameters, including type/const collisions.
+        ("struct S<T, T> { T x; }", "duplicate generic parameter 'T'", "T"),
+        (
+            "struct S<const i64 N, const i64 N> { i64 x; }",
+            "duplicate generic parameter 'N'",
+            "N",
+        ),
+        (
+            "struct S<T, const i64 T> { T x; }",
+            "duplicate generic parameter 'T'",
+            "T",
+        ),
+        (
+            "struct S<const i64 N, N> { N x; }",
+            "duplicate generic parameter 'N'",
+            "N",
+        ),
+        ("struct S<'a, 'a> { i32 x; }", "duplicate lifetime parameter `'a`", "'a"),
+        ("i32 f<T, const i64 T>(T x) { return 0; }", "duplicate generic parameter 'T'", "T"),
+        ("enum E<T, T> { A(T); }", "duplicate generic parameter 'T'", "T"),
+        ("trait Tr<T, T> { }", "duplicate generic parameter 'T'", "T"),
+        ("impl<T, const i64 T> Box<T> { }", "duplicate generic parameter 'T'", "T"),
+        ("macro [T, T] m(T x) { return x; }", "duplicate generic parameter 'T'", "T"),
+        // Missing delimiters and trailing tokens in generic parameter lists.
+        (
+            "struct S<T U> { T x; U y; }",
+            "expected ',' or '>' after generic parameter",
+            "U",
+        ),
+        (
+            "struct S<'a 'b> { i32 x; }",
+            "expected ',' or '>' after generic parameter",
+            "'b",
+        ),
+        (
+            "struct S<'a T> { &'a T x; }",
+            "expected ',' or '>' after generic parameter",
+            "T",
+        ),
+        (
+            "struct S<T{A} U{A}> { T x; U y; }",
+            "expected ',' or '>' after generic parameter",
+            "U",
+        ),
+        (
+            "struct S<T = i32 U = i64> { T x; U y; }",
+            "expected ',' or '>' after generic parameter",
+            "U",
+        ),
+        (
+            "struct S<T const i64 N> { T x; }",
+            "expected ',' or '>' after generic parameter",
+            "const",
+        ),
+        // Malformed lifetime bounds in generic parameter lists.
+        ("struct S<'a:> { i32 x; }", "expected lifetime bound after ':'", ">"),
+        (
+            "struct S<'b, 'a: 'b +> { i32 x; }",
+            "expected lifetime bound after '+'",
+            ">",
+        ),
+        (
+            "struct S<'a: 'b 'c> { i32 x; }",
+            "expected ',' or '>' after generic parameter",
+            "'c",
+        ),
+        // Reserved `Self` generic parameter name.
+        (
+            "struct S<Self> { Self x; }",
+            "'Self' is reserved and cannot be used as a generic parameter name",
+            "Self",
+        ),
+        (
+            "i32 f<Self>(Self x) { return 0; }",
+            "'Self' is reserved and cannot be used as a generic parameter name",
+            "Self",
+        ),
+        (
+            "impl<Self> S { }",
+            "'Self' is reserved and cannot be used as a generic parameter name",
+            "Self",
+        ),
+        (
+            "trait Tr<Self> { }",
+            "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list",
+            "Self",
+        ),
+        // Misplaced or duplicate where clauses and unterminated lists.
+        (
+            "impl<T> where T{A} Box<T> where T{B} { }",
+            "unexpected tokens before impl body",
+            "T",
+        ),
+        (
+            "struct S<T;\ni32 main() { return 1 > 0 ? 0 : 1; }",
+            "unterminated generic parameter list",
+            "<",
+        ),
     ] {
         let error = parse(source).expect_err(source);
         assert_eq!(error.message, message, "{source}");
         assert_eq!(&source[error.span.start..error.span.end], at, "{source}");
     }
+    // Empty generic argument lists in calls and macro calls are also rejected.
+    assert!(parse("i32 main() { return f<>(); }").is_err());
+    assert!(parse("i32 main() { return @size<>(); }").is_err());
+}
+
+#[test]
+fn valid_implicit_impl_and_generic_headers_still_parse() {
+    let parsed = program(
+        "trait A { i32 a(&self); }\n\
+         struct Box<T> { T v; }\n\
+         impl Box<T> { T get(&self) { return self.v; } }\n\
+         impl Box<T> where T{A} { i32 check(&self) { return 0; } }\n\
+         impl<'a> Box<&'a T> { &'a T get(&self) { return self.v; } }\n\
+         struct SameLetter<'a, a> { &'a a v; }\n\
+         struct Trailing<T,> { T v; }\n\
+         struct TrailingBound<T{A,}> { T v; }\n\
+         struct NestedDefault<T = Box<i32>> { T v; }\n\
+         struct GroupedShift<const i32[(8 >> 1)] N> { i32 v; }\n",
+    );
+    let impls: Vec<&ast::ImplItem> = parsed
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ast::ItemKind::Impl(imp) => Some(imp),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(impls.len(), 3);
+    assert_eq!(impls[0].implicit_type_params, ["T"]);
+    assert_eq!(impls[1].implicit_type_params, ["T"]);
+    assert!(impls[1].generics.as_ref().and_then(|g| g.where_clause.as_ref()).is_some());
+    assert_eq!(impls[2].implicit_type_params, ["T"]);
 }
 
 /// An item named `where` is not a where clause: the item after it must still

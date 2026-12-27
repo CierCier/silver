@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: trait generic argument list cannot be empty
+//
+// Empty trait generic arguments (`Tr<>`) in a bound are rejected.
+trait Tr {
+    i32 f(&self);
+}
+
+i32 g<T{Tr<>}>(&T x) {
+    return x.f();
+}
+
+i32 main() {
+    return 0;
+}

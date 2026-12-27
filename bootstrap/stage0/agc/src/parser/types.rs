@@ -384,10 +384,7 @@ impl<'t> Parser<'t> {
             let end = self.generic_slot_end().ok_or(ArgsError::NotArguments)?;
             let closes = self.tokens[end].kind == Token::Greater;
             if end == self.pos {
-                // `Foo<>` is an empty list; any other empty slot is an error.
-                if !(closes && args.is_empty()) {
-                    return Err(ArgsError::EmptySlot(self.tokens[end].span));
-                }
+                return Err(ArgsError::EmptySlot(self.tokens[end].span));
             } else {
                 // `tile_width()` also reads as a function type returning
                 // `tile_width`. It stays a type until the parameter it binds
@@ -434,6 +431,14 @@ impl<'t> Parser<'t> {
     }
 
     pub(super) fn generics(&mut self) -> Result<Option<ast::Generics>, ParseError> {
+        self.parse_generics(false)
+    }
+
+    pub(super) fn trait_generics(&mut self) -> Result<Option<ast::Generics>, ParseError> {
+        self.parse_generics(true)
+    }
+
+    fn parse_generics(&mut self, in_trait: bool) -> Result<Option<ast::Generics>, ParseError> {
         if !self.at(&Token::Less) {
             return Ok(None);
         }
@@ -442,29 +447,46 @@ impl<'t> Parser<'t> {
             return self.error("unterminated generic parameter list");
         };
         let mut params = Vec::new();
-        self.members(close, |p| p.generic_param(&mut params))?;
+        self.members(close, |p| p.generic_param(&mut params, in_trait))?;
+        let span = self.span_from(start);
+        if params.is_empty() {
+            return self.error_at(span, msg::EMPTY_GENERIC_PARAM_LIST);
+        }
         Ok(Some(ast::Generics {
             params,
             where_clause: None,
-            span: self.span_from(start),
+            span,
         }))
     }
 
-    fn generic_param(&mut self, params: &mut Vec<ast::GenericParam>) -> Result<(), ParseError> {
+    fn generic_param(&mut self, params: &mut Vec<ast::GenericParam>, in_trait: bool) -> Result<(), ParseError> {
         let trailing = "generic parameters with defaults must be trailing";
         let has_default = params
             .iter()
             .any(|param| matches!(param, ast::GenericParam::Type(param) if param.default.is_some()));
+        let has_name = |candidate: &str| {
+            params.iter().any(|param| match param {
+                ast::GenericParam::Type(param) => param.name.name == candidate,
+                ast::GenericParam::Const { name, .. } => name.name == candidate,
+                ast::GenericParam::Lifetime(_) => false,
+            })
+        };
         let start = self.pos;
         let first = self.here();
         match self.peek() {
             Some(Token::Lifetime(name)) => {
+                let name_text = name.clone();
                 self.pos += 1;
                 let mut bounds = Vec::new();
                 if self.eat(&Token::Colon) {
-                    while !self.eof() {
+                    let mut after_plus = false;
+                    loop {
                         let Some(Token::Lifetime(bound)) = self.peek() else {
-                            return self.error("expected lifetime bound after ':'");
+                            return self.error(if after_plus {
+                                msg::EXPECTED_LIFETIME_BOUND_AFTER_PLUS
+                            } else {
+                                msg::EXPECTED_LIFETIME_BOUND
+                            });
                         };
                         bounds.push(ast::Lifetime {
                             name: bound.clone(),
@@ -474,6 +496,7 @@ impl<'t> Parser<'t> {
                         if !self.eat(&Token::Plus) {
                             break;
                         }
+                        after_plus = true;
                     }
                 }
                 if self.at(&Token::Assign) {
@@ -482,9 +505,18 @@ impl<'t> Parser<'t> {
                 if has_default {
                     return self.error_at(first, trailing);
                 }
+                if params
+                    .iter()
+                    .any(|param| matches!(param, ast::GenericParam::Lifetime(prev) if prev.name.name == name_text))
+                {
+                    return self.error_at(first, msg::duplicate_lifetime_parameter(&name_text));
+                }
                 let span = self.span_from(start);
-                let name = ident(name.clone(), first);
+                let name = ident(name_text, first);
                 params.push(ast::GenericParam::Lifetime(ast::LifetimeParam { name, bounds, span }));
+                if !self.eof() && !self.at(&Token::Comma) {
+                    return self.error(msg::EXPECTED_GENERIC_PARAM_SEPARATOR);
+                }
             }
             Some(Token::Const) => {
                 self.pos += 1;
@@ -496,6 +528,9 @@ impl<'t> Parser<'t> {
                 if has_default {
                     return self.error_at(first, trailing);
                 }
+                if has_name(&name.name) {
+                    return self.error_at(name.span, msg::duplicate_generic_parameter(&name.name));
+                }
                 params.push(ast::GenericParam::Const { name, ty });
                 if !self.eof() && !self.at(&Token::Comma) {
                     return self.error("expected ',' or '>' after const generic parameter");
@@ -504,7 +539,16 @@ impl<'t> Parser<'t> {
             token => {
                 let name = match token {
                     Some(Token::Identifier(name)) => name.as_str(),
-                    Some(Token::SelfType) => "Self",
+                    Some(Token::SelfType) => {
+                        return self.error_at(
+                            first,
+                            if in_trait {
+                                msg::TRAIT_SELF_PARAM_IMPLICIT
+                            } else {
+                                msg::SELF_GENERIC_PARAM_NOT_ALLOWED
+                            },
+                        );
+                    }
                     _ => return self.error("expected generic parameter name"),
                 };
                 self.pos += 1;
@@ -517,12 +561,18 @@ impl<'t> Parser<'t> {
                 if default.is_none() && has_default {
                     return self.error_at(first, trailing);
                 }
+                if has_name(name) {
+                    return self.error_at(first, msg::duplicate_generic_parameter(name));
+                }
                 params.push(ast::GenericParam::Type(ast::TypeParam {
                     name: ident(name, first),
                     bounds,
                     default,
                     span: self.span_from(start),
                 }));
+                if !self.eof() && !self.at(&Token::Comma) {
+                    return self.error(msg::EXPECTED_GENERIC_PARAM_SEPARATOR);
+                }
             }
         }
         self.eat(&Token::Comma);
@@ -569,6 +619,9 @@ impl<'t> Parser<'t> {
             return Ok(generics);
         }
         let start = self.pos;
+        if generics.as_ref().is_some_and(|g| g.where_clause.is_some()) {
+            return self.error_at(self.tokens[start].span, msg::DUPLICATE_WHERE_CLAUSE);
+        }
         self.pos += 1;
         let mut predicates = Vec::new();
         while !self.eof() {
@@ -670,6 +723,7 @@ impl<'t> Parser<'t> {
         // `F{Out(Item)}`: a function type written as a bound means "callable
         // like this" (#217), carried as the built-in callable trait with the
         // function type as its argument.
+        let saved_type_error = self.type_error.take();
         let callable = self.speculate(|p| {
             p.ty(Grammar::Declaration)
                 .filter(|ty| matches!(*ty.kind, TypeKind::Function(_)))
@@ -682,7 +736,9 @@ impl<'t> Parser<'t> {
                 span: self.span_from(start),
             });
         }
+        // Without a name either, the type's own error says more.
         let mut path = vec![self.ident("expected trait name")?];
+        self.type_error = saved_type_error;
         while self.at(&Token::DoubleColon) && self.nth(1).is_some() {
             self.pos += 1;
             path.push(self.ident("invalid trait path segment")?);
@@ -690,6 +746,7 @@ impl<'t> Parser<'t> {
         let mut generics = None;
         let mut assoc_bindings = Vec::new();
         if self.at(&Token::Less) {
+            let less_span = self.here();
             let Some(close) = self.angle_close(self.pos) else {
                 return self.error("unterminated trait generic arguments");
             };
@@ -719,7 +776,10 @@ impl<'t> Parser<'t> {
                 Ok(())
             })?;
             self.pos += 1;
-            if !args.is_empty() || assoc_bindings.is_empty() {
+            if args.is_empty() && assoc_bindings.is_empty() {
+                return self.error_at(less_span.extend_to(&self.prev()), msg::EMPTY_TRAIT_GENERIC_ARGS);
+            }
+            if !args.is_empty() {
                 generics = Some(args);
             }
         }

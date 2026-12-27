@@ -11,6 +11,7 @@
 #   4. safety suite
 #   5. language specification examples
 #   6. language server protocol suite
+#   7. dev shell isolation from the host's linker flags (inside Nix only)
 #
 # Every step runs even after a failure, except those that need a failed build.
 # The exit status is non-zero when any step failed.
@@ -89,6 +90,13 @@ step "language specification" python3 scripts/check_spec.py --jobs "$jobs"
 
 step "language server suite" \
   python3 scripts/check_lsp.py --server target/debug/aglsp --jobs "$jobs"
+
+# A host library path that reaches the linker mixes two glibc versions.
+if [[ -n "${IN_NIX_SHELL:-}" ]]; then
+  step "dev shell drops host linker flags" \
+    env NIX_CFLAGS_LINK=-L/host-lib nix develop . --command \
+    bash -c '[[ "$NIX_CFLAGS_LINK" != *host-lib* ]]'
+fi
 
 summary
 exit "$failed"
