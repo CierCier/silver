@@ -1,6 +1,7 @@
 //! Parser cases: const generics (docs/const-generics.md) and header keywords.
 
 use super::{ParseError, ast, parse_tokens};
+use crate::diagnostics::messages as msg;
 use crate::lexer;
 
 fn parse(source: &str) -> Result<ast::Program, ParseError> {
@@ -599,12 +600,9 @@ fn bad_generic_syntax_is_reported() {
             "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list",
             "Self",
         ),
-        // Misplaced or duplicate where clauses and unterminated lists.
-        (
-            "impl<T> where T{A} Box<T> where T{B} { }",
-            "unexpected tokens before impl body",
-            "T",
-        ),
+        // Misplaced where clauses and unterminated lists.
+        ("impl<T> where T{A} Box<T> where T{B} { }", msg::WHERE_BEFORE_IMPL_TYPE, "where"),
+        ("impl<T> where Self{A} Named for Box<T> { }", msg::WHERE_BEFORE_IMPL_TYPE, "where"),
         (
             "struct S<T;\ni32 main() { return 1 > 0 ? 0 : 1; }",
             "unterminated generic parameter list",
@@ -632,6 +630,9 @@ fn valid_implicit_impl_and_generic_headers_still_parse() {
          struct Trailing<T,> { T v; }\n\
          struct TrailingBound<T{A,}> { T v; }\n\
          struct NestedDefault<T = Box<i32>> { T v; }\n\
+         struct where { i32 v; }\n\
+         impl where { }\n\
+         impl where for where { }\n\
          struct GroupedShift<const i32[(8 >> 1)] N> { i32 v; }\n",
     );
     let impls: Vec<&ast::ImplItem> = parsed
@@ -642,7 +643,7 @@ fn valid_implicit_impl_and_generic_headers_still_parse() {
             _ => None,
         })
         .collect();
-    assert_eq!(impls.len(), 3);
+    assert_eq!(impls.len(), 5);
     assert_eq!(impls[0].implicit_type_params, ["T"]);
     assert_eq!(impls[1].implicit_type_params, ["T"]);
     assert!(impls[1].generics.as_ref().and_then(|g| g.where_clause.as_ref()).is_some());
