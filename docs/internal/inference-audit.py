@@ -1,4 +1,7 @@
-"""Reproduce observations at 8271c901. This snapshot deliberately includes compiler bugs."""
+"""Reproduce observations at 641a7de1. This snapshot deliberately includes compiler bugs.
+
+The documents here cite 8271c901. This file at df751778 has its expectations.
+"""
 
 import argparse
 import os
@@ -35,7 +38,7 @@ CASES = {
     "kernel_explicit": (EXTRA_SLOT, LAUNCH.replace("scale(", "scale<f32, 2, 16>("), 0),
     "two_levels": (
         TAG + '\n' + SAME,
-        'Tag<i32> x = same(make()); return x.n - 7;', 'check:type mismatch: expected Tag<i32>, found Tag<T>',
+        'Tag<i32> x = same(make()); return x.n - 7;', 'check:cannot infer type parameter `T` of `make`',
     ),
     "two_levels_control": (
         TAG + '\n' + SAME,
@@ -87,7 +90,7 @@ CASES = {
     ),
     "expected": (
         TAG,
-        'Tag<i32> v = make(); return v.n - 7;', 'check:type mismatch: expected Tag<i32>, found Tag<T>',
+        'Tag<i32> v = make(); return v.n - 7;', 0,
     ),
     "const_res_explicit": (
         BLOCK,
@@ -115,7 +118,7 @@ CASES = {
     ),
     "nested": (
         TAG + '\n' + 'i32 take(Tag<i32> x) { return x.n; }',
-        'return take(make()) - 7;', "check:no matching overload for 'take'",
+        'return take(make()) - 7;', 'check:cannot infer type parameter `T` of `make`',
     ),
     "lit_last": (
         PICK,
@@ -123,11 +126,11 @@ CASES = {
     ),
     "noop": (
         TAG,
-        'let v = make(); return v.n - 7;', 'build:unknown function `make`',
+        'let v = make(); return v.n - 7;', 'check:cannot infer type parameter `T` of `make`',
     ),
     "phantom": (
         'i32 constant<T>() { return 7; }',
-        'return constant() - 7;', 'build:unknown function `constant`',
+        'return constant() - 7;', 'check:cannot infer type parameter `T` of `constant`',
     ),
     "res_forward": (
         TAG + '\n' + 'Tag<U> relay<U>() { return make<U>(); }',
@@ -135,15 +138,15 @@ CASES = {
     ),
     "res_same_name": (
         TAG + '\n' + 'Tag<T> relay<T>() { return make(); }',
-        'return relay<i32>().n - 7;', 'build:unknown function `make`',
+        'return relay<i32>().n - 7;', 0,
     ),
     "returning": (
         TAG + '\n' + 'Tag<U> relay<U>() { return make(); }',
-        'return relay<i32>().n - 7;', 'check:return type mismatch: expected Tag<U>, found Tag<T>',
+        'return relay<i32>().n - 7;', 0,
     ),
     "sibling": (
         TAG + '\n' + 'i32 take<U>(Tag<U> x, U y) { return x.n; }',
-        'i32 a = 1; return take(make(), a) - 7;', "check:no matching overload for 'take'",
+        'i32 a = 1; return take(make(), a) - 7;', 'check:cannot infer type parameter `T` of `make`',
     ),
     "type_outer": (
         COUNT + '\n' + 'i64 relay<U>(&U[3] x) { return count(x); }',
@@ -171,7 +174,7 @@ CASES = {
     ),
     "choice_nest": (
         TAG + '\n' + 'i32 pick(Tag<i32> x) { return 1; }\ni64 pick(Tag<i64> x) { return 2; }',
-        'i32 w = pick(make()); return w;', "check:no matching overload for 'pick'",
+        'i32 w = pick(make()); return w;', 'check:cannot infer type parameter `T` of `make`',
     ),
     "choice_nested_control": (
         TAG + '\n' + 'i32 pick(Tag<i32> x) { return 1; }\ni64 pick(Tag<i64> x) { return 2; }',
@@ -183,7 +186,7 @@ CASES = {
     ),
     "delayed": (
         TAG + '\n' + 'i32 use(Tag<i32> x) { return x.n; }',
-        'let x = make(); return use(x);', "check:no matching overload for 'use'",
+        'let x = make(); return use(x);', 'check:cannot infer type parameter `T` of `make`',
     ),
     "delayed_control": (
         TAG + '\n' + 'i32 use(Tag<i32> x) { return x.n; }',
@@ -278,7 +281,7 @@ void grow<T>(&Tag<T> t, i32 n) {
     }
 }""",
         'Tag<i32> t = { .n = 1, .v = 9 }; grow(&t, 3); return 0;',
-        (0, '[param 8] pass 12 [param 12] pass 16 [param 8] pass 12 [param 12]'),
+        'check:generic recursion keeps needing larger types',
     ),
     "lambda_type": (
         """import std.io;
@@ -357,7 +360,7 @@ BODY = {
     "push_32": (COLLECTION, 'i32 n = 1; let v = Vec<i32>.new(); v.push(n); return f(v[0]);', 1),
     "push_64": (COLLECTION, 'i32 n = 1; let v = Vec<i64>.new(); v.push(n); i32 r = f(v[0]); need(&v); return r;', 2),
     "push_open": (COLLECTION, 'i32 n = 1; let v = Vec.new(); v.push(n); i32 r = f(v[0]); need(&v); return r;',
-        "check:no matching overload for 'push'"),
+        'check:cannot infer type parameter `T` of `new`'),
     "direct_product": (MUL, 'i64 y = 100000 * 100000;' + PRINT, (0, '10000000000')),
     "nested_product": (MUL, f'i64 y = identity({PRODUCT});' + PRINT, (0, '1410065408')),
     "local_product": (MUL, f'let p = {PRODUCT}; i64 y = p;' + PRINT, (0, '1410065408')),
@@ -368,15 +371,15 @@ BODY = {
     "local_route": (MUL + '\n' + ROUTES, f'let p = {PRODUCT}; i32 r = route(p); i64 y = p; return r;', 4),
     "local_route_rev": (MUL + '\n' + ROUTES, f'let p = {PRODUCT}; i64 y = p; return route(p);', 4),
     "typed_route": (MUL + '\n' + ROUTES, 'i32 p = 5; i64 y = p; return route(p);', 4),
-    "route_result": (CHOOSE, 'let x = make(); i32 y = inspect(&x); return y;', "check:no matching overload for 'inspect'"),
-    "route_anchor": (CHOOSE + '\nvoid need(&Tag<i64> t) {}', 'let x = make(); i64 y = inspect(&x); need(&x); return (i32)y;', "check:no matching overload for 'inspect'"),
+    "route_result": (CHOOSE, 'let x = make(); i32 y = inspect(&x); return y;', 'check:cannot infer type parameter `T` of `make`'),
+    "route_anchor": (CHOOSE + '\nvoid need(&Tag<i64> t) {}', 'let x = make(); i64 y = inspect(&x); need(&x); return (i32)y;', 'check:cannot infer type parameter `T` of `make`'),
     "route_control": (CHOOSE, 'let x = make<i64>(); i64 y = inspect(&x); return (i32)y;', 8),
-    "vec_inferred": (VEC, 'let v = Vec.new(); v.push(42); return read(&v);', "check:no matching overload for 'push'"),
-    "vec_push": ('import std.mem;', 'let v = Vec.new(); v.push(42); return (i32)v.len;', "check:no matching overload for 'push'"),
+    "vec_inferred": (VEC, 'let v = Vec.new(); v.push(42); return read(&v);', 'check:cannot infer type parameter `T` of `new`'),
+    "vec_push": ('import std.mem;', 'let v = Vec.new(); v.push(42); return (i32)v.len;', 'check:cannot infer type parameter `T` of `new`'),
     "vec_control": (VEC, 'let v = Vec<i64>.new(); v.push(42); return read(&v);', 1),
     "local_clash": (CHOOSE + '\nvoid small(&Tag<i32> x) {}\nvoid big(&Tag<i64> x) {}',
-        'let v = make(); small(&v); big(&v); return 0;', "check:no matching overload for 'small'"),
-    "branch_writes": (VEC + '\ni32 test(bool c) { let v = Vec.new(); if (c) { v.push(42); } else { i64 n = 9; v.push(n); } return read(&v); }', 'return test(false);', "check:no matching overload for 'push'"),
+        'let v = make(); small(&v); big(&v); return 0;', 'check:cannot infer type parameter `T` of `make`'),
+    "branch_writes": (VEC + '\ni32 test(bool c) { let v = Vec.new(); if (c) { v.push(42); } else { i64 n = 9; v.push(n); } return read(&v); }', 'return test(false);', 'check:cannot infer type parameter `T` of `new`'),
     "inferred_lambda": ('i64 apply(i64(i64) f) { return f(3); }', 'let f = (x) => x + 1; return (i32)apply(f);', "check:cannot infer lambda parameter 'x'"),
     "lambda_control": ('i64 apply(i64(i64) f) { return f(3); }', 'let f = (i64 x) => x + 1; return (i32)apply(f);', 4),
     "later_write": (ROUTES, 'let x = 1; i64 n = 2; x = n; return route(x);', 'check:assignment type mismatch: i32 = i64'),
