@@ -1,11 +1,10 @@
-use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
 use rustc_hash::{FxHashMap, FxHashMap as HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::attributes::function_link_name;
-use crate::diagnostics;
+use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer::{self, Span};
 use crate::mangling::fnv1a64;
 use crate::parser;
@@ -16,11 +15,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x17";
-
-fn render_first(errors: Vec<diagnostics::Diagnostic>) -> String {
-    errors.first().map(diagnostics::Diagnostic::render).unwrap_or_default()
-}
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x18";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleArtifact {
@@ -40,6 +35,9 @@ pub struct ModuleArtifact {
     /// What the checker decided about the bodies in `generic_templates`.
     pub template_facts: TemplateFacts,
     pub const_templates: Vec<String>,
+    /// The names that are types in the module's source. How a published
+    /// declaration parses depends on them.
+    pub type_names: Vec<String>,
     /// Debug-stripped, pre-optimization LLVM bitcode of this module so
     /// downstream `#[kernel]` functions can link non-generic helper definitions
     /// and constant globals into NVPTX device modules under cached builds.
@@ -56,16 +54,19 @@ pub struct ModuleArtifact {
     /// Active cfg flags of the current build when this artifact was imported.
     #[serde(skip)]
     pub active_cfg: crate::cfg::CfgSet,
-    /// The parsed `generic_templates`. Every phase gets the same expansions of
-    /// their macros, whose ids the checker's choices are looked up by.
+    /// The parsed `generic_templates`, once `set_active_cfg` ran. Every phase
+    /// gets the same expansions of their macros, whose ids the checker's
+    /// choices are looked up by.
     #[serde(skip)]
-    pub expanded_templates: OnceCell<ExpandedTemplates>,
+    pub expanded_templates: Option<ExpandedTemplates>,
 }
 
 /// The parsed `generic_templates`, with the decisions of the module's checker
 /// written in.
 #[derive(Debug, Clone, Default)]
 pub struct ExpandedTemplates {
+    /// The macro definitions as written.
+    macros: Vec<ast::Item>,
     items: Vec<ast::Item>,
     calls: ChosenCalls,
 }
@@ -227,10 +228,6 @@ impl ModuleArtifact {
         // with file id 0 are excluded too).
         let lib_file = lexer::register_source(&source_path, source_text);
         let exports = collect_exports(program, lib_file);
-        let generic_templates = published_templates(program, lib_file)
-            .filter_map(|item| source_text.get(item.span.start..item.span.end))
-            .map(str::to_string)
-            .collect();
         let active_cfg = Self::default_cfg_for_target(&target_triple);
         Self {
             module_name,
@@ -245,15 +242,16 @@ impl ModuleArtifact {
             exports,
             native_libs,
             native_lib_paths: Vec::new(),
-            generic_templates,
+            generic_templates: Vec::new(),
             template_facts: TemplateFacts::default(),
             const_templates: Vec::new(),
+            type_names: parser::type_names(source_text),
             device_bitcode: Vec::new(),
             device_trap_symbols: Vec::new(),
             unsafe_to_call: Vec::new(),
             artifact_path: None,
             active_cfg,
-            expanded_templates: OnceCell::new(),
+            expanded_templates: None,
         }
     }
 
@@ -282,8 +280,28 @@ impl ModuleArtifact {
             .ok_or_else(|| "invalid module interface header".to_string())?;
         let mut artifact: Self =
             serde_json::from_slice(body).map_err(|e| format!("invalid module interface: {e}"))?;
+        artifact.check_published()?;
         artifact.active_cfg = Self::default_cfg_for_target(&artifact.target_triple);
         Ok(artifact)
+    }
+
+    /// Checks that every published text is one declaration, so that importers
+    /// can rely on it.
+    fn check_published(&self) -> Result<(), String> {
+        for text in self.generic_templates.iter().chain(&self.const_templates) {
+            // Parsed as no file: registering the text here would hide the
+            // module's source from a later build of it on this thread.
+            let reason = match parser::parse_published(text, 0, &self.type_names) {
+                Ok(program) if program.items.len() == 1 => continue,
+                Ok(program) => msg::published_declaration_count(program.items.len()),
+                Err(errors) => errors.first().map_or_else(String::new, |error| {
+                    let span = error.span.unwrap_or_default();
+                    msg::published_syntax_error(span.start_line, span.start_col, &error.message)
+                }),
+            };
+            return Err(msg::invalid_published_declaration(text, &reason));
+        }
+        Ok(())
     }
 
     /// The target the module was built for, if it records one.
@@ -297,52 +315,52 @@ impl ModuleArtifact {
         cfg
     }
 
-    /// The module's macro definitions, parsed from its published source so
-    /// an importer can expand them without the module's source file.
-    pub fn macro_items(&self) -> Result<Vec<ast::Item>, String> {
-        let mut items = Vec::new();
-        for template in self.generic_templates.iter().filter(|t| t.contains("macro")) {
-            let file_id = lexer::register_source_fragment(&self.source_path, template);
-            let program = parser::parse_source(template, file_id).map_err(render_first)?;
-            items.extend(
-                program
-                    .items
-                    .into_iter()
-                    .filter(|item| matches!(item.kind, ast::ItemKind::Macro(_))),
-            );
-        }
-        Ok(items)
+    /// The module's macro definitions, which an importer expands without the
+    /// module's source file.
+    pub fn macro_items(&self) -> &[ast::Item] {
+        &self.expanded().macros
     }
 
     /// The declarations the module publishes as source, its macros expanded.
-    /// One that does not parse is skipped.
     pub fn template_items(&self) -> &[ast::Item] {
-        &self.expanded_templates.get_or_init(|| self.expand_templates()).items
+        &self.expanded().items
     }
 
     /// The function that each call in `template_items` means.
     pub fn chosen_calls(&self) -> &ChosenCalls {
-        &self.expanded_templates.get_or_init(|| self.expand_templates()).calls
+        &self.expanded().calls
+    }
+
+    fn expanded(&self) -> &ExpandedTemplates {
+        self.expanded_templates.as_ref().expect("an import calls `set_active_cfg` before it reads templates")
     }
 
     /// Sets the flags of the current build and expands the templates by them,
-    /// so that copies of the artifact hold the same expansions.
-    pub fn set_active_cfg(&mut self, active_cfg: crate::cfg::CfgSet) {
+    /// so that copies of the artifact hold the same expansions. Reports a
+    /// template that does not parse or uses a macro wrongly.
+    pub fn set_active_cfg(&mut self, active_cfg: crate::cfg::CfgSet) -> Result<(), Vec<Diagnostic>> {
         self.active_cfg = active_cfg;
-        self.expanded_templates = OnceCell::from(self.expand_templates());
+        self.expanded_templates = Some(self.expand_templates()?);
+        Ok(())
     }
 
-    fn expand_templates(&self) -> ExpandedTemplates {
-        let macros = self.macro_items().unwrap_or_default();
-        let mut items = Vec::new();
+    fn expand_templates(&self) -> Result<ExpandedTemplates, Vec<Diagnostic>> {
         let mut files = Vec::new();
-        for (index, template) in self.generic_templates.iter().enumerate() {
+        let mut programs = Vec::new();
+        for template in &self.generic_templates {
             let file_id = lexer::register_source_fragment(&self.source_path, template);
             files.push(file_id);
-            if let Ok(mut program) = parser::parse_source(template, file_id) {
-                crate::semantic::macro_expand::expand_imported_macros(&macros, &mut program, &self.active_cfg);
-                items.extend(program.items.into_iter().map(|item| (index, item)));
+            programs.push(parser::parse_published(template, file_id, &self.type_names)?);
+        }
+        let is_macro = |item: &&ast::Item| matches!(item.kind, ast::ItemKind::Macro(_));
+        let macros: Vec<_> = programs.iter().flat_map(|program| &program.items).filter(is_macro).cloned().collect();
+        let mut items = Vec::new();
+        for (index, mut program) in programs.into_iter().enumerate() {
+            let errors = crate::semantic::macro_expand::expand_imported_macros(&macros, &mut program, &self.active_cfg);
+            if !errors.is_empty() {
+                return Err(errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect());
             }
+            items.extend(program.items.into_iter().map(|item| (index, item)));
         }
         // Each was parsed without the module's other declarations, so it took
         // their names for type parameters.
@@ -358,24 +376,26 @@ impl ModuleArtifact {
             }
         }
         let calls = template_facts::apply(&mut items, &files, &self.template_facts);
-        ExpandedTemplates { items: items.into_iter().map(|(_, item)| item).collect(), calls }
+        Ok(ExpandedTemplates { macros, items: items.into_iter().map(|(_, item)| item).collect(), calls })
     }
 
     pub fn from_path(path: &Path) -> Result<Self, String> {
         let bytes = crate::build_record::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let mut artifact = Self::from_bytes(&bytes)?;
+        let mut artifact =
+            Self::from_bytes(&bytes).map_err(|error| msg::invalid_module_interface(path.display(), &error))?;
         artifact.artifact_path = Some(path.to_path_buf());
         Ok(artifact)
     }
 
-    /// An interface built straight from a source file, for tests.
+    /// An import built straight from a source file, for tests.
     #[cfg(test)]
     pub fn from_source(path: &Path) -> Result<Self, String> {
         let src = std::fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let file_id = lexer::register_source(&path.display().to_string(), &src);
-        let ast = parser::parse_source(&src, file_id).map_err(render_first)?;
+        let render = |errors: Vec<Diagnostic>| errors.iter().map(Diagnostic::render).collect::<String>();
+        let ast = parser::parse_source(&src, file_id).map_err(render)?;
         let name = module_name_from_path(path);
-        Ok(Self::from_program(
+        let mut artifact = Self::from_program(
             name.clone(),
             name,
             path.display().to_string(),
@@ -386,7 +406,12 @@ impl ModuleArtifact {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-        ))
+        );
+        artifact.generic_templates = published_templates(&ast, file_id)
+            .map(|item| src[item.span.start..item.span.end].to_string())
+            .collect();
+        artifact.set_active_cfg(artifact.active_cfg.clone()).map_err(render)?;
+        Ok(artifact)
     }
 
     /// The first of `candidates` that exists, or the first.
@@ -956,7 +981,7 @@ mod reference_abi_tests {
         assert_eq!(decoded.module_deps, artifact.module_deps);
         assert_eq!(decoded.native_libs, artifact.native_libs);
         assert_eq!(decoded.unsafe_to_call, artifact.unsafe_to_call);
-        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20] {
+        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 22, 23] {
             let mut old = bytes.clone();
             old[5] = version;
             assert!(ModuleArtifact::from_bytes(&old).is_err(), "accepted ABI v{version}");

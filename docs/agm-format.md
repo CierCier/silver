@@ -1,12 +1,12 @@
 # AGM module artifact format
 
-The compiler reads and writes **v22**. Rebuild modules and their compiled
+The compiler reads and writes **v24**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 
 ## Layout
 
-1. Six bytes `41 47 4d 00 00 16` in hex. The last one is the version.
+1. Six bytes `41 47 4d 00 00 18` in hex. The last one is the version.
 2. One JSON object, UTF-8, up to the end of the file. Bytes after it are an error.
 
 The object is the `ModuleArtifact` struct in the
@@ -26,6 +26,7 @@ Rust name, such as `"Function"`.
 | `native_libs`, `native_lib_paths` | Libraries to link and where to look for them |
 | `generic_templates`, `const_templates` | Source text of declarations that importers specialize |
 | `template_facts` | What type checking decided about the expressions in `generic_templates` |
+| `type_names` | The names that are types everywhere in the module's source |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
 
 Change the version byte with any change to these types or to what their strings mean.
@@ -39,6 +40,18 @@ an implementation without type parameters have one. Complete implementation
 declarations preserve trait arguments, owner parameters, and bounds, including
 implementations with no methods. Bound checking uses these templates rather than inferring an implementation from
 the optional trait name on a method export.
+
+Each text in `generic_templates` and `const_templates` is exactly one
+declaration that the module's source writes out, except that `const_templates`
+also holds `type <symbol> = <spelling>;` for each const instance that an export
+names. Other instances and lowered lambdas are not published. Whether `Name*[2] p;` declares `p` depends on `Name`
+being a type, so the text is parsed with the module's `type_names`.
+
+An interface with a text that does not parse, or that is not one declaration, is
+invalid, whether or not the importing program uses it. The import fails with an
+error that names the interface file and the declaration. In the build cache,
+such an interface is discarded and the module is compiled again. A macro call in
+a published body that does not fit its macro fails the import as well.
 
 An importer does not check the bodies of `generic_templates`. `template_facts`
 tells it the type of each expression, which function a call means and with which

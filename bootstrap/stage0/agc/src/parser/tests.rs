@@ -618,6 +618,22 @@ fn bad_generic_syntax_is_reported() {
     assert!(parse("i32 main() { return @size<>(); }").is_err());
 }
 
+/// `n * tick();` is a declaration if `n` is a type. A type parameter is one in
+/// its own declaration only, wherever that stands in the file.
+#[test]
+fn a_type_parameter_is_a_type_in_its_own_declaration_only() {
+    let product = "i64 work(i64 n) { n * tick(); return n; }";
+    let generic = "struct Box<n> { n value; }\ni64 other<n>(n x) { n*[2] p; return 0; }\n\
+                   impl<n> Box<n> { i64 get(&self) { n*[2] p; return 0; } }";
+    program(&format!("{product}\n{generic}"));
+    program(&format!("{generic}\n{product}"));
+    program("impl Box<n> { i64 get(&self) { n*[2] p; return 0; } }\nstruct Box<T> { T value; }");
+    program("struct Box<T> { T value; }\nimpl<T> Box<T> { i64 f<n>(&self) { n*[2] p; return 0; } }");
+    program("trait Reads<n> { i64 f<m>(&self) { n*[2] p; m*[2] q; return 0; } }");
+    program("macro i64 zero<n>(n x) { n*[2] p; return 0; }");
+    parse("i64 f<n>(n x) { return 0; }\ni64 g() { n*[2] p; return 0; }").expect_err("`n` is not in scope");
+}
+
 #[test]
 fn valid_implicit_impl_and_generic_headers_still_parse() {
     let parsed = program(

@@ -1087,6 +1087,30 @@ pub fn unresolved_import(module: &str) -> String {
     format!("import `{module}` could not be resolved")
 }
 
+/// `error` is why the interface at `path` cannot be read.
+pub fn invalid_module_interface(path: impl std::fmt::Display, error: &str) -> String {
+    format!("cannot import `{path}`: {error}; rebuild the module with this compiler")
+}
+
+/// `text` is the source of a declaration that a module interface publishes.
+pub fn invalid_published_declaration(text: &str, reason: &str) -> String {
+    let start = text.lines().next().unwrap_or_default().trim();
+    format!("invalid module interface: published declaration `{start}` cannot be read: {reason}")
+}
+
+/// The note says what is wrong.
+pub fn invalid_published_use(module: &str) -> String {
+    format!("cannot import `{module}`: a declaration that it publishes is invalid; rebuild the module")
+}
+
+pub fn published_syntax_error(line: u32, column: u32, error: &str) -> String {
+    format!("{error} (line {line}, column {column} of the declaration)")
+}
+
+pub fn published_declaration_count(found: usize) -> String {
+    format!("expected one declaration, found {found}")
+}
+
 pub fn untyped_expression(kind: &str) -> String {
     format!("internal compiler error: no resolved type for this {kind}")
 }
