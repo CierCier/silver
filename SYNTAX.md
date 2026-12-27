@@ -1426,15 +1426,17 @@ format string for the payload values, with one `{}` for each:
 enum ConfigError {
     MissingKey(String) "display:no value for key '{}'";
     BadLine(i64, String) "display:line {}: {}";
-    TooLarge;                       // prints "too large"
+    InvalidPort;                    // prints "InvalidPort"
+    At(i64);                        // At(17) prints "At(17)"
 }
 
 @println("{}", ConfigError.BadLine(4, String.from_str("expected '='")));  // line 4: expected '='
 ```
 
-One tag is enough for the whole enum to implement `Display`; a variant without a
-tag prints its name in lowercase words and then its payload values. For any other
-text, write `impl Display` instead of using tags. Formatting borrows the value, so
+One tag is enough for the whole enum to implement `Display`. Untagged variants
+print their names exactly as declared. Payload values follow in parentheses,
+separated by commas and spaces in declaration order. For custom formatting,
+write `impl Display` instead of using tags. Formatting borrows the value, so
 an error can still be matched afterwards.
 
 ---

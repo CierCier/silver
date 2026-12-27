@@ -15,7 +15,7 @@ i32 main() {
         AddrError port = AddrError.InvalidPort;
         AddrError path = AddrError.PathTooLong;
         String s = @format("{}; {}; {}; {}", format_error, address, port, path);
-        assert_true(s.equals("invalid socket address format; invalid IP address; invalid port; Unix socket path too long"),
+        assert_true(s.equals("invalid socket address format; invalid IP address; InvalidPort; Unix socket path too long"),
                     "address errors explain which part failed");
     }
 

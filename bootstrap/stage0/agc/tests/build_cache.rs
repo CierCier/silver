@@ -1686,7 +1686,7 @@ String show<T{Display}>(T value) { return @format("[{}]", value); }
 i32 main() {
     Slot<i64> full = Slot<i64>.Full(8);
     String text = @format("{}, {}, {}, {}", late(), Failure.TooLong, full, show(Failure.At(9)));
-    if (!text.equals("bad byte at 17, too long, slot holds 8, [bad byte at 9]")) { return 1; }
+    if (!text.equals("bad byte at 17, TooLong, slot holds 8, [bad byte at 9]")) { return 1; }
     return 0;
 }
 "#,

@@ -4,7 +4,7 @@
 //! enum ParseError { Empty "display:nothing to parse"; At(i64) "display:invalid byte at {}"; }
 //! ```
 //!
-//! A variant without a tag gets a message from its name.
+//! Untagged variants retain their spelling and show payloads in declaration order.
 
 use crate::builtin_macros::{FormatSegment, parse_format};
 use crate::diagnostics::{Diagnostic, messages as msg};
@@ -96,7 +96,11 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
     for variant in &e.variants {
         let values: Vec<String> = (0..payload_count(variant)).map(|i| format!("value{i}")).collect();
         let pattern = if values.is_empty() { String::new() } else { format!("({})", values.join(", ")) };
-        let text = escape(&variant.display.clone().unwrap_or_else(|| inferred_text(variant)));
+        let text = match &variant.display {
+            Some(tag) => escape(tag),
+            None if values.is_empty() => variant.name.name.clone(),
+            None => format!("{}({})", variant.name.name, vec!["{}"; values.len()].join(", ")),
+        };
         let operands: String = values.iter().map(|value| format!(", {value}")).collect();
         source.push_str(&format!(
             "            {}{pattern} : {{ @fprint(out, \"{text}\"{operands}); }},\n",
@@ -119,25 +123,6 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
         written.generics = e.generics.clone();
     }
     item
-}
-
-/// `OutOfRange(i64)` gives `out of range: {}`.
-fn inferred_text(variant: &ast::EnumVariant) -> String {
-    let name: Vec<char> = variant.name.name.chars().collect();
-    let mut text = String::new();
-    for (i, &c) in name.iter().enumerate() {
-        let starts_word = c.is_uppercase()
-            && i > 0
-            && (!name[i - 1].is_uppercase() || name.get(i + 1).is_some_and(|next| next.is_lowercase()));
-        if (c == '_' || starts_word) && !text.is_empty() && !text.ends_with(' ') {
-            text.push(' ');
-        }
-        if c != '_' {
-            text.extend(c.to_lowercase());
-        }
-    }
-    let payloads = vec!["{}"; payload_count(variant)];
-    if payloads.is_empty() { text } else { format!("{text}: {}", payloads.join(", ")) }
 }
 
 fn escape(text: &str) -> String {

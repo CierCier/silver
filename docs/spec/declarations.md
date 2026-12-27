@@ -114,15 +114,15 @@ for each variant.
 variant of an enum has one, the enum implements `Display`, and the text is what
 `{}` prints for that variant. The text is a format string whose `{}` stand for the
 payload values in order, so it needs exactly one for each value, and every value
-it prints must be printable with `{}`. A variant without a tag prints its name in
-lowercase words, followed by its payload values: `OutOfRange(i64)` prints as
-`out of range: 7`. An enum with a `display` tag cannot also have a written
-`impl Display`.
+it prints must be printable with `{}`. An untagged variant prints its name
+exactly as declared. If it has payload values, it prints them in declaration
+order inside parentheses, separated by `, `. An enum with a `display` tag cannot
+also have a written `impl Display`.
 
-```silver prints="invalid JSON at byte 17, empty"
-enum JsonFailure { At(i64) "display:invalid JSON at byte {}"; Empty; }
+```silver prints="missing input, InvalidPort, At(17)"
+enum ConfigError { Missing "display:missing input"; InvalidPort; At(i64); }
 i32 main() {
-    @println("{}, {}", JsonFailure.At(17), JsonFailure.Empty);
+    @println("{}, {}, {}", ConfigError.Missing, ConfigError.InvalidPort, ConfigError.At(17));
     return 0;
 }
 ```
