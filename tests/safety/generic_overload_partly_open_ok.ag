@@ -1,0 +1,29 @@
+// safety: run-pass
+// `U` is open while the overloads are compared. The bound that needs it waits,
+// and `T{Named}` still rules the generic one out for a type without `Named`.
+trait Named { i64 name(&self); }
+trait Source<Item> { i64 item(&self); }
+struct Tag<T> { i64 n; }
+struct Plain { i64 n; }
+struct Full { i64 n; }
+impl Named for Full { i64 name(&self) { return self.n; } }
+impl Source<i32> for Full { i64 item(&self) { return self.n; } }
+
+Tag<U> pick<T{Named, Source<U>}, U>(&T x) { return { .n = 10 * x.name() + @size(U) }; }
+Tag<i32> pick(&Plain x) { return { .n = x.n }; }
+
+struct Picker { i64 n; }
+impl Picker {
+    Tag<U> pick<T{Named, Source<U>}, U>(&self, &T x) { return { .n = 10 * x.name() + @size(U) }; }
+    Tag<i32> pick(&self, &Plain x) { return { .n = self.n + x.n }; }
+}
+
+i32 main() {
+    Plain plain = { .n = 2 };
+    Full full = { .n = 3 };
+    Picker picker = { .n = 1 };
+    if (pick(&plain).n != 2 || picker.pick(&plain).n != 3) { return 1; }
+    Tag<i32> tag = pick(&full);
+    Tag<i32> from_method = picker.pick(&full);
+    return tag.n == 34 && from_method.n == 34 ? 0 : 2;
+}

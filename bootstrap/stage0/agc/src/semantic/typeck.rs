@@ -394,11 +394,16 @@ struct TypeBoundPredicate {
 }
 
 impl TypeBoundPredicate {
-    /// Whether the bounded type or an argument of a bound names one of `params`.
-    fn mentions(&self, params: &HashSet<String>) -> bool {
-        let named = |ty: Type| ty.any(&|part| part.bare_name().is_some_and(|name| params.contains(name)));
-        named(self.bounded.clone())
-            || self.bounds.iter().any(|bound| bound.trait_ref.generics.iter().flatten().any(|arg| named(Type::from_ast(arg))))
+    /// The part that says nothing about the type parameters in `open`.
+    fn without(&self, open: &HashSet<String>) -> Option<Self> {
+        let is_open = |ty: Type| ty.any(&|part| part.bare_name().is_some_and(|name| open.contains(name)));
+        let names_open = |bound: &ast::TraitBound| {
+            bound.trait_ref.generics.iter().flatten().any(|argument| is_open(Type::from_ast(argument)))
+        };
+        (!is_open(self.bounded.clone())).then(|| Self {
+            bounded: self.bounded.clone(),
+            bounds: self.bounds.iter().filter(|bound| !names_open(bound)).cloned().collect(),
+        })
     }
 }
 
@@ -5305,11 +5310,10 @@ impl TypeChecker {
             }
         }
         let local_impl_count = all_impls.len();
-        for module in &self.imported_modules {
-            for item in module.template_items() {
-                if let ast::ItemKind::Impl(impl_item) = &item.kind {
-                    all_impls.push(impl_item.clone());
-                }
+        // Their aliases are spelled out, as in the exports of the same methods.
+        for item in crate::semantic::monomorph::imported_templates(&self.imported_modules).items {
+            if let ast::ItemKind::Impl(impl_item) = item.kind {
+                all_impls.push(impl_item);
             }
         }
 

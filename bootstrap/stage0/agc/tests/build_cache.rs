@@ -1066,10 +1066,12 @@ i64 widths<A, B>() { return 10 * width<A>() + width<B>(); }
 Box<T> direct<T>(T x) { return { .value = x }; }
 Box<T> nested<T>(T x) { return direct(x); }
 Box<T> declared<T>(T x) { Box<T> box = { .value = x }; return box; }
+type Word = i64;
 struct Source { i64 n; }
 impl Source { Tag<U> tagged<U>(&self) { return { .n = @size(U) + self.n }; }
     i64 size<U>(&self, U _x) { return @size(U) + self.n; }
-    i64 plain(&self) { return self.n; }
+    Word plain(&self) { return self.n; }
+    Word more(&self, Word n) { return self.n + n; }
     i64 count(&self) { return 7; }
     i64 count<U>(&self, U _x) { return 70 + @size(U); }
     i64 through_plain<U>(&self, U _x) { return 100 * self.plain() + @size(U); }
@@ -1094,7 +1096,8 @@ i32 main() {
     Tag<i16> from_static = Tag.make();
     if (from_method.n != 5 || from_static.n != 2) { return 4; }
     return source.size((i64)3) == 9 && source.size((u8)3) == 2 && source.plain() == 1 && source.count() == 7
-        && source.count((i32)1) == 74 && source.through_plain((i16)1) == 102 && source.through_generic() == 80 ? 0 : 5;
+        && source.count((i32)1) == 74 && source.through_plain((i16)1) == 102 && source.through_generic() == 80
+        && source.more(2) == 3 ? 0 : 5;
 }
 "#;
     let open = r#"import helper;
