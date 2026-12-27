@@ -110,6 +110,23 @@ error.
 next one continues from there. An enum with payloads needs a different number
 for each variant.
 
+**`decl.enum-display`** A variant can end with a `"display:text"` tag. When any
+variant of an enum has one, the enum implements `Display`, and the text is what
+`{}` prints for that variant. The text is a format string whose `{}` stand for the
+payload values in order, so it needs exactly one for each value, and every value
+it prints must be printable with `{}`. A variant without a tag prints its name in
+lowercase words, followed by its payload values: `OutOfRange(i64)` prints as
+`out of range: 7`. An enum with a `display` tag cannot also have a written
+`impl Display`.
+
+```silver prints="invalid JSON at byte 17, empty"
+enum JsonFailure { At(i64) "display:invalid JSON at byte {}"; Empty; }
+i32 main() {
+    @println("{}, {}", JsonFailure.At(17), JsonFailure.Empty);
+    return 0;
+}
+```
+
 **`decl.enum-value`** A value names the enum: `Shape.Circle(1.5)`. A pattern
 does not have to (`match.pattern`).
 

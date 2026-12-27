@@ -1419,6 +1419,24 @@ BufWriter* out)`). Types without a `Display` impl fall back to a comptime
 debug expansion: structs print as `Name { field: value, ... }` and unit
 enums print their variant name.
 
+An enum gets its `Display` impl from `display` tags on its variants. The text is a
+format string for the payload values, with one `{}` for each:
+
+```silver
+enum ConfigError {
+    MissingKey(String) "display:no value for key '{}'";
+    BadLine(i64, String) "display:line {}: {}";
+    TooLarge;                       // prints "too large"
+}
+
+@println("{}", ConfigError.BadLine(4, String.from_str("expected '='")));  // line 4: expected '='
+```
+
+One tag is enough for the whole enum to implement `Display`; a variant without a
+tag prints its name in lowercase words and then its payload values. For any other
+text, write `impl Display` instead of using tags. Formatting borrows the value, so
+an error can still be matched afterwards.
+
 ---
 
 ## 6. Operator Precedence & Associativity

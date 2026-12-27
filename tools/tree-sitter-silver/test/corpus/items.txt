@@ -97,8 +97,7 @@ enum Shape {
         (identifier))
       (enum_variant
         (identifier)
-        (initializer
-          (number_literal))))))
+        (number_literal)))))
 
 ================================================================================
 Trait members
@@ -724,3 +723,41 @@ Grid<f32, (A > B ? A : (B - 1))> broadcast() { }
     (identifier)
     (parameters)
     (block)))
+
+================================================================================
+Variant display tags
+================================================================================
+
+enum Failure {
+  Empty "display:nothing to read";
+  At(i64) "display:invalid byte at {}";
+  Code = 3 "display:code three";
+  Pair { i64 a; } "display:pair {}";
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_definition
+    (identifier)
+    (variant_list
+      (enum_variant
+        (identifier)
+        (string_literal))
+      (enum_variant
+        (identifier)
+        (variant_types
+          (parameter
+            (primitive_type)))
+        (string_literal))
+      (enum_variant
+        (identifier)
+        (number_literal)
+        (string_literal))
+      (enum_variant
+        (identifier)
+        (field_list
+          (field_declaration
+            (primitive_type)
+            (identifier)))
+        (string_literal)))))

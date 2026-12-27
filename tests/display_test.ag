@@ -19,6 +19,21 @@ struct Line { Point a; Point b; str tag; }
 
 enum Color { Red; Green; Blue; }
 
+enum Reason { Timeout "display:timed out"; HTTPStatus(i64); }
+
+// Tags give the text; `Io` and `READ_ONLY` infer theirs from the name.
+enum Failure {
+    Empty "display:nothing to \"read\" \\ {{}}";
+    At(i64, str) "display:byte {}: {}";
+    Named(String) "display:name {}";
+    Range { i64 low; i64 high; } "display:not in {}..{}";
+    Because(Reason) "display:failed: {}";
+    Io(i64, bool);
+    READ_ONLY;
+}
+
+enum Slot<T, const i64 N> { Full(T) "display:slot holds {}"; Free; }
+
 enum Signed { Neg = -1; Zero = 0; }
 
 enum UnsignedBoundary { Zero; Before = 0xff_fe; Last; }
@@ -250,6 +265,26 @@ i32 main() {
         assert_true(sw.equals("[a, bb]"), "Vec<String>");
         assert_eq_i64(2, ws.len(), "Vec intact after print");
         assert_true(ws.data[0].equals("a"), "element intact after print");
+    }
+
+    // 11. `display` tags on variants implement Display for the enum.
+    {
+        String fixed = @format("{}|{}|{}", Failure.Empty, Failure.At(3, "bad digit"), Failure.Range(1, 9));
+        assert_true(fixed.equals("nothing to \"read\" \\ {}|byte 3: bad digit|not in 1..9"), "tag text and payloads");
+        String nested = @format("{}; {}", Failure.Because(Reason.Timeout), Failure.Because(Reason.HTTPStatus(404)));
+        assert_true(nested.equals("failed: timed out; failed: http status: 404"), "payload uses its own Display");
+        String inferred = @format("{}; {}", Failure.Io(5, true), Failure.READ_ONLY);
+        assert_true(inferred.equals("io: 5, true; read only"), "untagged variants use their name");
+
+        Failure named = Failure.Named(String.from_str("x"));
+        String first = @format("{}", named);
+        assert_true(first.equals("name x"), "owned payload");
+        assert_true(match named { Named(name) : name.equals("x"), _ : false }, "formatting only borrows the payload");
+
+        Slot<i64, 4> full = Slot<i64, 4>.Full(8);
+        Slot<i64, 4> free = Slot<i64, 4>.Free;
+        String generic = @format("{}, {}", full, free);
+        assert_true(generic.equals("slot holds 8, free"), "generic enum");
     }
 
     return done();

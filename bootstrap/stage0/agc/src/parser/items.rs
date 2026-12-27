@@ -858,14 +858,32 @@ impl<'t> Parser<'t> {
         } else {
             None
         };
+        let display = self.display_tag()?;
         let semicolon = self.expect(&Token::Semicolon, "expected ';' after enum variant")?;
         let span = name.span.with_end(semicolon.end);
         Ok(ast::EnumVariant {
             name,
             data,
             discriminant,
+            display,
             span,
         })
+    }
+
+    /// `"display:some text"` after a variant. The text runs to the closing quote.
+    fn display_tag(&mut self) -> Result<Option<String>, ParseError> {
+        let Some(Token::StringLiteral(tag)) = self.peek() else {
+            return Ok(None);
+        };
+        let Some(text) = tag.strip_prefix("display:").filter(|text| !text.is_empty()) else {
+            return self.error(format!("invalid variant tag \"{tag}\"; expected \"display:text\""));
+        };
+        let text = text.to_string();
+        self.pos += 1;
+        if matches!(self.peek(), Some(Token::StringLiteral(_))) {
+            return self.error("a variant has at most one tag");
+        }
+        Ok(Some(text))
     }
 
     fn discriminant(&mut self) -> Result<i128, ParseError> {

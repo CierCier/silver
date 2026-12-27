@@ -1667,3 +1667,33 @@ fn copy_dir(from: &Path, to: &Path) {
         }
     }
 }
+
+#[test]
+fn an_imported_enum_prints_its_display_tags() {
+    let project = Project::new("imported-display-tags");
+    project.write(
+        "failure.ag",
+        r#"enum Failure { At(i64) "display:bad byte at {}"; TooLong; }
+enum Slot<T> { Full(T) "display:slot holds {}"; Free; }
+Failure late() { return Failure.At(17); }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import failure;
+import std.display;
+String show<T{Display}>(T value) { return @format("[{}]", value); }
+i32 main() {
+    Slot<i64> full = Slot<i64>.Full(8);
+    String text = @format("{}, {}, {}, {}", late(), Failure.TooLong, full, show(Failure.At(9)));
+    if (!text.equals("bad byte at 17, too long, slot holds 8, [bad byte at 9]")) { return 1; }
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--cache-dir", "cache"], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}

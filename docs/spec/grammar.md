@@ -27,7 +27,7 @@ prototype   = type NAME [ "(" [ type [ NAME ] { "," ... } ] [ "..." ] ")" ] ";" 
 
 struct      = "struct" NAME [ generics ] [ where ] "{" { [ "private" ] declarators ";" } "}" .
 enum        = "enum" NAME [ generics ] [ where ] "{" { variant } "}" .
-variant     = NAME [ "(" type { "," type } ")" | "{" { type NAME ";" } "}" ] [ "=" [ "-" ] INT ] ";" .
+variant     = NAME [ "(" type { "," type } ")" | "{" { type NAME ";" } "}" ] [ "=" [ "-" ] INT ] [ STRING ] ";" .
 trait       = "trait" NAME [ generics ] [ "=" bound { "+" bound } ] [ where ] ( ";" | "{" { member } "}" ) .
 member      = "type" NAME [ "=" type ] ";" | type NAME [ generics ] "(" [ params ] ")" [ where ] ( ";" | block ) .
 impl        = "impl" [ generics ] [ bound "for" ] type [ where ] "{" { impl_member } "}" .

@@ -154,15 +154,22 @@ module.exports = grammar({
 
     variant_list: $ => seq('{', repeat(choice($.enum_variant, $.attribute)), '}'),
 
-    // Unit `A;`, tuple `B(f64);`, and struct `C { f64 w; }` variants.
+    // Unit `A;`, tuple `B(f64);`, and struct `C { f64 w; }` variants, each with an
+    // optional `"display:text"` tag.
     enum_variant: $ => choice(
       seq(
         field('name', $.identifier),
         optional(field('payload', $.variant_types)),
-        optional(seq('=', field('value', $.initializer))),
+        optional(seq('=', optional('-'), field('value', $.number_literal))),
+        optional(field('tag', $.string_literal)),
         ';',
       ),
-      seq(field('name', $.identifier), field('payload', $.field_list), optional(';')),
+      seq(
+        field('name', $.identifier),
+        field('payload', $.field_list),
+        optional(field('tag', $.string_literal)),
+        optional(';'),
+      ),
     ),
 
     variant_types: $ => seq('(', commaList($.parameter), ')'),

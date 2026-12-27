@@ -155,7 +155,7 @@ impl Frontend {
     /// `shares_globals` keeps inlined globals as they are.
     pub fn export_own_items(&mut self, shares_globals: bool) {
         for item in &mut self.program.items {
-            let visibility = if item.span.file == self.file {
+            let visibility = if lexer::belongs_to(item.span.file, self.file) {
                 ast::Visibility::Public
             } else if shares_globals && matches!(item.kind, ast::ItemKind::GlobalVariable(_)) {
                 continue;
@@ -196,8 +196,16 @@ impl Frontend {
             native_libs,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
-        artifact.generic_templates =
-            std::mem::take(&mut self.template_spans).iter().map(|span| source[span.start..span.end].to_string()).collect();
+        artifact.generic_templates = std::mem::take(&mut self.template_spans)
+            .into_iter()
+            .map(|span| {
+                if span.file == self.file {
+                    source[span.start..span.end].to_string()
+                } else {
+                    lexer::slice_span(span).expect("published derived template is registered")
+                }
+            })
+            .collect();
         artifact.template_facts = std::mem::take(&mut self.template_facts);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
         artifact
@@ -503,6 +511,7 @@ impl Frontend {
     fn expand_macros(&mut self) -> Phase {
         profiler::begin_phase("serialize");
         semantic::serialize::synthesize_serialization_for_program(&mut self.program);
+        let display_errors = semantic::enum_display::synthesize(&mut self.program);
         profiler::end_phase("serialize");
         profiler::begin_phase("macro expansion");
         let errors = semantic::macro_expand::expand_macros_in_program(&mut self.program);
@@ -511,6 +520,7 @@ impl Frontend {
             errors
                 .into_iter()
                 .map(|error| Diagnostic::error(error.span, error.message))
+                .chain(display_errors)
                 .collect(),
         )
     }

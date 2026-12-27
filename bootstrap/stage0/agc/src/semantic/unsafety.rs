@@ -404,7 +404,7 @@ pub fn analyze(
 
     let mut bodies = Vec::new();
     for item in items {
-        let own = item.span.file == file;
+        let own = crate::lexer::belongs_to(item.span.file, file);
         match &item.kind {
             ast::ItemKind::Function(function) => {
                 let returns_pointer = function.return_type.as_ref().is_some_and(is_pointer);

@@ -338,6 +338,10 @@ impl<'a> FileImportResolverHook<'a> {
         if !cfg_block_errors.is_empty() {
             return Err(cfg_diagnostics(cfg_block_errors));
         }
+        // The `impl Display` written for `display` tags names the trait.
+        if program.items.iter().any(crate::semantic::enum_display::has_display_tag) {
+            program.items.insert(0, synthesized_import(&["std", "display"]));
+        }
         let mut original_items = Vec::new();
         let mut lowered_program_attributes = std::mem::take(&mut program.attributes);
 
