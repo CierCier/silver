@@ -206,6 +206,13 @@ i32 main() {
         assert_true(i128min.checked_mul(-1).unwrap_err() == MathError.Overflow, "i128 checked_mul overflow");
         assert_true(i128min.checked_mul(2).unwrap_err() == MathError.Underflow, "i128 checked_mul underflow");
         assert_true(i128min.checked_div(-1).unwrap_err() == MathError.Overflow, "i128 checked_div overflow");
+        // The quotient and the remainder both need more than 64 bits.
+        u128 wide_divisor = ((u128)1 << 65) + 1;
+        assert_true(u128max.checked_div(3).unwrap() == u128max / 3, "u128 checked_div");
+        assert_true(u128max.checked_div(3).unwrap() == 113427455640312821154458202477256070485, "u128 checked_div value");
+        assert_true(u128max.checked_rem(wide_divisor).unwrap() == 27670116110564327424, "u128 checked_rem value");
+        assert_true(i128min.checked_div(3).unwrap() == -56713727820156410577229101238628035242, "i128 checked_div value");
+        assert_true(i128min.checked_rem(1000).unwrap() == -728, "i128 checked_rem value");
     }
 
     return done();

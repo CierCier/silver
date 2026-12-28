@@ -202,7 +202,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .into_int_value();
                     (ok, tag_div_zero, lhs, safe_rhs)
                 };
+                let wide = int_ty.get_bit_width() == 128;
                 let res = match (op, signed) {
+                    (Op::Div | Op::Rem, _) if wide => {
+                        let helper = match (op, signed) {
+                            (Op::Div, true) => "__divti3",
+                            (Op::Div, false) => "__udivti3",
+                            (_, true) => "__modti3",
+                            (_, false) => "__umodti3",
+                        };
+                        self.call_wide_int_helper(helper, safe_lhs, safe_rhs, &expr.span)?
+                    }
                     (Op::Div, true) => {
                         self.builder
                             .build_int_signed_div(safe_lhs, safe_rhs, "checked.sdiv")?

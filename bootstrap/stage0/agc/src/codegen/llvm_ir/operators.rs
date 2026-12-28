@@ -1240,17 +1240,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         _ => None,
                     };
                     if let Some(name) = helper {
-                        let i128_ty = lhs.get_type();
-                        let r = self
-                            .call_rt_helper(
-                                name,
-                                &[i128_ty.as_basic_type_enum(), i128_ty.as_basic_type_enum()],
-                                Some(i128_ty.as_basic_type_enum()),
-                                &[lhs.as_basic_value_enum(), rhs.as_basic_value_enum()],
-                                &whole_expr.span,
-                            )?
-                            .unwrap();
-                        return Ok(r);
+                        return Ok(self
+                            .call_wide_int_helper(name, *lhs, *rhs, &whole_expr.span)?
+                            .into());
                     }
                 }
                 let value = match operator {
@@ -1675,6 +1667,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 *span,
             )),
         }
+    }
+
+    /// A 128-bit multiplication, division or remainder through its helper.
+    pub(crate) fn call_wide_int_helper(
+        &mut self,
+        name: &'static str,
+        lhs: inkwell::values::IntValue<'ctx>,
+        rhs: inkwell::values::IntValue<'ctx>,
+        span: &Span,
+    ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
+        let ty = lhs.get_type().as_basic_type_enum();
+        let result = self.call_rt_helper(name, &[ty, ty], Some(ty), &[lhs.into(), rhs.into()], span)?;
+        Ok(result
+            .ok_or_else(|| CodegenError::with_span(format!("{name} returned no value"), *span))?
+            .into_int_value())
     }
 
     /// Calls a pure-Silver compiler-rt helper with value-semantics 128-bit
