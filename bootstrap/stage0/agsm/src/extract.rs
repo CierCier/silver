@@ -250,6 +250,7 @@ pub fn build_artifact(
         artifact_path: None,
         generic_templates: Vec::new(),
         template_facts: Default::default(),
+        trait_defaults: Default::default(),
         const_templates: Vec::new(),
         type_names: Vec::new(),
         device_bitcode: Vec::new(),

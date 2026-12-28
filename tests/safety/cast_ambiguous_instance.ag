@@ -1,0 +1,14 @@
+// safety: compile-fail
+// Two casts of a generic type can have one target once its parameter is bound.
+// error: ambiguous cast from `S<i64>` to `i64`, candidates: cast T(S<T>), cast i64(S<T>)
+struct S<T> { T v; }
+impl<T{Copy}> S<T> {
+    cast T(S<T> s) { return s.v; }
+    cast i64(S<T> _s) { return 77; }
+}
+T value<T{Copy}>(T x) { S<T> s = { .v = x }; return (T)s; }
+
+i32 main() {
+    i64 x = 5;
+    return (i32)value(x);
+}

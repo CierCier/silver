@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: generic_operator_result_method.ag:17:18: generic call uses '*' on 'S', which returns 'u8', but the generic body takes the result as 'S'
+// error: operator requirement for '*' originates here
+// A method that uses the operator is reported where it is called; `one`, of the
+// same type, does not use it.
+struct S { u8 v; }
+impl S { u8 __mul(&self, S o) { return self.v * o.v; } }
+struct Cell<T> { T v; }
+impl<T{Copy}> Cell<T> {
+    i64 square(&self) { return (i64)(self.v * self.v); }
+    i64 one(&self) { return 1; }
+}
+
+i32 main() {
+    Cell<S> cell = { .v = { .v = 3 } };
+    i64 one = cell.one();
+    return (i32)(cell.square() + one);
+}

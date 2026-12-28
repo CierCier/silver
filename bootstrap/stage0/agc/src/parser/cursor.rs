@@ -71,6 +71,7 @@ pub(super) fn expr(kind: ExpressionKind, span: Span) -> Expression {
         kind: Box::new(kind),
         span,
         ty: Default::default(),
+        methods: Default::default(),
     }
 }
 

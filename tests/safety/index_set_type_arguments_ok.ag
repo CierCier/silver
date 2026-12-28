@@ -1,0 +1,21 @@
+// safety: run-pass
+// Storing through an index calls `__index_set` with the type arguments of the
+// index, in a concrete and in a generic body.
+struct Cell { i64 n; }
+impl Cell {
+    i64 __index_get<U>(&self, U _i) { return self.n + @size(U); }
+    void __index_set<U>(*self, U _i, i64 v) { self.n = v * 100 + @size(U); }
+}
+i64 stored<T{Copy}>(T x) { Cell cell = { .n = 1 }; cell[x] = 5; return cell.n; }
+i64 added<T{Copy}>(T x) { Cell cell = { .n = 1 }; cell[x] += 1; return cell.n; }
+
+i32 main() {
+    i64 whole = 1;
+    i16 small = 1;
+    Cell cell = { .n = 1 };
+    cell[small] = 3;
+    if (cell.n != 302) { return 1; }
+    if (stored(whole) != 508 || stored(small) != 502) { return 2; }
+    if (added(whole) != 1008 || added(small) != 402) { return 3; }
+    return 0;
+}

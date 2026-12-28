@@ -817,6 +817,8 @@ pub struct Expression {
     /// guessed. Clones carry it, so a monomorphized copy starts with the
     /// generic type and the post-monomorph check overwrites it.
     pub ty: TypeSlot,
+    /// The generic methods that the type checker chose for this expression.
+    pub methods: MethodSlot,
 }
 
 /// Holds an expression's resolved type. The type checker fills it through a
@@ -846,6 +848,110 @@ impl TypeSlot {
 }
 
 impl PartialEq for TypeSlot {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// The methods with type parameters that an expression calls: one for a call,
+/// an index, a slice or an operator, and two for a `for` loop. Like the type of
+/// an expression, they are in the terms of the body that holds it, so an
+/// instance of that body gets its own by substitution.
+#[derive(Clone, Default)]
+pub struct MethodSlot(std::cell::RefCell<Vec<MethodCallee>>);
+
+/// A method that an expression calls as `name`.
+#[derive(Debug, Clone)]
+pub struct MethodCallee {
+    pub name: String,
+    pub choice: MethodChoice,
+}
+
+#[derive(Debug, Clone)]
+pub enum MethodChoice {
+    Declared(DeclaredMethod),
+    /// A method of a type parameter, which each instance looks up in its type.
+    Bound(BoundMethod),
+}
+
+/// A declared method and the type arguments that a call was checked with.
+#[derive(Debug, Clone)]
+pub struct DeclaredMethod {
+    /// `methods::method_declaration`, which means the same in each module.
+    pub declaration: String,
+    /// Those of the impl, then the method's own.
+    pub type_arguments: Vec<crate::types::Type>,
+    /// The function type of the method with these arguments.
+    pub signature: crate::types::Type,
+}
+
+/// What a call of a type parameter's method says about the method.
+#[derive(Debug, Clone)]
+pub struct BoundMethod {
+    pub receiver: crate::types::Type,
+    pub is_static: bool,
+    /// The trait whose method it is. An operator does not need one.
+    pub of_trait: Option<String>,
+    /// The types of the arguments, as they decide between overloads.
+    pub arguments: Vec<crate::types::Type>,
+    /// The type parameters that the trait's method has, and what the call bound
+    /// them to.
+    pub type_arguments: Vec<(String, crate::types::Type)>,
+}
+
+impl BoundMethod {
+    pub fn update_types(&mut self, mut update: impl FnMut(&mut crate::types::Type)) {
+        update(&mut self.receiver);
+        self.arguments.iter_mut().for_each(&mut update);
+        self.type_arguments.iter_mut().for_each(|(_, argument)| update(argument));
+    }
+}
+
+impl MethodSlot {
+    /// Adds `callee` in place of one with its name.
+    pub fn set(&self, callee: MethodCallee) {
+        let mut methods = self.0.borrow_mut();
+        methods.retain(|known| known.name != callee.name);
+        methods.push(callee);
+    }
+
+    pub fn get(&self, name: &str) -> Option<MethodCallee> {
+        self.0.borrow().iter().find(|callee| callee.name == name).cloned()
+    }
+
+    pub fn all(&self) -> Vec<MethodCallee> {
+        self.0.borrow().clone()
+    }
+
+    pub fn take(&self) -> Vec<MethodCallee> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
+    /// Applies `update` to each type of the chosen methods.
+    pub fn update_types(&self, mut update: impl FnMut(&mut crate::types::Type)) {
+        for callee in self.0.borrow_mut().iter_mut() {
+            match &mut callee.choice {
+                MethodChoice::Declared(method) => {
+                    method.type_arguments.iter_mut().for_each(&mut update);
+                    update(&mut method.signature);
+                }
+                MethodChoice::Bound(method) => method.update_types(&mut update),
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for MethodSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0.borrow(), f)
+    }
+}
+
+impl PartialEq for MethodSlot {
     fn eq(&self, _other: &Self) -> bool {
         true
     }

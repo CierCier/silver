@@ -1,6 +1,7 @@
 //! Operators: unary, binary and assignment, the conditional forms and
 //! address-of / move, with the overload and generic-guard rules they share.
 
+use super::overload::MethodSite;
 use super::*;
 
 const BOOL: Type = Type::Primitive(ast::PrimitiveType::Bool);
@@ -18,10 +19,11 @@ impl TypeChecker {
         &mut self,
         operator: &ast::UnaryOperator,
         operand: &ast::Expression,
-        span: Span,
+        expr: &ast::Expression,
         expected: Option<&Type>,
     ) -> Type {
         use ast::UnaryOperator as Op;
+        let span = expr.span;
         // Signed literals: `-n` / `+n` are range-checked as a single value
         // (so `i8 x = -128` is legal while `u8 x = -5` errors) instead of
         // checking the positive magnitude in isolation.
@@ -72,8 +74,9 @@ impl TypeChecker {
         // `+` has no overload.
         if let Some(method) = unary_operator_method_name(operator)
             && !self.enum_backing_type(&ty).is_some()
+            && !matches!(ty, Type::Pointer { .. })
             && let Some(overloaded) =
-                self.resolve_method_overload_types(&ty, method, &[], None, MethodCallStyle::Instance, None, span)
+                self.resolve_method_overload_types(&ty, method, &[], None, MethodCallStyle::Instance, None, MethodSite::of(expr, span))
         {
             return overloaded;
         }
@@ -182,8 +185,9 @@ impl TypeChecker {
                 Type::Unknown
             });
         }
-        if self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span) {
-            return left_ty;
+        // `check_instance_operator` holds each instance to this type.
+        if self.defer_operator_if_generic(&left_ty, &right_ty, operator, MethodSite::of(expr, expr.span)) {
+            return left_ty.referent().clone();
         }
         if let Some(ty) = self.resolve_operator_overload(&left_ty, &right_ty, operator, expr) {
             return ty;
@@ -212,8 +216,8 @@ impl TypeChecker {
                 Type::Unknown
             });
         }
-        if self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span) {
-            return left_ty;
+        if self.defer_operator_if_generic(&left_ty, &right_ty, operator, MethodSite::of(expr, expr.span)) {
+            return left_ty.referent().clone();
         }
         if !self.enum_backing_type(&left_ty).is_some()
             && let Some(ty) = self.resolve_operator_overload(&left_ty, &right_ty, operator, expr)
@@ -261,13 +265,14 @@ impl TypeChecker {
             }
             return BOOL;
         }
-        if left_ty == right_ty && is_address(&left_ty) {
+        // References are ordered by what they refer to, raw pointers by address.
+        if left_ty == right_ty && (identity || matches!(left_ty, Type::Pointer { .. })) {
             return BOOL;
         }
         // Matching generic type params: the comparison is checked at
         // monomorphization time via the recorded implicit guard.
-        if left_ty == right_ty && left_ty.bare_name().is_some_and(|name| !self.known_types.contains(name)) {
-            self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span);
+        if left_ty == right_ty && left_ty.referent().bare_name().is_some_and(|name| !self.known_types.contains(name)) {
+            self.defer_operator_if_generic(&left_ty, &right_ty, operator, MethodSite::of(expr, expr.span));
             return BOOL;
         }
         if let Some(ty) = self.resolve_operator_overload(&left_ty, &right_ty, operator, expr) {
@@ -276,7 +281,7 @@ impl TypeChecker {
             }
             return BOOL;
         }
-        if left_ty != right_ty && !self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span) {
+        if left_ty != right_ty && !self.defer_operator_if_generic(&left_ty, &right_ty, operator, MethodSite::of(expr, expr.span)) {
             self.error(format!("comparison operands must match, got {left_ty} and {right_ty}"), expr.span);
         }
         BOOL
@@ -326,7 +331,42 @@ impl TypeChecker {
             );
         }
         self.check_target_mutable(left);
+        self.record_index_set(left, &left_ty);
         left_ty
+    }
+
+    /// Records which `__index_set` stores `value` in `target`, if it has type
+    /// parameters. Storing by an index is not checked against its declaration.
+    fn record_index_set(&mut self, target: &ast::Expression, value: &Type) {
+        let ast::ExpressionKind::Index { object, index } = target.kind.as_ref() else { return };
+        let (Some(object), Some(index)) = (object.ty.get(), index.ty.get()) else { return };
+        let (object, index) = (Type::from_ast(&object), Type::from_ast(&index));
+        // Any other type stores in place.
+        let mut owner = &object;
+        while let Type::Reference { inner, .. } = owner {
+            owner = inner;
+        }
+        if !matches!(owner, Type::Named { .. } | Type::Slice { .. }) {
+            return;
+        }
+        let method = ast::BoundMethod {
+            receiver: object,
+            is_static: false,
+            of_trait: None,
+            arguments: vec![index, value.clone()],
+            type_arguments: Vec::new(),
+        };
+        let choice = if self.is_current_type_param(&method.receiver) {
+            Some(ast::MethodChoice::Bound(method))
+        } else {
+            match self.method_of_instance(target, "__index_set", &method) {
+                Ok(found) => found.declared.map(ast::MethodChoice::Declared),
+                Err(errors) => return self.errors.extend(errors),
+            }
+        };
+        if let Some(choice) = choice {
+            target.methods.set(ast::MethodCallee { name: "__index_set".to_string(), choice });
+        }
     }
 
     fn check_compound_assignment(
@@ -341,6 +381,7 @@ impl TypeChecker {
         let target = self.numeric_type(&operand).is_some().then_some(&operand);
         let right_ty = self.check_expr(right, target);
         self.check_target_mutable(left);
+        self.record_index_set(left, &left_ty);
         let Some(base) = operator.compound_base() else {
             unreachable!("not a compound assignment");
         };
@@ -364,11 +405,13 @@ impl TypeChecker {
                 .then(|| self.pointer_arith_result(&left_ty, &right_ty, &base))
                 .flatten();
             let result = stepped.or_else(|| self.resolve_operator_overload(&left_ty, &right_ty, &base, expr));
+            // `a += b` on an `&mut M` stores an `M` in what `a` refers to.
+            let stored = left_ty.referent();
             if let Some(result) = result
-                && result != left_ty
-                && !self.is_implicitly_castable(&result, &left_ty)
+                && result != *stored
+                && !self.is_implicitly_castable(&result, stored)
             {
-                self.error(msg::assignment_type_mismatch(&left_ty, &result), expr.span);
+                self.error(msg::assignment_type_mismatch(stored, &result), expr.span);
             }
         }
         left_ty
@@ -542,9 +585,7 @@ impl TypeChecker {
         let is_ptr = |ty: &Type| {
             matches!(
                 ty,
-                Type::Pointer { .. }
-                    | Type::Reference { .. }
-                    | Type::Primitive(ast::PrimitiveType::Str)
+                Type::Pointer { .. } | Type::Primitive(ast::PrimitiveType::Str)
             )
         };
         match operator {
@@ -656,9 +697,9 @@ impl TypeChecker {
 
     /// True when `ty` is a non-enum type whose `__eq(&self, str) -> bool`
     /// overload lets `match` compare it against string-literal patterns.
-    /// `span` is the scrutinee's, so the probe restores the resolution a call
+    /// `site` is the scrutinee, so the probe restores the resolution a call
     /// scrutinee recorded there: move checking reads it for out-parameters.
-    pub(super) fn has_str_eq_overload(&mut self, ty: &Type, span: Span) -> bool {
+    pub(super) fn has_str_eq_overload(&mut self, ty: &Type, site: MethodSite) -> bool {
         let candidate = match ty {
             Type::Slice { .. } => true,
             Type::Named { path, .. } => !(path.len() == 1 && self.enum_defs.contains_key(&path[0])),
@@ -667,7 +708,7 @@ impl TypeChecker {
         if !candidate {
             return false;
         }
-        let (found, method) = self.probing_at(span, |checker| {
+        let (found, method) = self.probing_at(site.span, |checker| {
             checker.resolve_method_overload_types(
                 ty,
                 "__eq",
@@ -675,7 +716,7 @@ impl TypeChecker {
                 None,
                 MethodCallStyle::Instance,
                 None,
-                span,
+                site,
             )
         });
         // The match keeps the scrutinee, so the method may only borrow it.
@@ -718,9 +759,9 @@ impl TypeChecker {
         }
 
         let name = operator_method_name(operator)?;
-        let result = self.operator_overload_probe(left, right, operator, expr.span);
+        let result = self.operator_overload_probe(left, right, operator, MethodSite::of(expr, expr.span));
         if result.is_none() {
-            if self.defer_operator_if_generic(left, right, operator, expr.span) {
+            if self.defer_operator_if_generic(left, right, operator, MethodSite::of(expr, expr.span)) {
                 // Recorded as an implicit guard; enforced at instantiation.
                 return None;
             }
@@ -765,10 +806,23 @@ impl TypeChecker {
         left: &Type,
         right: &Type,
         op: &ast::BinaryOperator,
-        origin_span: Span,
+        site: MethodSite,
     ) -> bool {
         if !self.is_generic_operand(left, right) {
             return false;
+        }
+        let origin_span = site.span;
+        if let Some(methods) = site.methods
+            && let Some(name) = operator_method_name(op)
+        {
+            let choice = ast::MethodChoice::Bound(ast::BoundMethod {
+                receiver: left.clone(),
+                is_static: false,
+                of_trait: None,
+                arguments: vec![right.clone()],
+                type_arguments: Vec::new(),
+            });
+            methods.set(ast::MethodCallee { name: name.to_string(), choice });
         }
         self.current_implicit_reqs.push(ImplicitReq {
             left: left.clone(),
@@ -779,7 +833,7 @@ impl TypeChecker {
         true
     }
 
-    pub(super) fn binary_operator_symbol(op: &ast::BinaryOperator) -> &'static str {
+    pub(crate) fn binary_operator_symbol(op: &ast::BinaryOperator) -> &'static str {
         use ast::BinaryOperator::*;
         match op {
             Add | AddAssign => "+",
@@ -818,7 +872,7 @@ impl TypeChecker {
             if !self.is_concrete_type(&left) || !self.is_concrete_type(&right) {
                 continue;
             }
-            let supported = |checker: &mut Self| checker.operator_is_supported(&left, &right, &req.op, span);
+            let supported = |checker: &mut Self| checker.operator_is_supported(&left, &right, &req.op, MethodSite::probe(span));
             if self.probing_at(span, supported).0.is_none() {
                 self.error(
                     msg::implicit_guard_missing(
@@ -844,9 +898,13 @@ impl TypeChecker {
         left: &Type,
         right: &Type,
         op: &ast::BinaryOperator,
-        span: Span,
+        site: MethodSite,
     ) -> Option<Type> {
         use ast::BinaryOperator::*;
+        let is_address = |ty: &Type| matches!(ty, Type::Reference { .. } | Type::Pointer { .. });
+        let identity = matches!(op, Equal | NotEqual) && is_address(left) && is_address(right);
+        let read = |ty: &Type| if identity { ty.clone() } else { self.deref_primitive_operand(ty.clone()) };
+        let (left, right) = (&read(left), &read(right));
         match op {
             Add | Subtract | Multiply | Divide | Modulo => {
                 if let Some(ptr_ty) = self.pointer_arith_result(left, right, op) {
@@ -855,7 +913,7 @@ impl TypeChecker {
                 if self.is_numeric_type(left) && self.is_numeric_type(right) {
                     return self.common_numeric_type(left, right);
                 }
-                self.operator_overload_probe(left, right, op, span)
+                self.operator_overload_probe(left, right, op, site)
             }
             Equal | NotEqual | Less | Greater | LessEqual | GreaterEqual => {
                 if is_char_byte_pair(left, right) {
@@ -864,14 +922,14 @@ impl TypeChecker {
                 if self.is_numeric_type(left) && self.is_numeric_type(right) {
                     return self.common_numeric_type(left, right).map(|_| BOOL);
                 }
-                if left == right && matches!(left, Type::Pointer { .. } | Type::Reference { .. }) {
+                if left == right && (identity || matches!(left, Type::Pointer { .. })) {
                     return Some(BOOL);
                 }
                 // str equality/inequality lowers to strcmp.
                 if matches!(op, Equal | NotEqual) && is_string(left) && is_string(right) {
                     return Some(BOOL);
                 }
-                self.operator_overload_probe(left, right, op, span)
+                self.operator_overload_probe(left, right, op, site)
             }
             BitwiseAnd | BitwiseOr | BitwiseXor | LeftShift | RightShift => {
                 if self.is_integer_type(left) && self.is_integer_type(right) {
@@ -882,7 +940,7 @@ impl TypeChecker {
                     }
                     return self.common_numeric_type(left, right);
                 }
-                self.operator_overload_probe(left, right, op, span)
+                self.operator_overload_probe(left, right, op, site)
             }
             _ => None,
         }
@@ -894,9 +952,10 @@ impl TypeChecker {
         left: &Type,
         right: &Type,
         op: &ast::BinaryOperator,
-        span: Span,
+        site: MethodSite,
     ) -> Option<Type> {
-        if self.enum_backing_type(left).is_some() {
+        // A raw pointer is never read as what it points to.
+        if self.enum_backing_type(left).is_some() || matches!(left, Type::Pointer { .. }) {
             return None;
         }
         let name = operator_method_name(op)?;
@@ -907,7 +966,7 @@ impl TypeChecker {
             None,
             MethodCallStyle::Instance,
             None,
-            span,
+            site,
         )
     }
 }

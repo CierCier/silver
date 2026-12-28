@@ -14,6 +14,8 @@ use crate::parser::ast;
 /// The matched value and what the arms share while testing it.
 struct Scrutinee<'a, 'ctx> {
     expression: &'a ast::Expression,
+    /// The `__eq` that compares it with a string pattern.
+    comparison: &'a ast::MethodSlot,
     value: BasicValueEnum<'ctx>,
     /// Its own storage, when it is a place.
     address: Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
@@ -33,6 +35,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_arms(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         arms: &[ast::MatchArm],
         label: &str,
         mut emit_body: impl FnMut(&mut Self, &ast::MatchArm, BasicBlock<'ctx>) -> CodegenResult<()>,
@@ -43,6 +46,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (value, address, temporary) = self.emit_match_scrutinee(expression, arms)?;
         let mut scrutinee = Scrutinee {
             expression,
+            comparison,
             value,
             address,
             temporary,
@@ -238,6 +242,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             (BasicValueEnum::StructValue(_), ast::Literal::String(literal)) => self
                 .emit_match_str_eq(
                     scrutinee.expression,
+                    scrutinee.comparison,
                     scrutinee.value,
                     &scrutinee.address,
                     literal,
