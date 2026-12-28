@@ -274,7 +274,7 @@ i32 main() {
 **`borrow.place`** Borrows of different fields of one variable do not conflict.
 
 **`borrow.shared-read`** Nothing can be written through a `&T`, or through a view made
-from one.
+from one. A call that moves such a view to another place does not change that.
 
 ```silver error="cannot write through a shared reference"
 i32 a = 5;

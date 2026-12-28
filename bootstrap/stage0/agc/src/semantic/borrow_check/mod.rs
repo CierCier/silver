@@ -2131,12 +2131,10 @@ impl<'a> Walker<'a> {
                     && (self.enclosing(root.slot).any(|slot| slot == *target)
                         || self.enclosing(*target).any(|slot| slot == root.slot))
             };
-            // Whether it may be written through goes with the field it came
-            // from, which is not known here.
             let known: Vec<Root> = self.enclosing(*target).flat_map(|slot| state.roots_of(slot)).collect();
             let values: Vec<Root> = values
                 .iter()
-                .filter(|root| root.slot != READONLY && (is_address || !overlaps(root)) && !known.contains(root))
+                .filter(|root| (is_address || !overlaps(root)) && !known.contains(root))
                 .copied()
                 .collect();
             if !values.is_empty() {

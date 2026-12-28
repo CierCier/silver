@@ -1,0 +1,52 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one; borrow it with `&mut` instead
+// error: cannot mutate const variable 'fixed' through a mutable borrow or a view
+//
+// A view that a call moves to another place stays read-only there.
+import std.slice;
+import std.mem.vec;
+
+struct Views { [i64] open; [i64] locked; }
+struct All { Vec<[i64]> views; }
+
+impl Views { void link(&mut self) { self.open = self.locked; } }
+void copy_locked(&mut Views to, &Views from) { to.open = from.locked; }
+void add(&mut All all, [i64] view) { all.views.push(view); }
+
+void by_method(&i64[2] shared_items) {
+    i64 own[2] = { 1, 2 };
+    Views v = { .open = own[:], .locked = (*shared_items)[:] };
+    v.link();
+    v.open[0] = 9;
+}
+
+void by_argument(&i64[2] shared_items) {
+    i64 own[2] = { 1, 2 };
+    Views v = { .open = own[:], .locked = own[:] };
+    Views w = { .open = own[:], .locked = (*shared_items)[:] };
+    copy_locked(&mut v, &w);
+    v.open[0] = 9;
+}
+
+void by_element(&i64[2] shared_items) {
+    All all;
+    add(&mut all, (*shared_items)[:]);
+    all.views[0][0] = 9;
+}
+
+void by_const() {
+    i64 own[2] = { 1, 2 };
+    const i64 fixed[2] = { 3, 4 };
+    Views v = { .open = own[:], .locked = fixed[:] };
+    v.link();
+    v.open[0] = 9;
+}
+
+i32 main() {
+    i64 items[2] = { 1, 2 };
+    by_method(&items);
+    by_argument(&items);
+    by_element(&items);
+    by_const();
+    return 0;
+}
