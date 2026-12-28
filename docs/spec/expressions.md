@@ -178,7 +178,11 @@ i32 cells[4] = { 1, 2, 3, 4 };
 ```
 
 **`expr.fallback`** `value ? other` takes the value out of an `Optional` or `Result`,
-or gives `other` if there is none. `other` is evaluated only then.
+or gives `other` if there is none. `other` is evaluated only then. A pointer on
+the left gives itself, or `other` if it is null. `value` is evaluated once, and one
+that copies keeps its contents.
+
+Tests: `fallback_*`
 
 **`expr.comptime`** `comptime e` computes `e` while compiling, or is an error if that
 is not possible.

@@ -383,15 +383,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let offsets = self.enum_payload_field_offsets(&payload)?;
         // Resolve the scrutinee's storage and release its drop state before any
         // arm binding can shadow its name. When any payload moves, the arm owns
-        // every payload, so each one leaves that storage.
+        // every payload, so each one leaves that storage. An enum with nothing
+        // to drop is copied: its storage stays usable.
+        let consumed = any_move
+            && match self.resolve_receiver_type(scrutinee.expression) {
+                Some(ty) => self.type_needs_drop_glue(&ty, &mut Vec::new())?,
+                None => true,
+            };
         let moved_from = scrutinee
             .address
             .as_ref()
-            .filter(|_| any_move)
+            .filter(|_| consumed)
             .map(|(ptr, _, _)| *ptr);
         self.release_match_scrutinee_ownership(
             scrutinee.expression,
-            any_move,
+            consumed,
             &scrutinee.address,
             scrutinee.temporary,
         )?;

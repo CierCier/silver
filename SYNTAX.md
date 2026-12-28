@@ -2233,7 +2233,8 @@ on the wrong variant. `Result.get_error()` is a consuming alias for
 `unwrap_err()` and aborts on `Ok(T)`.
 
 The `value ? fallback` operator also selects a fallback when an `Optional` or
-`Result` has no success value; it does not propagate errors to the caller.
+`Result` has no success value; it does not propagate errors to the caller. A
+pointer on the left gives itself unless it is null.
 
 `map` and `and_then` consume `Optional` or `Result` and call a function only
 on the success/present variant. `Result.map_err` transforms only the error.
