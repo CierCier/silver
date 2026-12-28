@@ -1,0 +1,24 @@
+// safety: run-pass
+// The value of an assignment can be used if it copies, and thrown away if it owns.
+struct D { i64 id; }
+impl Drop for D { void drop(*self) { dropped += 1; } }
+i64 dropped = 0;
+void each<F{void(i64)}>(F f) { f(7); }
+D pick(bool c) {
+    D a = { .id = 1 };
+    if (c) { a = { .id = 2 }; } else { a = { .id = 3 }; }
+    match c { true: a = { .id = 4 }, false: { a = { .id = 5 }; }, };
+    c ? (a = { .id = 6 }) : (a = { .id = 8 });
+    return move a;
+}
+i32 main() {
+    i64 x = 0; i64 y = 0;
+    x = y = 3;
+    if ((x = 4) != 4) { return 1; }
+    D last = { .id = 10 };
+    each((i64 n) => { last = { .id = n }; });
+    for (D d = { .id = 20 }; d.id < 22; d = { .id = d.id + 1 }) { }
+    D p = pick(true);
+    if (p.id != 6 || last.id != 7 || x + y != 7) { return 2; }
+    return dropped == 7 ? 0 : 3;
+}

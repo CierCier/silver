@@ -901,6 +901,7 @@ pub fn analyze_program_with_imports(
         bare_moves: FxHashMap::default(),
     };
     for item in &program.items {
+        checker.errors.extend(super::assigned_value::AssignedValues::check(&checker.facts, item));
         match &item.kind {
             ast::ItemKind::GlobalVariable(global) => match &global.initializer {
                 Some(initializer) => checker.check_constant(initializer, &global.var_type),
@@ -1035,6 +1036,7 @@ impl OwnerLayouts {
             bare_moves: FxHashMap::default(),
             current_function: None,
         };
+        checker.errors = super::assigned_value::AssignedValues::check_body(&self.0, body);
         checker.check_function(parameters, return_type, body);
         if let Some(error) = checker.errors.first() {
             return Err(error.message.clone());
