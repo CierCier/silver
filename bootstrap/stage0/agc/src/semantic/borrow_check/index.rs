@@ -572,6 +572,82 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// Whether a value of `ty` can lead to another of its type.
+    pub(super) fn contains_itself(&self, ty: &Type) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![ty.clone()];
+        while let Some(part) = pending.pop() {
+            match &part {
+                Type::Reference { inner, .. } | Type::Pointer { inner, .. } | Type::Optional { inner }
+                | Type::Array { element: inner, .. } | Type::Slice { element: inner } | Type::Task(inner) => {
+                    pending.push((**inner).clone());
+                }
+                Type::Tuple(items) => pending.extend(items.iter().cloned()),
+                Type::Named { path, generics } => {
+                    if !seen.insert(part.canonical_key()) {
+                        if part == *ty {
+                            return true;
+                        }
+                        continue;
+                    }
+                    pending.extend(generics.iter().cloned());
+                    pending.extend(self.member_types(path.last().map_or("", String::as_str), generics));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether `view` can point into storage that a value of `owner` frees or
+    /// reuses while it lives on: the memory behind its pointers, or a payload.
+    pub(super) fn may_lend(&self, owner: &Type, view: &Type) -> bool {
+        let (mut viewed, mut lent) = (Vec::new(), Vec::new());
+        self.collect_viewed(view, &mut viewed, &mut FxHashSet::default());
+        self.collect_lent(owner, false, &mut lent, &mut FxHashSet::default());
+        let is_open = |ty: &Type| *ty == Type::Unknown || self.holds_type_parameter(ty);
+        !lent.is_empty()
+            && viewed.iter().any(|ty| is_open(ty) || lent.iter().any(|lent| lent == ty || is_open(lent)))
+    }
+
+    /// The types that the views in a value of `ty` point at.
+    fn collect_viewed(&self, ty: &Type, found: &mut Vec<Type>, seen: &mut FxHashSet<String>) {
+        match ty {
+            Type::Reference { inner, .. } | Type::Slice { element: inner } => {
+                found.push((**inner).clone());
+                self.collect_viewed(inner, found, seen);
+            }
+            Type::Optional { inner } | Type::Array { element: inner, .. } => self.collect_viewed(inner, found, seen),
+            Type::Tuple(items) => items.iter().for_each(|ty| self.collect_viewed(ty, found, seen)),
+            Type::Named { path, generics } if seen.insert(ty.canonical_key()) => {
+                let name = path.last().map_or("", String::as_str);
+                generics.iter().for_each(|ty| self.collect_viewed(ty, found, seen));
+                self.member_types(name, generics).iter().for_each(|ty| self.collect_viewed(ty, found, seen));
+            }
+            Type::Named { .. } | Type::Primitive(_) | Type::Unit => {}
+            _ => found.push(Type::Unknown),
+        }
+    }
+
+    /// The types of the values in the storage of `ty` that `may_lend` is about.
+    /// `is_lent` says that `ty` lies in such storage itself.
+    fn collect_lent(&self, ty: &Type, is_lent: bool, found: &mut Vec<Type>, seen: &mut FxHashSet<(String, bool)>) {
+        if is_lent {
+            found.push(ty.clone());
+        }
+        match ty {
+            Type::Pointer { inner, .. } | Type::Optional { inner } => self.collect_lent(inner, true, found, seen),
+            Type::Array { element: inner, .. } => self.collect_lent(inner, is_lent, found, seen),
+            Type::Tuple(items) => items.iter().for_each(|ty| self.collect_lent(ty, is_lent, found, seen)),
+            Type::Named { path, generics } if seen.insert((ty.canonical_key(), is_lent)) => {
+                let name = path.last().map_or("", String::as_str);
+                let is_lent = is_lent || self.facts.variant_payloads.keys().any(|(owner, _)| owner == name);
+                self.member_types(name, generics).iter().for_each(|ty| self.collect_lent(ty, is_lent, found, seen));
+            }
+            _ => {}
+        }
+    }
+
     /// The type of `field` of a value of `ty`.
     pub(super) fn member(&self, ty: &Type, field: &str) -> Option<Type> {
         let Type::Named { path, generics } = ty else { return None };
