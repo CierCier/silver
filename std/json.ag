@@ -652,74 +652,10 @@ impl JsonReader {
 
     private bool read_decimal(*self, i64 precision, DecimalResult* out) {
         self.skip_whitespace();
-        i64 start = self.index;
-        if (!self.scan_number()) { return false; }
-        *out = parse_decimal_bits((u8*)self.input + start, self.index - start, precision);
+        i64 consumed = 0;
+        *out = scan_json_decimal((u8*)self.input + self.index, self.length - self.index, precision, &consumed);
+        self.index += consumed;
         if (!out.valid || out.overflow) { self.failed = true; return false; }
-        return true;
-    }
-
-    // Validate JSON syntax separately so skipped numbers need no conversion.
-    private bool scan_number(*self) {
-        u8* bytes = (u8*)self.input;
-        self.skip_whitespace();
-        if (self.index < self.length && bytes[self.index] == (u8)45) {
-            self.index = self.index + 1;
-        }
-        i64 digits = 0;
-        if (self.index < self.length && bytes[self.index] == (u8)48) {
-            digits = 1;
-            self.index = self.index + 1;
-            if (self.index < self.length && bytes[self.index] >= (u8)48 && bytes[self.index] <= (u8)57) {
-                self.failed = true;
-                return false;
-            }
-        } else {
-            while (self.index < self.length) {
-                u8 ch = bytes[self.index];
-                if (ch < (u8)48 || ch > (u8)57) { break; }
-                self.index = self.index + 1;
-                digits = digits + 1;
-            }
-        }
-        if (digits == 0) {
-            self.failed = true;
-            return false;
-        }
-        if (self.index < self.length && bytes[self.index] == (u8)46) {
-            self.index = self.index + 1;
-            i64 fraction_digits = 0;
-            while (self.index < self.length) {
-                u8 ch = bytes[self.index];
-                if (ch < (u8)48 || ch > (u8)57) { break; }
-                self.index = self.index + 1;
-                fraction_digits = fraction_digits + 1;
-            }
-            if (fraction_digits == 0) {
-                self.failed = true;
-                return false;
-            }
-        }
-        if (self.index < self.length
-            && (bytes[self.index] == (u8)101 || bytes[self.index] == (u8)69)) {
-            self.index = self.index + 1;
-            if (self.index < self.length && bytes[self.index] == (u8)45) {
-                self.index = self.index + 1;
-            } else if (self.index < self.length && bytes[self.index] == (u8)43) {
-                self.index = self.index + 1;
-            }
-            i64 exponent_digits = 0;
-            while (self.index < self.length) {
-                u8 ch = bytes[self.index];
-                if (ch < (u8)48 || ch > (u8)57) { break; }
-                self.index = self.index + 1;
-                exponent_digits = exponent_digits + 1;
-            }
-            if (exponent_digits == 0) {
-                self.failed = true;
-                return false;
-            }
-        }
         return true;
     }
 
@@ -958,7 +894,8 @@ impl JsonReader {
         } else if (ch == (u8)110) {
             return self.literal("null");
         } else {
-            return self.scan_number();
+            DecimalResult ignored;
+            return self.read_decimal(0, &ignored);
         }
     }
 

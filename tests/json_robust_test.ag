@@ -193,6 +193,15 @@ i32 main() {
     assert_true(!decodes<Narrow>("{\"c\":1e39}"), "f32 field out of range");
 
     test_start("json: extreme exponents");
+    assert_true(!decodes<f64>("+1") && !decodes<f64>("01"), "JSON sign and leading zero");
+    assert_true(!decodes<f64>(".5") && !decodes<f64>("1."), "digits on both sides of the point");
+    assert_true(!decodes<f64>("1e+") && !decodes<f64>("1e-"), "exponent requires digits");
+    JsonReader fields = JsonReader.new("[0.125,2e+3]");
+    f64 first_number = 0.0;
+    f64 second_number = 0.0;
+    assert_true(fields.begin_array() && fields.read_f64(&first_number) && fields.comma()
+        && fields.read_f64(&second_number) && first_number == 0.125 && second_number == 2000.0,
+        "number stops at the delimiter");
 
     check_number("0e400", 0.0);
     check_number("1e-400", 0.0);

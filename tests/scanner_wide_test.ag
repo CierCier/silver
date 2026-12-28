@@ -87,7 +87,7 @@ i32 main() {
         if (*(u64*)&parsed != expected) { roundtrip = false; }
         count += 1;
     }
-    check(count == 1034 && rounded, "decimal vectors match Python bits");
+    check(count == 1066 && rounded, "decimal vectors match Python bits");
     check(roundtrip, "formatted f64 values round trip");
     check(s.good(), "scanner good() at end");
     s.drop();
