@@ -997,6 +997,10 @@ impl TypeChecker {
     fn collect_known_types(&mut self, program: &ast::Program) {
         for item in &program.items {
             match &item.kind {
+                ast::ItemKind::TypeAlias(alias) => {
+                    self.type_aliases
+                        .insert(alias.name.name.clone(), alias.type_def.clone());
+                }
                 ast::ItemKind::Struct(struct_item) => {
                     self.known_types.insert(struct_item.name.name.clone());
                     let type_params = Self::type_param_names(struct_item.generics.as_ref()).collect();

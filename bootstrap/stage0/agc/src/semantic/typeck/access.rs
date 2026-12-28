@@ -156,13 +156,97 @@ impl TypeChecker {
         }
     }
 
+    fn is_numeric_bound_primitive(ty: &Type) -> bool {
+        use ast::PrimitiveType as P;
+        matches!(
+            ty,
+            Type::Primitive(
+                P::I8
+                    | P::I16
+                    | P::I32
+                    | P::I64
+                    | P::I128
+                    | P::U8
+                    | P::U16
+                    | P::U32
+                    | P::U64
+                    | P::U128
+                    | P::F32
+                    | P::F64
+                    | P::F80
+            )
+        )
+    }
+
+    fn type_param_has_numeric_bound(&self, param: &str) -> bool {
+        self.current_bounds.get(param).is_some_and(|bounds| {
+            bounds.iter().any(|bound| {
+                matches!(
+                    bound.trait_name.as_str(),
+                    "Numeric" | "Integer" | "SignedInteger"
+                )
+            })
+        })
+    }
+
     pub(super) fn check_field_access(
         &mut self,
         object: &ast::Expression,
         field: &ast::Identifier,
         expected: Option<&Type>,
     ) -> Type {
+        // Numeric bounds: `i64.max`, `u8.min`, `f64.max`, `Byte.max`, or
+        // `T.max` on a type parameter bounded by Numeric / Integer / SignedInteger.
+        if matches!(field.name.as_str(), "min" | "max") {
+            match object.kind.as_ref() {
+                ast::ExpressionKind::Identifier(ident)
+                    if self.current_type_params.contains(&ident.name)
+                        && !self.is_local_binding(&ident.name) =>
+                {
+                    let param_ty = Type::Named {
+                        path: vec![ident.name.clone()],
+                        generics: Vec::new(),
+                    };
+                    set_expression_type(object, param_ty.clone());
+                    if self.type_param_has_numeric_bound(&ident.name) {
+                        return param_ty;
+                    }
+                    self.error(msg::numeric_bound_needs_trait(&ident.name, &field.name), field.span);
+                    return Type::Unknown;
+                }
+                ast::ExpressionKind::TypeName(ty) => {
+                    let resolved = self.type_from_ast(ty);
+                    if Self::is_numeric_bound_primitive(&resolved) {
+                        set_expression_type(object, resolved.clone());
+                        return resolved;
+                    }
+                }
+                ast::ExpressionKind::Identifier(ident)
+                    if !self.is_local_binding(&ident.name)
+                        && self.type_aliases.contains_key(&ident.name) =>
+                {
+                    let resolved = self.type_from_ast(&ast::Type {
+                        kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+                            path: vec![ident.clone()],
+                            generics: None,
+                        })),
+                        span: ident.span,
+                    });
+                    if Self::is_numeric_bound_primitive(&resolved) {
+                        set_expression_type(object, resolved.clone());
+                        return resolved;
+                    }
+                }
+                _ => {}
+            }
+        }
         let object_ty = self.check_expr(object, None);
+        if matches!(field.name.as_str(), "min" | "max")
+            && Self::is_numeric_bound_primitive(object_ty.strip_refs())
+        {
+            self.error(msg::numeric_bound_on_value(&field.name, object_ty.strip_refs()), field.span);
+            return Type::Unknown;
+        }
         if !matches!(
             object.kind.as_ref(),
             ast::ExpressionKind::Identifier(_)

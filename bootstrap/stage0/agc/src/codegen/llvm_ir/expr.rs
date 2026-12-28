@@ -693,6 +693,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     | ast::ExpressionKind::Cast { .. }
                     | ast::ExpressionKind::Call { .. }
                     | ast::ExpressionKind::MethodCall { .. }
+                    | ast::ExpressionKind::FieldAccess { .. }
             )
             && let Some(shape) = self.const_int_shape(target_type)
             && let Some(value) = fold_const_int(self, expr, shape)
@@ -702,6 +703,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 value,
                 shape,
             ));
+        }
+        if let ast::ExpressionKind::FieldAccess { object, field } = expr.kind.as_ref()
+            && let Some(bound) = self.emit_numeric_bound_access(object, &field.name, expr)
+        {
+            return self.const_cast_value_to_basic_type(bound, target, &expr.span);
         }
         let value = match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
@@ -939,6 +945,69 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .const_int_from_string(&bits.to_string(), StringRadix::Decimal)
             .unwrap_or_else(|| int_ty.const_zero())
             .as_basic_value_enum()
+    }
+
+    /// Emits `T.min` or `T.max` for a numeric primitive type (or type alias to
+    /// one). Returns `None` for any other field access.
+    fn emit_numeric_bound_access(
+        &self,
+        object: &ast::Expression,
+        field_name: &str,
+        expr: &ast::Expression,
+    ) -> Option<BasicValueEnum<'ctx>> {
+        let is_max = match field_name {
+            "min" => false,
+            "max" => true,
+            _ => return None,
+        };
+        let is_type_object = match object.kind.as_ref() {
+            ast::ExpressionKind::TypeName(_) => true,
+            ast::ExpressionKind::Identifier(id) => {
+                self.lookup_variable(&id.name).is_none()
+                    && !self.global_variables.contains_key(&id.name)
+            }
+            _ => false,
+        };
+        if !is_type_object {
+            return None;
+        }
+        let prim = match expr.ty.get().as_ref().map(|ty| ty.kind.as_ref()) {
+            Some(ast::TypeKind::Primitive(p)) => p.clone(),
+            _ => match object.kind.as_ref() {
+                ast::ExpressionKind::TypeName(ty) => match ty.kind.as_ref() {
+                    ast::TypeKind::Primitive(p) => p.clone(),
+                    _ => return None,
+                },
+                _ => return None,
+            },
+        };
+        use ast::PrimitiveType as P;
+        let value = match prim {
+            P::I8 => self.context.i8_type().const_int(if is_max { i8::MAX as u64 } else { i8::MIN as u8 as u64 }, false).as_basic_value_enum(),
+            P::I16 => self.context.i16_type().const_int(if is_max { i16::MAX as u64 } else { i16::MIN as u16 as u64 }, false).as_basic_value_enum(),
+            P::I32 => self.context.i32_type().const_int(if is_max { i32::MAX as u64 } else { i32::MIN as u32 as u64 }, false).as_basic_value_enum(),
+            P::I64 => self.context.i64_type().const_int(if is_max { i64::MAX as u64 } else { i64::MIN as u64 }, false).as_basic_value_enum(),
+            P::I128 => {
+                let words = if is_max { [u64::MAX, i64::MAX as u64] } else { [0, 1u64 << 63] };
+                self.context.i128_type().const_int_arbitrary_precision(&words).as_basic_value_enum()
+            }
+            P::U8 => self.context.i8_type().const_int(if is_max { u64::from(u8::MAX) } else { 0 }, false).as_basic_value_enum(),
+            P::U16 => self.context.i16_type().const_int(if is_max { u64::from(u16::MAX) } else { 0 }, false).as_basic_value_enum(),
+            P::U32 => self.context.i32_type().const_int(if is_max { u64::from(u32::MAX) } else { 0 }, false).as_basic_value_enum(),
+            P::U64 => self.context.i64_type().const_int(if is_max { u64::MAX } else { 0 }, false).as_basic_value_enum(),
+            P::U128 => {
+                let words = if is_max { [u64::MAX, u64::MAX] } else { [0, 0] };
+                self.context.i128_type().const_int_arbitrary_precision(&words).as_basic_value_enum()
+            }
+            P::F32 => self.context.f32_type().const_float(if is_max { f64::from(f32::MAX) } else { f64::from(f32::MIN) }).as_basic_value_enum(),
+            P::F64 => self.context.f64_type().const_float(if is_max { f64::MAX } else { f64::MIN }).as_basic_value_enum(),
+            P::F80 => {
+                let literal = if is_max { "0x1.fffffffffffffffep+16383" } else { "-0x1.fffffffffffffffep+16383" };
+                unsafe { self.context.x86_f80_type().const_float_from_string(literal) }.as_basic_value_enum()
+            }
+            _ => return None,
+        };
+        Some(value)
     }
 
     pub(crate) fn generate_global_variable_item(
@@ -1270,6 +1339,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ))
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
+                if let Some(bound) = self.emit_numeric_bound_access(object, &field.name, expr) {
+                    return Ok(bound);
+                }
                 if let Some(value) = self.load_indexed_owner(expr)? {
                     return Ok(value);
                 }

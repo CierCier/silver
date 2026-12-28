@@ -332,6 +332,14 @@ pub fn enum_variant_field_count_mismatch(
 
 pub const ENUM_MEMBERS_TYPE_SCOPED: &str = "enum members must be accessed through the enum type name";
 
+pub fn numeric_bound_on_value(field: &str, ty: impl Display) -> String {
+    format!("'{field}' is accessed on the numeric type, not a value; write '{ty}.{field}'")
+}
+
+pub fn numeric_bound_needs_trait(param: &str, field: &str) -> String {
+    format!("'{param}.{field}' requires '{param}' to be bounded by Numeric, Integer, or SignedInteger")
+}
+
 pub fn generic_requests_did_not_converge(generations: usize) -> String {
     format!(
         "generic instantiation did not converge after {generations} rounds; \

@@ -46,7 +46,7 @@ pub(super) struct BoundTraitSig {
 /// One bound of a type parameter: the trait and its written arguments.
 #[derive(Debug, Clone)]
 pub(super) struct DeclaredBound {
-    trait_name: String,
+    pub(super) trait_name: String,
     generics: Vec<Type>,
     assoc_bindings: Vec<(String, Type)>,
 }
