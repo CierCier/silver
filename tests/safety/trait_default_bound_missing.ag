@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: 16:39: `T` does not implement `Mark`, which `marked` requires of `T`
+// error: 21:18: `i64` does not implement `Mark`, which `marked` requires of `T`
+//
+// A default whose bound names the impl's own parameter exists only for the
+// types that meet it.
+trait Mark { i64 mark(&self); }
+trait Tell<Item> {
+    i64 plain(&self);
+    i64 marked(&self, &Item x) where Item{Mark} { return x.mark(); }
+}
+
+struct Box<T> { T value; }
+impl<T> Tell<T> for Box<T> { i64 plain(&self) { return 7; } }
+
+i64 open<T>(&Box<T> b, &T x) { return b.marked(x); }
+
+i32 main() {
+    Box<i64> b = { .value = 1 };
+    i64 n = 2;
+    return (i32)(b.marked(&n) + open(&b, &n));
+}

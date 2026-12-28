@@ -2704,6 +2704,16 @@ impl<'a> Walker<'a> {
         if holder.is_none() {
             self.subscripts(state, target);
         }
+        // `a += b` on an `&mut M` changes what `a` refers to, like a method that
+        // takes `&mut self`.
+        if compound && matches!(*ty, Type::Reference { .. }) {
+            self.check_mutable_receiver(state, target, "");
+            self.access(state, target, target.span, Access::Borrow);
+            if !roots.is_empty() {
+                self.store_into_pointee(state, target, &roots, target.span, true);
+            }
+            return;
+        }
         let mut place = self.place(state, target);
         if place.readonly {
             self.report(target.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());

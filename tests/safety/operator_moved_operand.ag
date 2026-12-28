@@ -1,0 +1,27 @@
+// safety: compile-fail
+// error: use of moved value 'left'
+// error: use of moved value 'right'
+// error: use of moved value 'only'
+// An operator whose method takes an operand by value consumes it, as the call
+// `left.__add(right)` does. The operand's destructor has run after that.
+struct Owned { i64* p; }
+impl Owned {
+    i64 __add(self, Owned o) { return *self.p + *o.p; }
+    i64 __neg(self) { return 0 - *self.p; }
+}
+impl Drop for Owned { void drop(*self) { *self.p = 0; } }
+
+i32 main() {
+    i64 a = 1;
+    i64 b = 2;
+    i64 c = 3;
+    Owned left = { .p = &a };
+    Owned right = { .p = &b };
+    Owned only = { .p = &c };
+    i64 sum = left + right;
+    sum += *left.p;
+    sum += *right.p;
+    sum += -only;
+    sum += *only.p;
+    return (i32)sum;
+}

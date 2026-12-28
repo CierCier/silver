@@ -8,8 +8,9 @@ use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, PointerValue};
 
 use crate::codegen::llvm_ir::call::is_address_type;
-use crate::codegen::llvm_ir::{LlvmIrGenerator, VarInfo};
+use crate::codegen::llvm_ir::{CalledMethod, FunctionSig, LlvmIrGenerator, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::const_fold::is_comparison;
 use crate::lexer::Span;
 use crate::semantic::typeck::TypeChecker;
 use crate::parser::ast;
@@ -82,6 +83,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })),
             span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 
@@ -102,6 +104,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         operator: &ast::BinaryOperator,
         right: &ast::Expression,
         whole_expr: &ast::Expression,
+        methods: &ast::MethodSlot,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.push_scope();
         let result = (|| {
@@ -156,6 +159,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }),
                 span: whole_expr.span,
                 ty: Default::default(),
+                methods: methods.clone(),
             };
             let value_ty = self.resolve_argument_type(&target).ok_or_else(|| {
                 CodegenError::with_span("unknown indexed value type", target.span)
@@ -165,6 +169,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let element_ty = self.lower_basic_type(&value_ty)?;
             if element_ty.is_float_type() || element_ty.is_int_type() {
                 value = self.cast_value_to_basic_type(value, element_ty, &whole_expr.span)?;
+            } else if let Some(name) = operator_method_name(operator) {
+                let method = ast::Identifier { name: name.to_string(), span: whole_expr.span };
+                value = self.convert_operator_result(value, whole_expr, &target, &method, right, &value_ty)?;
             }
             let value_ptr =
                 self.create_entry_alloca(function, "compound.value", value.get_type())?;
@@ -190,35 +197,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         operand: &ast::Expression,
         whole_expr: &ast::Expression,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        // Value-using operators emit the operand exactly ONCE, then either
-        // dispatch to an operator overload (struct types) or apply the built-in
-        // operation to that same value. Re-emitting the operand inside each arm
-        // would evaluate side-effecting operands (e.g. `a.compare_exchange(..)`)
-        // twice, corrupting atomic and other stateful operations.
         match operator {
             ast::UnaryOperator::Plus
             | ast::UnaryOperator::Minus
             | ast::UnaryOperator::Not
             | ast::UnaryOperator::BitwiseNot => {
-                let operand_val = self.emit_expression_value(operand)?;
-                if operand_val.get_type().is_struct_type()
-                    && let Some(method_name) = unary_operator_method_name(operator)
+                // The type says who applies the operator, as emitting the
+                // operand to look at its value would run its effects twice.
+                if let Some(method_name) = unary_operator_method_name(operator)
+                    && self.resolve_receiver_type(operand).is_some_and(|ty| self.defines_operators(&ty))
                 {
                     let method_ident = ast::Identifier {
                         name: method_name.to_string(),
                         span: whole_expr.span,
                     };
-                    let result = self.emit_method_call_expression(
+                    let result = self.emit_recorded_method_call(
+                        &whole_expr.methods,
                         operand,
                         &method_ident,
                         &[],
                         false,
                         &whole_expr.span,
                     )?;
-                    if let Some(val) = result {
-                        return Ok(val);
-                    }
+                    return result.ok_or_else(|| CodegenError::with_span("operator returned void", whole_expr.span));
                 }
+                let operand_val = self.emit_expression_value(operand)?;
                 match operator {
                     ast::UnaryOperator::Plus => Ok(operand_val),
                     ast::UnaryOperator::Minus => match operand_val {
@@ -449,14 +452,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::BinaryOperator::Assign => {
                 // For Index on a non-pointer type, emit __index_set instead of direct store
                 if let ast::ExpressionKind::Index { object, index } = left.kind.as_ref() {
-                    let object_ty = self.resolve_receiver_type(object);
+                    let object_ty = self.indexed_type(object);
                     if !object_ty.is_some_and(|ty| Self::has_builtin_place_index(&ty)) {
                         self.check_assignment_mutability(left)?;
                         let method_ident = ast::Identifier {
                             name: "__index_set".to_string(),
                             span: left.span,
                         };
-                        let call_result = self.emit_method_call_expression(
+                        let call_result = self.emit_recorded_method_call(
+                            &left.methods,
                             object,
                             &method_ident,
                             &[(**index).clone(), right.clone()],
@@ -541,6 +545,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     _ => unreachable!(),
                 };
                 if let ast::ExpressionKind::Index { object, index } = left.kind.as_ref()
+                    && !is_address_of(object)
                     && let Some(object_ty) = self.resolve_argument_type(object)
                     && !matches!(
                         object_ty.kind.as_ref(),
@@ -550,10 +555,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 {
                     return self.emit_index_compound_assignment(
-                        object, index, &object_ty, &bin_op, right, whole_expr,
+                        object, index, &object_ty, &bin_op, right, whole_expr, &left.methods,
                     );
                 }
                 let target_place = self.resolve_lvalue_place(left)?;
+                if self.overloads_operator(&bin_op, &target_place.ty, right) {
+                    return self.emit_overloaded_compound_assignment(target_place, left, &bin_op, right, whole_expr);
+                }
                 let (target_ptr, target_ty) = (target_place.ptr, target_place.ty.clone());
                 let llvm_ty = self.lower_basic_type(&target_ty)?;
                 let lhs = if self.lvalue_is_volatile(left) {
@@ -562,39 +570,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.builder
                         .build_load(llvm_ty, target_ptr, "assign.load")?
                 };
-                let updated = if lhs.get_type().is_struct_type() {
-                    // Use trait method for struct types: a += b desugars to a = a + b
-                    let Some(method_name) = operator_method_name(&bin_op) else {
-                        return Err(CodegenError::with_span(
-                            "operator not found for struct type",
-                            whole_expr.span,
-                        ));
-                    };
-                    let method_ident = ast::Identifier {
-                        name: method_name.to_string(),
-                        span: whole_expr.span,
-                    };
-                    self.emit_method_call_with_values(
-                        left,
-                        &method_ident,
-                        std::slice::from_ref(right),
-                        false,
-                        &whole_expr.span,
-                        Some((target_place, lhs)),
-                    )?
-                    .ok_or_else(|| {
-                        CodegenError::with_span("operator returned void", whole_expr.span)
-                    })?
+                let rhs = self.emit_expression_value(right)?;
+                let is_unsigned = type_is_unsigned(&target_ty);
+                // A pointer steps by an integer count, which keeps its type.
+                let updated = if lhs.is_pointer_value() {
+                    self.emit_arith_values(&lhs, &bin_op, &rhs, whole_expr, is_unsigned)?
                 } else {
-                    let rhs = self.emit_expression_value(right)?;
-                    let is_unsigned = type_is_unsigned(&target_ty);
-                    // A pointer steps by an integer count, which keeps its type.
-                    if lhs.is_pointer_value() {
-                        self.emit_arith_values(&lhs, &bin_op, &rhs, whole_expr, is_unsigned)?
-                    } else {
-                        let rhs = self.cast_value_to_basic_type(rhs, llvm_ty, &right.span)?;
-                        self.emit_arith_values(&lhs, operator, &rhs, whole_expr, is_unsigned)?
-                    }
+                    let rhs = self.cast_value_to_basic_type(rhs, llvm_ty, &right.span)?;
+                    self.emit_arith_values(&lhs, operator, &rhs, whole_expr, is_unsigned)?
                 };
                 self.emit_assignment_pre_drop(left, target_ptr, &target_ty)?;
                 if self.lvalue_is_volatile(left) {
@@ -626,33 +609,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let left = left_deref.as_ref().unwrap_or(left);
                 let right = right_deref.as_ref().unwrap_or(right);
-                // For struct types, use trait method call instead of inline
-                // IR. The struct check must come from the TYPE, not a value:
+                // The type decides who applies the operator, not a value:
                 // evaluating the lhs just to inspect it (then again inside
                 // the __add dispatch) ran its side effects twice and leaked
                 // the first result (String.from_str(x) + y).
-                let lhs_struct = self.resolve_receiver_type(left).is_some_and(|ty| {
-                    // Pointers/references compare by address, not by __eq:
-                    // resolve_receiver_type auto-derefs, so exclude them.
-                    !matches!(
-                        ty.kind.as_ref(),
-                        ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                    ) && (matches!(ty.kind.as_ref(), ast::TypeKind::Slice(_))
-                        || Self::extract_named_type_owned(&ty)
-                            .map(|named| {
-                                let key = Self::named_type_key(&named);
-                                self.struct_fields.contains_key(&key)
-                                    || self.struct_fields.contains_key(&named.path[0].name)
-                                    || self.enum_payload_layouts.contains_key(&key)
-                            })
-                            .unwrap_or(false))
-                });
-                if lhs_struct && let Some(method_name) = operator_method_name(operator) {
+                let overloaded = self
+                    .resolve_receiver_type(left)
+                    .is_some_and(|ty| self.overloads_operator(operator, &ty, right));
+                if overloaded && let Some(method_name) = operator_method_name(operator) {
                     let method_ident = ast::Identifier {
                         name: method_name.to_string(),
                         span: whole_expr.span,
                     };
-                    let result = self.emit_method_call_expression(
+                    let result = self.emit_recorded_method_call(
+                        &whole_expr.methods,
                         left,
                         &method_ident,
                         std::slice::from_ref(right),
@@ -660,7 +630,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &whole_expr.span,
                     )?;
                     if let Some(val) = result {
-                        return Ok(val);
+                        if !is_comparison(operator) {
+                            return Ok(val);
+                        }
+                        let bool_ty = ast::Type {
+                            kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
+                            span: whole_expr.span,
+                        };
+                        return self.convert_operator_result(val, whole_expr, left, &method_ident, right, &bool_ty);
                     }
                     return Err(CodegenError::with_span(
                         format!("operator '{method_name}' is not implemented for struct type"),
@@ -801,6 +778,90 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// Whether `ty`, or what it refers to, is of a type whose methods are its
+    /// operators. Numbers, `str`, raw pointers and unit enums have them built in.
+    pub(crate) fn defines_operators(&self, ty: &ast::Type) -> bool {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Reference(reference) => self.defines_operators(&reference.inner),
+            ast::TypeKind::Slice(_) | ast::TypeKind::Array(_) | ast::TypeKind::Tuple(_) => true,
+            ast::TypeKind::Named(named) => {
+                let key = Self::named_type_key(named);
+                self.struct_fields.contains_key(&key)
+                    || self.struct_fields.contains_key(&named.path[0].name)
+                    || self.enum_payload_layouts.contains_key(&key)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a method of `left`, the type of the left operand, is the
+    /// `operator`. `==` and `!=` between references compare addresses.
+    pub(crate) fn overloads_operator(
+        &mut self,
+        operator: &ast::BinaryOperator,
+        left: &ast::Type,
+        right: &ast::Expression,
+    ) -> bool {
+        let may_be_identity = matches!(left.kind.as_ref(), ast::TypeKind::Reference(_))
+            && matches!(operator, ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual);
+        self.defines_operators(left) && (!may_be_identity || self.operand_is_value(right))
+    }
+
+    /// `left operator= right` with the operator's method. `place` is where `left`
+    /// is, which this does not evaluate again.
+    fn emit_overloaded_compound_assignment(
+        &mut self,
+        place: super::reference::ResolvedPlace<'ctx>,
+        left: &ast::Expression,
+        operator: &ast::BinaryOperator,
+        right: &ast::Expression,
+        whole_expr: &ast::Expression,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let Some(method_name) = operator_method_name(operator) else {
+            return Err(CodegenError::with_span("operator not found for this type", whole_expr.span));
+        };
+        let method = ast::Identifier { name: method_name.to_string(), span: whole_expr.span };
+        // `a += b` on an `&mut M` works on what `a` refers to.
+        let referent = matches!(place.ty.kind.as_ref(), ast::TypeKind::Reference(_)).then(|| dereferenced(left));
+        let left = referent.as_ref().unwrap_or(left);
+        let place = self.dereference_reference_place(place, left.span)?;
+        let (target_ptr, target_ty) = (place.ptr, place.ty.clone());
+        // A place behind a reference keeps its state with its owner.
+        let borrowed_state = if self.owner_place(left)?.is_none() { place.state } else { None };
+        let llvm_ty = self.lower_basic_type(&target_ty)?;
+        let current = self.load_place(left, llvm_ty, target_ptr, "assign.load")?;
+        let result = self
+            .emit_method_call_with_values(
+                CalledMethod::Checked(&whole_expr.methods),
+                left,
+                &method,
+                std::slice::from_ref(right),
+                false,
+                &whole_expr.span,
+                Some((place, current)),
+            )?
+            .ok_or_else(|| CodegenError::with_span("operator returned void", whole_expr.span))?;
+        let updated = self.convert_operator_result(result, whole_expr, left, &method, right, &target_ty)?;
+        let signature = self.operator_signature(whole_expr, left, &method, right)?;
+        let takes_value = signature.is_some_and(|signature| signature.params.first().is_some_and(|ty| !is_address_type(ty)));
+        match borrowed_state {
+            // The method has dropped the old value already.
+            Some(_) if takes_value => {}
+            Some(state) => self.emit_borrowed_cleanup(target_ptr, &target_ty, state, left.span)?,
+            None => self.emit_assignment_pre_drop(left, target_ptr, &target_ty)?,
+        }
+        if self.lvalue_is_volatile(left) {
+            self.emit_volatile_store(target_ptr, updated)?;
+        } else {
+            self.store_value(target_ptr, updated)?;
+        }
+        match borrowed_state {
+            Some(state) => self.initialize_borrowed_place(target_ptr, &target_ty, state, left.span)?,
+            None => self.mark_assigned(left)?,
+        }
+        Ok(updated)
+    }
+
     /// Converts an integer operand to the float type of the other operand,
     /// honouring its signedness (`u32 + 0.5` must not read a large value as
     /// negative).
@@ -829,14 +890,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// `*operand` when `operand` is a reference to a number, `char` or `bool`,
     /// which binary operators read by value.
     fn auto_deref_operand(&mut self, operand: &ast::Expression) -> Option<ast::Expression> {
-        // An operator's result is already a value; its operand types say
-        // nothing about it.
-        if matches!(
-            operand.kind.as_ref(),
-            ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Unary { .. }
-        ) {
-            return None;
-        }
         // `&x` is an address, not a value to read through; `&r` of a
         // reference reborrows it.
         if let ast::ExpressionKind::Reference { expression, .. } = operand.kind.as_ref() {
@@ -858,14 +911,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         ) {
             return None;
         }
-        Some(ast::Expression {
-            kind: Box::new(ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Dereference,
-                operand: Box::new(operand.clone()),
-            }),
-            span: operand.span,
-            ty: Default::default(),
-        })
+        Some(dereferenced(operand))
     }
 
     /// True when `operand` is known to be neither a reference nor a pointer.
@@ -2082,8 +2128,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Converts a tuple element by element: the types say what the values do
-    /// not, namely signs and user-defined casts. The tuple is consumed, so an
-    /// element that a cast only borrows is dropped with the scope.
+    /// not, namely signs and user-defined casts. The tuple is consumed.
     fn convert_tuple(
         &mut self,
         tuple: BasicValueEnum<'ctx>,
@@ -2098,28 +2143,75 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut converted = target.get_undef();
         for (index, (from, to)) in from.iter().zip(to).enumerate() {
             let element = self.extract_field(tuple.into_struct_value(), index as u32, "tuple.element")?;
-            let element_target = self.lower_basic_type(to)?;
-            let element = if element.get_type() == element_target {
-                element
-            } else if let (ast::TypeKind::Tuple(from), ast::TypeKind::Tuple(to)) = (from.kind.as_ref(), to.kind.as_ref())
-            {
-                self.convert_tuple(element, from, to, element_target, span)?
-            } else if let Some(cast) = self.user_cast_between(from, to) {
-                if !is_address_type(from) && self.type_needs_drop_glue(from, &mut Vec::new())? {
-                    self.spill_owned_value(element, from, *span)?;
-                }
-                self.call_user_cast(cast, element, Some(from.clone()), span)?
-            } else if type_is_unsigned(from) {
-                self.cast_unsigned_value_to_ast_type(element, to, span)?
-            } else {
-                self.cast_value_to_ast_type(element, to, span)?
-            };
+            let element = self.convert_value(element, from, to, span)?;
             converted = self
                 .builder
                 .build_insert_value(converted, element, index as u32, "tuple.converted")?
                 .into_struct_value();
         }
         Ok(converted.as_basic_value_enum())
+    }
+
+    /// Converts an owned value that no expression of its own stands for. One
+    /// that a cast only borrows is dropped with the scope.
+    fn convert_value(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        from: &ast::Type,
+        to: &ast::Type,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let target = self.lower_basic_type(to)?;
+        if value.get_type() == target {
+            return Ok(value);
+        }
+        if let (ast::TypeKind::Tuple(from), ast::TypeKind::Tuple(to)) = (from.kind.as_ref(), to.kind.as_ref()) {
+            return self.convert_tuple(value, from, to, target, span);
+        }
+        if let Some(cast) = self.user_cast_between(from, to) {
+            if !is_address_type(from) && self.type_needs_drop_glue(from, &mut Vec::new())? {
+                self.spill_owned_value(value, from, *span)?;
+            }
+            return self.call_user_cast(cast, value, Some(from.clone()), span);
+        }
+        if type_is_unsigned(from) {
+            return self.cast_unsigned_value_to_ast_type(value, to, span);
+        }
+        self.cast_value_to_ast_type(value, to, span)
+    }
+
+    /// The signature of the method that `whole_expr`, an operator, calls.
+    fn operator_signature(
+        &mut self,
+        whole_expr: &ast::Expression,
+        left: &ast::Expression,
+        method: &ast::Identifier,
+        right: &ast::Expression,
+    ) -> CodegenResult<Option<FunctionSig>> {
+        let callee = CalledMethod::Checked(&whole_expr.methods);
+        let called = self.called_method(left, method, std::slice::from_ref(right), callee)?;
+        Ok(called.and_then(|(symbol, _)| self.signature_for_name(&symbol)))
+    }
+
+    /// Converts what the method of an operator returned to `target`: a compound
+    /// assignment stores the type of its place, and a comparison gives a `bool`.
+    fn convert_operator_result(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        whole_expr: &ast::Expression,
+        left: &ast::Expression,
+        method: &ast::Identifier,
+        right: &ast::Expression,
+        target: &ast::Type,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if value.get_type() == self.lower_basic_type(target)? {
+            return Ok(value);
+        }
+        let signature = self.operator_signature(whole_expr, left, method, right)?;
+        let returned = signature.and_then(|signature| signature.return_type).ok_or_else(|| {
+            CodegenError::with_span("internal compiler error: no result type for this operator", whole_expr.span)
+        })?;
+        self.convert_value(value, &returned, target, &whole_expr.span)
     }
 
     pub(crate) fn cast_value_to_ast_type(
@@ -2147,7 +2239,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// As `user_cast`, for a value that no expression of its own stands for.
-    fn user_cast_between(&self, from: &ast::Type, to: &ast::Type) -> Option<inkwell::values::FunctionValue<'ctx>> {
+    pub(crate) fn user_cast_between(&self, from: &ast::Type, to: &ast::Type) -> Option<inkwell::values::FunctionValue<'ctx>> {
         let mut owner = from;
         while let ast::TypeKind::Reference(reference) = owner.kind.as_ref() {
             owner = &reference.inner;
@@ -2721,4 +2813,17 @@ fn type_is_unsigned(ty: &ast::Type) -> bool {
 
 fn is_address_of(expression: &ast::Expression) -> bool {
     matches!(expression.kind.as_ref(), ast::ExpressionKind::Reference { .. })
+}
+
+/// `*reference`.
+fn dereferenced(reference: &ast::Expression) -> ast::Expression {
+    ast::Expression {
+        kind: Box::new(ast::ExpressionKind::Unary {
+            operator: ast::UnaryOperator::Dereference,
+            operand: Box::new(reference.clone()),
+        }),
+        span: reference.span,
+        ty: Default::default(),
+        methods: Default::default(),
+    }
 }

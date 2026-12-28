@@ -91,7 +91,18 @@ i32 b = 1;
 
 **`expr.overload-op`** A type defines an operator with the method that
 [SYNTAX.md](../../SYNTAX.md#7-operator-overloading--custom-protocols) lists for
-it, such as `__add` for `+`.
+it, such as `__add` for `+`. In a generic body, an operator on a `T` gives a `T`
+and a comparison gives a `bool`. A call with a type whose operator gives another
+type is an error.
+
+```silver error="generic call uses '+' on 'Money', which returns 'i64'"
+struct Money { i64 cents; }
+impl Money { i64 __add(&self, Money o) { return self.cents + o.cents; } }
+i64 twice<T{Copy}>(T x) { return (i64)(x + x); }
+i32 main() { Money m = { .cents = 5 }; return (i32)twice(m); }
+```
+
+Tests: `generic_operator_result`, `generic_operator_result_nested`, `generic_operator_result_method`, `operator_result_type_ok`, `operator_operands_ok`
 
 **`expr.assign`** An assignment is an expression and its value is the value
 assigned.

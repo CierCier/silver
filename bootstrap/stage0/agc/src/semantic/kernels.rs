@@ -1306,6 +1306,7 @@ fn expr(kind: ExpressionKind, span: Span) -> Expression {
         kind: Box::new(kind),
         span,
         ty: TypeSlot::default(),
+        methods: Default::default(),
     }
 }
 

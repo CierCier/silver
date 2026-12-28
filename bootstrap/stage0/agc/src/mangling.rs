@@ -180,16 +180,21 @@ pub fn overloaded_free_function_symbol(
 /// Symbol for an impl method: `{owner}__{method}__{hash}`. Every method is
 /// hashed (the previous per-(owner,method) signature index could not
 /// distinguish different (owner, method) pairs that concatenate to the same
-/// string, e.g. `Foo.bar__baz` vs `Foo__bar.baz`).
+/// string, e.g. `Foo.bar__baz` vs `Foo__bar.baz`). An instance of a method with
+/// type parameters hashes its `declaration` too: `f(&self, T)` and
+/// `f(&self, i64)` have one signature where `T` is `i64`.
 pub fn method_symbol(
     owner: &str,
     method: &str,
     params: &[String],
     ret: Option<&str>,
     variadic: bool,
+    declaration: Option<&str>,
 ) -> String {
-    format!(
-        "{owner}__{method}__{}",
-        signature_hash(&method_key(owner, method, params, ret, variadic))
-    )
+    let mut key = method_key(owner, method, params, ret, variadic);
+    if let Some(declaration) = declaration {
+        key.push_str(" of ");
+        key.push_str(declaration);
+    }
+    format!("{owner}__{method}__{}", signature_hash(&key))
 }
