@@ -1,0 +1,3 @@
+// safety: compile-fail
+// error: use low_bits
+i32 main() { let x = u32.same_bits(i64(1)); return 0; }

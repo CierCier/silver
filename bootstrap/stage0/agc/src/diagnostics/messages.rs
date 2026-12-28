@@ -1338,3 +1338,20 @@ pub fn ptr_arity(found: usize) -> String {
 
 pub const PTR_IS_BUILT_IN: &str = "`Ptr` is a built-in type and cannot be declared";
 pub const PTR_NEEDS_TYPE_ARG: &str = "`Ptr` requires a pointee type argument, as in `Ptr<T>`";
+
+pub fn numeric_cast_arity(to: &impl Display) -> String {
+    format!("conversion to {to} requires exactly one argument")
+}
+pub const STR_NUMBER: &str = "str cannot own formatted digits; use String(n)";
+pub const LOW_BITS_WIDTH: &str =
+    "low_bits requires a wider integer; use same_bits for equal widths";
+pub const SAME_BITS_WIDTH: &str =
+    "same_bits requires an equal-width integer; use low_bits for a wider source";
+pub const GENERIC_CAST: &str =
+    "a cast involving a type parameter requires a literal or the same type";
+
+pub const FLOAT_LITERAL_RANGE: &str = "floating-point literal does not fit in f32";
+pub const MISSING_CAST_TYPE: &str = "numeric cast has no recorded type";
+pub const MISSING_PARSE_RESULT: &str = "numeric parser did not return a result";
+pub const GENERIC_LITERAL_TARGET: &str =
+    "a generic literal cast must give its target type directly";

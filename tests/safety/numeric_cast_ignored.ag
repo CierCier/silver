@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: ignored Result
+i32 main() {
+    i64 n = 12;
+    u8(n);
+    return 0;
+}

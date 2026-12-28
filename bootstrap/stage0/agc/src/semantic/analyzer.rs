@@ -615,6 +615,16 @@ impl<'ast> Visit<'ast> for Analyzer {
                 }
                 walk_expression(self, expr);
             }
+            ast::ExpressionKind::Call {
+                function,
+                arguments,
+            } if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id)
+                    if self.is_type_param(&id.name) || crate::types::parse_primitive_name(&id.name).is_some()) =>
+            {
+                for argument in arguments {
+                    self.expression(argument);
+                }
+            }
             // `T.method()` on a type parameter names no variable.
             ast::ExpressionKind::MethodCall { receiver, arguments, .. } => {
                 if !matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(ident)

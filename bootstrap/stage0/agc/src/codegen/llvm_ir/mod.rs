@@ -367,6 +367,7 @@ pub(crate) mod function_abi;
 pub(crate) mod generate;
 pub(crate) mod json;
 pub(crate) mod matching;
+mod numeric_cast;
 pub(crate) mod nvptx;
 pub(crate) mod operators;
 pub(crate) mod owner_state;

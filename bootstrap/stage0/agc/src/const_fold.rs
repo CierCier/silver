@@ -133,6 +133,20 @@ fn fold_const_operand(
             ConstOperand::typed(i128::from(u32::from(*value)), ConstIntShape::CHAR)
         }
         ast::ExpressionKind::Identifier(identifier) => env.reference(&identifier.name)?,
+        ast::ExpressionKind::Call { arguments, .. }
+        | ast::ExpressionKind::MethodCall { arguments, .. }
+            if matches!(
+                expr.ty.numeric_cast.borrow().as_deref(),
+                Some(ast::NumericCast::Direct)
+            ) =>
+        {
+            let shape = env.shape(&expr.ty.get()?)?;
+            let inner = fold_const_operand(env, &arguments[0], ConstIntShape::WIDE)?;
+            ConstOperand::typed(
+                shape.wrap(inner.shape.unwrap_or(ConstIntShape::WIDE).wrap(inner.value)),
+                shape,
+            )
+        }
         ast::ExpressionKind::Cast {
             expression,
             target_type,

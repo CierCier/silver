@@ -1,0 +1,15 @@
+// safety: run-pass
+i32 main() {
+    if ((i64("12") ? 0) != 12) { return 1; }
+    if (i64("x").unwrap_err() != CastError.InvalidText) { return 2; }
+    if (u8("256").unwrap_err() != CastError.OutOfRange) { return 3; }
+    if (i8("-128").unwrap() != -128) { return 4; }
+    if (u128("340282366920938463463374607431768211455").unwrap() != 340282366920938463463374607431768211455) { return 5; }
+    String digits = String(42);
+    String flag = String(true);
+    if (digits.to_str() != "42" || flag.to_str() != "true") { return 6; }
+    if (f64("-12.5").unwrap() != -12.5 || !f32("2x").failed()) { return 7; }
+    if (i64(digits).unwrap() != 42 || digits.to_str() != "42") { return 8; }
+    if (f80("1.5").unwrap() != (f80)1.5) { return 9; }
+    return 0;
+}

@@ -1,0 +1,9 @@
+// safety: run-pass
+import tests.safety.modules.numeric_cast;
+i32 main() {
+    if (cast_zero<u32>() != 0 || cast_identity<i16>(-9) != -9) { return 1; }
+    if (cast_byte<i32>(0, 256).failed() == false) { return 2; }
+    i32 raw = 200;
+    if (WireTag(raw).unwrap() != WireTag.A || i64(WireTag.B) != 202) { return 3; }
+    return 0;
+}

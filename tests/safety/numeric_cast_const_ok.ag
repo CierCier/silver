@@ -1,0 +1,10 @@
+// safety: run-pass
+const u8 byte = u8(200);
+const i64 wide = i64(byte);
+i64 size<const i64 N>() { return N; }
+i32 main() {
+    if (size<i64(12)>() != 12 || wide != 200) { return 1; }
+    if (size<i64(byte)>() != 200) { return 2; }
+    if (size<i64(u8.low_bits(i32(257)))>() != 1) { return 3; }
+    return 0;
+}

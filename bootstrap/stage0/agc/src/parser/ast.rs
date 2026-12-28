@@ -823,25 +823,43 @@ pub struct Expression {
 /// shared reference, so it uses interior mutability. It never takes part in
 /// AST equality.
 #[derive(Clone, Default)]
-pub struct TypeSlot(std::cell::RefCell<Option<Type>>);
+pub struct TypeSlot {
+    resolved: std::cell::RefCell<Option<Type>>,
+    pub(crate) numeric_cast: std::cell::RefCell<Option<Box<NumericCast>>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum NumericCast {
+    GenericLiteral,
+    Direct,
+    Identity,
+    UnsignedTag,
+    Format,
+    Parse(String),
+    User,
+    Integer { signed: bool, target_signed: bool },
+    Float { signed: bool, precision: u32 },
+    Scalar,
+    Tags(Vec<i128>),
+}
 
 impl std::fmt::Debug for TypeSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&*self.0.borrow(), f)
+        std::fmt::Debug::fmt(&*self.resolved.borrow(), f)
     }
 }
 
 impl TypeSlot {
     pub fn set(&self, ty: Type) {
-        *self.0.borrow_mut() = Some(ty);
+        *self.resolved.borrow_mut() = Some(ty);
     }
 
     pub fn get(&self) -> Option<Type> {
-        self.0.borrow().clone()
+        self.resolved.borrow().clone()
     }
 
     pub fn is_set(&self) -> bool {
-        self.0.borrow().is_some()
+        self.resolved.borrow().is_some()
     }
 }
 

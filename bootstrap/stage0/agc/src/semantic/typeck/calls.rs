@@ -103,6 +103,9 @@ impl TypeChecker {
         arguments: &[ast::Expression],
         expected: Option<&Type>,
     ) -> Type {
+        if let Some(result) = self.check_numeric_cast(expr, function, arguments, None) {
+            return result;
+        }
         let checked_callee = (!matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(_)))
             .then(|| self.check_expr(function, None));
         if let Some(result) = self.check_lambda_call(function, arguments, expr.span, checked_callee.as_ref()) {
@@ -286,6 +289,12 @@ impl TypeChecker {
         arguments: &[ast::Expression],
         expected: Option<&Type>,
     ) -> Type {
+        if matches!(method.name.as_str(), "low_bits" | "same_bits")
+            && let Some(result) =
+                self.check_numeric_cast(expr, receiver, arguments, Some(&method.name))
+        {
+            return result;
+        }
         let style = self.method_call_style(receiver);
         // What this call's result must become: its own expected type, or the
         // one the calls chained after it pass back (#210).

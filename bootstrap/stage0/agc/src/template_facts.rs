@@ -49,6 +49,7 @@ enum TemplateFact {
     Constructor { enum_name: String, variant: String, generics: Vec<String> },
     /// A user-defined cast that converts a stored value on its own.
     Cast { from: String, to: String },
+    NumericCast(ast::NumericCast),
 }
 
 /// The key of `ty`, if an importer can read the type back from it.
@@ -88,6 +89,9 @@ pub fn collect(templates: &[&ast::Item], checker: &TypeChecker, rewrites: &Rewri
                     types.len() - 1
                 });
                 add(TemplateFact::Type(index));
+            }
+            if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
+                add(TemplateFact::NumericCast(cast.clone()));
             }
             decisions_at(expr, checker, rewrites).into_iter().flatten().for_each(add);
         });
@@ -155,6 +159,8 @@ pub fn apply(templates: &mut [(usize, ast::Item)], files: &[u32], facts: &Templa
                     if let Some(Some(ty)) = types.get(*index) {
                         expr.ty.set(ty.clone());
                     }
+                } else if let TemplateFact::NumericCast(cast) = fact {
+                    *expr.ty.numeric_cast.borrow_mut() = Some(Box::new(cast.clone()));
                 } else {
                     decisions.read(fact, site_key(span));
                 }
@@ -208,7 +214,7 @@ impl Decisions {
     fn read(&mut self, fact: &TemplateFact, site: CallSiteKey) -> Option<()> {
         let ty = |key: &String| Type::from_canonical_key(key).ok();
         match fact {
-            TemplateFact::Type(_) => {}
+            TemplateFact::Type(_) | TemplateFact::NumericCast(_) => {}
             TemplateFact::Call { parameters, return_type, type_arguments } => {
                 self.calls.insert(site, (types(parameters)?, ty(return_type)?));
                 if !type_arguments.is_empty() {

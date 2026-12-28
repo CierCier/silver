@@ -687,7 +687,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if target.is_int_type()
             && matches!(
                 expr.kind.as_ref(),
-                ast::ExpressionKind::Unary { .. } | ast::ExpressionKind::Cast { .. }
+                ast::ExpressionKind::Unary { .. }
+                    | ast::ExpressionKind::Cast { .. }
+                    | ast::ExpressionKind::Call { .. }
+                    | ast::ExpressionKind::MethodCall { .. }
             )
             && let Some(shape) = self.const_int_shape(target_type)
             && let Some(value) = fold_const_int(self, expr, shape)
@@ -779,6 +782,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         ));
                     }
                 }
+            }
+            ast::ExpressionKind::Call { arguments, .. }
+                if matches!(
+                    expr.ty.numeric_cast.borrow().as_deref(),
+                    Some(ast::NumericCast::Direct)
+                ) =>
+            {
+                self.emit_const_value_for_type(&arguments[0], &expr.ty.get().unwrap())?
             }
             ast::ExpressionKind::Cast {
                 expression,
@@ -917,7 +928,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// The monomorph name of `named`, registering that generic enum
     /// instantiation if codegen has not seen it yet.
-    fn register_named_enum_monomorph(&mut self, named: &ast::NamedType, base: &str) -> String {
+    pub(super) fn register_named_enum_monomorph(
+        &mut self,
+        named: &ast::NamedType,
+        base: &str,
+    ) -> String {
         let monomorph = Self::monomorph_owner_name_from_named(named);
         if monomorph != base
             && !self.enum_variants.contains_key(&monomorph)
@@ -1044,6 +1059,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.set_debug_location(&expr.span);
+        if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
+            return self.emit_numeric_cast(expr, cast);
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
                 if *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {

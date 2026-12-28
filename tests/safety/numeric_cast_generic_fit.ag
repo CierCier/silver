@@ -1,0 +1,4 @@
+// safety: compile-fail
+// error: integer literal 300 does not fit in type u8
+T f<T>() { return T(300); }
+i32 main() { return f<u8>(); }

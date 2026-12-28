@@ -400,6 +400,9 @@ impl Engine {
             // evaluated to learn it.
             E::Call { function, .. } => match function.kind.as_ref() {
                 E::Identifier(id) => {
+                    if let Some(p) = crate::types::parse_primitive_name(&id.name) {
+                        return Some(primitive(p, e.span));
+                    }
                     // A local or a bound parameter hides a global function.
                     let bound = match env.locals.get(&id.name) {
                         Some(local) => Some(local.as_ref()?),
@@ -729,6 +732,64 @@ impl Engine {
                     self.layout(&t).ok_or_else(|| error(s, msg::UNKNOWN))? as i128,
                     s,
                 )
+            }
+            E::Call {
+                function,
+                arguments,
+            } if matches!(function.kind.as_ref(), E::Identifier(id)
+                if crate::types::parse_primitive_name(&id.name).is_some()) =>
+            {
+                let E::Identifier(id) = function.kind.as_ref() else {
+                    unreachable!()
+                };
+                let [arg] = arguments.as_slice() else {
+                    return fail(s, msg::ARG_COUNT);
+                };
+                let target = primitive(crate::types::parse_primitive_name(&id.name).unwrap(), s);
+                if TypeChecker::literal_integer_value(arg).is_some()
+                    && !matches!(
+                        *target.kind,
+                        K::Primitive(P::Bool | P::Char | P::Str | P::Void)
+                    )
+                {
+                    sub(arg, Some(&target))?
+                } else {
+                    let value = sub(arg, None)?;
+                    let kind = TypeChecker::new()
+                        .classify_numeric_cast(
+                            &Resolved::from_ast(&value.ty),
+                            &Resolved::from_ast(&target),
+                            None,
+                        )
+                        .map_err(|message| error(s, message))?;
+                    if !matches!(kind, NumericCast::Direct) {
+                        return fail(s, msg::CONVERSION);
+                    }
+                    value.convert(Some(&target), true, s)?
+                }
+            }
+            E::MethodCall {
+                receiver,
+                method,
+                arguments,
+            } if matches!(method.name.as_str(), "low_bits" | "same_bits")
+                && matches!(*receiver.kind, E::TypeName(_)) =>
+            {
+                let E::TypeName(target) = receiver.kind.as_ref() else {
+                    unreachable!()
+                };
+                let [arg] = arguments.as_slice() else {
+                    return fail(s, msg::ARG_COUNT);
+                };
+                let value = sub(arg, None)?;
+                TypeChecker::new()
+                    .classify_numeric_cast(
+                        &Resolved::from_ast(&value.ty),
+                        &Resolved::from_ast(target),
+                        Some(&method.name),
+                    )
+                    .map_err(|message| error(s, message))?;
+                value.convert(Some(target), true, s)?
             }
             E::Call {
                 function,

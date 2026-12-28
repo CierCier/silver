@@ -16,7 +16,8 @@ use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
 pub type FileItemCache = HashMap<PathBuf, (u128, ast::Program)>;
 
 /// The std module to import when the source names an enum or one of its constructors.
-const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 3] = [
+const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 4] = [
+    ("CastError", &["CastError"], &["std", "cast_error"]),
     ("Optional", &["Some", "None", "Optional"], &["std", "optional"]),
     ("Result", &["Ok", "Err", "Result"], &["std", "result"]),
     ("Error", &["Err"], &["std", "error"]),
@@ -147,6 +148,33 @@ impl<'a> FileImportResolverHook<'a> {
         let used_types =
             CONSTRUCTOR_MODULES.map(|(_, constructors, _)| uses_type_or_constructor(&program.items, constructors));
 
+        // A cast can be the only mention of Result or CastError. Collect
+        // call names before resolving imports, including imported unit enums.
+        let mut calls = CastCalls::default();
+        program.items.iter().for_each(|item| calls.item(item));
+        if calls.0.contains("String") {
+            auto_modules.push(&["std", "io"]);
+            auto_modules.push(&["std", "string"]);
+        }
+        let primitives: Vec<_> = calls
+            .0
+            .iter()
+            .filter_map(|name| crate::types::parse_primitive_name(name))
+            .collect();
+        if primitives.iter().any(|p| {
+            crate::types::is_integer(&crate::types::Type::Primitive(p.clone()))
+                && *p != ast::PrimitiveType::Char
+        }) {
+            auto_modules.push(&["std", "cast_text"]);
+        }
+        if primitives.iter().any(|p| {
+            matches!(
+                p,
+                ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
+            )
+        }) {
+            auto_modules.push(&["std", "cast_float"]);
+        }
         // Auto-import for builtin macros.
         for (macros, module) in MACRO_MODULES {
             let serializes = module == ["std", "json"] && uses_json_or_serialize(&program.items);
@@ -164,6 +192,9 @@ impl<'a> FileImportResolverHook<'a> {
 
         self.lower_program_recursive(program, base_dir)?;
 
+        let casts = !primitives.is_empty()
+            || program.items.iter().any(|item| matches!(&item.kind, ast::ItemKind::Enum(e) if calls.0.contains(&e.name.name)))
+            || self.module_imports.iter().any(|(_,m)| m.exports.iter().any(|e| e.kind == ExportKind::Enum && calls.0.contains(&e.name)));
         let mut post_auto_modules: Vec<&[&str]> = Vec::new();
         for ((enum_name, _, module), used) in CONSTRUCTOR_MODULES.iter().zip(used_types) {
             let imports_define_it = self.module_imports.iter().any(|(_, artifact)| {
@@ -178,7 +209,7 @@ impl<'a> FileImportResolverHook<'a> {
                         || export.fields.iter().any(|f| f.type_key.contains(enum_name))
                 })
             });
-            if (used || imports_use_it)
+            if (used || imports_use_it || (casts && matches!(*enum_name, "Result" | "CastError")))
                 && !imports_define_it
                 && !defines_type(&program.items, enum_name)
                 && !self.seen_modules.contains(&module.join("."))
@@ -756,6 +787,20 @@ fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
     uses(items, macro_names, false, |names, expression| {
         matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
     })
+}
+
+#[derive(Default)]
+struct CastCalls(HashSet<String>);
+
+impl<'a> Visit<'a> for CastCalls {
+    fn expression(&mut self, expr: &'a ast::Expression) {
+        if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref()
+            && let ast::ExpressionKind::Identifier(id) = function.kind.as_ref()
+        {
+            self.0.insert(id.name.clone());
+        }
+        walk_expression(self, expr);
+    }
 }
 
 /// Whether an expression names something that pulls in a std module.

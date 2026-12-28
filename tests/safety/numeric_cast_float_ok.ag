@@ -1,0 +1,22 @@
+// safety: run-pass
+// flags: -O2
+i32 main() {
+    f64 zero = 0.0;
+    f64 nan = zero / zero;
+    f64 inf = 1.0 / zero;
+    if (!i64(nan).failed() || !u64(inf).failed() || !i128(-inf).failed()) { return 1; }
+    if (u8(-0.0).unwrap() != 0 || u8(-0.99).unwrap() != 0) { return 2; }
+    if (i8(127.99).unwrap() != 127 || i8(-128.99).unwrap() != -128) { return 3; }
+    if (!i8(128.0).failed() || !i8(-129.0).failed() || !u8(-1.0).failed()) { return 4; }
+    f64 p63 = 9223372036854775808.0;
+    f64 p64 = 18446744073709551616.0;
+    if (!i64(p63).failed() || i64(-p63).unwrap() != -9223372036854775808) { return 5; }
+    if (!u64(p64).failed() || u64(p63).unwrap() != 9223372036854775808) { return 6; }
+    if (i64(p63 - 1024.0).unwrap() != 9223372036854774784) { return 7; }
+    if (u64(p64 - 2048.0).unwrap() != 18446744073709549568) { return 8; }
+    if (!i128(p63 * p64).failed() || !u128(p64 * p64).failed()) { return 9; }
+    if (u128(p64).unwrap() != 18446744073709551616) { return 10; }
+    f32 f = f32(12.75);
+    if (i32(f).unwrap() != 12 || f64(f) != 12.75) { return 11; }
+    return 0;
+}

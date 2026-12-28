@@ -1,0 +1,79 @@
+import std.cast_error;
+import std.result;
+
+// Accumulate the magnitude so that both i128.MIN and u128.MAX fit. Return
+// the two's-complement representation only after checking the target range.
+private Result<u128, CastError> parse_integer_bits(str text, u128 positive, u128 negative) {
+    if (text == null) { return Err(CastError.InvalidText); }
+    u8* p = (u8*)text;
+    bool minus = *p == 45;
+    if (minus || *p == 43) { p = p + 1; }
+    if (*p == 0) { return Err(CastError.InvalidText); }
+    u128 limit = minus ? negative : positive;
+    u128 quotient = limit / 10;
+    u128 remainder = limit % 10;
+    u128 value = 0;
+    while (*p != 0) {
+        if (*p < 48 || *p > 57) { return Err(CastError.InvalidText); }
+        u128 digit = (u128)(*p - 48);
+        if (value > quotient || (value == quotient && digit > remainder)) {
+            return Err(CastError.OutOfRange);
+        }
+        value = value * 10 + digit;
+        p = p + 1;
+    }
+    if (minus) { value = (u128)0 - value; }
+    return Ok(value);
+}
+
+Result<i8, CastError> __silver_parse_i8(str text) {
+    let parsed = parse_integer_bits(text, 127, 128);
+    return match parsed { Ok(v): Ok((i8)v), Err(e): Err(e) };
+}
+
+Result<u8, CastError> __silver_parse_u8(str text) {
+    let parsed = parse_integer_bits(text, 255, 0);
+    return match parsed { Ok(v): Ok((u8)v), Err(e): Err(e) };
+}
+
+Result<i16, CastError> __silver_parse_i16(str text) {
+    let parsed = parse_integer_bits(text, 32767, 32768);
+    return match parsed { Ok(v): Ok((i16)v), Err(e): Err(e) };
+}
+
+Result<u16, CastError> __silver_parse_u16(str text) {
+    let parsed = parse_integer_bits(text, 65535, 0);
+    return match parsed { Ok(v): Ok((u16)v), Err(e): Err(e) };
+}
+
+Result<i32, CastError> __silver_parse_i32(str text) {
+    let parsed = parse_integer_bits(text, 2147483647, 2147483648);
+    return match parsed { Ok(v): Ok((i32)v), Err(e): Err(e) };
+}
+
+Result<u32, CastError> __silver_parse_u32(str text) {
+    let parsed = parse_integer_bits(text, 4294967295, 0);
+    return match parsed { Ok(v): Ok((u32)v), Err(e): Err(e) };
+}
+
+Result<i64, CastError> __silver_parse_i64(str text) {
+    let parsed = parse_integer_bits(text, 9223372036854775807, 9223372036854775808);
+    return match parsed { Ok(v): Ok((i64)v), Err(e): Err(e) };
+}
+
+Result<u64, CastError> __silver_parse_u64(str text) {
+    let parsed = parse_integer_bits(text, 18446744073709551615, 0);
+    return match parsed { Ok(v): Ok((u64)v), Err(e): Err(e) };
+}
+
+Result<i128, CastError> __silver_parse_i128(str text) {
+    u128 minimum_magnitude = (u128)1 << 127;
+    let parsed = parse_integer_bits(text, minimum_magnitude - 1, minimum_magnitude);
+    return match parsed { Ok(v): Ok((i128)v), Err(e): Err(e) };
+}
+
+Result<u128, CastError> __silver_parse_u128(str text) {
+    u128 maximum = ~(u128)0;
+    let parsed = parse_integer_bits(text, maximum, 0);
+    return match parsed { Ok(v): Ok((u128)v), Err(e): Err(e) };
+}

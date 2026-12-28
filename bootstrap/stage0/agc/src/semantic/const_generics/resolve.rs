@@ -77,6 +77,17 @@ fn value_expr(t: &Type) -> Result<Expression> {
         K::Named(n) if bare(t).is_some() => E::Identifier(n.path[0].clone()),
         K::Tuple(items) => E::Tuple(items.iter().map(value_expr).collect::<Result<_>>()?),
         // `tile_width()` and `extent<3>(N)` parse as function types.
+        // `i64(N)` has the same ambiguity when N is a value parameter.
+        K::Function(f) if matches!(*f.return_type.kind, K::Primitive(_)) => E::Call {
+            function: Box::new(expr(
+                E::Identifier(Identifier {
+                    name: Resolved::from_ast(&f.return_type).to_string(),
+                    span: s,
+                }),
+                s,
+            )),
+            arguments: f.parameters.iter().map(value_expr).collect::<Result<_>>()?,
+        },
         K::Function(f) if matches!(*f.return_type.kind, K::Named(_)) => E::Call {
             function: Box::new(match bare(&f.return_type) {
                 Some(_) => value_expr(&f.return_type)?,
