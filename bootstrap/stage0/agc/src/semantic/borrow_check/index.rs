@@ -612,8 +612,12 @@ impl<'a> Index<'a> {
     /// return type holds a borrow of its own (`Slice<T> as_slice(&self)`),
     /// not one a type argument brings (`T get(&self, i64 i)`).
     pub(super) fn returns_view(&self, callable: Callable) -> bool {
-        callable.return_type.is_some_and(|ty| {
-            self.holds(&Type::from_ast(ty), Holds::Declared, &mut FxHashSet::default())
+        // A `*self` receiver borrows nothing, so only a view by itself is
+        // taken to be one of it, and not an iterator's `Optional<Item>`.
+        let is_borrowed = matches!(callable.parameters.first().map(|own| own.param_type.kind.as_ref()),
+            Some(ast::TypeKind::Reference(_)));
+        callable.return_type.map(Type::from_ast).is_some_and(|ty| {
+            self.holds(&ty, Holds::Declared, &mut FxHashSet::default()) || (is_borrowed && self.may_view(&ty))
         })
     }
 
