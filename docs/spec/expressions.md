@@ -52,7 +52,8 @@ bool clear = flags & 1 == 0;
 `conv.operands`. Integer `+`, `-`, and `*` stay in the operands' width and wrap
 on overflow in every build. Integer division rounds toward zero, and `a % b` has
 the sign of `a`. Division by zero and signed `MIN / -1` are `Q2` in
-[Open questions](open-questions.md).
+[Open questions](open-questions.md). What the result is assigned to does not
+change the width: `i32 w = (flag ? b : 9) * b` multiplies two `u8` if `b` is one.
 
 ```silver prints="-3 -1 0 false"
 i32 a = -7;
@@ -92,7 +93,7 @@ i8 s = -120;
     s.checked_div(0).unwrap_err() == MathError.DivisionByZero);
 ```
 
-Tests: `checked_math_*`
+Tests: `checked_math_*`, `operand_width_ok`
 
 **`expr.bits`** `& | ^ ~ << >>` work on integers only. `>>` copies the sign bit for a
 signed left operand and shifts in zeros for an unsigned one.

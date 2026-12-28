@@ -726,15 +726,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         else {
                             return Ok(val);
                         };
-                        if let ast::ExpressionKind::Literal(ast::Literal::Integer(raw)) =
-                            operand.kind.as_ref()
-                            && target_ty.get_bit_width() == 128
-                            && *raw < 0
-                        {
-                            return Ok(target_ty
-                                .const_int_arbitrary_precision(&[*raw as u64, (*raw >> 64) as u64])
-                                .as_basic_value_enum());
-                        }
                         if val.get_type() == target_ty.as_basic_type_enum() {
                             return Ok(val);
                         }
@@ -1010,7 +1001,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Used to pick unsigned LLVM compare predicates (ULT/UGT/ULE/UGE) and
     /// zero-extending casts.
     pub(crate) fn expression_is_unsigned(&mut self, expr: &ast::Expression) -> bool {
-        self.resolve_receiver_type(expr)
+        // The shape of `0 + x` or `c ? 0 : x` starts with the literal, whose own
+        // type says nothing about `x`.
+        self.recorded_integer_type(expr)
+            .or_else(|| self.resolve_receiver_type(expr))
             .is_some_and(|ty| type_is_unsigned(&ty))
     }
 

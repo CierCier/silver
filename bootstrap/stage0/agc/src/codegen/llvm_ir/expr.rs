@@ -1156,7 +1156,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
-                if *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {
+                // The lexer stores values in [2^127, 2^128) as negative i128 bits.
+                let is_u128 = *value < 0
+                    && self.recorded_integer_type(expr).is_some_and(|ty| {
+                        matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::U128))
+                    });
+                if !is_u128 && *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {
                     Ok(self
                         .context
                         .i64_type()

@@ -1,0 +1,43 @@
+// safety: run-pass
+//
+// Arithmetic has the type of its operands: neither a leading literal nor the
+// place that takes the result changes its sign or its width.
+import std.string;
+
+bool shows(String got, str want) { return got == want; }
+u32 large() { return 3991338966; }
+
+i32 main() {
+    u32 a = 3991338966;
+    u32 zero = 0;
+    if ((0 + a) / 3 != 1330446322 || (0 | a) >> 1 != 1995669483 || (0 + a) % 7 != a % 7) { return 1; }
+    if (!((0 + a) > 5) || u64(0 + a) != 3991338966 || f64(0 + a) != 3991338966.0) { return 2; }
+    if (!shows(@format("{} {} {}", 0 + a, 0 | a, 1 * large()), "3991338966 3991338966 3991338966")) { return 3; }
+    bool yes = true;
+    if ((yes ? a : 0) / 2 != 1995669483 || (yes ? a : zero) >> 1 != 1995669483) { return 4; }
+
+    // 9 * 254 is 2286, which wraps to 238 in a u8.
+    u8 b = 254;
+    bool no = false;
+    i32 plain = 9 * b;
+    i32 chosen = (no ? b : 9) * b;
+    i32 nested = (no ? b : (no ? b : 9)) * b;
+    let inferred = (no ? b : 9) * b;
+    if (plain != 238 || chosen != 238 || nested != 238 || inferred != 238) { return 5; }
+    i16 low = -32768;
+    i32 negated = -(yes ? low : 5);
+    if (negated != -32768) { return 6; }
+
+    // A ternary that is not an operand still gives its literal the target type.
+    i32 wide = no ? b : 300;
+    f32 half = 0.5;
+    f64 tenth = no ? half : 0.1;
+    if (wide != 300 || tenth != 0.1) { return 7; }
+
+    // A u128 literal past the largest i128.
+    u128 top = 340282366920938463463374607431768211455;
+    if (top / 2 != 170141183460469231731687303715884105727 || top >> 127 != 1) { return 8; }
+    if (f64(top) != 340282366920938463463374607431768211456.0) { return 9; }
+    if (match top { 340282366920938463463374607431768211455: 1, _: 0 } != 1) { return 10; }
+    return 0;
+}

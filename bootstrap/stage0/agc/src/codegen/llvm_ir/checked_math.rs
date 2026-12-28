@@ -360,20 +360,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expected: Option<IntType<'ctx>>,
         signed: bool,
     ) -> CodegenResult<IntValue<'ctx>> {
-        if let E::Literal(ast::Literal::Integer(value)) = expr.kind.as_ref() {
-            if let Some(target_ty) = expected {
-                return Ok(if target_ty.get_bit_width() == 128 {
-                    target_ty.const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64])
-                } else {
-                    target_ty.const_int(*value as u64, false)
-                });
-            }
-            if *value < 0 {
-                return Ok(self
-                    .context
-                    .i128_type()
-                    .const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64]));
-            }
+        if let E::Literal(ast::Literal::Integer(value)) = expr.kind.as_ref()
+            && let Some(target_ty) = expected
+        {
+            return Ok(if target_ty.get_bit_width() == 128 {
+                target_ty.const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64])
+            } else {
+                target_ty.const_int(*value as u64, false)
+            });
         }
         if let Some(target_ty) = expected
             && let E::Unary { operator, operand } = expr.kind.as_ref()

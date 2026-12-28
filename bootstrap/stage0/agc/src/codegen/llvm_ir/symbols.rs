@@ -806,7 +806,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
                         return self.overloaded_operator_type(expr).or(left_ty);
                     }
-                    numeric_binary_result(expr, left, left_ty)
+                    numeric_binary_result(expr, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
@@ -1931,7 +1931,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
                         return self.overloaded_operator_type(expr).or(left_ty);
                     }
-                    numeric_binary_result(expr, left, left_ty)
+                    numeric_binary_result(expr, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => {
@@ -2301,7 +2301,6 @@ fn ternary_typed_branches<'a>(
 /// keeps its existing resolution.
 fn numeric_binary_result(
     expr: &ast::Expression,
-    left: &ast::Expression,
     left_ty: Option<ast::Type>,
 ) -> Option<ast::Type> {
     let is_float = |ty: &ast::Type| {
@@ -2342,13 +2341,9 @@ fn numeric_binary_result(
     if is_float(&recorded) && left_ty.as_ref().is_none_or(|ty| is_int(ty) || is_float(ty)) {
         return Some(recorded);
     }
-    // A mixed-width integer result (`u8 + i16` is i16) wins over a resolved
-    // integer left operand. Literal-only operations keep the left type: the
-    // literal is emitted at that type.
-    if is_int(&recorded)
-        && left_ty.as_ref().is_some_and(is_int)
-        && !matches!(left.kind.as_ref(), ast::ExpressionKind::Literal(_))
-    {
+    // An integer result wins over an integer left operand: `u8 + i16` is i16,
+    // and the literal in `0 + x` says nothing about `x`.
+    if is_int(&recorded) && left_ty.as_ref().is_some_and(is_int) {
         return Some(recorded);
     }
     left_ty
