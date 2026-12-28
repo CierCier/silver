@@ -1,0 +1,6 @@
+// safety: compile-fail
+// error: same_bits requires an equal-width integer
+i32 main() {
+    let _ = f32.same_bits(i32(1));
+    return 0;
+}

@@ -3165,6 +3165,21 @@ impl MoveChecker {
                 }
                 self.recheck_borrowed_arguments(arguments, state, scopes, var_types);
             }
+            ast::ExpressionKind::Call { arguments, .. }
+                if matches!(
+                    expr.ty.numeric_cast.borrow().as_deref(),
+                    Some(ast::NumericCast::Identity)
+                ) =>
+            {
+                self.check_argument(
+                    &arguments[0],
+                    expr.ty.get().as_ref(),
+                    true,
+                    state,
+                    scopes,
+                    var_types,
+                );
+            }
             ast::ExpressionKind::Call {
                 function,
                 arguments,

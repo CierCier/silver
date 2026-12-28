@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: floating-point literal does not fit in f32
+f32 scale<const f32 N>() { return N; }
+i32 main() {
+    let _ = scale<f32(400000000000000000000000000000000000000.0)>();
+    return 0;
+}

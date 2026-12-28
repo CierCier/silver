@@ -64,6 +64,7 @@ enum TemplateFact {
     Constructor { enum_name: String, variant: String, generics: Vec<String> },
     /// A user-defined cast that converts a stored value on its own.
     Cast { from: String, to: String },
+    NumericCast(ast::NumericCast),
 }
 
 /// The key of `ty`, if an importer can read the type back from it.
@@ -154,6 +155,9 @@ pub fn collect(
             let mut add = |fact| facts.push((TemplateSite { template, place, copy }, fact));
             if let Some(index) = expr.ty.get().and_then(|ty| types.add_type(&Type::from_ast(&ty))) {
                 add(TemplateFact::Type(index));
+            }
+            if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
+                add(TemplateFact::NumericCast(cast.clone()));
             }
             let called = expr.methods.all().into_iter();
             called.filter_map(|callee| method_fact(callee, &mut types, &mut methods)).for_each(&mut add);
@@ -249,6 +253,9 @@ pub fn apply(templates: &mut [(usize, ast::Item)], files: &[u32], facts: &Templa
                             expr.methods.set(callee);
                         }
                     }
+                    TemplateFact::NumericCast(cast) => {
+                        *expr.ty.numeric_cast.borrow_mut() = Some(Box::new(cast.clone()));
+                    }
                     _ => {
                         decisions.read(fact, site_key(span));
                     }
@@ -330,7 +337,7 @@ impl Decisions {
     fn read(&mut self, fact: &TemplateFact, site: CallSiteKey) -> Option<()> {
         let ty = |key: &String| Type::from_canonical_key(key).ok();
         match fact {
-            TemplateFact::Type(_) | TemplateFact::Method { .. } | TemplateFact::BoundMethod { .. } => {}
+            TemplateFact::NumericCast(_) | TemplateFact::Type(_) | TemplateFact::Method { .. } | TemplateFact::BoundMethod { .. } => {}
             TemplateFact::Call { parameters, return_type, type_arguments } => {
                 self.calls.insert(site, (types(parameters)?, ty(return_type)?));
                 if !type_arguments.is_empty() {

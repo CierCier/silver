@@ -209,7 +209,7 @@ const i64 WASI_ENOMEM = 12;
 /// numbering, which is what std and the tests assert). Only codes observed
 /// on real hosts are mapped; anything else passes through unchanged rather
 /// than guessing:
-///   44 noent -> 2 ENOENT, 8 badf -> 9 EBADF, 20 exist -> 17 EEXIST,
+///   6 again -> 11 EAGAIN, 44 noent -> 2 ENOENT, 8 badf -> 9 EBADF, 20 exist -> 17 EEXIST,
 ///   54 notdir -> 20 ENOTDIR, 31 isdir -> 21 EISDIR, 37 nametoolong -> 36
 ///   ENAMETOOLONG, 55 notempty -> 39 ENOTEMPTY, 76 notcapable -> 13 EACCES
 ///   (capability denial is closest to permission denial), 28 -> 9 EBADF:
@@ -221,7 +221,9 @@ i64 wasi_err(i32 e) {
         return 0;
     }
     i64 linux = (i64)e;
-    if (e == 44) {
+    if (e == 6) {
+        linux = 11;
+    } else if (e == 44) {
         linux = 2;
     } else if (e == 8) {
         linux = 9;
@@ -439,7 +441,9 @@ i64 sys_write(i64 fd, i64 buf, i64 len) {
 }
 
 /// Seam: reads up to `len` bytes with `fd_read`. Returns the count, 0 at EOF,
-/// or -errno.
+/// or -errno. On hosts like Node.js where piped stdin is non-blocking, wait
+/// for readability on `WASI_EAGAIN` (6) so stdin reads match blocking POSIX
+/// semantics instead of truncating mid-stream.
 i64 sys_read(i64 fd, i64 buf, i64 len) {
     if (len <= 0) {
         return 0;
@@ -447,12 +451,24 @@ i64 sys_read(i64 fd, i64 buf, i64 len) {
     i32 iov[2];
     iov[0] = (i32)buf;
     iov[1] = (i32)len;
-    i32 nread = 0;
-    i32 e = wasi_fd_read((i32)fd, (u8*)&iov[0], 1, &nread);
-    if (e != 0) {
-        return wasi_err(e);
+    while (true) {
+        i32 nread = 0;
+        i32 e = wasi_fd_read((i32)fd, (u8*)&iov[0], 1, &nread);
+        if (e == 6 && fd == 0) {
+            // Node's WASI preview1 implementation may return EAGAIN on a
+            // piped stdin between writer chunks; wait until readable or EOF.
+            i64 w = sys_wait_readable(fd, 50);
+            if (w < 0) {
+                return wasi_err(e);
+            }
+            continue;
+        }
+        if (e != 0) {
+            return wasi_err(e);
+        }
+        return (i64)nread;
     }
-    return (i64)nread;
+    return 0;
 }
 
 /// Seam: closes `fd`. Returns 0 or -errno.

@@ -109,6 +109,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .builder
             .get_insert_block()
             .and_then(|bb| bb.get_last_instruction());
+        if expr.ty.numeric_cast.borrow().is_some() {
+            let value = self.emit_expression_value(expr)?;
+            return self.drop_discarded_value(expr, marker, Some(value));
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Call {
                 function,

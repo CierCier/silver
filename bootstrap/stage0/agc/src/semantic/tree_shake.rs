@@ -436,6 +436,13 @@ impl<'ast> Visit<'ast> for NameCollector {
     }
 
     fn expression(&mut self, expr: &'ast Expression) {
+        match expr.ty.numeric_cast.borrow().as_deref() {
+            Some(NumericCast::Format) => {
+                self.add_all(builtin_macro_uses("format"))
+            }
+            Some(NumericCast::Parse(name)) => self.add(name),
+            _ => {}
+        }
         match expr.kind.as_ref() {
             ExpressionKind::Identifier(id) => self.add(&id.name),
             ExpressionKind::Literal(literal) => self.add(match literal {

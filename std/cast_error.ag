@@ -1,0 +1,5 @@
+/// A conversion failed because the input was malformed or outside the target domain.
+enum CastError {
+    OutOfRange "display:value out of range";
+    InvalidText "display:invalid number";
+}

@@ -1,0 +1,257 @@
+use super::*;
+use ast::{ExpressionKind as E, NumericCast as Cast, PrimitiveType as P};
+
+impl TypeChecker {
+    pub(super) fn check_numeric_cast(
+        &mut self,
+        expr: &ast::Expression,
+        function: &ast::Expression,
+        args: &[ast::Expression],
+        bits: Option<&str>,
+    ) -> Option<Type> {
+        let to = match function.kind.as_ref() {
+            E::Identifier(id) if bits.is_none() && !self.is_local_binding(&id.name) => {
+                if let Some(p) = crate::types::parse_primitive_name(&id.name) {
+                    Type::Primitive(p)
+                } else if self.current_type_params.contains(&id.name)
+                    || self.enum_defs.contains_key(&id.name)
+                    || id.name == "String"
+                {
+                    Type::Named {
+                        path: vec![id.name.clone()],
+                        generics: vec![],
+                    }
+                } else {
+                    return None;
+                }
+            }
+            E::TypeName(ty)
+                if matches!(*ty.kind, ast::TypeKind::Primitive(_))
+                    || (bits.is_none() && expr.ty.numeric_cast.borrow().is_some()) =>
+            {
+                Type::from_ast(ty)
+            }
+            _ => return None,
+        };
+        function.ty.set(to.to_ast());
+        self.reject_wasm_extended_float(&to, function.span);
+        let [arg] = args else {
+            self.error(msg::numeric_cast_arity(&to), expr.span);
+            return Some(Type::Unknown);
+        };
+        let generic = to
+            .bare_name()
+            .is_some_and(|name| self.current_type_params.contains(name));
+        let literal = match arg.kind.as_ref() {
+            E::Unary {
+                operator: ast::UnaryOperator::Minus,
+                operand,
+            } => operand.kind.as_ref(),
+            other => other,
+        };
+        if bits.is_none()
+            && to == Type::Primitive(P::F32)
+            && let E::Literal(ast::Literal::Float(value)) = literal
+            && !(*value as f32).is_finite()
+        {
+            self.error(msg::FLOAT_LITERAL_RANGE, arg.span);
+        }
+        let integer = matches!(literal, E::Literal(ast::Literal::Integer(_)));
+        let float = matches!(literal, E::Literal(ast::Literal::Float(_)));
+        let context = bits.is_none()
+            && ((integer && is_numeric(&to) && to != Type::Primitive(P::Char))
+                || (float && matches!(to, Type::Primitive(P::F32 | P::F64 | P::F80))));
+        let from = self.check_expr(arg, context.then_some(&to));
+        let kind = if generic && (integer || float) && bits.is_none() {
+            Ok(Cast::GenericLiteral)
+        } else {
+            self.classify_numeric_cast(&from, &to, bits)
+        };
+        let kind = match kind {
+            Ok(k) => k,
+            Err(message) => {
+                self.error(message, expr.span);
+                return Some(Type::Unknown);
+            }
+        };
+        let checked = !matches!(
+            kind,
+            Cast::GenericLiteral
+                | Cast::Direct
+                | Cast::Identity
+                | Cast::UnsignedTag
+                | Cast::User
+                | Cast::Format
+        );
+        *expr.ty.numeric_cast.borrow_mut() = Some(Box::new(kind));
+        Some(if checked {
+            Type::Named {
+                path: vec!["Result".into()],
+                generics: vec![
+                    to,
+                    Type::Named {
+                        path: vec!["CastError".into()],
+                        generics: vec![],
+                    },
+                ],
+            }
+        } else {
+            to
+        })
+    }
+
+    /// Instances inherit recorded expression types without a second body
+    /// check. Only a generic literal needs its concrete target checked here.
+    pub(crate) fn check_cast_instance(expr: &ast::Expression) -> Vec<TypeError> {
+        let E::Call {
+            function,
+            arguments,
+        } = expr.kind.as_ref()
+        else {
+            unreachable!()
+        };
+        let mut checker = Self::new();
+        let result = checker.check_numeric_cast(expr, function, arguments, None);
+        if checker.errors.is_empty()
+            && !matches!(expr.ty.numeric_cast.borrow().as_deref(), Some(Cast::Direct))
+        {
+            checker.error(msg::GENERIC_LITERAL_TARGET, expr.span);
+        }
+        if let Some(ty) = result {
+            expr.ty.set(ty.to_ast());
+        }
+        checker.errors
+    }
+
+    pub(crate) fn classify_numeric_cast(
+        &self,
+        from: &Type,
+        to: &Type,
+        bits: Option<&str>,
+    ) -> Result<Cast, String> {
+        let integer = |ty: &Type| match ty {
+            Type::Primitive(p) if *p != P::Char => Self::integer_layout(p),
+            _ => None,
+        };
+        if let Some(method) = bits {
+            let widths = integer(from).zip(integer(to));
+            return match method {
+                "low_bits" if widths.is_some_and(|((a, _), (b, _))| a > b) => Ok(Cast::Direct),
+                "same_bits" if widths.is_some_and(|((a, _), (b, _))| a == b) => Ok(Cast::Direct),
+                "low_bits" => Err(msg::LOW_BITS_WIDTH.into()),
+                _ => Err(msg::SAME_BITS_WIDTH.into()),
+            };
+        }
+        if from == to {
+            return Ok(if matches!(from, Type::Named { .. }) {
+                Cast::Identity
+            } else {
+                Cast::Direct
+            });
+        }
+        if [from, to].iter().any(|ty| {
+            ty.bare_name()
+                .is_some_and(|name| self.current_type_params.contains(name))
+        }) {
+            return Err(msg::GENERIC_CAST.into());
+        }
+        if to.bare_name() == Some("String")
+            && (integer(from).is_some()
+                || matches!(from, Type::Primitive(P::Bool | P::F32 | P::F64 | P::F80)))
+        {
+            return Ok(Cast::Format);
+        }
+        if self.has_user_cast(from, to) {
+            return Ok(Cast::User);
+        }
+        if *to == Type::Primitive(P::Str) {
+            return Err(msg::STR_NUMBER.into());
+        }
+        let tags = |ty: &Type| {
+            let Type::Named { path, .. } = ty else {
+                return None;
+            };
+            self.enum_backing_type(ty)?;
+            Some(
+                self.enum_defs
+                    .get(&path[0])?
+                    .variants
+                    .values()
+                    .map(|v| v.value)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if (*from == Type::Primitive(P::Str) || from.bare_name() == Some("String"))
+            && (integer(to).is_some() || matches!(to, Type::Primitive(P::F32 | P::F64 | P::F80)))
+        {
+            return Ok(Cast::Parse(format!("__silver_parse_{to}")));
+        }
+        if let Some((b, target_signed)) = integer(to) {
+            if let Some((a, signed)) = integer(from) {
+                return Ok(
+                    if (signed == target_signed && a <= b) || (!signed && target_signed && a < b) {
+                        Cast::Direct
+                    } else {
+                        Cast::Integer {
+                            signed,
+                            target_signed,
+                        }
+                    },
+                );
+            }
+            if let Type::Primitive(p) = from {
+                if *p == P::Bool {
+                    return Ok(Cast::Direct);
+                }
+                if let Some((precision, false)) = Self::float_layout(p) {
+                    return Ok(Cast::Float {
+                        signed: target_signed,
+                        precision,
+                    });
+                }
+            }
+            if let Some(values) = tags(from)
+                && let Type::Primitive(p) = to
+            {
+                let (_, signed) =
+                    Self::integer_layout(&self.enum_backing_type(from).unwrap()).unwrap();
+                if values.iter().all(|&v| Self::integer_value_fits(v, p)) {
+                    return Ok(if signed {
+                        Cast::Direct
+                    } else {
+                        Cast::UnsignedTag
+                    });
+                }
+                return Ok(Cast::Integer {
+                    signed,
+                    target_signed,
+                });
+            }
+            if *from == Type::Primitive(P::Char) {
+                return Ok(if b >= 32 {
+                    Cast::Direct
+                } else {
+                    Cast::Integer {
+                        signed: false,
+                        target_signed,
+                    }
+                });
+            }
+        }
+        if integer(from).is_some() {
+            if *to == Type::Primitive(P::Char) {
+                return Ok(Cast::Scalar);
+            }
+            if let Some(values) = tags(to) {
+                return Ok(Cast::Tags(values));
+            }
+        }
+        if matches!(to, Type::Primitive(P::F32 | P::F64 | P::F80))
+            && (integer(from).is_some()
+                || matches!(from, Type::Primitive(P::F32 | P::F64 | P::F80)))
+        {
+            return Ok(Cast::Direct);
+        }
+        Err(msg::invalid_cast(from, to))
+    }
+}

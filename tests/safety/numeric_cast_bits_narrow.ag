@@ -1,0 +1,3 @@
+// safety: compile-fail
+// error: requires an equal-width integer
+i32 main() { let x = u64.same_bits(i8(3)); return 0; }

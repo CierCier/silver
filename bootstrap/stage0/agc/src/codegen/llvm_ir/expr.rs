@@ -689,7 +689,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if target.is_int_type()
             && matches!(
                 expr.kind.as_ref(),
-                ast::ExpressionKind::Unary { .. } | ast::ExpressionKind::Cast { .. }
+                ast::ExpressionKind::Unary { .. }
+                    | ast::ExpressionKind::Cast { .. }
+                    | ast::ExpressionKind::Call { .. }
+                    | ast::ExpressionKind::MethodCall { .. }
             )
             && let Some(shape) = self.const_int_shape(target_type)
             && let Some(value) = fold_const_int(self, expr, shape)
@@ -709,6 +712,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .const_int_from_string(&value.to_string(), StringRadix::Decimal)
                         .unwrap_or_else(|| int_ty.const_zero())
                         .as_basic_value_enum(),
+                    BasicTypeEnum::FloatType(float_ty) => {
+                        // The lexer stores values in [2^127, 2^128) as negative i128 bits.
+                        // Decimal digits from `u128::to_string` are always a valid LLVM float literal.
+                        let magnitude = (*value as u128).to_string();
+                        unsafe { float_ty.const_float_from_string(&magnitude) }
+                            .as_basic_value_enum()
+                    }
                     _ => self
                         .context
                         .i64_type()
@@ -716,11 +726,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .as_basic_value_enum(),
                 }
             }
-            ast::ExpressionKind::Literal(ast::Literal::Float(value)) => self
-                .context
-                .f64_type()
-                .const_float(*value)
-                .as_basic_value_enum(),
+            ast::ExpressionKind::Literal(ast::Literal::Float(value)) => match target {
+                BasicTypeEnum::FloatType(float_ty) => {
+                    float_ty.const_float(*value).as_basic_value_enum()
+                }
+                _ => self
+                    .context
+                    .f64_type()
+                    .const_float(*value)
+                    .as_basic_value_enum(),
+            },
             ast::ExpressionKind::Literal(ast::Literal::Bool(value)) => self
                 .context
                 .bool_type()
@@ -749,27 +764,37 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             },
             ast::ExpressionKind::Unary { operator, operand } => {
+                if matches!(operator, ast::UnaryOperator::Minus)
+                    && let BasicTypeEnum::FloatType(float_ty) = target
+                    && let ast::ExpressionKind::Literal(ast::Literal::Integer(value)) =
+                        operand.kind.as_ref()
+                {
+                    let text = format!("-{}", *value as u128);
+                    // Leading '-' plus decimal digits is always a valid LLVM float literal.
+                    return Ok(unsafe { float_ty.const_float_from_string(&text) }
+                        .as_basic_value_enum());
+                }
                 let inner = self.emit_const_value_for_type(operand, target_type)?;
                 match (operator, inner) {
                     (ast::UnaryOperator::Plus, value) => value,
                     (ast::UnaryOperator::Minus, BasicValueEnum::IntValue(int_value)) => {
                         int_value.const_neg().as_basic_value_enum()
                     }
-                    (ast::UnaryOperator::Minus, BasicValueEnum::FloatValue(float_value)) => self
-                        .context
-                        .f64_type()
-                        .const_float(
-                            -float_value
-                                .get_constant()
-                                .map(|(value, _)| value)
-                                .ok_or_else(|| {
-                                    CodegenError::with_span(
-                                        "expected float constant in global initializer",
-                                        expr.span,
-                                    )
-                                })?,
-                        )
-                        .as_basic_value_enum(),
+                    (ast::UnaryOperator::Minus, BasicValueEnum::FloatValue(float_value)) => {
+                        let negated = -float_value
+                            .get_constant()
+                            .map(|(value, _)| value)
+                            .ok_or_else(|| {
+                                CodegenError::with_span(
+                                    "expected float constant in global initializer",
+                                    expr.span,
+                                )
+                            })?;
+                        float_value
+                            .get_type()
+                            .const_float(negated)
+                            .as_basic_value_enum()
+                    }
                     (ast::UnaryOperator::Not, BasicValueEnum::IntValue(int_value))
                     | (ast::UnaryOperator::BitwiseNot, BasicValueEnum::IntValue(int_value)) => {
                         int_value.const_not().as_basic_value_enum()
@@ -782,6 +807,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
             }
+            ast::ExpressionKind::Call { arguments, .. }
+                if matches!(
+                    expr.ty.numeric_cast.borrow().as_deref(),
+                    Some(ast::NumericCast::Direct)
+                ) =>
+            {
+                let arg = &arguments[0];
+                let dest_ty = expr.ty.get().unwrap();
+                let arg_ty = self
+                    .recorded_expr_type(arg)
+                    .unwrap_or_else(|| dest_ty.clone());
+                let dest_llvm = self.lower_basic_type(&dest_ty)?;
+                if let BasicTypeEnum::FloatType(ft) = dest_llvm
+                    && let Some(shape) = self.const_int_shape(&arg_ty)
+                    && let Some(val) = fold_const_int(self, arg, shape)
+                {
+                    let decimal = if shape.unsigned {
+                        ((val as u128) & shape.mask()).to_string()
+                    } else {
+                        shape.wrap(val).to_string()
+                    };
+                    // Decimal integer strings are always valid LLVM float literals.
+                    unsafe { ft.const_float_from_string(&decimal) }.as_basic_value_enum()
+                } else {
+                    let inner = self.emit_const_value_for_type(arg, &arg_ty)?;
+                    self.const_cast_value_to_basic_type(inner, dest_llvm, &expr.span)?
+                }
+            }
             ast::ExpressionKind::Cast {
                 expression,
                 target_type: cast_target,
@@ -792,6 +845,51 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Initializer { items } => {
                 return self.emit_const_initializer_value(items, target_type, &expr.span);
+            }
+            ast::ExpressionKind::Identifier(id) if target.is_float_type() => {
+                let global = self
+                    .module
+                    .get_global(&id.name)
+                    .filter(|g| g.is_constant())
+                    .and_then(|g| g.get_initializer())
+                    .ok_or_else(|| {
+                        CodegenError::with_span(
+                            "global initializer must be a compile-time constant expression",
+                            expr.span,
+                        )
+                    })?;
+                let ft = target.into_float_type();
+                match global {
+                    BasicValueEnum::FloatValue(fv) if fv.get_type() == ft => {
+                        fv.as_basic_value_enum()
+                    }
+                    BasicValueEnum::FloatValue(fv) => {
+                        self.const_cast_value_to_basic_type(fv.as_basic_value_enum(), target, &expr.span)?
+                    }
+                    BasicValueEnum::IntValue(_) => {
+                        let ty = self.global_variables.get(&id.name).cloned();
+                        let shape = ty.as_ref().and_then(|t| self.const_int_shape(t));
+                        let folded = shape.and_then(|s| Some((fold_const_int(self, expr, s)?, s)));
+                        let (val, shape) = folded.ok_or_else(|| {
+                            CodegenError::with_span(
+                                "global initializer must be a compile-time constant expression",
+                                expr.span,
+                            )
+                        })?;
+                        let decimal = if shape.unsigned {
+                            ((val as u128) & shape.mask()).to_string()
+                        } else {
+                            shape.wrap(val).to_string()
+                        };
+                        unsafe { ft.const_float_from_string(&decimal) }.as_basic_value_enum()
+                    }
+                    _ => {
+                        return Err(CodegenError::with_span(
+                            "global initializer must be a compile-time constant expression",
+                            expr.span,
+                        ));
+                    }
+                }
             }
             ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
                 if target.is_int_type() =>
@@ -919,7 +1017,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// The monomorph name of `named`, registering that generic enum
     /// instantiation if codegen has not seen it yet.
-    fn register_named_enum_monomorph(&mut self, named: &ast::NamedType, base: &str) -> String {
+    pub(super) fn register_named_enum_monomorph(
+        &mut self,
+        named: &ast::NamedType,
+        base: &str,
+    ) -> String {
         let monomorph = Self::monomorph_owner_name_from_named(named);
         if monomorph != base
             && !self.enum_variants.contains_key(&monomorph)
@@ -1046,6 +1148,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.set_debug_location(&expr.span);
+        if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
+            return self.emit_numeric_cast(expr, cast);
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
                 if *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {

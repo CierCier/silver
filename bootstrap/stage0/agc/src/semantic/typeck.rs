@@ -26,6 +26,7 @@ mod callback_abi;
 mod calls;
 mod lambda;
 mod matching;
+mod numeric_cast;
 mod operators;
 mod overload;
 
@@ -448,6 +449,7 @@ struct StructDef {
 
 #[derive(Debug, Clone)]
 struct VariantInfo {
+    value: i128,
     payload: Vec<ast::Type>,
 }
 
@@ -955,7 +957,13 @@ impl TypeChecker {
                     .map(|key| ast_type_from_canonical_key(key))
                     .collect::<Result<_, _>>()
                     .unwrap_or_default();
-                (variant.name.clone(), VariantInfo { payload })
+                (
+                    variant.name.clone(),
+                    VariantInfo {
+                        payload,
+                        value: variant.value,
+                    },
+                )
             })
             .collect();
         self.register_enum_layout(&export.name, &backing_type);
@@ -2530,10 +2538,10 @@ impl TypeChecker {
             let integral = matches!(&declared, Type::Primitive(primitive)
                 if Self::integer_layout(primitive).is_some()
                     || matches!(primitive, ast::PrimitiveType::Bool));
+            let init_type = self.check_expr(init, Some(&declared));
             if let Some(part) = Self::non_constant_part(program, init, integral) {
                 self.error(msg::GLOBAL_INITIALIZER_NOT_CONSTANT, part.span);
             }
-            let init_type = self.check_expr(init, Some(&declared));
             self.reject_raw_pointer(init, &declared);
             if !self.is_assignable(&declared, &init_type)
                 && !self.is_implicitly_castable(&init_type, &declared)
@@ -2805,7 +2813,7 @@ impl TypeChecker {
     /// True when an integer magnitude is exactly representable with a
     /// `mantissa`-bit significand. Trailing zero bits go to the exponent, so
     /// 2^25 fits f32 while 2^24 + 1 does not (#214).
-    fn magnitude_fits_mantissa(magnitude: u128, mantissa: u32) -> bool {
+    pub(crate) fn magnitude_fits_mantissa(magnitude: u128, mantissa: u32) -> bool {
         if magnitude == 0 {
             return true;
         }
@@ -4819,7 +4827,7 @@ impl TypeChecker {
 
     /// Mantissa bits (including the implicit bit) of a real or complex
     /// float primitive, used to decide which integers it holds exactly.
-    fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
+    pub(crate) fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
         use ast::PrimitiveType as P;
         Some(match p {
             P::F32 => (24, false),
@@ -5795,6 +5803,11 @@ impl TypeChecker {
         integral: bool,
     ) -> Option<&'a ast::Expression> {
         match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { arguments, .. } | ast::ExpressionKind::MethodCall { arguments, .. }
+                if matches!(expr.ty.numeric_cast.borrow().as_deref(), Some(ast::NumericCast::Direct)) =>
+            {
+                Self::non_constant_part(program, &arguments[0], true)
+            }
             ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. } => Some(expr),
             ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
                 if !integral =>
@@ -6083,7 +6096,7 @@ impl TypeChecker {
                 continue;
             };
             if variants
-                .insert(variant.name.name.clone(), VariantInfo { payload })
+                .insert(variant.name.name.clone(), VariantInfo { payload, value })
                 .is_some()
             {
                 self.error(

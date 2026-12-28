@@ -1089,6 +1089,30 @@ types and `&expr` / `&mut expr` produce reference expressions.
 
 ### Cast & Conversion Expressions
 
+Use a type as a call for a numeric conversion. A literal takes the target
+type if it fits. With a variable, the two types decide whether the conversion
+can fail. Handle a checked conversion like any other `Result`.
+
+```silver
+u8 byte = u8(200);                 // u8(300) is a compile-time error
+i64 count = i64(byte);
+Result<u8, CastError> checked = u8(count);
+u8 low = u8.low_bits(count);       // discard high bits of a wider integer
+u64 bits = u64.same_bits(count);   // keep the same 64 bits
+i64 port = i64("8080") ? 80;
+String digits = String(count);
+```
+
+Numeric casts read the entire string. Surrounding whitespace gives
+`CastError.InvalidText`. A decimal such as `f32("0.1")` rounds directly to
+the nearest destination value, with ties to even.
+
+Float-to-integer calls truncate toward zero and fail for NaN, infinity or
+a result outside the destination range. Integer conversions to `char` and
+unit enums check for a Unicode scalar or a declared tag. In a generic body,
+`T(0)` checks the literal at each instance. A nonliteral cast involving
+a bare type parameter requires the same source and target type.
+
 ```silver
 f64 float_val = (f64)int_val;       // primitive numeric cast
 Ptr<void> raw_ptr = Ptr<void>(buf); // pointer cast using Ptr<T>(value)

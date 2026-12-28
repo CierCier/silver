@@ -192,9 +192,65 @@ Ptr<i32> back = Ptr<i32>(raw);
 @println("{} {} {} {}", (u8)big, (i32)(-3.99), (i32)true, *back);
 ```
 
+**`conv.call`** In `T(value)`, first determine the operand's type without using
+the result context. An integer literal written directly in the call, including
+a negative literal, takes the requested numeric type under `conv.literal`.
+A float literal can take a float type. A literal outside the range of
+its contextual type is a compile-time error. Otherwise the source and destination types determine
+the result, even for a variable whose value is known.
+
+| Conversion | Result |
+| --- | --- |
+| Same type, integer to integer that holds the source range, or `bool` to integer | `T` |
+| Integer or float to float | `T`, rounded to the nearest value |
+| Other integer to integer | `Result<T, CastError>`, checked against the destination range |
+| Float to integer | `Result<T, CastError>`, truncated toward zero. NaN, infinity and a truncated value outside the range fail |
+| Integer to `char` or a unit enum | `Result<T, CastError>`, requiring a Unicode scalar value or a declared tag |
+| Unit enum to integer | The tag as `T` if all tags fit, otherwise `Result<T, CastError>` |
+
+A failed range or domain check gives `Err(CastError.OutOfRange)`. The
+legacy casts in `conv.cast` keep their existing behavior.
+
+```silver prints="200 7"
+u8 byte = u8(200);
+i64 count = 300;
+@println("{} {}", i64(byte), u8(count) ? 7);
+```
+
+Tests: `numeric_cast_ok`, `numeric_cast_widths_ok`, `numeric_cast_float_ok`,
+`numeric_cast_literal`, `numeric_cast_negative`, `numeric_cast_float_literal`,
+`numeric_cast_arity`, `numeric_cast_const_ok`, `numeric_cast_checked`, `numeric_cast_ignored`,
+`numeric_cast_bool`, `numeric_cast_payload`
+
+**`conv.bits`** For integer types, `T.low_bits(x)` keeps the low bits of a
+wider integer. `T.same_bits(x)` reads an equal-width integer as `T`. Both
+give `T`. Other widths and non-integer operands are errors.
+
+Tests: `numeric_cast_ok`, `numeric_cast_low`, `numeric_cast_same`, `numeric_cast_bits_*`
+
+**`conv.text`** Decimal text in a `str` or `String` converts to a number through
+`Result<T, CastError>`. Malformed input, including leading or trailing
+whitespace, gives `CastError.InvalidText`. Floating-point conversions round
+directly to the nearest value of the destination type, breaking ties toward
+an even significand. A result that rounds to zero retains its sign.
+Overflow gives `CastError.OutOfRange`.
+`String(n)` formats a number or boolean into an owned string. `str(n)` is
+an error because a borrowed string cannot own the formatted text.
+
+Tests: `numeric_cast_text_ok`, `numeric_cast_str`
+
+**`conv.generic`** For a type parameter `T`, `T(0)` has type `T`. Each
+instance checks the literal against its destination. A nonliteral conversion
+to or from a bare type parameter requires identical types.
+
+Tests: `numeric_cast_generic_*`, `numeric_cast_import_ok`, `numeric_cast_ok`
+
 **`conv.user`** A `cast Target(Self self)` block in an `impl` defines a
 conversion. It also applies on its own, but only one step: the compiler never
-chains two conversions.
+chains two conversions. An existing cast to a numeric type can also be
+called as `i64(port)` when the block returns `i64`.
+
+Tests: `numeric_cast_user_ok`
 
 ```silver error="type mismatch: expected i64, found Meters"
 struct Meters { i32 value; }

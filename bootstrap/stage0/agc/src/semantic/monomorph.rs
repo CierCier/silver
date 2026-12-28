@@ -2514,6 +2514,15 @@ impl VisitMut for CallDiscoverer<'_> {
     }
 
     fn expression(&mut self, expr: &mut ast::Expression) {
+        if matches!(
+            expr.ty.numeric_cast.borrow().as_deref(),
+            Some(ast::NumericCast::GenericLiteral)
+        ) {
+            for error in TypeChecker::check_cast_instance(expr) {
+                self.called.errors
+                    .push(Diagnostic::error(error.span, error.message));
+            }
+        }
         if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_mut() {
             self.visit_function_call(function, arguments, expr.span);
         }
