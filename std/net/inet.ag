@@ -311,10 +311,10 @@ bool inet_pton6(str s, u8* out_bytes) {
 
 /// Why a socket address could not be built.
 enum AddrError {
-    InvalidFormat;
-    InvalidAddress;
+    InvalidFormat "display:invalid socket address format";
+    InvalidAddress "display:invalid IP address";
     InvalidPort;
-    PathTooLong;
+    PathTooLong "display:Unix socket path too long";
 }
 
 /// Linux sockaddr_un: family followed by a 108-byte pathname buffer.

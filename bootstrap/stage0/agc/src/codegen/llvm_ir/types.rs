@@ -94,7 +94,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // x87 80-bit floats have no WebAssembly representation: LLVM's wasm
         // backend only models IEEE types, and x86_f80_type is an x86-only
         // target extension. Reject with a clear error instead of crashing the
-        // backend (docs/wasm-target.md, non-goals for v1).
+        // backend (docs/wasm-target.md).
         if crate::codegen::abi::target_is_wasm(Some(
             self.module.get_triple().as_str().to_str().unwrap_or(""),
         )) && matches!(

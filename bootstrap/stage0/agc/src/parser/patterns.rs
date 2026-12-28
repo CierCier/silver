@@ -252,7 +252,7 @@ impl<'t> Parser<'t> {
         let capitalized = name.starts_with(char::is_uppercase);
         // `Type.Variant(..)`, or a bare `Variant(..)` whose enum type the
         // checker infers from the scrutinee (an empty path).
-        let (path, variant) = if capitalized && self.eat(&Token::Dot) {
+        let (path, variant) = if self.eat(&Token::Dot) {
             (
                 vec![ident(name, span)],
                 self.ident("expected variant name in enum pattern")?,

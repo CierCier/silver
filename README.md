@@ -347,10 +347,11 @@ test for new behavior.
 
 - [Language specification](docs/spec/README.md), with [how the language changes](docs/spec/changing-silver.md)
 - [Syntax guide](SYNTAX.md)
-- [Const generics (specification and implementation plan)](docs/const-generics.md)
+- [Const generics](docs/const-generics.md)
 - [Compiler architecture reference](docs/compiler-guide.md)
 - [C ABI and FFI](docs/rust-ffi.md)
 - [WebAssembly target](docs/wasm-target.md)
+- [Windows target](docs/windows-port.md)
 - [Standard library protocols](docs/standards/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Agent working guide](AGENTS.md)

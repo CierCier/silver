@@ -729,6 +729,8 @@ fn collect_imported_generic_types(modules: &[ModuleArtifact]) -> HashMap<String,
                         name: synthetic_identifier(variant.name.clone()),
                         data,
                         discriminant: Some(variant.value),
+                        // The module exports the `Display` impl itself.
+                        display: None,
                         span,
                     }
                 });

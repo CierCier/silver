@@ -1,0 +1,22 @@
+// safety: run-pass
+//
+// A pattern can name the enum, also a const generic one or one with a
+// lowercase name.
+enum Slot<T, const i64 N> { Full(T); Free; }
+enum low { first(i64); none; }
+
+i64 size<T, const i64 N>(&Slot<T, N> slot) {
+    return match *slot { Slot.Full(_value): N, Slot.Free: 0 };
+}
+
+i64 value(low source) {
+    return match source { low.first(n): n, low.none: 0 };
+}
+
+i32 main() {
+    Slot<i64, 4> full = Slot<i64, 4>.Full(3);
+    Slot<i64, 4> free = Slot<i64, 4>.Free;
+    if (size(&full) != 4 || size(&free) != 0) { return 1; }
+    if (value(low.first(7)) != 7 || value(low.none) != 0) { return 2; }
+    return 0;
+}

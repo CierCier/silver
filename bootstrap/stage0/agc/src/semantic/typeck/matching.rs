@@ -156,8 +156,13 @@ impl TypeChecker {
                     "move patterns are only supported on enum payload bindings (Event(move v))",
                     arm.pattern.span,
                 ),
-                (Scrutinee::Enum(name, arguments), ast::PatternKind::Enum { variant, data, .. }) => {
-                    if let Some(data) = data {
+                (Scrutinee::Enum(name, arguments), ast::PatternKind::Enum { path, variant, data }) => {
+                    if let [named] = path.as_slice()
+                        && named.name != *name
+                        && self.enum_defs.contains_key(&named.name)
+                    {
+                        self.error(msg::pattern_of_another_enum(&named.name, &scrutinee_ty), arm.pattern.span);
+                    } else if let Some(data) = data {
                         owned = self.bind_payload(name, &variant.name, arguments, data, locked);
                     }
                 }

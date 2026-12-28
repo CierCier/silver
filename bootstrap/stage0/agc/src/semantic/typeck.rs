@@ -1618,6 +1618,7 @@ impl TypeChecker {
                     let expected = self.current_return.clone();
                     let found = value.as_ref().map(|value| {
                         let found = self.check_expr(value, expected.as_ref());
+                        let found = if expected.is_none() { lambda::as_reference(value, found) } else { found };
                         // Without an expected type, the first `return` decides.
                         let first = self.lambdas.frames.last().and_then(|frame| frame.returns.first());
                         if let Some(result) = expected.clone().or_else(|| first.cloned()) {

@@ -1,0 +1,70 @@
+// safety: run-pass
+//
+// The borrows a lambda carries end with its last use, and a borrow that no
+// capture carries does not count (#331).
+import std.iter;
+import std.mem.vec;
+import std.optional;
+import std.slice;
+
+struct Holder { &i64 r; }
+struct Pair { Holder a; Holder b; }
+
+i64 used_before_change() {
+    i64 n = 1;
+    Holder h = { .r = &n };
+    let f = () => *h.r;
+    i64 seen = f();
+    n = 2;
+    return seen + n;
+}
+
+i64 sibling_field() {
+    i64 n = 1;
+    i64 m = 2;
+    Pair p = { .a = { .r = &n }, .b = { .r = &m } };
+    let f = () => *p.a.r;
+    i64 seen = f();
+    n = 5;
+    return seen + *p.b.r;
+}
+
+i64 replaced_field() {
+    i64 n = 1;
+    i64 m = 2;
+    Holder h = { .r = &n };
+    h.r = &m;
+    let f = () => *h.r;
+    n = 5;
+    return f() + n;
+}
+
+i64 adapter() {
+    i64 n = 1;
+    Holder h = { .r = &n };
+    Vec<i64> v;
+    v.push(4);
+    i64 total = v.iter().map((x) => x + *h.r).filter((x) => x > *h.r).sum();
+    v.push(5);
+    n = 2;
+    return total + n;
+}
+
+i64 generic_call<F{i64()}>(F f, &mut i64 n) { *n = 5; return f(); }
+
+i64 other_argument() {
+    i64 n = 1;
+    i64 m = 2;
+    Holder h = { .r = &n };
+    i64 seen = generic_call(() => *h.r, &mut m);
+    return seen + m;
+}
+
+i32 main() {
+    if (used_before_change() != 3) { return 1; }
+    if (sibling_field() != 3) { return 2; }
+    if (replaced_field() != 7) { return 3; }
+    if (adapter() != 7) { return 4; }
+    if (other_argument() != 6) { return 5; }
+    return 0;
+}

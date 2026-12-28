@@ -2021,3 +2021,38 @@ fn templates_use_macros_of_a_module_that_the_importer_does_not_name() {
         assert_exit(&program, 96, &format!("{cache:?}"));
     }
 }
+
+#[test]
+fn an_imported_enum_prints_its_display_tags() {
+    let project = Project::new("imported-display-tags");
+    project.write(
+        "failure.ag",
+        r#"enum Failure { At(i64) "display:bad byte at {}"; TooLong; }
+enum Slot<T> { Full(T) "display:slot holds {}"; Free; }
+enum block<T, const i64 N> { empty; first(T) "display:first {}"; }
+Failure late() { return Failure.At(17); }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import failure;
+import std.display;
+String show<T{Display}>(T value) { return @format("[{}]", value); }
+i32 main() {
+    Slot<i64> full = Slot<i64>.Full(8);
+    String text = @format("{}, {}, {}, {}", late(), Failure.TooLong, full, show(Failure.At(9)));
+    if (!text.equals("bad byte at 17, TooLong, slot holds 8, [bad byte at 9]")) { return 1; }
+    block<i64, 4> first = block<i64, 4>.first(8);
+    block<i64, 4> empty = block<i64, 4>.empty;
+    String lower = @format("{}, {}", first, empty);
+    if (!lower.equals("first 8, empty")) { return 2; }
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--cache-dir", "cache"], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}

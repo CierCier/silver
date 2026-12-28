@@ -151,6 +151,12 @@ i32 main() {
 
     test_start("json: error offsets");
 
+    JsonError invalid = JsonError.invalid();
+    JsonError located = JsonError.at_index(17);
+    String diagnostic = @format("{} / {}", invalid, located);
+    assert_true(diagnostic.equals("invalid JSON / invalid JSON at byte 17"), "display includes only known offsets");
+    assert_true(located.offset() == 17, "formatting preserves the error");
+
     // A malformed payload reports the byte offset where decoding stopped.
     Result<i64, JsonError> bad = @from_json(i64, "{\"id\": \"str\"}");
     assert_true(bad.is_err(), "wrong-typed value fails");
