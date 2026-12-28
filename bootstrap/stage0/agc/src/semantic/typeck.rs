@@ -406,6 +406,7 @@ struct FunctionSig {
     /// source is a signature-only placeholder with no body, and any
     /// monomorphized instance must be emitted as an external declaration.
     is_imported: bool,
+    visibility: ast::Visibility,
 }
 
 fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
@@ -442,6 +443,9 @@ struct TraitImpl {
 struct StructDef {
     type_params: Vec<String>,
     fields: HashMap<String, Type>,
+    /// Private fields mapped to their declaring file id (`None` for fields
+    /// imported from a precompiled `.agm` module).
+    private_fields: HashMap<String, Option<u32>>,
     /// Field names as declared, for positional initializers.
     field_order: Vec<String>,
     /// Marked `#[safe]`: trusted to cross a thread boundary.
@@ -830,6 +834,7 @@ impl TypeChecker {
                 }),
                 is_variadic: export.is_variadic,
                 is_imported: true,
+                visibility: ast::Visibility::Public,
             });
 
         let Some((owner_name, method_name)) = export.name.split_once("::") else {
@@ -918,12 +923,19 @@ impl TypeChecker {
             .collect();
         // Register only a complete definition; an empty struct is one.
         if fields.len() == export.fields.len() {
+            let private_fields = export
+                .fields
+                .iter()
+                .filter(|field| field.is_private)
+                .map(|field| (field.name.clone(), None))
+                .collect();
             self.struct_defs.insert(
                 export.name.clone(),
                 StructDef {
                     type_params: export.type_params.clone(),
                     field_order: export.fields.iter().map(|f| f.name.clone()).collect(),
                     fields,
+                    private_fields,
                     thread_safe: export.thread_safe,
                     packed: export.layout.is_some_and(|layout| layout.packed),
                 },
@@ -1022,6 +1034,12 @@ impl TypeChecker {
                     let has = |test: fn(&crate::types::StructAttributes) -> bool| {
                         attributes.as_ref().is_ok_and(test)
                     };
+                    let private_fields = struct_item
+                        .fields
+                        .iter()
+                        .filter(|field| matches!(field.visibility, ast::Visibility::Private))
+                        .map(|field| (field.name.name.clone(), Some(field.name.span.file)))
+                        .collect();
                     self.struct_defs.insert(
                         struct_item.name.name.clone(),
                         StructDef {
@@ -1032,6 +1050,7 @@ impl TypeChecker {
                                 .map(|field| field.name.name.clone())
                                 .collect(),
                             fields,
+                            private_fields,
                             thread_safe: has(|attributes| attributes.safe),
                             packed: has(|attributes| attributes.packed),
                         },
@@ -1964,10 +1983,16 @@ impl TypeChecker {
                     if let Some(sigs) = self.functions.get(&ident.name).and_then(|syms| {
                         syms.first().and_then(|sym| self.function_symbols.get(sym))
                     }) {
-                        return Type::Function {
+                        let is_private = matches!(sigs.visibility, ast::Visibility::Private)
+                            && crate::lexer::outside_file(sigs.source.name.span.file, ident.span.file);
+                        let fn_ty = Type::Function {
                             params: sigs.params.clone(),
                             return_type: Box::new(sigs.return_type.clone()),
                         };
+                        if is_private {
+                            self.error(msg::private_item("function", &ident.name), ident.span);
+                        }
+                        return fn_ty;
                     }
                     if let Some(sigs) = self.imported_functions.get(&ident.name)
                         && let Some(sig) = sigs.first()
@@ -2496,16 +2521,22 @@ impl TypeChecker {
                         || item.attributes.iter().any(|attr| {
                             attr.name.name == crate::semantic::monomorph::MODULE_IMPORT_ATTR
                         });
-                    self.collect_function_item(func, is_var, !synthetic, table);
+                    // The const-generic resolver checked access before replacing the call.
+                    let visibility = if crate::semantic::monomorph::is_monomorph_instance(&item.attributes) {
+                        ast::Visibility::Public
+                    } else {
+                        item.visibility.clone()
+                    };
+                    self.collect_function_item(func, is_var, !synthetic, visibility, table);
                 }
                 ast::ItemKind::ExternFunction(func) => {
                     let stub = extern_stub(&func.name, &func.signature);
-                    self.collect_function_item(&stub, func.signature.is_variadic, false, table);
+                    self.collect_function_item(&stub, func.signature.is_variadic, false, item.visibility.clone(), table);
                 }
                 ast::ItemKind::ExternBlock(block) => {
                     for func in &block.functions {
                         let stub = extern_stub(&func.name, &func.signature);
-                        self.collect_function_item(&stub, func.signature.is_variadic, false, table);
+                        self.collect_function_item(&stub, func.signature.is_variadic, false, item.visibility.clone(), table);
                     }
                 }
                 _ => {}
@@ -2581,6 +2612,7 @@ impl TypeChecker {
         func: &ast::FunctionItem,
         is_variadic: bool,
         reject_duplicate: bool,
+        visibility: ast::Visibility,
         table: &mut CompilerSymbolTable,
     ) {
         let type_params: Vec<String> = Self::type_param_names(func.generics.as_ref()).collect();
@@ -2632,6 +2664,7 @@ impl TypeChecker {
                 source: std::sync::Arc::new(func.clone()),
                 is_variadic,
                 is_imported: false,
+                visibility,
             });
         let overloads = self.functions.entry(func.name.name.clone()).or_default();
         // Identical redeclarations (e.g. the same `extern "C"` prototype
@@ -5913,6 +5946,29 @@ impl TypeChecker {
         }
     }
 
+    fn check_struct_field_visibility(
+        &mut self,
+        struct_ty: &Type,
+        field_name: &str,
+        use_span: Span,
+    ) {
+        let mut current = struct_ty;
+        while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = current {
+            current = inner.as_ref();
+        }
+        if let Type::Named { path, .. } = current
+            && let Some(struct_name) = path.last()
+            && let Some(def) = self.struct_defs.get(struct_name)
+            && let Some(&decl_file) = def.private_fields.get(field_name)
+            && decl_file.is_none_or(|file| crate::lexer::outside_file(file, use_span.file))
+        {
+            self.error(
+                msg::private_member("field", struct_name, field_name),
+                use_span,
+            );
+        }
+    }
+
     fn check_initializer(
         &mut self,
         items: &[ast::InitializerItem],
@@ -5940,11 +5996,12 @@ impl TypeChecker {
         // The element a positional item fills: the one after the last filled.
         let mut next = 0i128;
         for (position, item) in items.iter().enumerate() {
-            let (value, field) = match item {
-                ast::InitializerItem::Field { name, value } => (value, Some(&name.name)),
+            let (value, field, item_span) = match item {
+                ast::InitializerItem::Field { name, value } => (value, Some(&name.name), name.span),
                 ast::InitializerItem::Positional(value) => (
                     value,
                     struct_fields.as_ref().and_then(|fields| fields.get(position)),
+                    value.span,
                 ),
                 ast::InitializerItem::Index { index, value } => {
                     self.check_expr(index, None);
@@ -5952,9 +6009,12 @@ impl TypeChecker {
                         Some(at) => next = at,
                         None => self.error(msg::array_designator_not_constant(), index.span),
                     }
-                    (value, None)
+                    (value, None, value.span)
                 }
             };
+            if let (Some(expected_ty), Some(field_name)) = (expected, field) {
+                self.check_struct_field_visibility(expected_ty, field_name, item_span);
+            }
             if designated
                 && let Some(count) = elements
                 && !(0..count).contains(&next)

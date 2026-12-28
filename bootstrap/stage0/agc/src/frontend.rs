@@ -562,7 +562,7 @@ impl Frontend {
         self.program.items.retain(|item| {
             !matches!(&item.kind, ast::ItemKind::Function(function) if function.name.name == "main")
         });
-        let file = lexer::register_source("<test_harness>", &harness);
+        let file = lexer::register_derived_source(self.file, "<test_harness>", &harness);
         // The harness is written above, so it parses.
         if let Ok(program) = crate::parser::parse_source(&harness, file) {
             self.program.items.extend(program.items);

@@ -514,6 +514,11 @@ impl TypeChecker {
             return (Type::Unknown, arg_types);
         };
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
+        if matches!(candidate.visibility, ast::Visibility::Private)
+            && crate::lexer::outside_file(candidate.source.name.span.file, span.file)
+        {
+            self.error(msg::private_item("function", &ident.name), span);
+        }
         let callee = Callee {
             name: &ident.name,
             is_method: false,
@@ -1147,6 +1152,14 @@ impl TypeChecker {
             return None;
         }
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
+        if matches!(candidate.source_method.visibility, ast::Visibility::Private)
+            && crate::lexer::outside_file(candidate.source_method.name.span.file, site.span.file)
+        {
+            self.error(
+                msg::private_member("method", &candidate.owner, name),
+                site.span,
+            );
+        }
         let callee = Callee {
             name,
             is_method: true,

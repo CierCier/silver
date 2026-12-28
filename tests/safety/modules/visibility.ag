@@ -1,0 +1,22 @@
+private const i32 secret_number = 21;
+private type HiddenNumber = i32;
+private struct HiddenState { HiddenNumber value; }
+
+struct Vault { private i32 code; }
+
+private i32 double_secret(i32 n) { return n * 2; }
+
+impl Vault {
+    private i32 read_code(&self) { return self.code; }
+    i32 read(&self) { return self.read_code(); }
+}
+
+Vault make_vault() {
+    HiddenState state = { secret_number };
+    Vault vault = { .code = double_secret(state.value) };
+    return vault;
+}
+private macro hidden_value(x) { return x; }
+
+private i64 private_extent<const i64 N>() { return N; }
+private struct PrivateBlock<const i64 N> { i32 data[N]; }

@@ -489,6 +489,7 @@ fn module_field(name: String, type_key: String) -> ModuleField {
         name,
         type_key,
         tags: Default::default(),
+        is_private: false,
     }
 }
 

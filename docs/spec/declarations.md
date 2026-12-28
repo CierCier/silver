@@ -11,6 +11,11 @@ Selecting names does not hide the module's other items.
 **`decl.visibility`** Items, fields and methods are public. `private` limits one to
 the file that declares it. There is no `pub`.
 
+```silver run
+private i32 twice(i32 n) { return n * 2; }
+i32 main() { return twice(21) - 42; }
+```
+
 **`decl.unique`** Two types, two globals or two functions of one module cannot
 have the same name. Nor can two fields of one struct, two variants of one enum or
 two parameters of one function. The exception is functions whose parameter types

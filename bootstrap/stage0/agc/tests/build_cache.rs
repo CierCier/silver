@@ -830,6 +830,38 @@ fn files_with_extension(dir: &Path, extension: &str) -> Vec<PathBuf> {
 }
 
 #[test]
+fn cached_modules_keep_private_declarations_out_of_reach() {
+    let p = Project::new("private-declarations");
+    p.write("helper.ag", include_str!("../../../../tests/safety/modules/visibility.ag"));
+    p.write("main.ag", "import helper; i32 main() { Vault v = make_vault(); return v.read(); }");
+    for flags in [&["--no-cache"][..], &["--cache-dir", "cache"]] {
+        let (build, bin) = p.link(flags, "program");
+        assert_success(&build, "public method");
+        assert_exit(&bin, 42, "private implementation");
+    }
+    for expr in ["double_secret(1)", "secret_number", "v.read_code()", "v.code", "renamed_secret(1)"] {
+        p.write("main.ag", &format!(
+            "import helper {{ double_secret as renamed_secret }}; i32 main() {{ Vault v = make_vault(); return {expr}; }}"
+        ));
+        let build = p.cached(&[]);
+        assert!(!build.success && build.stderr.contains(expr), "{expr}: {}", build.stderr);
+    }
+}
+
+#[test]
+fn a_module_preserves_private_field_visibility() {
+    let p = Project::new("private-field");
+    p.write("helper.ag", "struct Vault { private i32 code; }\n");
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    p.write("main.ag", "import helper; i32 read(&Vault v) { return v.code; }\n");
+    let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && stderr.contains("field 'code' on 'Vault' is private"), "{stderr}");
+}
+
+#[test]
 fn a_module_publishes_only_what_its_source_declares() {
     // The module makes an instance of its own impl and lowers a lambda, both
     // with spans inside its source.

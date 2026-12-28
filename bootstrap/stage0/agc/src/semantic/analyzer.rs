@@ -26,6 +26,7 @@ enum SymbolKind {
 pub struct Analyzer {
     errors: Vec<SemanticError>,
     symbols: HashMap<String, SymbolKind>,
+    private_names: HashMap<String, u32>,
     type_params: Vec<HashSet<String>>,
     /// The names bound in each enclosing block.
     scopes: Vec<HashSet<String>>,
@@ -45,6 +46,7 @@ impl Analyzer {
         Self {
             errors: Vec::new(),
             symbols: HashMap::default(),
+            private_names: HashMap::default(),
             type_params: Vec::new(),
             scopes: Vec::new(),
             imported_symbols: HashMap::default(),
@@ -96,39 +98,65 @@ impl Analyzer {
         }
     }
 
+    fn check_visibility(&mut self, name: &ast::Identifier) {
+        if let Some(&file) = self.private_names.get(&name.name)
+            && crate::lexer::outside_file(file, name.span.file)
+        {
+            let kind = match self.has_symbol(&name.name) {
+                Some(SymbolKind::GlobalVariable | SymbolKind::ExternVariable) => "global",
+                Some(SymbolKind::Trait) => "trait",
+                _ => "type",
+            };
+            self.errors.push(SemanticError {
+                message: msg::private_item(kind, &name.name),
+                span: name.span,
+            });
+        }
+    }
+
     fn collect_symbols(&mut self, program: &ast::Program) {
         for item in &program.items {
+            let mut register = |name: &ast::Identifier, kind: SymbolKind| {
+                // Functions need the selected overload before visibility is known.
+                if kind != SymbolKind::Function
+                    && item.visibility == ast::Visibility::Private
+                    && !super::monomorph::is_monomorph_instance(&item.attributes)
+                {
+                    self.private_names.insert(name.name.clone(), name.span.file);
+                }
+                self.insert_symbol(name, kind);
+            };
             match &item.kind {
                 ast::ItemKind::Struct(struct_item) => {
-                    self.insert_symbol(&struct_item.name, SymbolKind::Struct);
+                    register(&struct_item.name, SymbolKind::Struct);
                 }
                 ast::ItemKind::Enum(enum_item) => {
-                    self.insert_symbol(&enum_item.name, SymbolKind::Enum);
+                    register(&enum_item.name, SymbolKind::Enum);
                 }
                 ast::ItemKind::Trait(trait_item) => {
-                    self.insert_symbol(&trait_item.name, SymbolKind::Trait);
+                    register(&trait_item.name, SymbolKind::Trait);
                 }
                 ast::ItemKind::TypeAlias(alias) => {
-                    self.insert_symbol(&alias.name, SymbolKind::TypeAlias);
+                    register(&alias.name, SymbolKind::TypeAlias);
                 }
                 ast::ItemKind::Function(func) => {
-                    self.insert_symbol(&func.name, SymbolKind::Function);
+                    register(&func.name, SymbolKind::Function);
                 }
                 ast::ItemKind::GlobalVariable(var) => {
-                    self.insert_symbol(&var.name, SymbolKind::GlobalVariable);
+                    register(&var.name, SymbolKind::GlobalVariable);
                 }
                 ast::ItemKind::ExternFunction(func) => {
-                    self.insert_symbol(&func.name, SymbolKind::Function);
+                    register(&func.name, SymbolKind::Function);
                 }
                 ast::ItemKind::ExternVariable(var) => {
-                    self.insert_symbol(&var.name, SymbolKind::ExternVariable);
+                    register(&var.name, SymbolKind::ExternVariable);
                 }
                 ast::ItemKind::ExternBlock(block) => {
                     for func in &block.functions {
-                        self.insert_symbol(&func.name, SymbolKind::Function);
+                        register(&func.name, SymbolKind::Function);
                     }
                     for var in &block.variables {
-                        self.insert_symbol(&var.name, SymbolKind::ExternVariable);
+                        register(&var.name, SymbolKind::ExternVariable);
                     }
                 }
                 _ => {}
@@ -202,6 +230,7 @@ impl Analyzer {
         if let Some(trait_ref) = &impl_item.trait_ref
             && trait_ref.path.len() == 1
         {
+            self.check_visibility(&trait_ref.path[0]);
             let name = &trait_ref.path[0].name;
             if self.has_symbol(name).is_none() {
                 let suggestion = self.trait_suggestion(name);
@@ -319,6 +348,7 @@ impl Analyzer {
             let Some(last) = path.last() else {
                 continue;
             };
+            self.check_visibility(last);
             let name = &last.name;
             if path.len() == 1
                 && (name == crate::traits::BUILTIN_COPY || name == crate::traits::BUILTIN_CALLABLE)
@@ -422,6 +452,7 @@ impl Analyzer {
             return;
         }
         if self.has_symbol(&ident.name).is_some() {
+            self.check_visibility(ident);
             return;
         }
 
@@ -547,12 +578,6 @@ impl<'ast> Visit<'ast> for Analyzer {
                 walk_item(self, item);
                 self.pop_type_params();
             }
-            ast::ItemKind::ExternBlock(block) => {
-                for func in &block.functions {
-                    self.check_attributes(&func.attributes);
-                }
-                walk_item(self, item);
-            }
             ast::ItemKind::Function(func) => {
                 self.push_type_params(func.generics.as_ref());
                 self.check_generics_bounds(func.generics.as_ref());
@@ -562,7 +587,18 @@ impl<'ast> Visit<'ast> for Analyzer {
             ast::ItemKind::Trait(trait_item) => self.check_trait(trait_item),
             ast::ItemKind::Impl(impl_item) => self.check_impl(impl_item),
             ast::ItemKind::GlobalVariable(_) => walk_item(self, item),
+            ast::ItemKind::TypeAlias(alias) => PrivateTypes(self).ty(&alias.type_def),
             ast::ItemKind::ExternVariable(var) => self.ty(&var.var_type),
+            ast::ItemKind::ExternFunction(f) => PrivateTypes(self).signature(&f.signature),
+            ast::ItemKind::ExternBlock(block) => {
+                for f in &block.functions {
+                    self.check_attributes(&f.attributes);
+                    PrivateTypes(self).signature(&f.signature);
+                }
+                for var in &block.variables {
+                    PrivateTypes(self).ty(&var.var_type);
+                }
+            }
             _ => {}
         }
     }
@@ -573,8 +609,11 @@ impl<'ast> Visit<'ast> for Analyzer {
         self.pop_var_scope();
     }
 
-    /// The annotation is left to the type checker.
+    /// Annotation validity is left to the type checker. Check privacy before aliases expand.
     fn local(&mut self, local: &'ast ast::LetStatement) {
+        if let Some(ty) = &local.type_annotation {
+            PrivateTypes(self).ty(ty);
+        }
         if let Some(value) = &local.initializer {
             self.expression(value);
         }
@@ -601,6 +640,7 @@ impl<'ast> Visit<'ast> for Analyzer {
                                     span: arg.span,
                                 });
                             }
+                            Some([arg]) => PrivateTypes(self).ty(arg),
                             Some(args) => self.errors.push(SemanticError {
                                 message: msg::ptr_arity(args.len()),
                                 span: ty.span,
@@ -618,6 +658,9 @@ impl<'ast> Visit<'ast> for Analyzer {
             }
             _ => None,
         };
+        if let Some(name) = name {
+            self.check_visibility(name);
+        }
         if let Some(name) = name
             && self.has_symbol(&name.name).is_none()
             && !self.imported_types.contains(&name.name)
@@ -645,7 +688,8 @@ impl<'ast> Visit<'ast> for Analyzer {
                 self.pop_var_scope();
             }
             ast::ExpressionKind::Identifier(ident) => self.resolve_var(ident),
-            ast::ExpressionKind::TypeName(_) | ast::ExpressionKind::MacroCall { .. } => {}
+            ast::ExpressionKind::TypeName(ty) => PrivateTypes(self).ty(ty),
+            ast::ExpressionKind::MacroCall { .. } => {}
             ast::ExpressionKind::Binary { left, operator, .. } => {
                 if *operator == ast::BinaryOperator::Assign || operator.is_compound_assignment() {
                     self.mark_mutated(left);
@@ -705,7 +749,10 @@ impl<'ast> Visit<'ast> for Analyzer {
                     self.pop_var_scope();
                 }
             }
-            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
+            ast::ExpressionKind::Cast { expression, target_type } => {
+                PrivateTypes(self).ty(target_type);
+                self.expression(expression);
+            }
             ast::ExpressionKind::ForIn { binding, iterable, body, .. } => {
                 self.expression(iterable);
                 self.push_var_scope();
@@ -715,6 +762,28 @@ impl<'ast> Visit<'ast> for Analyzer {
             }
             _ => walk_expression(self, expr),
         }
+    }
+}
+
+struct PrivateTypes<'a>(&'a mut Analyzer);
+
+impl PrivateTypes<'_> {
+    fn signature(&mut self, signature: &ast::FunctionSignature) {
+        self.function(None, &signature.parameters, signature.return_type.as_ref(), None);
+    }
+}
+
+impl<'ast> Visit<'ast> for PrivateTypes<'_> {
+    fn ty(&mut self, ty: &'ast ast::Type) {
+        let name = match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => named.path.last(),
+            ast::TypeKind::Generic(generic) => Some(&generic.name),
+            _ => None,
+        };
+        if let Some(name) = name && !self.0.is_type_param(&name.name) {
+            self.0.check_visibility(name);
+        }
+        walk_type(self, ty);
     }
 }
 

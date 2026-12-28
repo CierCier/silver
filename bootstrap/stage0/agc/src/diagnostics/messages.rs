@@ -171,6 +171,14 @@ pub fn unknown_function(name: &str, suggestion: &str) -> String {
     format!("unknown function '{name}'{suggestion}")
 }
 
+pub fn private_item(kind: &str, name: &str) -> String {
+    format!("{kind} '{name}' is private to its declaring file")
+}
+
+pub fn private_member(kind: &str, owner: &impl Display, name: &str) -> String {
+    format!("{kind} '{name}' on '{owner}' is private to its declaring file")
+}
+
 pub fn unknown_field(field: &str, ty: &impl Display, suggestion: &str) -> String {
     format!("unknown field '{field}' on type {ty}{suggestion}")
 }

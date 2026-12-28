@@ -715,6 +715,11 @@ fn compile_input(
         return;
     }
     link.add(&unit, loader, plan);
+    let artifact = is_module.then(|| {
+        let code = ModuleCodeArtifacts { has_static_library: !plan.cli.shared, has_shared_library: plan.cli.shared };
+        let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
+        unit.publish(names, (input, &source), plan.target(), code, link.native_libs.clone())
+    });
     if is_module {
         unit.export_own_items(false);
     }
@@ -742,11 +747,6 @@ fn compile_input(
         inline_global_owner: None,
         split: false,
     };
-    let artifact = is_module.then(|| {
-        let code = ModuleCodeArtifacts { has_static_library: !plan.cli.shared, has_shared_library: plan.cli.shared };
-        let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
-        unit.publish(names, (input, &source), plan.target(), code, link.native_libs.clone())
-    });
     let methods = LateMethods::new(&unit.program, &unit.imported_templates.items, std::mem::take(&mut unit.checker));
     let codegen = |options| CodegenInput {
         program: &unit.program,

@@ -36,7 +36,7 @@ const MAX_EXPANSION_DEPTH: usize = 128;
 
 /// Expands all user-defined macros throughout the program.
 struct MacroContext<'a> {
-    macro_table: &'a HashMap<String, MacroDef>,
+    macro_table: &'a HashMap<String, (MacroDef, ast::Visibility)>,
     struct_defs: &'a HashMap<String, ast::StructItem>,
     ret_type: Option<ast::Type>,
     scope_types: HashMap<String, ast::Type>,
@@ -53,7 +53,7 @@ struct MacroContext<'a> {
 
 /// Expands all user-defined macros throughout the program.
 pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError> {
-    let mut macro_table: HashMap<String, MacroDef> = HashMap::default();
+    let mut macro_table: HashMap<String, (MacroDef, ast::Visibility)> = HashMap::default();
     let mut struct_defs: HashMap<String, ast::StructItem> = HashMap::default();
     let mut fn_signatures: HashMap<String, Vec<ast::Type>> = HashMap::default();
 
@@ -65,7 +65,7 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
     for item in &program.items {
         match &item.kind {
             ItemKind::Macro(def) => {
-                macro_table.insert(def.name.name.clone(), def.clone());
+                macro_table.insert(def.name.name.clone(), (def.clone(), item.visibility.clone()));
             }
             ItemKind::Struct(s) => {
                 struct_defs.insert(s.name.name.clone(), s.clone());
@@ -188,9 +188,18 @@ impl MacroContext<'_> {
         let ExpressionKind::MacroCall { name, args } = expr.kind.as_ref() else {
             return;
         };
-        let Some(def) = self.macro_table.get(&name.name) else {
+        let Some((def, visibility)) = self.macro_table.get(&name.name) else {
             return;
         };
+        if matches!(visibility, ast::Visibility::Private)
+            && crate::lexer::outside_file(def.name.span.file, expr.span.file)
+        {
+            self.errors.push(SemanticError {
+                message: msg::private_item("macro", &name.name),
+                span: expr.span,
+            });
+            return;
+        }
         let mut type_args: Vec<ast::Type> = Vec::new();
         let mut call_args: Vec<Expression> = Vec::new();
         for argument in args {

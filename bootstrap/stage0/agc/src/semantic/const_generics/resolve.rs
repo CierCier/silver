@@ -407,6 +407,12 @@ impl Engine {
                         span: s,
                     }));
                 } else {
+                    let declaration = &self.data[&name];
+                    if declaration.visibility == Visibility::Private
+                        && crate::lexer::outside_file(declaration.span.file, s.file)
+                    {
+                        return fail(s, messages::private_item("type", &name));
+                    }
                     if let Some(rank_idx) = kernel_rank_arg_index(&name, self.data[&name].span.file)
                         && let Some(Arg::Value(rank_val)) = actual.get(rank_idx)
                         && let Some(rank) = rank_val.as_int()
@@ -459,6 +465,7 @@ impl Engine {
                             self.lowered.obligations.push(bounds);
                         }
                         item.visibility = Visibility::Private;
+                        item.attributes.push(super::super::monomorph::monomorph_instance_attr());
                         // Publish concrete fields now: a later call in the
                         // same body can infer from `&a.data`.
                         let fields = match &item.kind {
@@ -1060,6 +1067,9 @@ impl Engine {
             }
             return Err(last.unwrap());
         };
+        if item.visibility == Visibility::Private && crate::lexer::outside_file(item.span.file, func.span.file) {
+            return fail(func.span, messages::private_item("function", &name));
+        }
         let ItemKind::Function(f) = &mut item.kind else {
             unreachable!()
         };

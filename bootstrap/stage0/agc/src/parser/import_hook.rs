@@ -715,6 +715,9 @@ fn build_item_aliases(
             continue;
         }
         for item in program_items {
+            if matches!(item.visibility, ast::Visibility::Private) {
+                continue;
+            }
             let mut kind = item.kind.clone();
             let name = match &mut kind {
                 ast::ItemKind::Function(func) => &mut func.name,

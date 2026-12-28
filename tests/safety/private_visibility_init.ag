@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: field 'code' on 'Vault' is private
+// error: private_visibility_init.ag:7
+// error: private_visibility_init.ag:8
+import tests.safety.modules.visibility;
+i32 main() {
+    Vault named = { .code = 1 };
+    Vault positional = { 2 };
+    return named.read() + positional.read();
+}

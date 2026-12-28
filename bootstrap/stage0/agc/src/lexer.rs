@@ -421,6 +421,11 @@ pub fn belongs_to(file: u32, owner: u32) -> bool {
         })
 }
 
+/// Unregistered spans have no source boundary. Generated code belongs to its source.
+pub(crate) fn outside_file(declaration: u32, usage: u32) -> bool {
+    declaration != 0 && usage != 0 && !belongs_to(usage, declaration)
+}
+
 /// The registered source text covered by `span`, if any.
 pub fn slice_span(span: Span) -> Option<String> {
     let index = (span.file as usize).checked_sub(1)?;

@@ -1,0 +1,11 @@
+// safety: compile-fail
+// flags: --no-cache
+// error: function 'double_secret' is private
+// error: method 'read_code' on 'Vault' is private
+// error: field 'code' on 'Vault' is private
+import tests.safety.modules.visibility;
+
+i32 main() {
+    Vault vault = make_vault();
+    return double_secret(vault.code) + vault.read_code();
+}

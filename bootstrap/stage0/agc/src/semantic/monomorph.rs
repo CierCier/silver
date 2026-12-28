@@ -41,7 +41,7 @@ fn marker_attr(name: &str) -> ast::Attribute {
 }
 
 fn has_marker(attributes: &[ast::Attribute], name: &str) -> bool {
-    attributes.iter().any(|attr| attr.name.name == name)
+    attributes.iter().any(|attr| attr.span.file == 0 && attr.name.name == name)
 }
 
 pub(crate) fn monomorph_instance_attr() -> ast::Attribute {
@@ -1663,7 +1663,7 @@ fn in_scope(scopes: &[HashSet<String>], name: &str) -> bool {
     scopes.iter().any(|scope| scope.contains(name))
 }
 
-fn is_impl_instance(item: &ast::ImplItem) -> bool {
+pub(crate) fn is_impl_instance(item: &ast::ImplItem) -> bool {
     item.items.iter().any(|member| match member {
         ast::ImplItemKind::Function(method) => is_monomorph_instance(&method.attributes),
         _ => false,

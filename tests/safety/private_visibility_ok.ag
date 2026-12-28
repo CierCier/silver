@@ -1,0 +1,8 @@
+// safety: run-pass
+import tests.safety.modules.visibility;
+
+i32 main() {
+    i32 secret_number = 42;
+    Vault vault = make_vault();
+    return vault.read() == secret_number ? 0 : 1;
+}

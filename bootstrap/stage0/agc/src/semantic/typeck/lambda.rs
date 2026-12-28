@@ -557,7 +557,7 @@ impl TypeChecker {
                 body: lowered_body,
             };
             let mut symbols = std::mem::take(&mut self.lambdas.symbols);
-            self.collect_function_item(&function, false, false, &mut symbols);
+            self.collect_function_item(&function, false, false, ast::Visibility::Private, &mut symbols);
             self.lambdas.symbols = symbols;
             self.lambdas
                 .items
@@ -732,6 +732,7 @@ impl TypeChecker {
                     .iter()
                     .map(|field| (field.name.name.clone(), Type::from_ast(&field.field_type)))
                     .collect(),
+                private_fields: HashMap::default(),
                 // Captures are checked field by field.
                 thread_safe: false,
                 packed: false,

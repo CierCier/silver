@@ -17,7 +17,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x1b";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x1c";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleArtifact {
@@ -280,6 +280,7 @@ pub struct ModuleField {
     pub name: String,
     pub type_key: String,
     pub tags: FxHashMap<String, String>,
+    pub is_private: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -780,6 +781,7 @@ fn module_field(field: &ast::Field) -> ModuleField {
         name: field.name.name.clone(),
         type_key: type_key(&field.field_type),
         tags: field.tags.clone(),
+        is_private: matches!(field.visibility, ast::Visibility::Private),
     }
 }
 
@@ -819,7 +821,12 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
     let items: Vec<&ast::Item> = program
         .items
         .iter()
-        .filter(|item| lexer::belongs_to(item.span.file, lib_file) && !matches!(item.visibility, ast::Visibility::Private))
+        .filter(|item| lexer::belongs_to(item.span.file, lib_file))
+        .filter(|item| {
+            // Generated impls have internal linkage, but public instances still need symbols.
+            item.visibility == ast::Visibility::Public
+                || matches!(&item.kind, ast::ItemKind::Impl(imp) if crate::semantic::monomorph::is_impl_instance(imp))
+        })
         .collect();
     let overloaded = overloaded_names(&items);
     let mut program_consts = crate::const_fold::ProgramConsts::new(program);
