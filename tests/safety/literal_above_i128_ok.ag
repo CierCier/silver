@@ -1,0 +1,41 @@
+// safety: run-pass
+//
+// A literal that only a `u128` holds keeps its value wherever a `u128` or an
+// exact float is expected. A shift of literals runs in the type it takes.
+import std.mem.vec;
+
+u128 same(u128 x) { return x; }
+u128 read(&u128 x) { return *x; }
+f64 float(f64 x) { return x; }
+i32 pick(i32 x) { return 1; }
+i32 pick(i128 x) { return 2; }
+i32 pick(u128 x) { return 3; }
+T identity<T>(T x) { return x; }
+
+i32 main() {
+    u128 max = 340282366920938463463374607431768211455;
+    u128 half = 170141183460469231731687303715884105728;
+    if (same(340282366920938463463374607431768211455) != max || same(170141183460469231731687303715884105728 + 1) != half + 1) { return 1; }
+    if (read(340282366920938463463374607431768211455) != max || identity<u128>(340282366920938463463374607431768211455) != max) { return 2; }
+    if (pick(340282366920938463463374607431768211455) != 3 || pick(170141183460469231731687303715884105728 + 1) != 3 || pick(1 << 100) != 2) { return 3; }
+    u128(u128) pointer = same;
+    if (pointer(340282366920938463463374607431768211455) != max) { return 4; }
+    Vec<u128> values;
+    values.push(340282366920938463463374607431768211455);
+    if (*values.get_ref(0) != max) { return 5; }
+
+    f64 expected = 1.0;
+    for (i32 i = 0; i < 127; i += 1) { expected *= 2.0; }
+    f64 stored = 170141183460469231731687303715884105728;
+    if (stored != expected || float(170141183460469231731687303715884105728) != expected) { return 6; }
+    if ((f64)170141183460469231731687303715884105728 != expected || !(stored == 170141183460469231731687303715884105728)) { return 7; }
+
+    if (u128(170141183460469231731687303715884105728 + 1) != half + 1 || (u128)340282366920938463463374607431768211455 != max) { return 8; }
+    if (u64.low_bits(340282366920938463463374607431768211455) != 18446744073709551615) { return 9; }
+    let wide = 1 << 100;
+    i128 declared = 1 << 100;
+    u128 top = 1 << 127;
+    if (declared != wide || top != half || same(1 << 127) != half) { return 11; }
+    if (wide >> 100 != 1 || u32.low_bits(1 << 100) != 0) { return 10; }
+    return 0;
+}

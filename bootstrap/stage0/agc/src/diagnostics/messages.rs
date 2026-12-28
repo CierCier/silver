@@ -1109,6 +1109,11 @@ pub fn float_pattern_overflows(ty: impl Display) -> String {
     format!("floating-point pattern literal overflows '{ty}'; use 'inf' or '-inf' to match infinity")
 }
 
+pub fn integer_literal_does_not_fit(negated: bool, magnitude: u128, ty: impl Display) -> String {
+    let sign = if negated { "-" } else { "" };
+    format!("integer literal {sign}{magnitude} does not fit in type {ty}")
+}
+
 pub fn argument_value_does_not_fit(position: usize, value: i128, ty: impl Display) -> String {
     format!("; argument {position} is {value}, which does not fit in type {ty}")
 }

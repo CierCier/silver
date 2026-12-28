@@ -1157,6 +1157,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
                 // The lexer stores values in [2^127, 2^128) as negative i128 bits.
+                if *value < 0
+                    && let Some(ty) = self.recorded_expr_type(expr)
+                    && let BasicTypeEnum::FloatType(float_ty) = self.lower_basic_type(&ty)?
+                {
+                    let magnitude = (*value as u128).to_string();
+                    // Decimal digits from `u128::to_string` are always a valid LLVM float literal.
+                    return Ok(unsafe { float_ty.const_float_from_string(&magnitude) }.as_basic_value_enum());
+                }
                 let is_u128 = *value < 0
                     && self.recorded_integer_type(expr).is_some_and(|ty| {
                         matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::U128))
