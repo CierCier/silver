@@ -204,12 +204,16 @@ pub(crate) fn fold_const_binary(
 ) -> Option<ConstOperand> {
     use ast::BinaryOperator as Op;
     // Like the runtime operation: mixed widths widen to the wider operand,
-    // and the left operand's signedness picks signed or unsigned compares,
-    // division and right shifts.
+    // whose signedness picks signed or unsigned compares and division. A shift
+    // has the type of its left operand.
     let typed = match (lhs.shape, rhs.shape) {
         (Some(l), Some(r)) => Some(ConstIntShape {
             bits: l.bits.max(r.bits),
-            unsigned: l.unsigned,
+            unsigned: if r.bits > l.bits && !matches!(operator, Op::LeftShift | Op::RightShift) {
+                r.unsigned
+            } else {
+                l.unsigned
+            },
         }),
         (l, r) => l.or(r),
     };

@@ -4,8 +4,6 @@
 //! reports the ones the compiler can see. Code that a constant condition keeps
 //! from running is skipped, so `LIMIT == 0 ? 0 : n / LIMIT` is fine for any `LIMIT`.
 
-use rustc_hash::FxHashMap;
-
 use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, ProgramConsts, fold_const_int};
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::parser::ast::{self, BinaryOperator as Op, ExpressionKind as E, StatementKind};
@@ -15,7 +13,7 @@ use crate::semantic::const_generics::flow::pattern_names;
 pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
     let mut finder = Finder {
         constants: ProgramConsts::new(program),
-        locals: FxHashMap::default(),
+        locals: Vec::new(),
         errors: Vec::new(),
     };
     program.items.iter().for_each(|item| finder.item(item));
@@ -24,9 +22,9 @@ pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
 
 struct Finder<'a> {
     constants: ProgramConsts<'a>,
-    /// Every name the current function declares, with its value if it is a
-    /// constant. A name declared twice has none.
-    locals: FxHashMap<&'a str, Option<ConstOperand>>,
+    /// The locals in scope, innermost last, each with its value if it is a
+    /// constant.
+    locals: Vec<(&'a str, Option<ConstOperand>)>,
     errors: Vec<Diagnostic>,
 }
 
@@ -36,8 +34,8 @@ impl ConstEnv for Finder<'_> {
     }
 
     fn reference(&mut self, name: &str) -> Option<ConstOperand> {
-        match self.locals.get(name) {
-            Some(local) => *local,
+        match self.locals.iter().rev().find(|(local, _)| *local == name) {
+            Some((_, value)) => *value,
             None => self.constants.reference(name),
         }
     }
@@ -56,13 +54,33 @@ impl<'a> Finder<'a> {
     }
 
     fn declare(&mut self, name: &'a str, value: Option<ConstOperand>) {
-        self.locals.entry(name).and_modify(|known| *known = None).or_insert(value);
+        self.locals.push((name, value));
     }
 
     fn declare_pattern(&mut self, pattern: &'a ast::Pattern) {
         let mut names = Vec::new();
         pattern_names(pattern, &mut names);
         names.into_iter().for_each(|name| self.declare(&name.name, None));
+    }
+
+    /// Runs `visit`, then forgets the locals it declared.
+    fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
+        let outer = self.locals.len();
+        visit(self);
+        self.locals.truncate(outer);
+    }
+
+    /// Whether `statement` stops the rest of its block from running, as
+    /// `if (LIMIT == 0) { return 0; }` does.
+    fn ends_block(&mut self, statement: &ast::Statement) -> bool {
+        if let StatementKind::Expression(value) = &statement.kind
+            && let E::If { condition, then_branch, else_branch } = value.kind.as_ref()
+            && let Some(known) = self.condition(condition)
+        {
+            let taken = if known { Some(then_branch) } else { else_branch.as_ref() };
+            return taken.is_some_and(block_leaves);
+        }
+        leaves(statement)
     }
 
     fn check_division(&mut self, left: &'a ast::Expression, right: &'a ast::Expression, ty: &ast::Type) {
@@ -93,13 +111,27 @@ fn names_const_argument(expr: &ast::Expression) -> bool {
     found
 }
 
-/// Whether control never goes past the end of `block`.
-fn leaves(block: &ast::Block) -> bool {
-    match block.statements.last().map(|statement| &statement.kind) {
-        Some(StatementKind::Return(_) | StatementKind::Break(_) | StatementKind::Continue) => true,
-        Some(StatementKind::Expression(value)) => super::move_check::is_noreturn_call(value),
+/// Whether control never goes past `statement`, whatever its conditions are.
+fn leaves(statement: &ast::Statement) -> bool {
+    match &statement.kind {
+        StatementKind::Return(_) | StatementKind::Break(_) | StatementKind::Continue => true,
+        StatementKind::Block(block) => block_leaves(block),
+        StatementKind::Expression(value) => expression_leaves(value),
         _ => false,
     }
+}
+
+fn expression_leaves(value: &ast::Expression) -> bool {
+    match value.kind.as_ref() {
+        E::Block(block) => block_leaves(block),
+        E::If { then_branch, else_branch: Some(other), .. } => block_leaves(then_branch) && block_leaves(other),
+        E::Match { arms, .. } => arms.iter().all(|arm| expression_leaves(&arm.body)),
+        _ => super::move_check::is_noreturn_call(value),
+    }
+}
+
+fn block_leaves(block: &ast::Block) -> bool {
+    block.statements.iter().any(leaves)
 }
 
 impl<'a> Visit<'a> for Finder<'a> {
@@ -117,25 +149,32 @@ impl<'a> Visit<'a> for Finder<'a> {
             }
         }
         parameters.iter().for_each(|parameter| self.declare(&parameter.name.name, None));
-        if let Some(body) = body {
-            Names(self).block(body);
-        }
         walk_function(self, parameters, return_type, body);
         self.locals = outer;
     }
 
     fn block(&mut self, block: &'a ast::Block) {
-        for statement in &block.statements {
-            self.statement(statement);
-            // `if (LIMIT == 0) { return 0; }` guards the rest of the block.
-            if let StatementKind::Expression(value) = &statement.kind
-                && let E::If { condition, then_branch, else_branch: None } = value.kind.as_ref()
-                && leaves(then_branch)
-                && self.condition(condition) == Some(true)
-            {
-                return;
+        self.scoped(|finder| {
+            for statement in &block.statements {
+                finder.statement(statement);
+                if finder.ends_block(statement) {
+                    return;
+                }
             }
-        }
+        });
+    }
+
+    fn local(&mut self, local: &'a ast::LetStatement) {
+        walk_local(self, local);
+        let ast::PatternKind::Identifier(name) = &local.pattern.kind else {
+            return self.declare_pattern(&local.pattern);
+        };
+        let constant = match (&local.type_annotation, &local.initializer) {
+            (Some(ty), Some(value)) if !local.is_mutable && !local.is_volatile => ConstIntShape::primitive(ty)
+                .and_then(|shape| Some(ConstOperand::typed(self.value(value, shape)?, shape))),
+            _ => None,
+        };
+        self.declare(&name.name, constant);
     }
 
     fn expression(&mut self, expression: &'a ast::Expression) {
@@ -168,6 +207,37 @@ impl<'a> Visit<'a> for Finder<'a> {
                     self.block(body);
                 }
             }
+            E::For { init, condition, increment, body } => self.scoped(|finder| {
+                finder.local(init);
+                finder.expression(condition);
+                if finder.condition(condition) != Some(false) {
+                    finder.expression(increment);
+                    finder.block(body);
+                }
+            }),
+            E::ForIn { binding, iterable, body, .. } => {
+                self.expression(iterable);
+                self.scoped(|finder| {
+                    finder.declare(&binding.name, None);
+                    finder.block(body);
+                });
+            }
+            E::Match { expression, arms } => {
+                self.expression(expression);
+                for arm in arms {
+                    self.scoped(|finder| {
+                        finder.declare_pattern(&arm.pattern);
+                        if let Some(guard) = &arm.guard {
+                            finder.expression(guard);
+                        }
+                        finder.expression(&arm.body);
+                    });
+                }
+            }
+            E::Lambda { parameters, body } => self.scoped(|finder| {
+                parameters.iter().for_each(|parameter| finder.declare(&parameter.name.name, None));
+                finder.block(body);
+            }),
             E::Binary { left, operator: operator @ (Op::LogicalAnd | Op::LogicalOr), right } => {
                 self.expression(left);
                 if self.condition(left) != Some(*operator == Op::LogicalOr) {
@@ -188,38 +258,5 @@ impl<'a> Visit<'a> for Finder<'a> {
             }
             _ => walk_expression(self, expression),
         }
-    }
-}
-
-/// Collects the names a body declares, before the body is checked.
-struct Names<'f, 'a>(&'f mut Finder<'a>);
-
-impl<'a> Visit<'a> for Names<'_, 'a> {
-    fn local(&mut self, local: &'a ast::LetStatement) {
-        walk_local(self, local);
-        let constant = match (&local.pattern.kind, &local.type_annotation, &local.initializer) {
-            (ast::PatternKind::Identifier(_), Some(ty), Some(value)) if !local.is_mutable && !local.is_volatile => {
-                ConstIntShape::primitive(ty).and_then(|shape| {
-                    Some(ConstOperand::typed(self.0.value(value, shape)?, shape))
-                })
-            }
-            _ => None,
-        };
-        match &local.pattern.kind {
-            ast::PatternKind::Identifier(name) => self.0.declare(&name.name, constant),
-            _ => self.0.declare_pattern(&local.pattern),
-        }
-    }
-
-    fn expression(&mut self, expression: &'a ast::Expression) {
-        match expression.kind.as_ref() {
-            E::ForIn { binding, .. } => self.0.declare(&binding.name, None),
-            E::Match { arms, .. } => arms.iter().for_each(|arm| self.0.declare_pattern(&arm.pattern)),
-            E::Lambda { parameters, .. } => {
-                parameters.iter().for_each(|parameter| self.0.declare(&parameter.name.name, None));
-            }
-            _ => {}
-        }
-        walk_expression(self, expression);
     }
 }

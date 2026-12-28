@@ -1,10 +1,11 @@
 // safety: compile-fail
-// error: division_by_zero_constant.ag:18:17
-// error: division_by_zero_constant.ag:19:17
-// error: division_by_zero_constant.ag:20:17
-// error: division_by_zero_constant.ag:21:10
-// error: division_by_zero_constant.ag:22:10
-// error: division_by_zero_constant.ag:23:28
+// error: division_by_zero_constant.ag:21:17
+// error: division_by_zero_constant.ag:22:17
+// error: division_by_zero_constant.ag:23:17
+// error: division_by_zero_constant.ag:24:10
+// error: division_by_zero_constant.ag:25:10
+// error: division_by_zero_constant.ag:26:28
+// error: division_by_zero_constant.ag:30:39
 // error: integer division or remainder by zero
 // error: integer overflow: the result of dividing -128 by -1 does not fit in type i8
 //
@@ -12,6 +13,8 @@
 const i32 ZERO = 0;
 const i32 NONE = ZERO * 3;
 const i8 LOWEST = -128;
+const u8 NARROW = 255;
+const i16 WIDE = -1;
 
 i32 main() {
     i32 n = 5;
@@ -22,5 +25,7 @@ i32 main() {
     n %= ZERO;
     let d = (i32 x) => x / i32(0);
     i8 e = LOWEST / -1;
-    return a + b + c + d(1) + e;
+    if (NARROW < WIDE) { return 0; }
+    { const i32 ZERO = 2; n /= ZERO; }
+    return a + b + c + d(1) + e + n / ZERO;
 }

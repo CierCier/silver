@@ -1117,7 +1117,8 @@ a bare type parameter requires the same source and target type.
 
 Plain integer `+`, `-`, and `*` stay in the operands' width and wrap on
 overflow in every build. An integer `/` or `%` by zero, or of the lowest value by
-`-1`, stops the program and prints where and with which operands:
+`-1`, stops the program and prints where and with which operands, except on a
+GPU, where it only stops:
 
 ```text
 integer division by zero at main.ag:4: 10 / 0

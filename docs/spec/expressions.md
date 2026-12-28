@@ -62,7 +62,8 @@ u8 x = 255;
 
 **`expr.divide`** An integer `/` or `%` by zero stops the program in every build,
 with the file, the line and the operands on stderr, a backtrace, and the status of
-`abort`. So does dividing the lowest value of a signed type by `-1`, or taking that
+`abort`. WebAssembly has no backtrace, and code on a GPU stops without a message.
+So does dividing the lowest value of a signed type by `-1`, or taking that
 remainder, because the quotient does not fit. Both are compile errors if the
 compiler knows the operands: from literals, constants, and casts and arithmetic on
 them. An operand that depends on a const parameter is checked at run time. A
