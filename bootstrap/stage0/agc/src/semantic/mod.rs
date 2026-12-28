@@ -2,6 +2,7 @@
 /// lambda, called through its `__call` method.
 pub const LAMBDA_TYPE_PREFIX: &str = "__silver_lambda_";
 
+mod assigned_value;
 pub mod analyzer;
 pub mod borrow_check;
 pub mod cfg_hook;

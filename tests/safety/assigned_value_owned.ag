@@ -1,0 +1,24 @@
+// safety: compile-fail
+// `a = value` gives the value to `a`. Whatever used the value of the assignment
+// would own it as well, and both would destroy it.
+// error-count: 9
+// error: the value of this assignment belongs to the place on its left
+struct D { i64 id; }
+impl Drop for D { void drop(*self) { } }
+impl D { i64 get(&self) { return self.id; } }
+struct W { D d; }
+enum Slot { Full(D); Empty; }
+void eat(D _d) { }
+D returned(D a) { return a = { .id = 2 }; }
+T generic<T>(T a, T b) { return a = move b; }
+i32 main() {
+    D a = { .id = 1 };
+    D b = (a = { .id = 2 });
+    b = (a = { .id = 3 });
+    eat(a = { .id = 4 });
+    W w = { .d = (a = { .id = 5 }) };
+    D c = b.id > 1 ? (a = { .id = 6 }) : { .id = 7 };
+    Slot s = Slot.Full(a = { .id = 8 });
+    D e = generic(move a, move b);
+    return (i32)(e = { .id = 9 }).get();
+}

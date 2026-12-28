@@ -94,7 +94,16 @@ i32 b = 1;
 it, such as `__add` for `+`.
 
 **`expr.assign`** An assignment is an expression and its value is the value
-assigned.
+assigned. If that value owns something ([`own.move`](ownership.md)), it belongs to
+the place on the left, and using the value of the assignment is an error.
+
+```silver error="the value of this assignment belongs to the place on its left"
+import std.string;
+String a = String.from_str("one");
+String b = (a = String.from_str("two"));
+```
+
+Tests: `assigned_value_*`
 
 **`expr.index`** `a[i]` reads or writes an element and `i` is any integer. For an
 array, `Vec` or `Slice`, an index outside the bounds traps, in every build. For a
