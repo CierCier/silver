@@ -46,9 +46,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let err_variants = self.enum_variants.get("MathError").ok_or_else(|| {
             CodegenError::with_span("MathError enum is not registered", expr.span)
         })?;
-        let tag_overflow = err_int.const_int(err_variants["Overflow"] as u64, false);
-        let tag_underflow = err_int.const_int(err_variants["Underflow"] as u64, false);
-        let tag_div_zero = err_int.const_int(err_variants["DivisionByZero"] as u64, false);
+        let variant_tag = |name: &str| -> CodegenResult<IntValue<'ctx>> {
+            let tag = err_variants.get(name).copied().ok_or_else(|| {
+                CodegenError::with_span(
+                    format!("MathError enum is missing variant `{name}`"),
+                    expr.span,
+                )
+            })?;
+            Ok(err_int.const_int(tag as u64, false))
+        };
+        let tag_overflow = variant_tag("Overflow")?;
+        let tag_underflow = variant_tag("Underflow")?;
+        let tag_div_zero = variant_tag("DivisionByZero")?;
 
         let lhs = self.emit_checked_int_value(receiver, Some(int_ty), signed)?;
 
@@ -258,7 +267,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             Op::Shl | Op::Shr => {
                 let shift_arg = &arguments[0];
-                let shift_signed = !self.expression_is_unsigned(shift_arg);
+                let shift_signed = !self.checked_int_is_unsigned(shift_arg);
                 let raw_shift = self.emit_checked_int_value(shift_arg, None, shift_signed)?;
                 let i128_ty = self.context.i128_type();
                 let is_neg = if shift_signed {
@@ -322,6 +331,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    fn checked_int_is_unsigned(&mut self, expr: &ast::Expression) -> bool {
+        if let Some(ty) = self
+            .recorded_expr_type(expr)
+            .or_else(|| self.resolve_receiver_type(expr))
+        {
+            let inner = match ty.kind.as_ref() {
+                ast::TypeKind::Reference(r) => &r.inner,
+                _ => &ty,
+            };
+            if let ast::TypeKind::Primitive(prim) = inner.kind.as_ref() {
+                return matches!(
+                    prim,
+                    ast::PrimitiveType::U8
+                        | ast::PrimitiveType::U16
+                        | ast::PrimitiveType::U32
+                        | ast::PrimitiveType::U64
+                        | ast::PrimitiveType::U128
+                );
+            }
+        }
+        self.expression_is_unsigned(expr)
+    }
+
     fn emit_checked_int_value(
         &mut self,
         expr: &ast::Expression,
@@ -342,6 +374,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .i128_type()
                     .const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64]));
             }
+        }
+        if let Some(target_ty) = expected
+            && let E::Unary { operator, operand } = expr.kind.as_ref()
+            && matches!(
+                operator,
+                ast::UnaryOperator::Plus
+                    | ast::UnaryOperator::Minus
+                    | ast::UnaryOperator::BitwiseNot
+            )
+        {
+            let inner = self.emit_checked_int_value(operand, Some(target_ty), signed)?;
+            return Ok(match operator {
+                ast::UnaryOperator::Plus => inner,
+                ast::UnaryOperator::Minus => self.builder.build_int_neg(inner, "checked.uneg")?,
+                ast::UnaryOperator::BitwiseNot => self.builder.build_not(inner, "checked.bnot")?,
+                _ => unreachable!(),
+            });
         }
         let mut val = self.emit_expression_value(expr)?;
         // Auto-dereference `&T` / `&mut T` to primitive integer, matching operators.

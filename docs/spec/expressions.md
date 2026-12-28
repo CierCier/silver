@@ -49,9 +49,9 @@ bool clear = flags & 1 == 0;
 ```
 
 **`expr.arith`** `+ - * / %` work on two numbers of one type, after
-`conv.operands`. Integer arithmetic stays in the operands' width and wraps on
-overflow in every build. Integer division rounds toward zero, and `a % b` has
-the sign of `a`. Division by zero is `Q2` in
+`conv.operands`. Integer `+`, `-`, and `*` stay in the operands' width and wrap
+on overflow in every build. Integer division rounds toward zero, and `a % b` has
+the sign of `a`. Division by zero and signed `MIN / -1` are `Q2` in
 [Open questions](open-questions.md).
 
 ```silver prints="-3 -1 0 false"

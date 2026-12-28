@@ -93,5 +93,10 @@ i32 main() {
     if (i128min.checked_rem(-1).unwrap_err() != MathError.Overflow) { return 63; }
     if (i128min.checked_neg().unwrap_err() != MathError.Overflow) { return 64; }
     if (i128min.checked_abs().unwrap_err() != MathError.Overflow) { return 65; }
+    u8 sh_val = 255;
+    &u8 sh_ref = &sh_val;
+    if (u64(1).checked_shr(sh_ref).unwrap_err() != MathError.Overflow) { return 66; }
+    if (u128(1).checked_add(~0).unwrap_err() != MathError.Overflow) { return 67; }
+    if (u128(1) + ~0 != 0) { return 68; }
     return 0;
 }

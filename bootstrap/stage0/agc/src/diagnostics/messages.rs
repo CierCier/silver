@@ -1394,6 +1394,8 @@ pub const GENERIC_LITERAL_TARGET: &str =
     "a generic literal cast must give its target type directly";
 
 pub const MISSING_CHECKED_MATH_TYPE: &str = "checked arithmetic call has no recorded type";
+pub const INVALID_MATH_ERROR: &str =
+    "`MathError` must define unit variants `Overflow`, `Underflow`, and `DivisionByZero` for checked arithmetic";
 
 pub fn checked_math_non_integer(method: &str, receiver: &impl Display) -> String {
     format!("`{method}` is only defined on integer types, not `{receiver}`")

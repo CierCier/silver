@@ -809,6 +809,17 @@ fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
 struct CastCalls(HashSet<String>, bool);
 
 impl<'a> Visit<'a> for CastCalls {
+    fn item(&mut self, item: &'a ast::Item) {
+        if let ast::ItemKind::Trait(trait_item) = &item.kind {
+            for member in &trait_item.items {
+                if let ast::TraitItemKind::Function(f) = member {
+                    f.default_body.iter().for_each(|body| self.block(body));
+                }
+            }
+        }
+        walk_item(self, item);
+    }
+
     fn expression(&mut self, expr: &'a ast::Expression) {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Call { function, .. } => {

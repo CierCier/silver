@@ -249,12 +249,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         )
                     }
                     ast::UnaryOperator::BitwiseNot => {
-                        let BasicValueEnum::IntValue(value) = operand_val else {
+                        let BasicValueEnum::IntValue(mut value) = operand_val else {
                             return Err(CodegenError::with_span(
                                 "bitwise not requires integer operand",
                                 whole_expr.span,
                             ));
                         };
+                        if TypeChecker::is_context_typed_literal(operand)
+                            && let Some(ast_ty) = self.recorded_expr_type(whole_expr)
+                            && let Ok(BasicTypeEnum::IntType(target_ty)) =
+                                self.lower_basic_type(&ast_ty)
+                            && value.get_type() != target_ty
+                        {
+                            let signed = !self.expression_is_unsigned(operand);
+                            value = self.builder.build_int_cast_sign_flag(
+                                value,
+                                target_ty,
+                                signed,
+                                "bnot.width",
+                            )?;
+                        }
                         built(
                             self.builder.build_not(value, "bnot"),
                             "failed bitwise not",
