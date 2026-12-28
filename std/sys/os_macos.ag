@@ -886,7 +886,8 @@ i64 sys_dup(i64 fd) {
 }
 
 /// Seam: dup2(2): makes `new_fd` a copy of `old_fd`. Returns `new_fd` or
-/// -errno. Replacing an eventfd descriptor drops its eventfd entry first.
+/// -errno. Replacing a descriptor also drops the eventfd, pty or io_uring
+/// state the seam kept for it, as closing it does.
 i64 sys_dup2(i64 old_fd, i64 new_fd) {
     // One step under the eventfd lock: the dup2, dropping the replaced
     // eventfd entry once the dup2 has replaced it (a failed dup2 leaves
@@ -905,6 +906,13 @@ i64 sys_dup2(i64 old_fd, i64 new_fd) {
     i64 r = mac_ret((i64)mac_dup2((i32)old_fd, (i32)new_fd));
     if (r >= 0 && replaced != (MacEventFd*)0) {
         mac_eventfd_forget_locked(replaced);
+    }
+    if (r >= 0 && old_fd != new_fd) {
+        mac_pty_release(new_fd);
+        MacUring* ring = mac_uring_find(new_fd);
+        if (ring != (MacUring*)0) {
+            mac_uring_release(ring);
+        }
     }
     r = mac_eventfd_dup_locked(old_fd, r);
     mac_eventfd_unlock();

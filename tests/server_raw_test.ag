@@ -513,6 +513,37 @@ void test_eventfd_dup2_table_full() {
     }
 }
 
+/// dup2 over a descriptor the macOS seam keeps state for drops that state,
+/// so the number does not still act as a pty master or an io_uring. A failed
+/// dup2 leaves it alone.
+void test_dup2_drops_seam_state() {
+    if (@cfg(os.macos)) {
+        i32 fds[2];
+        @assert(sys_pipe2((i64)&fds[0], 0) == 0);
+
+        u8 params[120];
+        for (i64 i = 0; i < 120; i = i + 1) { params[i] = (u8)0; }
+        i64 ring = sys_io_uring_setup(2, (i64)&params[0]);
+        @assert(ring >= 0);
+        @assert(sys_dup2(-1, ring) == -EBADF);
+        @assert(sys_io_uring_enter(ring, 0, 0, 0) == 0);
+        @assert(sys_dup2((i64)fds[0], ring) == ring);
+        @assert(sys_io_uring_enter(ring, 0, 0, 0) == -95); // EOPNOTSUPP: a pipe
+        sys_close(ring);
+
+        i64 master = sys_open((i64)"/dev/ptmx", O_RDWR, 0);
+        @assert(master >= 0);
+        @assert(mac_pty_hold(master) == 0);
+        @assert(sys_dup2(-1, master) == -EBADF);
+        @assert(mac_pty_slot(master) >= 0);
+        @assert(sys_dup2((i64)fds[0], master) == master);
+        @assert(mac_pty_slot(master) < 0);
+        sys_close(master);
+        sys_close((i64)fds[0]);
+        sys_close((i64)fds[1]);
+    }
+}
+
 /// getsockname into a one-byte buffer copies the first byte of the Linux
 /// address (the family's low byte), touches nothing past it, and reports the
 /// full length; accept on a pipe reports ENOTSOCK.
@@ -573,6 +604,7 @@ i32 main() {
     test_epoll_write_alias();
     test_epoll_eventfd_writable();
     test_eventfd_dup2_table_full();
+    test_dup2_drops_seam_state();
     test_short_sockaddr_buffer();
     test_eventfd_on_descriptor_zero();
     return 0;
