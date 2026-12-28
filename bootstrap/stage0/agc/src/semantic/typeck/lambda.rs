@@ -88,6 +88,19 @@ fn item(kind: ast::ItemKind, span: Span) -> ast::Item {
     }
 }
 
+/// The type a lambda returns `value` as when nothing else says: `&place` is
+/// a reference, although it has the type of a raw pointer on its own.
+pub(super) fn as_reference(value: &ast::Expression, ty: Type) -> Type {
+    match (value.kind.as_ref(), ty) {
+        (ast::ExpressionKind::Reference { is_mutable, .. }, Type::Pointer { inner, .. }) => {
+            Type::Reference { is_mutable: *is_mutable, inner }
+        }
+        (ast::ExpressionKind::Ternary { then_expr, .. }, ty) => as_reference(then_expr, ty),
+        (ast::ExpressionKind::Match { arms, .. }, ty) if !arms.is_empty() => as_reference(&arms[0].body, ty),
+        (_, ty) => ty,
+    }
+}
+
 fn place_root(expression: &ast::Expression) -> Option<&ast::Identifier> {
     match expression.kind.as_ref() {
         ast::ExpressionKind::Identifier(name) => Some(name),

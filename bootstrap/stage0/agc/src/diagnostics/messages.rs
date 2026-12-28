@@ -1125,6 +1125,9 @@ pub const VIEW_OF_TEMPORARY_ESCAPES: &str = "a view of a temporary is stored whe
 pub const VIEW_OF_PARAMETER_KEPT: &str =
     "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call";
 
+pub const LAMBDA_KEEPS_PARAMETER: &str =
+    "this lambda keeps a view that it is lent only for one call: store a copy of the value instead";
+
 pub fn view_outlives_owner(name: &str) -> String {
     format!("this view of '{name}' is used after '{name}' was moved, dropped or went out of scope")
 }

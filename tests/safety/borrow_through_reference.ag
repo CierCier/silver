@@ -1,0 +1,29 @@
+// safety: compile-fail
+// error: cannot assign to 'n' because it is borrowed
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// `p` reaches what `h` borrows, so using `p` uses that borrow (#331).
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+
+i64 read(&Holder h) { return *h.r; }
+
+i64 assigned() {
+    i64 n = 1;
+    Holder h = { .r = &n };
+    &Holder p = &h;
+    n = 2;
+    return read(p);
+}
+
+i64 grown() {
+    Vec<i64> v;
+    v.push(1);
+    Holder h = { .r = v.get_ref(0) };
+    &Holder p = &h;
+    v.push(2);
+    return *p.r;
+}
+
+i32 main() { return (i32)(assigned() + grown()); }
