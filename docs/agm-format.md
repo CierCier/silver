@@ -1,12 +1,12 @@
 # AGM module artifact format
 
-The compiler reads and writes **v26**. Rebuild modules and their compiled
+The compiler reads and writes **v27**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 
 ## Layout
 
-1. Six bytes `41 47 4d 00 00 1a` in hex. The last one is the version.
+1. Six bytes `41 47 4d 00 00 1b` in hex. The last one is the version.
 2. One JSON object, UTF-8, up to the end of the file. Bytes after it are an error.
 
 The object is the `ModuleArtifact` struct in the
