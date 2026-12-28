@@ -27,6 +27,17 @@ void server_h2_worker(i32 fd) {
         w.write_header(200);
         @assert(w.write_str("hello h2 world").is_ok());
     });
+    s.get("/large-header", (ResponseWriter* w, HttpRequest* r) => {
+        String value = String.new();
+        for (i64 i = 0; i < 40000; i = i + 1) { value.push((u8)'b'); }
+        w.set_header("X-Large", (str)value.data);
+        assert_true(w.write_str("large").is_ok(), "large headers sent");
+    });
+    s.get("/hundred", (ResponseWriter* w, HttpRequest* r) => {
+        String body = String.new();
+        for (i64 i = 0; i < 100; i = i + 1) { body.push((u8)'c'); }
+        let _ = w.write_str((str)body.data); // one client resets the stream
+    });
     s.get("/huge-header", (ResponseWriter* w, HttpRequest* r) => {
         String value = String.new();
         for (i64 i = 0; i < 70000; i = i + 1) { value.push((u8)'a'); }
@@ -39,9 +50,9 @@ void server_h2_worker(i32 fd) {
         @assert(w.write_str(r.body_str()).is_ok());
     });
 
-    // Serve 3 connections: 2 HTTP/2 connections and 1 HTTP/1.1 connection
+    // Serve 4 connections: 3 HTTP/2 connections and 1 HTTP/1.1 connection
     i64 count = 0;
-    while (count < 3) {
+    while (count < 4) {
         Result<i64, Error> a = listener.accept();
         match a {
             Ok(fd) : {
@@ -63,6 +74,92 @@ Result<i64, Error> tcp_read_cb(void* ctx, u8* buf, i64 len) {
 Result<i64, Error> tcp_write_cb(void* ctx, u8* buf, i64 len) {
     TcpStream* s = (TcpStream*)ctx;
     return s.write(buf, len);
+}
+
+/// Sends a request's headers by hand, padded and with priority fields.
+void send_padded_headers(H2Connection* c, i64 sid, str method, str path, bool end_stream) {
+    u8 block[1024];
+    block[0] = (u8)3; // padding length
+    for (i64 i = 1; i < 6; i = i + 1) { block[i] = (u8)0; }
+    i64 len = h2_build_headers(method, "http", "127.0.0.1", path, (HpackField*)0, 0, &block[6], 1000);
+    for (i64 i = 0; i < 3; i = i + 1) { block[6 + len + i] = (u8)0; }
+    i64 flags = H2_FLAG_END_HEADERS | H2_FLAG_PADDED | H2_FLAG_PRIORITY | (end_stream ? H2_FLAG_END_STREAM : 0);
+    assert_eq_i64(0, h2_send_frame(c, H2_HEADERS, flags, sid, &block[0], len + 9), "padded headers sent");
+}
+
+/// Reads frames up to the next one of `kind` and returns its length.
+i64 next_frame(H2Connection* c, i64 wanted, i64 sid) {
+    u8 payload[16384];
+    i64 len = 0;
+    i64 kind = 0;
+    i64 flags = 0;
+    i64 stream = 0;
+    while (true) {
+        if (h2_read_frame(c, &payload[0], &mut len, &mut kind, &mut flags, &mut stream) != 0) { return -1; }
+        if (kind == H2_SETTINGS) { continue; }
+        return kind == wanted && stream == sid ? len : -2;
+    }
+    return -1;
+}
+
+/// The peer's windows are respected, and requests that arrive while a response
+/// waits for them are served afterwards.
+void check_flow_control(SocketAddr* addr) {
+    Result<TcpStream, Error> connected = TcpStream.connect_timeout(addr, 5);
+    assert_true(connected.success(), "connect_timeout ok (flow control)");
+    TcpStream stream = connected.unwrap();
+    StreamIo io;
+    io.ctx = (void*)&stream;
+    io.read = tcp_read_cb;
+    io.write = tcp_write_cb;
+    H2Connection c;
+    h2_init(&c, &io);
+    assert_eq_i64(0, h2_send_preface(&c), "h2 preface sent");
+    u8 settings[6];
+    settings[0] = (u8)0;
+    settings[1] = (u8)H2_SET_INITIAL_WINDOW_SIZE;
+    settings[2] = (u8)0;
+    settings[3] = (u8)0;
+    settings[4] = (u8)0;
+    settings[5] = (u8)10;
+    assert_eq_i64(0, h2_send_frame(&c, H2_SETTINGS, 0, 0, &settings[0], 6), "window of 10 sent");
+
+    send_padded_headers(&c, 1, "GET", "/hundred", true);
+    assert_true(next_frame(&c, H2_HEADERS, 1) > 0, "response headers");
+    assert_eq_i64(10, next_frame(&c, H2_DATA, 1), "only the window is sent");
+    // Another request and its padded body, in the middle of the response.
+    send_padded_headers(&c, 3, "POST", "/echo", false);
+    u8 body[8];
+    body[0] = (u8)2;
+    silver_rt_memcpy(&body[1], (u8*)"hello", 5);
+    body[6] = (u8)0;
+    body[7] = (u8)0;
+    assert_eq_i64(0, h2_send_frame(&c, H2_DATA, H2_FLAG_END_STREAM | H2_FLAG_PADDED, 3, &body[0], 8), "padded body sent");
+    u8 ping[8];
+    silver_rt_memset(&ping[0], 0, 8);
+    assert_eq_i64(0, h2_send_frame(&c, H2_PING, 0, 0, &ping[0], 8), "ping sent");
+    assert_eq_i64(4, next_frame(&c, H2_WINDOW_UPDATE, 3), "padding is given back");
+    assert_eq_i64(8, next_frame(&c, H2_PING, 0), "ping answered while waiting");
+    assert_eq_i64(0, h2_send_window_update(&c, 1, 1000), "window opened");
+    assert_eq_i64(90, next_frame(&c, H2_DATA, 1), "the rest is sent");
+    assert_eq_i64(0, next_frame(&c, H2_DATA, 1), "first response ends");
+    assert_true(next_frame(&c, H2_HEADERS, 3) > 0, "waiting request is served");
+    assert_eq_i64(5, next_frame(&c, H2_DATA, 3), "waiting request kept its body");
+    assert_eq_i64(0, next_frame(&c, H2_DATA, 3), "second response ends");
+
+    // A reset ends the response that waits, not the connection.
+    send_padded_headers(&c, 5, "GET", "/hundred", true);
+    assert_true(next_frame(&c, H2_HEADERS, 5) > 0, "third response headers");
+    assert_eq_i64(10, next_frame(&c, H2_DATA, 5), "third response waits");
+    assert_eq_i64(0, h2_send_rst_stream(&c, 5, 0x8), "third request cancelled");
+    send_padded_headers(&c, 7, "GET", "/hello", true);
+    assert_true(next_frame(&c, H2_HEADERS, 7) > 0, "connection survives a reset");
+    assert_eq_i64(10, next_frame(&c, H2_DATA, 7), "fourth response fills the window");
+    assert_eq_i64(0, h2_send_window_update(&c, 7, 1000), "window opened");
+    assert_eq_i64(4, next_frame(&c, H2_DATA, 7), "fourth response finishes");
+    assert_eq_i64(0, next_frame(&c, H2_DATA, 7), "fourth response ends");
+    c.drop();
+    stream.close();
 }
 
 i32 main() {
@@ -107,6 +204,14 @@ i32 main() {
     assert_eq_i64(2, huge.rst_error, "stream reset with INTERNAL_ERROR");
     h2_free_response(&huge);
 
+    // Longer than the peer's largest frame, so sent with CONTINUATION frames.
+    H2Response large;
+    assert_eq_i64(0, h2_request(&c1, "GET", "http", "127.0.0.1", "/large-header", (HpackField*)0, 0, &large), "large headers received");
+    assert_eq_i64(200, large.status, "large headers status");
+    assert_eq_i64(40000, large.headers[1].value_len, "large header arrives whole");
+    assert_eq_i64(5, large.body_len, "body follows large headers");
+    h2_free_response(&large);
+
     i64 rc1 = h2_request(&c1, "GET", "http", "127.0.0.1", "/hello", (HpackField*)0, 0, &resp1);
     assert_eq_i64(0, rc1, "h2 request succeeded");
     assert_eq_i64(200, resp1.status, "status is 200");
@@ -138,8 +243,19 @@ i32 main() {
     assert_true(resp2.body != (u8*)0, "echo body non-null");
     assert_true(memcmp((const void*)resp2.body, (const void*)echo_body, strlen(echo_body)) == 0, "echo body matches");
     h2_free_response(&resp2);
+
+    // More than one window, each way.
+    String big = String.new();
+    for (i64 i = 0; i < 300000; i = i + 1) { big.push((u8)('a' + i % 26)); }
+    H2Response echoed;
+    assert_eq_i64(0, h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", (HpackField*)0, 0, big.data, big.len, &echoed), "large body echoed");
+    assert_eq_i64(big.len, echoed.body_len, "large echo length");
+    assert_true(memcmp((const void*)echoed.body, (const void*)big.data, big.len) == 0, "large echo content");
+    h2_free_response(&echoed);
     c2.drop();
     stream2.close();
+
+    check_flow_control(&target_addr);
 
     // --- Client 3: HTTP/1.1 client connecting to SAME server port ---
     String url = String.from_str("http://127.0.0.1:");
