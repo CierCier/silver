@@ -1,0 +1,41 @@
+// safety: run-pass
+//
+// A division that a constant condition keeps from running is no error, nor is
+// one that fails for some arguments of a const generic.
+const i32 LIMIT = 0;
+
+i32 early(i32 n) {
+    if (LIMIT == 0) { return 1; }
+    return n / LIMIT;
+}
+i32 shadowed(i32 LIMIT) { return 10 / LIMIT; }
+
+i64 share<const i64 N>(i64 total) {
+    i64 sum = 0;
+    for (i64 i = 0; i < N; i += 1) { sum += total % N; }
+    return N == 0 ? sum : sum + total / N;
+}
+
+i32 main() {
+    i32 n = 9;
+    i32 a = LIMIT == 0 ? 0 : n / LIMIT;
+    if (LIMIT > 0) { n %= LIMIT; }
+    while (LIMIT > 0) { n /= LIMIT; }
+    bool b = LIMIT != 0 && n / LIMIT > 1;
+    bool c = LIMIT == 0 || n / LIMIT > 1;
+    if (n != 9 || a != 0 || b || !c) { return 1; }
+    if (early(4) != 1 || shadowed(5) != 2) { return 2; }
+    if (share<0>(5) != 0 || share<3>(5) != 7) { return 3; }
+
+    // The lowest value divides by everything else.
+    i8 low = -128;
+    i8 minus = -1;
+    if (low / 1 != -128 || low / 2 != -64 || (low + 1) / minus != 127 || low % 3 != -2) { return 4; }
+    u8 high = 255;
+    if (128 / high != 0 || high / high != 1) { return 5; }
+
+    f64 zero = 0.0;
+    f64 infinite = 1.0 / 0.0;
+    if (infinite != 1.0 / zero || infinite < 1000000.0 || -1.0 / zero > -1000000.0) { return 6; }
+    return 0;
+}

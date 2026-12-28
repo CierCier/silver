@@ -1111,6 +1111,11 @@ pub fn constant_overflows(ty: impl Display) -> String {
     format!("constant expression overflows: its value does not fit in type {ty}")
 }
 
+/// `value / -1`, where `value` is the lowest of its type.
+pub fn quotient_overflows(value: i128, ty: impl Display) -> String {
+    format!("integer overflow: the result of dividing {value} by -1 does not fit in type {ty}")
+}
+
 pub fn constant_too_many_branches(ty: impl Display) -> String {
     format!(
         "constant expression has too many `?:` branches to range-check against type {ty}; split it into parts stored in separate variables"

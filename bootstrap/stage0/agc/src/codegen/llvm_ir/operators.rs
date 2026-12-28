@@ -1,6 +1,7 @@
 use inkwell::AddressSpace;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
+use inkwell::attributes::AttributeLoc;
 use inkwell::builder::BuilderError;
 use inkwell::targets::TargetData;
 use inkwell::types::BasicMetadataTypeEnum;
@@ -41,6 +42,9 @@ fn unsupported_cast<'ctx>(
         span,
     )
 }
+
+/// The std function that reports a division with no result and stops.
+pub(super) const DIVISION_FAILED: &str = "__silver_division_failed";
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// A two-field aggregate such as a slice's `{ data, len }`.
@@ -1222,6 +1226,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         match (lhs, rhs) {
             (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) => {
+                let remainder = matches!(
+                    operator,
+                    ast::BinaryOperator::Modulo | ast::BinaryOperator::ModuloAssign
+                );
+                if remainder
+                    || matches!(
+                        operator,
+                        ast::BinaryOperator::Divide | ast::BinaryOperator::DivideAssign
+                    )
+                {
+                    self.emit_division_check(*lhs, *rhs, is_unsigned, remainder, &whole_expr.span)?;
+                }
                 // 128-bit mul/div/rem: route through the std compiler-rt
                 // helpers (see call_rt_helper — LLVM's implicit RTLIB
                 // lowering disagrees with the std definitions on Win64).
@@ -1667,6 +1683,77 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 *span,
             )),
         }
+    }
+
+    /// Stops the program before a division that has no result. LLVM leaves
+    /// such a division undefined, so it must never run.
+    fn emit_division_check(
+        &mut self,
+        lhs: inkwell::values::IntValue<'ctx>,
+        rhs: inkwell::values::IntValue<'ctx>,
+        is_unsigned: bool,
+        remainder: bool,
+        span: &Span,
+    ) -> CodegenResult<()> {
+        let ty = rhs.get_type();
+        let zero = self.builder.build_int_compare(IntPredicate::EQ, rhs, ty.const_zero(), "div.zero")?;
+        let kind = u64::from(is_unsigned) | u64::from(remainder) << 1;
+        self.emit_division_stop(zero, lhs, !is_unsigned, kind, span)?;
+        if is_unsigned {
+            return Ok(());
+        }
+        let minus_one = ty.const_all_ones();
+        let lowest = Self::signed_min_const(ty);
+        let by_minus_one = self.builder.build_int_compare(IntPredicate::EQ, rhs, minus_one, "div.neg1")?;
+        let is_lowest = self.builder.build_int_compare(IntPredicate::EQ, lhs, lowest, "div.min")?;
+        let overflows = self.builder.build_and(by_minus_one, is_lowest, "div.overflow")?;
+        self.emit_division_stop(overflows, lhs, true, kind | 4, span)
+    }
+
+    /// Calls `__silver_division_failed`, which defines `kind`, if `failed`.
+    fn emit_division_stop(
+        &mut self,
+        failed: inkwell::values::IntValue<'ctx>,
+        lhs: inkwell::values::IntValue<'ctx>,
+        signed: bool,
+        kind: u64,
+        span: &Span,
+    ) -> CodegenResult<()> {
+        if failed.get_zero_extended_constant() == Some(0) {
+            return Ok(());
+        }
+        let function = self.insertion_function()?;
+        let failed_bb = self.context.append_basic_block(function, "div.failed");
+        let ok_bb = self.context.append_basic_block(function, "div.ok");
+        self.builder.build_conditional_branch(failed, failed_bb, ok_bb)?;
+
+        self.builder.position_at_end(failed_bb);
+        let i64_ty = self.context.i64_type();
+        let wide = self.context.i128_type();
+        let left = self.builder.build_int_cast_sign_flag(lhs, wide, signed, "div.left")?;
+        let low = self.builder.build_int_truncate(left, i64_ty, "div.low")?;
+        let shift = wide.const_int(64, false);
+        let high = self.builder.build_right_shift(left, shift, false, "div.high")?;
+        let high = self.builder.build_int_truncate(high, i64_ty, "div.high")?;
+        let path = crate::lexer::source_file(span.file).map(|file| file.path).unwrap_or_default();
+        let file = std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or("?");
+        let file = self.intern_const_string_global(file);
+        let line = i64_ty.const_int(span.start_line as u64, false);
+        let stop = self.module.get_function(DIVISION_FAILED).unwrap_or_else(|| {
+            let mut params: [BasicMetadataTypeEnum; 5] = [i64_ty.into(); 5];
+            params[0] = file.get_type().into();
+            let ty = self.context.void_type().fn_type(&params, false);
+            self.module.add_function(DIVISION_FAILED, ty, None)
+        });
+        let kind = i64_ty.const_int(kind, false);
+        let arguments = [file.into(), line.into(), low.into(), high.into(), kind.into()];
+        let call = self.builder.build_call(stop, &arguments, "")?;
+        for attribute in ["noreturn", "cold"] {
+            call.add_attribute(AttributeLoc::Function, self.enum_attribute(attribute));
+        }
+        self.builder.build_unreachable()?;
+        self.builder.position_at_end(ok_bb);
+        Ok(())
     }
 
     /// A 128-bit multiplication, division or remainder through its helper.

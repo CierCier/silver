@@ -51,15 +51,36 @@ bool clear = flags & 1 == 0;
 **`expr.arith`** `+ - * / %` work on two numbers of one type, after
 `conv.operands`. Integer `+`, `-`, and `*` stay in the operands' width and wrap
 on overflow in every build. Integer division rounds toward zero, and `a % b` has
-the sign of `a`. Division by zero and signed `MIN / -1` are `Q2` in
-[Open questions](open-questions.md). What the result is assigned to does not
-change the width: `i32 w = (flag ? b : 9) * b` multiplies two `u8` if `b` is one.
+the sign of `a`. What the result is assigned to does not change the width:
+`i32 w = (flag ? b : 9) * b` multiplies two `u8` if `b` is one.
 
 ```silver prints="-3 -1 0 false"
 i32 a = -7;
 u8 x = 255;
 @println("{} {} {} {}", a / 2, a % 2, x + 1, x + 1 > 255);
 ```
+
+**`expr.divide`** An integer `/` or `%` by zero stops the program in every build,
+with the file, the line and the operands on stderr, a backtrace, and the status of
+`abort`. So does dividing the lowest value of a signed type by `-1`, or taking that
+remainder, because the quotient does not fit. Both are compile errors if the
+compiler knows the operands: from literals, constants, and casts and arithmetic on
+them. An operand that depends on a const parameter is checked at run time. A
+division that a constant condition keeps from running is no error, as in
+`LIMIT == 0 ? 0 : n / LIMIT`. Floating-point division by zero gives an infinity or
+NaN.
+
+```silver error="integer division or remainder by zero"
+const i32 LIMIT = 0;
+i32 main() { return 10 / LIMIT; }
+```
+
+```silver prints="inf -inf"
+f64 zero = 0.0;
+@println("{} {}", 1.0 / 0.0, -1.0 / zero);
+```
+
+Tests: `division_*`
 
 **`expr.checked-arith`** Every integer type (`i8`..`i128`, `u8`..`u128`) provides
 checked methods that return `Result<T, MathError>` instead of wrapping or

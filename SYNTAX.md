@@ -1116,7 +1116,15 @@ a bare type parameter requires the same source and target type.
 ### Checked Integer Arithmetic
 
 Plain integer `+`, `-`, and `*` stay in the operands' width and wrap on
-overflow in every build. When overflow, underflow, division by zero, or an
+overflow in every build. An integer `/` or `%` by zero, or of the lowest value by
+`-1`, stops the program and prints where and with which operands:
+
+```text
+integer division by zero at main.ag:4: 10 / 0
+```
+
+It is a compile error when the compiler knows the operands, as in `n / 0`.
+Dividing a float by zero gives `inf` or `NaN`. When overflow, underflow, division by zero, or an
 out-of-range shift must be handled as an error, use the `checked_*` methods on
 any integer type (`i8`..`i128`, `u8`..`u128`), which return
 `Result<T, MathError>`:

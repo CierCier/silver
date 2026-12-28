@@ -332,7 +332,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.pack_checked_result(result, &ty, valid, value, err_code)
     }
 
-    fn signed_min_const(int_ty: IntType<'ctx>) -> IntValue<'ctx> {
+    pub(super) fn signed_min_const(int_ty: IntType<'ctx>) -> IntValue<'ctx> {
         let bits = int_ty.get_bit_width();
         if bits == 128 {
             int_ty.const_int_arbitrary_precision(&[0, 1u64 << 63])

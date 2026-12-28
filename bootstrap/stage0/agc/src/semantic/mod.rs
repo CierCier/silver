@@ -8,6 +8,7 @@ pub mod borrow_check;
 pub mod cfg_hook;
 pub mod comptime_cast_hook;
 pub mod const_generics;
+pub mod constant_division;
 pub mod enum_display;
 pub mod linter;
 pub mod macro_expand;

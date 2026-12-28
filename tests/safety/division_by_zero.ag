@@ -1,0 +1,17 @@
+// safety: run-trap
+// exit: 134
+// stderr: integer division by zero at division_by_zero.ag:9: 10 / 0
+// stderr: args: total=10 count=0
+//
+// The message and the backtrace say where a division failed, and with what.
+i32 average(i32 total, i32 count) {
+    i32 result = 0;
+    result = total / count;
+    return result;
+}
+
+i32 main() {
+    i32 count = 3;
+    count -= 3;
+    return average(10, count);
+}
