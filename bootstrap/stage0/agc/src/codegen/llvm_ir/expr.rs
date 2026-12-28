@@ -1691,6 +1691,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else {
                     self.resolve_lvalue_place(expression)?
                 };
+                if super::symbols::refers_to_reference(expr) {
+                    return self.build_reference(place.ptr, self.initialized_reference_state());
+                }
                 // Taking the reference slot's address would change the
                 // referent. Reborrows preserve the stored address and node.
                 let volatile = self.lvalue_is_volatile(expression);
@@ -2793,6 +2796,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
         target: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if let Some(value) = target.map(|ty| self.borrow_reference_slot(expr, ty)).transpose()?.flatten() {
+            return Ok(value);
+        }
         match (expr.kind.as_ref(), target) {
             (ast::ExpressionKind::Identifier(id), Some(t))
                 if matches!(*t.kind, ast::TypeKind::Array(_))
@@ -3276,7 +3282,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ))
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
-                let (object_ptr, object_ty, mut object_state, mut object_raw) =
+                let (mut object_ptr, mut object_ty, mut object_state, mut object_raw) =
                     match self.resolve_lvalue_place(object) {
                         Ok(res) => (res.ptr, res.ty, res.state, res.raw),
                         Err(_) => {
@@ -3315,6 +3321,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             (temp, ty, state, false)
                         }
                     };
+                // `.` reads through each reference of a `&T` whose `T` is one.
+                while let ast::TypeKind::Reference(reference) = object_ty.kind.as_ref()
+                    && matches!(
+                        reference.inner.kind.as_ref(),
+                        ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_)
+                    )
+                {
+                    let value = self.load_value(self.reference_type(), object_ptr, "reference.field")?;
+                    object_ptr = self.reference_data(value, object.span)?;
+                    object_ty = (*reference.inner).clone();
+                }
                 // Fast path for builtin Slice<T> pseudo-fields `data` and `len`.
                 // Handles Slice value, &Slice, and Slice* uniformly.
                 let slice_field = match object_ty.kind.as_ref() {

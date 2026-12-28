@@ -840,6 +840,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // `&x` is an address, not a value to read through; `&r` of a
         // reference reborrows it.
         if let ast::ExpressionKind::Reference { expression, .. } = operand.kind.as_ref() {
+            if super::symbols::refers_to_reference(operand) {
+                return None;
+            }
             return self.auto_deref_operand(expression);
         }
         let ty = self.resolve_receiver_type(operand)?;

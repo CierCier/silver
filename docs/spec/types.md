@@ -37,7 +37,19 @@ and a length that view elements stored elsewhere.
 
 **`type.reference`** `&T` is a shared reference and `&mut T` a mutable one. Both
 always refer to a live value ([`borrow.live`](ownership.md)). A reference to a
-reference cannot be written.
+reference cannot be written, but a generic type or function can have one where its type
+argument is a reference: `v.get_ref(0)` on a `Vec<&i64> v` refers to the element, so
+`**v.get_ref(0)` reads the number.
+
+```silver prints="9"
+import std.mem.vec;
+i64 n = 9;
+Vec<&i64> v;
+v.push(&n);
+@println("{}", **v.get_ref(0));
+```
+
+Tests: `reference_to_reference_ok`
 
 **`type.pointer`** `T*` is a raw pointer. It may be null, the compiler does not
 check what it points to, and it owns nothing. `const T*` is a pointer that

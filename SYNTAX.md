@@ -225,7 +225,9 @@ void grow(&Vec<i64> v) { v.push(1); } // error: push takes `&mut self`
 ```
 
 A reference to a reference (`&&T`) cannot be written as a parameter, local
-or return type. `&r` of a reference `r` reborrows it as `&T`.
+or return type. `&r` of a reference `r` reborrows it as `&T`. In a generic
+instance whose `T` is a reference, `&x` of a `T x` does refer to `x` itself:
+`v.get_ref(0)` on a `Vec<&i64>` needs `**` to read the number.
 
 ### Raw Pointers
 

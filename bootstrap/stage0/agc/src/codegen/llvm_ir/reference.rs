@@ -228,10 +228,50 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.build_reference(place.ptr, state)
     }
 
+    /// Borrows the place that holds reference `value`, where a generic's `&T`
+    /// with a reference `T` is the `target`. `&r` of a reference `r` has the
+    /// type of `r`, so it lends that place too. None for any other value.
+    pub(crate) fn borrow_reference_slot(
+        &mut self,
+        value: &ast::Expression,
+        target: &ast::Type,
+    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        let ast::TypeKind::Reference(target) = target.kind.as_ref() else {
+            return Ok(None);
+        };
+        if !matches!(target.inner.kind.as_ref(), ast::TypeKind::Reference(_)) {
+            return Ok(None);
+        }
+        let Some(ty) = self.resolve_argument_type(value) else {
+            return Ok(None);
+        };
+        if reference_depth(&ty) != reference_depth(&target.inner) {
+            return Ok(None);
+        }
+        let place = match value.kind.as_ref() {
+            ast::ExpressionKind::Reference { expression, .. } => expression,
+            _ => value,
+        };
+        let slot = match place.kind.as_ref() {
+            ast::ExpressionKind::Identifier(_)
+            | ast::ExpressionKind::FieldAccess { .. }
+            | ast::ExpressionKind::Index { .. }
+            | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. } => {
+                self.resolve_lvalue_place(place)?
+            }
+            _ => self.spill_owned_temporary(place, ty)?,
+        };
+        self.build_reference(slot.ptr, self.initialized_reference_state()).map(Some)
+    }
+
     pub(crate) fn emit_reference_argument(
         &mut self,
         argument: &ast::Expression,
+        parameter: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if let Some(value) = parameter.map(|ty| self.borrow_reference_slot(argument, ty)).transpose()?.flatten() {
+            return Ok(value);
+        }
         let ty = self.resolve_argument_type(argument).ok_or_else(|| {
             CodegenError::with_span(
                 crate::diagnostics::messages::reference_state_unavailable(),
@@ -390,5 +430,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 span,
             )),
         }
+    }
+}
+
+/// How many references `ty` is made of: 2 for a `&T` whose `T` is a `&U`.
+fn reference_depth(ty: &ast::Type) -> usize {
+    match ty.kind.as_ref() {
+        ast::TypeKind::Reference(reference) => 1 + reference_depth(&reference.inner),
+        _ => 0,
     }
 }

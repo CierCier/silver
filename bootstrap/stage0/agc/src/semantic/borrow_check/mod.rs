@@ -1042,9 +1042,12 @@ impl<'a> Walker<'a> {
         place.readonly = matches!(*base_ty, Type::Reference { is_mutable: false, .. });
         let mut roots = Roots::new();
         self.value_roots(state, base, &mut roots);
+        // A `&mut` to a place that holds a `&T` can still write that place.
+        let holds_views =
+            matches!(&*base_ty, Type::Reference { is_mutable: true, inner } if self.index.carries(inner));
         for root in roots {
             match root.slot {
-                READONLY => place.readonly = true,
+                READONLY => place.readonly |= !holds_views,
                 CALLER => (place.external, place.lent) = (true, true),
                 GLOBAL => (place.external, place.global) = (true, true),
                 root => {
