@@ -406,16 +406,31 @@ impl TypeChecker {
         span: Span,
     ) -> (Type, Vec<Type>) {
         let is_lambda = |arg: &ast::Expression| matches!(arg.kind.as_ref(), ast::ExpressionKind::Lambda { .. });
-        // A lambda argument takes the parameter type every candidate of this
-        // arity agrees on.
-        let contextual: Vec<Vec<Type>> = if arguments.iter().any(is_lambda) {
+        let needs_context = |arg: &ast::Expression| is_lambda(arg) || Self::needs_expected_type(arg);
+        // A lambda or bare enum constructor takes the parameter type every
+        // candidate of this arity agrees on.
+        let contextual: Vec<Vec<Type>> = if arguments.iter().any(needs_context) {
             self.functions
                 .get(&ident.name)
                 .into_iter()
                 .flatten()
                 .filter_map(|symbol| self.function_symbols.get(symbol))
-                .filter(|signature| signature.type_params.is_empty() && signature.params.len() == arguments.len())
-                .map(|signature| signature.params.clone())
+                .filter(|signature| signature.params.len() == arguments.len())
+                .filter_map(|signature| {
+                    if explicit_types.is_empty() && signature.type_params.is_empty() {
+                        Some(signature.params.clone())
+                    } else if !explicit_types.is_empty() && explicit_types.len() == signature.type_params.len() {
+                        let mapping: HashMap<String, Type> = signature
+                            .type_params
+                            .iter()
+                            .cloned()
+                            .zip(explicit_types.iter().cloned())
+                            .collect();
+                        Some(signature.params.iter().map(|p| p.substitute(&mapping)).collect())
+                    } else {
+                        None
+                    }
+                })
                 .collect()
         } else {
             Vec::new()
@@ -424,11 +439,16 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(index, arg)| {
-                if is_lambda(arg)
+                if needs_context(arg)
                     && let Some(first) = contextual.first().and_then(|params| params.get(index))
                     && contextual.iter().all(|params| params.get(index) == Some(first))
                 {
-                    self.check_expr(arg, Some(first))
+                    let expected_arg = if is_lambda(arg) {
+                        first
+                    } else {
+                        Self::expected_argument_value_type(first)
+                    };
+                    self.check_expr(arg, Some(expected_arg))
                 } else {
                     self.check_expr_with_literal_naturals(arg)
                 }
@@ -604,7 +624,25 @@ impl TypeChecker {
         }
         let arg_types: Vec<Type> = arguments
             .iter()
-            .map(|arg| self.check_expr_with_literal_naturals(arg))
+            .enumerate()
+            .map(|(index, arg)| {
+                if !self.is_current_type_param(receiver_ty)
+                    && Self::needs_expected_type(arg)
+                    && let Some(expected_arg) = self.method_argument_expectation(
+                        receiver_ty,
+                        &method.name,
+                        index,
+                        arguments.len(),
+                        style,
+                        chain,
+                    )
+                {
+                    let expected_arg = Self::expected_argument_value_type(&expected_arg);
+                    self.check_expr(arg, Some(expected_arg))
+                } else {
+                    self.check_expr_with_literal_naturals(arg)
+                }
+            })
             .collect();
 
         // A type parameter can share its name with a concrete type in scope
@@ -741,6 +779,89 @@ impl TypeChecker {
             self.infer_type_params(&candidate.owner, target, &candidate.type_params, &mut mapping)
                 .then_some((candidate, mapping))
         }))
+    }
+
+    /// Whether `expr` contains a bare enum constructor (`Some`, `None`, `Ok`,
+    /// `Err`) or an unspecialized `Optional.None` / `Result.Ok(...)` /
+    /// `Result.Err(...)` that needs the parameter's type to resolve.
+    pub(super) fn needs_expected_type(expr: &ast::Expression) -> bool {
+        use ast::ExpressionKind as E;
+        let tail = |block: &ast::Block| match block.statements.last().map(|s| &s.kind) {
+            Some(ast::StatementKind::Expression(value)) => Self::needs_expected_type(value),
+            _ => false,
+        };
+        match expr.kind.as_ref() {
+            E::Identifier(ident) => ident.name == "None",
+            E::Call { function, .. } => matches!(
+                function.kind.as_ref(),
+                E::Identifier(ident) if matches!(ident.name.as_str(), "Some" | "Ok" | "Err")
+            ),
+            E::MethodCall { receiver, .. } => matches!(
+                receiver.kind.as_ref(),
+                E::Identifier(ident) if matches!(ident.name.as_str(), "Optional" | "Result")
+            ),
+            E::FieldAccess { object, .. } => matches!(
+                object.kind.as_ref(),
+                E::Identifier(ident) if matches!(ident.name.as_str(), "Optional" | "Result")
+            ),
+            E::Move(inner) | E::Comptime(inner) => Self::needs_expected_type(inner),
+            E::Ternary { then_expr, else_expr, .. } => {
+                Self::needs_expected_type(then_expr) || Self::needs_expected_type(else_expr)
+            }
+            E::If { then_branch, else_branch, .. } => {
+                tail(then_branch) || else_branch.as_ref().is_some_and(tail)
+            }
+            E::Block(block) => tail(block),
+            E::Match { arms, .. } => arms.iter().any(|arm| Self::needs_expected_type(&arm.body)),
+            E::Tuple(items) => items.iter().any(Self::needs_expected_type),
+            _ => false,
+        }
+    }
+
+    /// An immutable `&T` parameter lends a `T`, so a bare constructor passed
+    /// for it constructs `T`.
+    pub(super) fn expected_argument_value_type(param: &Type) -> &Type {
+        match param {
+            Type::Reference { is_mutable: false, inner } => inner.as_ref(),
+            other => other,
+        }
+    }
+
+    /// The parameter type that argument `index` of `receiver_ty.name(...)`
+    /// expects, with the receiver's type parameters bound, when every
+    /// candidate with `arg_count` arguments agrees on it and it mentions no
+    /// unbound method type parameter.
+    fn method_argument_expectation(
+        &self,
+        receiver_ty: &Type,
+        name: &str,
+        index: usize,
+        arg_count: usize,
+        style: MethodCallStyle,
+        chain: Option<&ChainExpectation>,
+    ) -> Option<Type> {
+        let offset = usize::from(style == MethodCallStyle::Instance);
+        let mut found: Option<Type> = None;
+        for (candidate, mut mapping) in self.methods_of_arity(receiver_ty, name, arg_count, style)? {
+            if let Some(chain) = chain {
+                self.solve_from_chain(candidate, receiver_ty, chain, &mut mapping);
+            }
+            let param = self.substitute_self_type(&candidate.params[offset + index], receiver_ty).substitute(&mapping);
+            let unbound: HashMap<String, Type> = candidate
+                .type_params
+                .iter()
+                .filter(|param| !mapping.contains_key(*param))
+                .map(|param| (param.clone(), Type::Unknown))
+                .collect();
+            if param.substitute(&unbound) != param {
+                return None;
+            }
+            match &found {
+                Some(previous) if *previous != param => return None,
+                _ => found = Some(param),
+            }
+        }
+        found
     }
 
     /// The function type that argument `index` of `receiver_ty.name(...)`

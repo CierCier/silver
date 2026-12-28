@@ -213,6 +213,9 @@ impl TypeChecker {
                     ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Literal(ast::Literal::Null)
                 ) {
                     self.check_expr(arg, params.get(index))
+                } else if Self::needs_expected_type(arg) {
+                    let expected = params.get(index).map(Self::expected_argument_value_type);
+                    self.check_expr(arg, expected)
                 } else {
                     self.check_expr_with_literal_naturals(arg)
                 }
