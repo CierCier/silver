@@ -241,6 +241,17 @@ const i32* p_const; // raw pointer to const i32 (read-only target)
 i32** pp_mut;       // double raw pointer
 ```
 
+A raw pointer cannot be stored, returned or cast as a reference. Write `&*p`,
+or `&mut *p`, if `p` points to a live value:
+
+```silver
+&i64 r = p;      // error: a raw pointer does not become a '&i64' on its own
+&i64 r = &*p;    // borrows what `p` points to, which is an unsafe operation
+```
+
+As an argument, a raw pointer still converts to the `&T` or `&mut T` of the
+parameter.
+
 A leading `const` on a pointer qualifies the pointee, not the binding: a
 `const i32*` local can be reassigned to point elsewhere.
 

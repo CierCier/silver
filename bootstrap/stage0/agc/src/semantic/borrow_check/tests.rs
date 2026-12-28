@@ -211,7 +211,7 @@ fn a_reference_to_a_pointer_borrows_the_pointer_not_its_pointee() {
          &i32* forwarded() { let slot = &global; return identity(&slot); }\n\
          &i32* parameter(i32* slot) { return &slot; }\n\
          &i32* in_arm() { match 0 { _: { i32* slot = &global; return &slot; } }; }\n\
-         &i32 shadowed(i32* slot) { if (true) { Value slot; return &slot.value; } return slot; }\n\
+         &i32 shadowed(i32* slot) { if (true) { Value slot; return &slot.value; } return &*slot; }\n\
          &i32 shadow_ended() { Value slot; if (true) { i32* slot; } return &slot.value; }\n\
          void block() { &i32* escaped; if (true) { i32* slot = &global; escaped = &slot; }\n\
          i32* loaded = *escaped; }",
