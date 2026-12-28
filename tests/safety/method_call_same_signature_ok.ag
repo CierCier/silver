@@ -20,9 +20,9 @@ impl<T{Copy}> S<T> {
     i64 indexed(&self, T x, i64 y) { return (*self)[x] * 10 + (*self)[y]; }
 }
 
-// A bound means the method of its trait, also where the type has one itself.
+// A same-named method with different arity does not conflict.
 trait Named { i64 name(&self); }
-impl<T> S<T> { i64 name(&self) { return 1; } }
+impl<T> S<T> { i64 name(&self, i64 _x) { return 1; } }
 impl<T> Named for S<T> { i64 name(&self) { return 2; } }
 i64 inner<T{Named}>(&T x) { return x.name(); }
 i64 outer<U>(U u) { S<U> s = { .v = move u }; return inner(&s); }

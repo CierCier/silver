@@ -1077,6 +1077,8 @@ it: the operand's owner still drops it, so the block can neither move out of it
 nor change it. A temporary operand is dropped with the scope. `(Type)view` converts the value a
 reference refers to, while a raw pointer converts as an address. Casts of a
 generic type may use its parameters, and importing a module brings its casts.
+If `S<T>` defines both `cast T` and `cast i64`, converting an `S<i64>` to
+`i64` is ambiguous. The compiler reports both casts.
 
 #### Implicit conversions
 
@@ -1146,6 +1148,16 @@ i32 res = add(10, 20);           // direct call
 f64 dist = point.magnitude();    // method call (passes self pointer)
 Vector2 v = Vector2.new(1, 2);   // static method (no self param)
 ```
+
+A method must give its own type and constant parameters names distinct from
+those of the enclosing impl or trait. Inside `impl<T> Box<T>`, write
+`i64 size<U>(&self, U value)` so `@size(T)` and `@size(U)` identify the
+receiver’s element type and the argument type respectively.
+
+If a type and a trait it implements both provide an equally good match for
+`x.name()`, the call is ambiguous. This also applies inside a function with
+a bound such as `T{Named}` when the concrete type of `x` is known. Rename
+one method or give it a distinct parameter list.
 
 ### Lambdas
 

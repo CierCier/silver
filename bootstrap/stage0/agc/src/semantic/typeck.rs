@@ -6326,6 +6326,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_method_tie_is_not_also_reported_as_no_match() {
+        let errors = type_errors_in(
+            "trait Named { i64 name(&self); }
+             struct S { i64 n; }
+             impl S { i64 name(&self) { return 1; } }
+             impl Named for S { i64 name(&self) { return 2; } }
+             i32 main() { S s = { .n = 1 }; return (i32)s.name(); }",
+        );
+        assert!(errors.iter().any(|e| e.contains("ambiguous overload for 'name'")), "{errors:?}");
+        assert!(!errors.iter().any(|e| e.contains("no matching overload")), "{errors:?}");
+    }
+
     /// Instantiating `go<S>` must request `S.echo` with the literal's type.
     /// The request used to be dropped after the bound was checked (#198).
     #[test]

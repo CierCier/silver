@@ -538,6 +538,7 @@ impl TypeChecker {
         // A type parameter can share its name with a concrete type in scope
         // (`ChainIter<A, ..>` beside a user `struct A`); its methods are only
         // known at instantiation, so never resolve against the concrete type.
+        let errors_before = self.errors.len();
         let resolved = if self.is_current_type_param(receiver_ty) {
             None
         } else {
@@ -553,6 +554,10 @@ impl TypeChecker {
         };
         if let Some(ty) = resolved {
             return ty;
+        }
+        // A tie already explains the failure. Reporting no match contradicts it.
+        if self.errors.len() != errors_before {
+            return Type::Unknown;
         }
         // A type parameter's methods come only from its declared bounds
         // (#179): typed from the trait, or an error.
@@ -937,16 +942,13 @@ impl TypeChecker {
             }
             return None;
         }
-        // Code generation finds a method without type parameters by its name.
+        // A bound requires its trait method, but cannot disambiguate a tied call.
         let mut others = Vec::new();
         if let Some(of_trait) = site.of_trait {
             (found.fits, others) = found.fits.into_iter().partition(|fit| fit.signature.is_of_trait(of_trait));
-            others.retain(|other| other.signature.type_params.is_empty());
         }
         let fit = self.best_fit(name, found.fits, |candidate| candidate.text(name), span)?;
-        if fit.signature.type_params.is_empty()
-            && let Some(other) = others.iter().find(|other| other.rank <= fit.rank)
-        {
+        if let Some(other) = others.iter().find(|other| other.rank <= fit.rank) {
             let candidates = [fit.signature.text(name), other.signature.text(name)];
             self.error(msg::ambiguous_overload(name, &candidates), span);
             return None;
