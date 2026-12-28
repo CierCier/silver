@@ -49,14 +49,75 @@ bool clear = flags & 1 == 0;
 ```
 
 **`expr.arith`** `+ - * / %` work on two numbers of one type, after
-`conv.operands`. Integer division rounds toward zero, and `a % b` has the sign of
-`a`. Overflow is `Q1` and division by zero is `Q2` in
-[Open questions](open-questions.md).
+`conv.operands`. Integer `+`, `-`, and `*` stay in the operands' width and wrap
+on overflow in every build. Integer division rounds toward zero, and `a % b` has
+the sign of `a`. What the result is assigned to does not change the width:
+`i32 w = (flag ? b : 9) * b` multiplies two `u8` if `b` is one.
 
-```silver prints="-3 -1"
+```silver prints="-3 -1 0 false"
 i32 a = -7;
-@println("{} {}", a / 2, a % 2);
+u8 x = 255;
+@println("{} {} {} {}", a / 2, a % 2, x + 1, x + 1 > 255);
 ```
+
+**`expr.divide`** An integer `/` or `%` by zero stops the program in every build,
+with the file, the line and the operands on stderr, a backtrace, and the status of
+`abort`. WebAssembly has no backtrace, and code on a GPU stops without a message.
+So does dividing the lowest value of a signed type by `-1`, or taking that
+remainder, because the quotient does not fit. Both are compile errors if the
+compiler knows the operands: from literals, constants, and casts and arithmetic on
+them. An operand that depends on a const parameter is checked at run time. A
+division that a constant condition keeps from running is no error, as in
+`LIMIT == 0 ? 0 : n / LIMIT`. Floating-point division by zero gives an infinity or
+NaN.
+
+```silver error="integer division or remainder by zero"
+const i32 LIMIT = 0;
+i32 main() { return 10 / LIMIT; }
+```
+
+```silver prints="inf -inf"
+f64 zero = 0.0;
+@println("{} {}", 1.0 / 0.0, -1.0 / zero);
+```
+
+Tests: `division_*`
+
+**`expr.checked-arith`** Every integer type (`i8`..`i128`, `u8`..`u128`) provides
+checked methods that return `Result<T, MathError>` instead of wrapping or
+trapping:
+
+- `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)`,
+  `a.checked_div(b)`, `a.checked_rem(b)` take an operand of the same integer
+  type `T`.
+- `a.checked_neg()` takes no arguments; on signed types it fails on `MIN` with
+  `MathError.Overflow`, and on unsigned types it fails for any nonzero value
+  with `MathError.Underflow`.
+- `a.checked_abs()` is defined on signed integers (`i8`..`i128`) and fails on
+  `MIN` with `MathError.Overflow`.
+- `a.checked_shl(n)` and `a.checked_shr(n)` take a `u32` shift count `n`, and fail
+  with `MathError.Overflow` if `n >= bit_width`.
+
+Results above `MAX` return `Err(MathError.Overflow)`, results below `MIN` (or
+below `0` for unsigned types) return `Err(MathError.Underflow)`, and division
+or remainder by zero returns `Err(MathError.DivisionByZero)`. Calling any
+`checked_*` method automatically imports `Result` and `MathError`.
+
+```silver prints="true true true true"
+u8 x = 255;
+u8 z = 0;
+i8 s = -120;
+@println("{} {} {} {}",
+    x.checked_add(1).unwrap_err() == MathError.Overflow,
+    z.checked_sub(1).unwrap_err() == MathError.Underflow,
+    s.checked_add(-20).unwrap_err() == MathError.Underflow,
+    s.checked_div(0).unwrap_err() == MathError.DivisionByZero);
+```
+
+In generic code the bound `T{Integer}` gives these methods, and `T{SignedInteger}`
+also `checked_abs`. Both traits are in `std.integer`. Any type can implement them.
+
+Tests: `checked_math_*`, `operand_width_ok`, `integer_trait_ok`
 
 **`expr.bits`** `& | ^ ~ << >>` work on integers only. `>>` copies the sign bit for a
 signed left operand and shifts in zeros for an unsigned one.
@@ -66,15 +127,16 @@ signed left operand and shifts in zeros for an unsigned one.
 **`expr.compare`** Comparisons give a `bool`. Floating-point equality departs
 from IEEE 754: `NaN == NaN` is `true` and `NaN != NaN` is `false`, so `!=` is
 always the negation of `==`. `==` and `!=` between two references, or two
-pointers, compare addresses. A struct can be compared only if it defines the
-operator.
+pointers, compare addresses. `<` and the other orders compare the addresses of
+raw pointers but what two references refer to. A struct can be compared only if it
+defines the operator.
 
 ```silver prints="true false false true true"
 f64 nan = 0.0 / 0.0;
 @println("{} {} {} {} {}", nan == nan, nan != nan, nan == 1.0, nan != 1.0, -0.0 == 0.0);
 ```
 
-Tests: `float_nan_equality_ok`
+Tests: `float_nan_equality_ok`, `reference_order_*`
 
 **`expr.auto-deref`** An operator reads a reference to a number, `char` or `bool` as
 its value, so `x % 2 == 0` works on an `&i64`. The exception is `expr.compare`
@@ -91,10 +153,30 @@ i32 b = 1;
 
 **`expr.overload-op`** A type defines an operator with the method that
 [SYNTAX.md](../../SYNTAX.md#7-operator-overloading--custom-protocols) lists for
-it, such as `__add` for `+`.
+it, such as `__add` for `+`. In a generic body, an operator on a `T` gives a `T`
+and a comparison gives a `bool`. A call with a type whose operator gives another
+type is an error.
+
+```silver error="generic call uses '+' on 'Money', which returns 'i64'"
+struct Money { i64 cents; }
+impl Money { i64 __add(&self, Money o) { return self.cents + o.cents; } }
+i64 twice<T{Copy}>(T x) { return (i64)(x + x); }
+i32 main() { Money m = { .cents = 5 }; return (i32)twice(m); }
+```
+
+Tests: `generic_operator_result`, `generic_operator_result_nested`, `generic_operator_result_method`, `operator_result_type_ok`, `operator_operands_ok`
 
 **`expr.assign`** An assignment is an expression and its value is the value
-assigned.
+assigned. If that value owns something ([`own.move`](ownership.md)), it belongs to
+the place on the left, and using the value of the assignment is an error.
+
+```silver error="the value of this assignment belongs to the place on its left"
+import std.string;
+String a = String.from_str("one");
+String b = (a = String.from_str("two"));
+```
+
+Tests: `assigned_value_*`
 
 **`expr.index`** `a[i]` reads or writes an element and `i` is any integer. For an
 array, `Vec` or `Slice`, an index outside the bounds traps, in every build. For a
@@ -120,7 +202,11 @@ i32 cells[4] = { 1, 2, 3, 4 };
 ```
 
 **`expr.fallback`** `value ? other` takes the value out of an `Optional` or `Result`,
-or gives `other` if there is none. `other` is evaluated only then.
+or gives `other` if there is none. `other` is evaluated only then. A pointer on
+the left gives itself, or `other` if it is null. `value` is evaluated once, and one
+that copies keeps its contents.
+
+Tests: `fallback_*`
 
 **`expr.comptime`** `comptime e` computes `e` while compiling, or is an error if that
 is not possible.
@@ -152,12 +238,59 @@ Tests: `method_literal_overload*`, `cast_overload_*`
 **`call.capture`** A lambda captures the locals it uses: by shared borrow if it reads
 them, by mutable borrow if it writes them, and by move if it consumes them. The
 borrow lasts as long as the lambda is used. Capturing never copies or allocates.
+A lambda also holds every borrow that a captured value holds, in a field, an element,
+a payload or another lambda.
 
 ```silver error="cannot assign to 'n' because it is borrowed"
 i32 n = 0;
 let read = () => n;
 n = 2;
 i32 seen = read();
+```
+
+```silver error="cannot borrow 'v' as mutable because it is already borrowed as shared"
+import std.mem.vec;
+struct Holder { &i64 r; }
+i32 main() {
+    Vec<i64> v;
+    v.push(1);
+    Holder h = { .r = v.get_ref(0) };
+    let read = () => *h.r;
+    v.push(2);
+    return (i32)read();
+}
+```
+
+A lambda can store a view in something it captured, which then holds that borrow. For a
+view of another capture that starts when the lambda is made, called or not. It
+cannot store one that its caller lends for a single call, which is what a reference in a
+callable bound is (`borrow.live`).
+
+```silver error="this lambda keeps a view that it is lent only for one call"
+import std.mem.vec;
+void show<F{void(&i64)}>(F f) {
+    i64 local = 2;
+    f(&local);
+}
+i32 main() {
+    Vec<&i64> kept;
+    show((&i64 x) => { kept.push(x); });
+    return 0;
+}
+```
+
+**`call.lambda-result`** Without a type to return, a lambda that returns `&place` returns
+a reference, not a raw pointer. If it chooses between that and `null` or another raw
+pointer, the result is a raw pointer. As for any function, it cannot refer to something the
+lambda owns (`borrow.live`).
+
+```silver error="returned reference does not outlive the function"
+&i64 leak() {
+    i64 n = 1;
+    let read = () => &n;
+    return read();
+}
+i32 main() { return (i32)*leak(); }
 ```
 
 **`call.fn-pointer`** A lambda that captures nothing converts to a function pointer.
@@ -280,4 +413,15 @@ i32 main() {
 Tests: `defer_*`, `view_defer_after_drop`
 
 **`stmt.expr`** An expression followed by `;` is a statement. Its result is
-destroyed at once. Ignoring a result is allowed.
+destroyed at once. A discarded expression of type `Result<T, E>` is an error.
+This includes a `wait`, a loop increment and each arm (including its block
+tail) of a discarded `match`. An assignment stores the value. A binding,
+including `let _ = expression;`, also counts as a use.
+
+```silver error="ignored Result"
+import std.result;
+Result<i32, i32> save() { return Ok(1); }
+i32 main() { save(); return 0; }
+```
+
+Tests: `ignored_result*`

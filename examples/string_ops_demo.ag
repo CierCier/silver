@@ -56,7 +56,7 @@ i32 main() {
         // Edge cases from the spec: null prefix/suffix → false,
         // empty prefix/suffix → true.
         @println("  starts_with \"\"          -> {}  (empty always matches)", path.starts_with(""));
-        @println("  starts_with null         -> {}  (null never matches)",   path.starts_with((str)0));
+        @println("  starts_with null         -> {}  (null never matches)",   path.starts_with(null));
         path.drop();
     }
 

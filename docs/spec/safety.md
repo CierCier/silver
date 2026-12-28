@@ -38,9 +38,10 @@ Tests: `array_index_out_of_bounds`, `vec_index_out_of_bounds`, `optional_unwrap_
 - calling a function with a non-Silver ABI
 - calling a function that `safe.propagate` marks
 
-Making, copying and comparing pointers is safe, and so is casting to `void*`, casting
-a pointer to an integer, casting between `u8*` and `i8*`, and adding or removing
-`const`.
+Making, copying and comparing pointers (including `null` and `Ptr<T>(null)`) is
+safe, and so is casting to `void*` / `Ptr<void>`, casting a pointer to an
+integer, casting between `u8*` and `i8*`, and adding or removing `const`. Pointer
+casts written `Ptr<T>(value)` follow the same rules as `(T*)value`.
 
 **`safe.warning`** Each unsafe operation gives a warning that names it. The unsafe scope
 is the innermost block around the operation. The language server marks that block.

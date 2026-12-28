@@ -1,0 +1,11 @@
+// safety: compile-fail
+// `<` between references orders what they refer to, so that type needs an order.
+// error: missing operator overload '__lt' for &N
+struct N { i64 v; }
+i32 main() {
+    N a = { .v = 1 };
+    N b = { .v = 2 };
+    &N x = &a;
+    &N y = &b;
+    return x < y ? 0 : 1;
+}

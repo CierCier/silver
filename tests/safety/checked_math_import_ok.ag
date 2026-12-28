@@ -1,0 +1,16 @@
+// safety: run-pass
+import tests.safety.modules.checked_math;
+
+if (@cfg(os.windows)) {
+    Result<u8, MathError> cfg_sub(u8 x) { return x.checked_sub(1); }
+} else {
+    Result<u8, MathError> cfg_sub(u8 x) { return x.checked_sub(1); }
+}
+
+i32 main() {
+    if (bump_byte<i32>(0, 255).unwrap_err() != MathError.Overflow) { return 1; }
+    if (bump_byte<i32>(0, 41).unwrap() != 42) { return 2; }
+    if (cfg_sub(0).unwrap_err() != MathError.Underflow) { return 3; }
+    if (cfg_sub(5).unwrap() != 4) { return 4; }
+    return 0;
+}

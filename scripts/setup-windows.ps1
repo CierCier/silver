@@ -6,8 +6,7 @@
 #   2. VS 2022 Build Tools w/ C++ workload + Windows SDK (rustc linker, CRT libs)
 #   3. Rust toolchain (x86_64-pc-windows-msvc host)
 #   4. The llvm-config shim (official LLVM has no llvm-config.exe and no static
-#      libs; llvm-sys needs both quirks papered over -- see docs/windows-port.md
-#      section 2)
+#      libs; llvm-sys needs both quirks papered over -- see docs/windows-port.md)
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1

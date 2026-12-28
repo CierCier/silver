@@ -50,6 +50,29 @@ fn emitted_integer_type(value: BasicValueEnum<'_>, span: Span) -> Option<ast::Ty
 }
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
+    /// How a backtrace reads an argument of type `ty`, as `BtArg::size` says. An
+    /// address prints as a number.
+    fn backtrace_size(&self, ty: &ast::Type, lowered: BasicTypeEnum<'ctx>) -> i64 {
+        use ast::PrimitiveType as P;
+        if let ast::TypeKind::Reference(_) = ty.kind.as_ref() {
+            // A reference is its address, then its owner's state.
+            return self.target_data().get_pointer_byte_size(None).into();
+        }
+        if !lowered.is_int_type() && !lowered.is_pointer_type() {
+            return 0;
+        }
+        let bytes = self.target_data().get_abi_size(&lowered) as i64;
+        let primitive = match ty.kind.as_ref() {
+            ast::TypeKind::Primitive(primitive) => Some(primitive.clone()),
+            ast::TypeKind::Named(named) => self.enum_backing_type_for_named(named),
+            _ => None,
+        };
+        match primitive {
+            Some(P::I8 | P::I16 | P::I32 | P::I64 | P::I128) => -bytes,
+            _ => bytes,
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "codegen context threading; a config struct would hide more than it clarifies"
@@ -148,10 +171,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .iter()
             .map(|ty| self.lower_basic_type(ty))
             .collect::<CodegenResult<Vec<_>>>()?;
-        let target_data = self.target_data();
-        let param_sizes = param_types
+        let param_sizes = parameters
             .iter()
-            .map(|ty| target_data.get_abi_size(ty))
+            .zip(param_ast_types.iter().zip(&param_types))
+            .map(|(parameter, (ty, lowered))| (parameter.name.name.clone(), self.backtrace_size(ty, *lowered)))
             .collect();
         self.fn_source_info.insert(
             fn_name.to_string(),
@@ -422,6 +445,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         item_type: Option<&ast::Type>,
         iterator_type: Option<&ast::Type>,
         mode: ast::IterAccessMode,
+        methods: &ast::MethodSlot,
         span: &Span,
     ) -> CodegenResult<()> {
         let function = self
@@ -559,7 +583,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let iterator_val = if lends_view {
                     // An array or tuple lends a `Slice` view of itself to
                     // `into_iter`: it is neither copied nor consumed.
-                    self.emit_method_call_expression(iterable, &into_iter_ident, &[], false, span)?
+                    self.emit_recorded_method_call(methods, iterable, &into_iter_ident, &[], false, span)?
                 } else {
                     self.emit_consuming_into_iter(
                         function,
@@ -567,6 +591,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         iterable_ast_ty,
                         mode,
                         &into_iter_ident,
+                        methods,
                         span,
                     )?
                 }
@@ -607,7 +632,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     dummy_span,
                 );
                 let next_val = self
-                    .emit_method_call_expression(&iter_expr, &next_ident, &[], false, span)?
+                    .emit_recorded_method_call(methods, &iter_expr, &next_ident, &[], false, span)?
                     .ok_or_else(|| CodegenError::new("next() must return Optional<T>"))?;
 
                 let next_llvm_ty = next_val.get_type();
@@ -673,7 +698,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 self.builder.position_at_end(advance_bb);
                 let next_val2 = self
-                    .emit_method_call_expression(&iter_expr, &next_ident, &[], false, span)?
+                    .emit_recorded_method_call(methods, &iter_expr, &next_ident, &[], false, span)?
                     .ok_or_else(|| CodegenError::new("next() must return Optional<T>"))?;
                 self.store_value(next_ptr, next_val2)?;
                 self.builder.build_unconditional_branch(cond_bb)?;
@@ -699,6 +724,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         iterable_ast_ty: ast::Type,
         mode: ast::IterAccessMode,
         into_iter_ident: &ast::Identifier,
+        methods: &ast::MethodSlot,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
         let iterable_name = "__forin_iterable";
@@ -727,7 +753,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             dummy_span,
         );
         let iterator_val =
-            self.emit_method_call_expression(&iterable_expr, into_iter_ident, &[], false, span)?;
+            self.emit_recorded_method_call(methods, &iterable_expr, into_iter_ident, &[], false, span)?;
 
         // Consuming containers become empty after transferring their
         // storage. Pointer receivers copy a borrow and remain usable.
@@ -1071,11 +1097,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_statement(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         arms: &[ast::MatchArm],
     ) -> CodegenResult<()> {
         let mut all_arms_terminated = !arms.is_empty();
         let (end_bb, unmatched_bb) =
-            self.emit_match_arms(expression, arms, "match", |generator, arm, end_bb| {
+            self.emit_match_arms(expression, comparison, arms, "match", |generator, arm, end_bb| {
                 generator.emit_expression_statement(&arm.body)?;
                 if generator.insertion_block()?.get_terminator().is_none() {
                     all_arms_terminated = false;

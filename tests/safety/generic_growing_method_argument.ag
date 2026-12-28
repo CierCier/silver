@@ -1,0 +1,19 @@
+// safety: compile-fail
+// A method that calls itself with a larger type argument has no last instance.
+// error: generic recursion keeps needing larger types: S.grow<i64> -> S.grow<Wrap<i64>> ->
+struct S { i32 n; }
+struct Wrap<T> { T value; }
+impl S {
+    i64 grow<U{Copy}>(&self, U x, i32 n) {
+        if (n == 0) { return @size(U); }
+        Wrap<U> larger = { .value = x };
+        return self.grow(larger, n - 1);
+    }
+}
+i64 relay<T{Copy}>(&S s, T x) { return s.grow(x, 3); }
+
+i32 main() {
+    S s = { .n = 1 };
+    i64 x = 5;
+    return (i32)relay(&s, x);
+}

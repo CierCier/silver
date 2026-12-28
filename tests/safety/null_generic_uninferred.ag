@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: cannot infer type parameter
+void take<T>(Ptr<T> p) {}
+
+i32 main() {
+    take(null);
+    return 0;
+}

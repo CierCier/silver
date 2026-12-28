@@ -11,15 +11,17 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
 use crate::types::Type;
 
-use super::monomorph::{substitute_ast_type, substitute_block_types};
+use super::monomorph::{substitute_ast_type, substitute_block_types, type_param_names};
 
-/// Gives every trait impl in `program` the default methods it lacks.
-pub fn materialize_trait_defaults(program: &mut ast::Program) {
+/// Gives every trait impl in `program` the default methods it lacks. The trait
+/// can be one of `modules`.
+pub fn materialize_trait_defaults(program: &mut ast::Program, modules: &[ModuleArtifact]) {
     let targets = (0..program.items.len()).collect::<Vec<_>>();
-    materialize(&mut program.items, &targets, false);
+    materialize(&mut program.items, modules, &targets, false);
 }
 
 /// Gives the trait impls at `targets`, specialized instances of const
@@ -27,13 +29,26 @@ pub fn materialize_trait_defaults(program: &mut ast::Program) {
 /// instance too, so two modules that specialize the same impl do not define
 /// one symbol twice. Returns each changed impl with the index of its first
 /// copy.
-pub fn materialize_instances(items: &mut [ast::Item], targets: &[usize]) -> Vec<(usize, usize)> {
-    materialize(items, targets, true)
+pub fn materialize_instances(
+    items: &mut [ast::Item],
+    modules: &[ModuleArtifact],
+    targets: &[usize],
+) -> Vec<(usize, usize)> {
+    materialize(items, modules, targets, true)
 }
 
-fn materialize(items: &mut [ast::Item], targets: &[usize], instance: bool) -> Vec<(usize, usize)> {
+fn materialize(
+    items: &mut [ast::Item],
+    modules: &[ModuleArtifact],
+    targets: &[usize],
+    instance: bool,
+) -> Vec<(usize, usize)> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let imported = || modules.iter().flat_map(ModuleArtifact::template_items);
     let mut traits: HashMap<String, ast::TraitItem> = HashMap::default();
-    for item in items.iter() {
+    for item in items.iter().chain(imported()) {
         if let ast::ItemKind::Trait(trait_item) = &item.kind
             && trait_has_defaults(trait_item)
         {
@@ -48,7 +63,7 @@ fn materialize(items: &mut [ast::Item], targets: &[usize], instance: bool) -> Ve
     // (trait name, implementing type, whether that type is over the impl's
     // own parameters) of every trait impl, for `where` bounds.
     let mut implemented: Vec<(String, Type, bool)> = Vec::new();
-    for item in items.iter() {
+    for item in items.iter().chain(imported()) {
         if let ast::ItemKind::Impl(impl_item) = &item.kind
             && let Some(trait_name) = impl_item
                 .trait_ref
@@ -104,35 +119,7 @@ fn copy_defaults(
     }) {
         return;
     }
-    let mut mapping: HashMap<String, Type> = HashMap::default();
-    mapping.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
-    let params = trait_item.generics.as_ref().map(|generics| {
-        generics
-            .params
-            .iter()
-            .filter_map(|param| match param {
-                ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
-            })
-            .collect::<Vec<_>>()
-    });
-    let args = impl_item
-        .trait_ref
-        .as_ref()
-        .and_then(|trait_ref| trait_ref.generics.as_ref());
-    if let (Some(params), Some(args)) = (params, args)
-        && params.len() == args.len()
-    {
-        for (param, arg) in params.into_iter().zip(args) {
-            mapping.insert(param, Type::from_ast(arg));
-        }
-    }
-    for member in &impl_item.items {
-        if let ast::ImplItemKind::AssociatedType(assoc) = member {
-            mapping.insert(assoc.name.name.clone(), Type::from_ast(&assoc.type_def));
-        }
-    }
-
+    let mapping = trait_names(impl_item, trait_item);
     let impl_params = impl_type_params(impl_item);
 
     let mut copies = Vec::new();
@@ -169,7 +156,8 @@ fn copy_defaults(
         if declared || !bounds_hold(function, &mapping, &impl_params, implemented) {
             continue;
         }
-        copies.push(instantiate(function, body, &impl_item.self_type, &mapping, &impl_params));
+        let own = own_param_names(function, &mapping, &impl_params);
+        copies.push(instantiate(function, body, &impl_item.self_type, &mapping, &impl_params, &own));
     }
     impl_item.items.extend(copies.into_iter().map(|mut f| {
         if instance {
@@ -178,6 +166,83 @@ fn copy_defaults(
         }
         ast::ImplItemKind::Function(Box::new(f))
     }));
+}
+
+/// Gives `impl_item` the default method of `trait_item` whose name is at `start`,
+/// as `materialize_trait_defaults` did in the module that publishes the impl.
+/// False if there is none.
+pub(crate) fn copy_default(impl_item: &mut ast::ImplItem, trait_item: &ast::TraitItem, start: usize) -> bool {
+    let function = trait_item.items.iter().find_map(|member| match member {
+        ast::TraitItemKind::Function(function) if function.name.span.start == start => Some(function),
+        _ => None,
+    });
+    let Some((function, body)) = function.and_then(|function| Some((function, function.default_body.as_ref()?))) else {
+        return false;
+    };
+    let mapping = trait_names(impl_item, trait_item);
+    let impl_params = impl_type_params(impl_item);
+    let own = own_param_names(function, &mapping, &impl_params);
+    let copy = instantiate(function, body, &impl_item.self_type, &mapping, &impl_params, &own);
+    impl_item.items.push(ast::ImplItemKind::Function(Box::new(copy)));
+    true
+}
+
+/// What the names of `trait_item` mean in `impl_item`: `Self`, the trait's type
+/// parameters and its associated types.
+fn trait_names(impl_item: &ast::ImplItem, trait_item: &ast::TraitItem) -> HashMap<String, Type> {
+    let mut mapping: HashMap<String, Type> = HashMap::default();
+    mapping.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
+    let params = trait_item.generics.as_ref().map(|generics| {
+        generics
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
+                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let args = impl_item
+        .trait_ref
+        .as_ref()
+        .and_then(|trait_ref| trait_ref.generics.as_ref());
+    if let (Some(params), Some(args)) = (params, args)
+        && params.len() == args.len()
+    {
+        for (param, arg) in params.into_iter().zip(args) {
+            mapping.insert(param, Type::from_ast(arg));
+        }
+    }
+    for member in &impl_item.items {
+        if let ast::ImplItemKind::AssociatedType(assoc) = member {
+            mapping.insert(assoc.name.name.clone(), Type::from_ast(&assoc.type_def));
+        }
+    }
+    mapping
+}
+
+/// New names for the type parameters of `function` that mean something else in
+/// the impl: they are its own, one of its parameters, or in a type that replaces
+/// a name of the trait.
+fn own_param_names(
+    function: &ast::TraitFunction,
+    mapping: &HashMap<String, Type>,
+    impl_params: &[String],
+) -> HashMap<String, String> {
+    let own = type_param_names(function.generics.as_ref());
+    let is_taken = |name: &String| {
+        impl_params.contains(name)
+            || mapping.iter().any(|(from, to)| from == name || mentions_any(to, std::slice::from_ref(name)))
+    };
+    let mut names = HashMap::default();
+    for param in own.iter().filter(|param| is_taken(param)) {
+        let mut name = format!("{param}__own");
+        while is_taken(&name) || own.contains(&name) {
+            name.push('_');
+        }
+        names.insert(param.clone(), name);
+    }
+    names
 }
 
 /// The type parameters an impl declares, explicitly or implicitly.
@@ -269,14 +334,20 @@ fn mentions_any(ty: &Type, params: &[String]) -> bool {
 }
 
 /// Returns the impl method that trait default `function` becomes under
-/// `mapping`.
+/// `mapping`, with the names in `own` for its type parameters.
 fn instantiate(
     function: &ast::TraitFunction,
     body: &ast::Block,
     self_type: &ast::Type,
     mapping: &HashMap<String, Type>,
     impl_params: &[String],
+    own: &HashMap<String, String>,
 ) -> ast::ImplFunction {
+    let mut mapping = mapping.clone();
+    for (param, name) in own {
+        mapping.insert(param.clone(), Type::Named { path: vec![name.clone()], generics: Vec::new() });
+    }
+    let mapping = &mapping;
     // Receivers still spell `Self` here, which classification expects.
     let method_kind = crate::parser::classify_impl_method(&function.parameters, self_type);
     let parameters = function
@@ -292,6 +363,8 @@ fn instantiate(
         .as_ref()
         .map(|ty| substitute_ast_type(ty, mapping));
     let mut body = body.clone();
+    // Each impl's copy means its own overloads, casts and lambdas.
+    super::macro_expand::separate_copy(&mut body);
     substitute_block_types(&mut body, mapping);
     // Bounds on the trait's names were settled when choosing this impl.
     // Where a name maps to one of the impl's own type parameters, the body
@@ -303,6 +376,9 @@ fn instantiate(
     if let Some(generics) = generics.as_mut() {
         for param in &mut generics.params {
             if let ast::GenericParam::Type(param) = param {
+                if let Some(name) = own.get(&param.name.name) {
+                    param.name.name = name.clone();
+                }
                 for bound in &mut param.bounds {
                     substitute_trait_ref(&mut bound.trait_ref, mapping);
                 }
@@ -311,8 +387,16 @@ fn instantiate(
     }
     let mut body_bounds = Vec::new();
     if let Some(clause) = generics.as_mut().and_then(|g| g.where_clause.as_mut()) {
-        clause.predicates.retain(|predicate| {
-            if mapped_bounded_name(predicate, mapping).is_none() {
+        clause.predicates.retain_mut(|predicate| {
+            let is_own = match mapped_bounded_name(predicate, mapping) {
+                Some(name) => own.contains_key(name),
+                None => return true,
+            };
+            if let ast::WherePredicate::Type { bounded_type, bounds } = predicate
+                && is_own
+            {
+                *bounded_type = substitute_ast_type(bounded_type, mapping);
+                bounds.iter_mut().for_each(|bound| substitute_trait_ref(&mut bound.trait_ref, mapping));
                 return true;
             }
             if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
@@ -321,10 +405,8 @@ fn instantiate(
                     if path.len() == 1 && generics.is_empty()
                         && impl_params.contains(&path[0]))
                 {
-                    body_bounds.push(ast::WherePredicate::Type {
-                        bounded_type: substituted,
-                        bounds: bounds.clone(),
-                    });
+                    bounds.iter_mut().for_each(|bound| substitute_trait_ref(&mut bound.trait_ref, mapping));
+                    body_bounds.push(ast::WherePredicate::Type { bounded_type: substituted, bounds: bounds.clone() });
                 }
             }
             false

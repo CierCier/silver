@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: invalid cast: i32 -> Message
+enum Message { SomeValue(i32); Empty; }
+i32 main() {
+    i32 n = 0;
+    let _ = Message(n);
+    return 0;
+}

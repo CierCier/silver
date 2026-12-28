@@ -95,7 +95,7 @@ void test_vectorized_io() {
 
     SockAddrIn sa;
     u32 slen = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &slen);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &slen).is_ok());
     SocketAddr local = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     Result<TcpStream, Error> client_res = TcpStream.connect(&local);
@@ -141,7 +141,7 @@ void test_socket_tuning_and_reuseport() {
 
     SockAddrIn sa;
     u32 slen = 16;
-    try_getsockname(l1.raw_fd(), (void*)&sa, &slen);
+    @assert(try_getsockname(l1.raw_fd(), (void*)&sa, &slen).is_ok());
     SocketAddr bound_addr = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     // Bind second listener on exact same port via SO_REUSEPORT
@@ -170,8 +170,8 @@ void test_zero_copy_sendfile() {
     @assert(wr_fd.is_ok());
     i32 out_fd = (i32)wr_fd.value();
     str payload = "Zero-copy sendfile test content!";
-    try_write(out_fd, (u8*)payload, 32);
-    try_close(out_fd);
+    @assert(try_write(out_fd, (u8*)payload, 32).unwrap() == 32);
+    @assert(try_close(out_fd).is_ok());
 
     // Open file read-only
     Result<i64, Error> rd_fd = try_open(path, O_RDONLY, 0);
@@ -183,7 +183,7 @@ void test_zero_copy_sendfile() {
     TcpListener listener = TcpListener.bind(&addr, 16);
     SockAddrIn sa;
     u32 slen = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &slen);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &slen).is_ok());
     SocketAddr local = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     Result<TcpStream, Error> client_res = TcpStream.connect(&local);
@@ -208,7 +208,7 @@ void test_zero_copy_sendfile() {
     @assert(r.value() == 32);
     @assert(memcmp((void*)&buf[0], (void*)payload, 32) == 0);
 
-    try_close(file_to_send_fd);
+    @assert(try_close(file_to_send_fd).is_ok());
     sys_unlink((i64)path);
 }
 
@@ -545,7 +545,7 @@ void test_short_sockaddr_buffer() {
 /// An eventfd that lands on descriptor 0 (stdin closed) still behaves as an
 /// eventfd. Runs last: it leaves stdin closed.
 void test_eventfd_on_descriptor_zero() {
-    try_close(0);
+    let _ = try_close(0);
     Result<EventFd, Error> efd_res = EventFd.new(0, true);
     @assert(efd_res.is_ok());
     EventFd efd = efd_res.unwrap();

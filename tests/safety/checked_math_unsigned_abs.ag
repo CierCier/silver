@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: `checked_abs` is only defined on signed integer types, not `u8`
+i32 main() {
+    u8 x = 1;
+    let _ = x.checked_abs();
+    return 0;
+}

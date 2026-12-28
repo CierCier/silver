@@ -1,0 +1,17 @@
+// safety: run-trap
+// exit: 134
+// stderr: integer overflow at division_overflow.ag:9: -128 / -1
+// stderr: args: value=
+//
+// The quotient of the lowest value and -1 does not fit.
+i8 divide(i8 value, i8 by) {
+    i8 result = value;
+    result /= by;
+    return result;
+}
+
+i32 main() {
+    i8 by = 1;
+    by -= 2;
+    return divide(-128, by);
+}

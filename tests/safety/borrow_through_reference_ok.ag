@@ -1,0 +1,19 @@
+// safety: run-pass
+//
+// The borrow that `p` reaches ends with the last use of `p`, and
+// `q` reaches only what `h` borrows by then (#331).
+struct Holder { &i64 r; i64 count; }
+
+i32 main() {
+    i64 n = 1;
+    i64 m = 2;
+    Holder h = { .r = &n, .count = 4 };
+    &Holder p = &h;
+    i64 seen = *p.r;
+    n = 2;
+    h.r = &m;
+    &Holder q = &h;
+    n = 3;
+    if (*q.r != 2 || seen != 1) { return 1; }
+    return (i32)(q.count - 4);
+}

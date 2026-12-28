@@ -45,12 +45,12 @@ void handle_hello(ResponseWriter* w, HttpRequest* r) {
     w.set_header("Content-Type", "text/plain");
     w.write_header(200);
     if (r.is_tls()) {
-        w.write_str("secure ");
-        w.write_str(r.scheme());
-        w.write_str(" ");
-        w.write_str(r.tls_version());
+        @assert(w.write_str("secure ").is_ok());
+        @assert(w.write_str(r.scheme()).is_ok());
+        @assert(w.write_str(" ").is_ok());
+        @assert(w.write_str(r.tls_version()).is_ok());
     } else {
-        w.write_str("insecure");
+        @assert(w.write_str("insecure").is_ok());
     }
 }
 
@@ -66,7 +66,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i64 pid = sys_fork();
@@ -84,12 +84,12 @@ i32 main() {
         s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
             w.set_header("Content-Type", "text/plain");
             w.write_header(200);
-            w.write_str(r.body_str());
+            @assert(w.write_str(r.body_str()).is_ok());
         });
         s.get("/search", (ResponseWriter* w, HttpRequest* r) => {
             w.set_header("Content-Type", "text/plain");
             w.write_header(200);
-            w.write_str(r.query());
+            @assert(w.write_str(r.query()).is_ok());
         });
 
         i64 count = 0;

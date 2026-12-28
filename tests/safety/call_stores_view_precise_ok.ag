@@ -1,0 +1,80 @@
+// safety: run-pass
+//
+// A call whose body is known keeps no more than that body stores, and a shared
+// reference copied out of a parameter's field does not borrow the parameter.
+import std.slice;
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+struct Bag { Vec<&i64> kept; Vec<&i64> spare; }
+struct Pool { i64 hits; }
+struct Job { &mut Pool pool; &i64 id; i64 total; }
+struct Views { [i64] open; [i64] locked; }
+
+void copy(&mut Holder a, &mut Holder b) { a.r = b.r; }
+void swap_refs(&mut Holder a, &mut Holder b) {
+    &i64 t = a.r;
+    a.r = b.r;
+    b.r = t;
+}
+impl Bag {
+    void keep(&mut self) {
+        for (i64 i = 0; i < self.spare.len(); i += 1) {
+            self.kept.push(self.spare[i]);
+        }
+    }
+}
+impl Job {
+    void step(&mut self) {
+        &i64 id = self.id;
+        self.pool.hits += 1;
+        self.total += *id;
+    }
+}
+void drive(&mut Job a, &mut Job b) { a.step(); b.step(); }
+impl Views { void lock_again(&mut self) { [i64] view = self.locked; self.locked = view; } }
+
+i64 write_open(&i64[2] items) {
+    i64 own[2] = { 1, 2 };
+    Views v = { .open = own[:], .locked = (*items)[:] };
+    v.lock_again();
+    v.open[0] = 9;
+    return own[0];
+}
+
+i32 main() {
+    i64 one = 1;
+    i64 two = 2;
+
+    Holder a = { .r = &one };
+    Holder b = { .r = &two };
+    copy(&mut a, &mut b);
+    b.r = &one;
+    if (*a.r != 2 || *b.r != 1) { return 1; }
+    swap_refs(&mut a, &mut b);
+    if (*a.r != 1 || *b.r != 2) { return 2; }
+    b.r = &one;
+    if (*a.r + *b.r != 2) { return 3; }
+
+    Bag bag;
+    bag.spare.push(&one);
+    bag.spare.push(&two);
+    bag.keep();
+    bag.keep();
+    if (bag.kept.len() != 4 || *bag.kept[3] != 2) { return 4; }
+
+    Pool p = { .hits = 0 };
+    Pool q = { .hits = 0 };
+    {
+        Job j = { .pool = &mut p, .id = &one, .total = 0 };
+        Job k = { .pool = &mut q, .id = &two, .total = 0 };
+        drive(&mut j, &mut k);
+        drive(&mut j, &mut k);
+        if (j.total != 2 || k.total != 4) { return 5; }
+    }
+    if (p.hits != 2 || q.hits != 2) { return 6; }
+
+    i64 items[2] = { 3, 4 };
+    if (write_open(&items) != 9 || items[0] != 3) { return 7; }
+    return 0;
+}

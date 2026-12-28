@@ -211,6 +211,24 @@ pub fn type_mismatch(expected: &impl Display, found: &impl Display) -> String {
     format!("type mismatch: expected {expected}, found {found}")
 }
 
+/// A raw `pointer`, spelled `place` if it is a simple one, where a `target` goes.
+/// `is_argument` says that the target is the type of a parameter.
+pub fn raw_pointer_as_reference(
+    target: &impl Display,
+    is_mutable: bool,
+    pointer: &impl Display,
+    place: Option<&str>,
+    is_argument: bool,
+) -> String {
+    let borrow = if is_mutable { "&mut *" } else { "&*" };
+    let written = place.map_or_else(|| format!("{borrow}(pointer)"), |place| format!("{borrow}{place}"));
+    let change = if is_argument { "the parameter or the argument" } else { "one of the two types" };
+    format!(
+        "type mismatch: expected the reference {target}, found the raw pointer {pointer}; \
+         write '{written}' if it points to a live value, or change {change}"
+    )
+}
+
 pub fn return_type_mismatch(expected: &impl Display, found: &impl Display) -> String {
     format!("return type mismatch: expected {expected}, found {found}")
 }
@@ -249,6 +267,7 @@ pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) 
     }
 }
 
+pub const IGNORED_RESULT: &str = "ignored Result: handle the failure or use `let _ = ...;` to discard it explicitly";
 pub const NON_EXHAUSTIVE_STRING_MATCH: &str = "non-exhaustive match on string patterns: add a '_' arm";
 
 pub fn string_pattern_needs_eq(ty: &impl Display) -> String {
@@ -280,6 +299,10 @@ pub fn ambiguous_overload(name: &str, candidates: &[String]) -> String {
         msg.push_str(&candidates.join(", "));
     }
     msg
+}
+
+pub fn ambiguous_cast(from: &str, to: &str, candidates: &[String]) -> String {
+    format!("ambiguous cast from `{from}` to `{to}`, candidates: {}", candidates.join(", "))
 }
 
 pub fn not_callable(name: &str) -> String {
@@ -462,6 +485,9 @@ pub fn use_of_possibly_uninitialized_value(name: &str) -> String {
 pub fn owned_value_needs_move(name: &str) -> String {
     format!("'{name}' owns its value, which is not copied implicitly; write `move {name}` to hand it over")
 }
+
+pub const ASSIGNED_VALUE_USED: &str =
+    "the value of this assignment belongs to the place on its left, so it cannot be used as well; assign in a statement of its own";
 
 pub fn global_cannot_be_moved(name: &str) -> String {
     format!(
@@ -718,6 +744,17 @@ pub fn implicit_guard_missing(symbol: &str, left: &impl Display, right: &impl Di
         "generic call requires '{left} {symbol} {right}', but no overload exists for that operator"
     )
 }
+pub fn instance_operator_result(
+    symbol: &str,
+    left: &impl Display,
+    result: &impl Display,
+    checked: &impl Display,
+) -> String {
+    format!(
+        "generic call uses '{symbol}' on '{left}', which returns '{result}', but the generic body takes the result \
+         as '{checked}'"
+    )
+}
 pub fn implicit_guard_origin(symbol: &str) -> String {
     format!("operator requirement for '{symbol}' originates here")
 }
@@ -794,6 +831,28 @@ pub fn enum_payload_duplicate_discriminant(name: &str, value: i128) -> String {
     format!("payload enum variant '{name}' has duplicate discriminant {value}")
 }
 
+pub fn pattern_of_another_enum(named: &str, scrutinee: &impl Display) -> String {
+    format!("this pattern is of enum '{named}', but the value is a '{scrutinee}'")
+}
+
+pub const ONE_VARIANT_TAG: &str = "a variant has at most one tag";
+
+pub fn invalid_variant_tag(tag: &str) -> String {
+    format!("invalid variant tag \"{tag}\"; expected \"display:text\"")
+}
+
+pub fn display_tags_and_impl(name: &str) -> String {
+    format!("enum '{name}' has both `display` tags and its own `impl Display`; keep one of them")
+}
+
+pub fn display_tag_placeholders(variant: &str, placeholders: usize, payloads: usize) -> String {
+    format!(
+        "the `display` text of variant '{variant}' has {placeholders} `{{}}` for {payloads} payload value{}; \
+         write one for each",
+        if payloads == 1 { "" } else { "s" }
+    )
+}
+
 pub fn format_string_must_be_literal() -> &'static str {
     "format string must be a literal"
 }
@@ -818,6 +877,10 @@ pub const TRAIT_SELF_PARAM_IMPLICIT: &str =
 
 pub fn duplicate_generic_parameter(name: &str) -> String {
     format!("duplicate generic parameter '{name}'")
+}
+
+pub fn hidden_generic_parameter(name: &str, method: &str, owner: &str) -> String {
+    format!("generic parameter '{name}' of `{method}` hides the one of its {owner}; rename one of them")
 }
 
 pub fn duplicate_lifetime_parameter(name: &str) -> String {
@@ -1046,6 +1109,11 @@ pub fn float_pattern_overflows(ty: impl Display) -> String {
     format!("floating-point pattern literal overflows '{ty}'; use 'inf' or '-inf' to match infinity")
 }
 
+pub fn integer_literal_does_not_fit(negated: bool, magnitude: u128, ty: impl Display) -> String {
+    let sign = if negated { "-" } else { "" };
+    format!("integer literal {sign}{magnitude} does not fit in type {ty}")
+}
+
 pub fn argument_value_does_not_fit(position: usize, value: i128, ty: impl Display) -> String {
     format!("; argument {position} is {value}, which does not fit in type {ty}")
 }
@@ -1057,6 +1125,11 @@ pub fn argument_conversion_hint(position: usize, note: &str) -> String {
 
 pub fn constant_overflows(ty: impl Display) -> String {
     format!("constant expression overflows: its value does not fit in type {ty}")
+}
+
+/// `value / -1`, where `value` is the lowest of its type.
+pub fn quotient_overflows(value: i128, ty: impl Display) -> String {
+    format!("integer overflow: the result of dividing {value} by -1 does not fit in type {ty}")
 }
 
 pub fn constant_too_many_branches(ty: impl Display) -> String {
@@ -1111,6 +1184,14 @@ pub fn published_declaration_count(found: usize) -> String {
     format!("expected one declaration, found {found}")
 }
 
+pub fn invalid_copied_default(template: usize) -> String {
+    format!("invalid module interface: published declaration {template} copies a default method that its trait does not have")
+}
+
+pub fn invalid_template_fact(fact: &str) -> String {
+    format!("invalid module interface: it records a decision about a published declaration that cannot be read: {fact}")
+}
+
 pub fn untyped_expression(kind: &str) -> String {
     format!("internal compiler error: no resolved type for this {kind}")
 }
@@ -1124,6 +1205,9 @@ pub fn view_escapes_local(name: &str) -> String {
 pub const VIEW_OF_TEMPORARY_ESCAPES: &str = "a view of a temporary is stored where it outlives it";
 pub const VIEW_OF_PARAMETER_KEPT: &str =
     "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call";
+
+pub const LAMBDA_KEEPS_PARAMETER: &str =
+    "this lambda keeps a view that it is lent only for one call: store a copy of the value instead";
 
 pub fn view_outlives_owner(name: &str) -> String {
     format!("this view of '{name}' is used after '{name}' was moved, dropped or went out of scope")
@@ -1215,7 +1299,7 @@ pub fn sanitizer_bounds_note(length: i64) -> String {
 
 pub const SANITIZER_NULL_LITERAL: &str = "sanitizer[null-deref]: dereferencing a literal null pointer";
 pub const SANITIZER_NULL_LITERAL_NOTE: &str =
-    "review: dereferencing `(T*)0` traps immediately with SEGV; fix: check `ptr != (T*)0` before dereferencing or use `Optional<T>`";
+    "review: dereferencing `null` traps immediately with SEGV; fix: check `ptr != null` before dereferencing or use `Optional<T>`";
 
 pub fn sanitizer_null(name: &str) -> String {
     format!("sanitizer[null-deref]: dereferencing null raw pointer '{name}'")
@@ -1223,7 +1307,7 @@ pub fn sanitizer_null(name: &str) -> String {
 
 pub fn sanitizer_null_note(name: &str) -> String {
     format!(
-        "review: '{name}' is null here and will trap with SEGV; fix: guard with `if ({name} != (T*)0)` or assign a valid allocation first"
+        "review: '{name}' is null here and will trap with SEGV; fix: guard with `if ({name} != null)` or assign a valid allocation first"
     )
 }
 
@@ -1233,7 +1317,7 @@ pub fn sanitizer_use_after_free(name: &str) -> String {
 
 pub fn sanitizer_use_after_free_note(name: &str) -> String {
     format!(
-        "previously freed here; fix: stop using '{name}' after `free({name})`, set `{name} = (T*)0;`, or manage ownership with `Box<T>` / `Vec<T>`"
+        "previously freed here; fix: stop using '{name}' after `free({name})`, set `{name} = null;`, or manage ownership with `Box<T>` / `Vec<T>`"
     )
 }
 
@@ -1243,7 +1327,7 @@ pub fn sanitizer_double_free(name: &str) -> String {
 
 pub fn sanitizer_double_free_note(name: &str) -> String {
     format!(
-        "first freed here; fix: remove the duplicate `free({name})`, set `{name} = (T*)0;` after freeing, or use `Box<T>` / `defer free({name})`"
+        "first freed here; fix: remove the duplicate `free({name})`, set `{name} = null;` after freeing, or use `Box<T>` / `defer free({name})`"
     )
 }
 
@@ -1287,4 +1371,77 @@ pub fn sanitizer_stack_escape_note(target: Option<&str>) -> String {
     format!(
         "{what} destroyed when this function returns; fix: return the value directly or heap-allocate with `Box<T>.new(...)`"
     )
+}
+
+pub const AMBIGUOUS_NULL: &str =
+    "cannot infer type for `null`; specify a raw pointer, function pointer, or `str` type";
+
+pub fn null_for_reference(expected: &impl Display) -> String {
+    format!("cannot use `null` for reference type `{expected}`; references are never null")
+}
+
+pub fn null_for_non_pointer(expected: &impl Display) -> String {
+    format!(
+        "cannot use `null` with type `{expected}`; `null` requires a raw pointer, function pointer, or `str`"
+    )
+}
+
+pub fn pointer_cast_arity(found: usize) -> String {
+    format!("pointer cast expects 1 argument, found {found}")
+}
+
+pub fn ptr_arity(found: usize) -> String {
+    format!("`Ptr` expects 1 pointee type argument, found {found}")
+}
+
+pub const PTR_IS_BUILT_IN: &str = "`Ptr` is a built-in type and cannot be declared";
+pub const PTR_NEEDS_TYPE_ARG: &str = "`Ptr` requires a pointee type argument, as in `Ptr<T>`";
+
+pub fn numeric_cast_arity(to: &impl Display) -> String {
+    format!("conversion to {to} requires exactly one argument")
+}
+pub const STR_NUMBER: &str = "str cannot own formatted digits; use String(n)";
+pub const LOW_BITS_WIDTH: &str =
+    "low_bits requires a wider integer; use same_bits for equal widths";
+pub const SAME_BITS_WIDTH: &str =
+    "same_bits requires an equal-width integer; use low_bits for a wider source";
+pub const GENERIC_CAST: &str =
+    "a cast involving a type parameter requires a literal or the same type";
+
+pub const FLOAT_LITERAL_RANGE: &str = "floating-point literal does not fit in f32";
+pub const MISSING_CAST_TYPE: &str = "numeric cast has no recorded type";
+pub const MISSING_PARSE_RESULT: &str = "numeric parser did not return a result";
+pub const GENERIC_LITERAL_TARGET: &str =
+    "a generic literal cast must give its target type directly";
+
+pub const MISSING_CHECKED_MATH_TYPE: &str = "checked arithmetic call has no recorded type";
+pub const INVALID_MATH_ERROR: &str =
+    "`MathError` must define unit variants `Overflow`, `Underflow`, and `DivisionByZero` for checked arithmetic";
+
+pub fn checked_math_non_integer(method: &str, receiver: &impl Display) -> String {
+    format!("`{method}` is only defined on integer types, not `{receiver}`")
+}
+
+pub fn checked_math_unsigned_abs(receiver: &impl Display) -> String {
+    format!("`checked_abs` is only defined on signed integer types, not `{receiver}`")
+}
+
+pub fn checked_math_arity(method: &str, expected: usize, found: usize) -> String {
+    format!("`{method}` expects {expected} argument(s), found {found}")
+}
+
+pub fn checked_math_operand_mismatch(
+    method: &str,
+    expected: &impl Display,
+    found: &impl Display,
+) -> String {
+    format!("`{method}` expects `{expected}`, found `{found}`")
+}
+
+pub fn checked_math_shift_count(method: &str, found: &impl Display) -> String {
+    format!("`{method}` takes a `u32` shift count, found `{found}`")
+}
+
+pub fn built_in_method_conflict(method: &str, ty: &impl Display) -> String {
+    format!("`{method}` is a built-in method of `{ty}`; give this method another name")
 }

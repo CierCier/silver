@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: 9:9: this pattern is of enum 'Other', but the value is a 'Reply'
+// error: 10:9: this pattern is of enum 'Other', but the value is a 'Reply'
+enum Reply { Value(i64); Empty; }
+enum Other { Empty; Value(str); }
+
+i64 read(Reply reply) {
+    return match reply {
+        Other.Value(_text): 1,
+        Other.Empty: 0,
+    };
+}
+
+i32 main() { return (i32)read(Reply.Value(3)); }

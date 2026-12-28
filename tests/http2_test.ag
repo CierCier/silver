@@ -33,12 +33,12 @@ void server_worker(i32 fd) {
     s.get("/hello", (ResponseWriter* w, HttpRequest* _r) => {
         w.set_header("content-type", "text/plain");
         w.write_header(200);
-        w.write_str("hello h2");
+        @assert(w.write_str("hello h2").is_ok());
     });
     s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
         w.set_header("content-type", "text/plain");
         w.write_header(200);
-        w.write_str(r.body_str());
+        @assert(w.write_str(r.body_str()).is_ok());
     });
 
     Result<i64, Error> a = listener.accept();
@@ -64,7 +64,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i32 lfd = listener.take_fd();
@@ -93,11 +93,11 @@ i32 main() {
     str authority = (str)auth.data;
 
     H2Response resp;
-    i64 rc = h2_request(&c, "GET", "http", authority, "/hello", (HpackField*)0, 0, &resp);
+    i64 rc = h2_request(&c, "GET", "http", authority, "/hello", null, 0, &resp);
     assert_eq_i64(0, rc, "h2 request succeeded");
     assert_eq_i64(200, resp.status, ":status is 200");
     assert_eq_i64(8, resp.body_len, "body length");
-    assert_true(resp.body != (u8*)0, "body present");
+    assert_true(resp.body != null, "body present");
     assert_true(memcmp((const void*)resp.body, (const void*)"hello h2", 8) == 0, "body is hello h2");
 
     // check a decoded header (content-type)
@@ -113,7 +113,7 @@ i32 main() {
     assert_true(found_ct, "content-type header present");
     i64 ct_len = 0;
     u8* ct_val = h2_response_get_header(&resp, "content-type", &ct_len);
-    assert_true(ct_val != (u8*)0, "content-type found via h2_response_get_header");
+    assert_true(ct_val != null, "content-type found via h2_response_get_header");
     assert_eq_i64(0, resp.rst_error, "no rst error");
 
     free(resp.body);
@@ -122,7 +122,7 @@ i32 main() {
     // second request on the same connection: 404 path
     test_start("http2: h2c 404");
     H2Response resp2;
-    rc = h2_request(&c, "GET", "http", authority, "/missing", (HpackField*)0, 0, &resp2);
+    rc = h2_request(&c, "GET", "http", authority, "/missing", null, 0, &resp2);
     assert_eq_i64(0, rc, "h2 request (404) succeeded");
     assert_eq_i64(404, resp2.status, ":status is 404");
     free(resp2.body);
@@ -165,9 +165,9 @@ i32 main() {
 
     // multiplexed: three concurrent GETs on fresh streams
     test_start("http2: h2c multiplexed streams");
-    i64 s0 = h2_begin(&c, "GET", "http", authority, "/hello", (HpackField*)0, 0, (u8*)0, 0);
-    i64 s1 = h2_begin(&c, "GET", "http", authority, "/hello", (HpackField*)0, 0, (u8*)0, 0);
-    i64 s2 = h2_begin(&c, "GET", "http", authority, "/hello", (HpackField*)0, 0, (u8*)0, 0);
+    i64 s0 = h2_begin(&c, "GET", "http", authority, "/hello", null, 0, null, 0);
+    i64 s1 = h2_begin(&c, "GET", "http", authority, "/hello", null, 0, null, 0);
+    i64 s2 = h2_begin(&c, "GET", "http", authority, "/hello", null, 0, null, 0);
     assert_true(s0 >= 0 && s1 >= 0 && s2 >= 0, "streams allocated");
     assert_eq_i64(0, h2_wait_all(&c), "multiplexed responses complete");
     i64 mi = 0;

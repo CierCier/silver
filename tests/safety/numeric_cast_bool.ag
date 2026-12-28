@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: invalid cast: i32 -> bool
+i32 main() {
+    i32 n = 1;
+    let _ = bool(n);
+    return 0;
+}

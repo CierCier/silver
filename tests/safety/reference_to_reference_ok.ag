@@ -1,0 +1,66 @@
+// safety: run-pass
+//
+// Where a generic's type argument is a reference, `&x` of a `T x` refers to the
+// place that holds it.
+import std.mem.vec;
+import std.iter;
+import std.optional;
+
+struct Point { i64 x; i64 y; }
+impl Point { i64 sum(&self) { return self.x + self.y; } }
+struct Cell<T> { T value; }
+struct View<T> { &T at; }
+impl<T> Cell<T> {
+    &T get(&self) { return &self.value; }
+    &mut T get_mut(&mut self) { return &mut self.value; }
+    View<T> view(&self) { return { .at = &self.value }; }
+    Optional<&T> maybe(&self) { return Some(&self.value); }
+}
+
+void replace<T>(&mut T place, T value) { *place = move value; }
+void store<T>(&mut Cell<T> cell, T value) { replace(&mut cell.value, move value); }
+
+i32 main() {
+    i64 n = 9;
+    i64 m = 4;
+    Vec<&i64> v;
+    v.push(&n);
+    if (**v.get_ref(0) != 9) { return 1; }
+    let r = v.get_ref(0);
+    if (**r != 9) { return 2; }
+    &i64 copied = *v.get_ref(0);
+    if (*copied != 9) { return 3; }
+    *v.get_mut(0) = &m;
+    if (**v.get_ref(0) != 4 || n != 9) { return 4; }
+    v = Vec<&i64>.new();
+    v.push(&m);
+
+    Vec<&mut i64> writable;
+    writable.push(&mut n);
+    **writable.get_mut(0) = 5;
+    if (**writable.get_ref(0) != 5) { return 5; }
+
+    Point point = { .x = 1, .y = 2 };
+    Vec<&Point> points;
+    points.push(&point);
+    if (points.get_ref(0).x + (*points.get_ref(0)).sum() + (*points.get_ref(0)).y != 6) { return 6; }
+
+    i64 total = 0;
+    v.iter().for_each((x) => { total += *x; });
+    for x in v.iter() { total += *x; }
+    if (total != 8) { return 7; }
+
+    i64 k = 7;
+    Cell<&i64> cell = { .value = &m };
+    if (**cell.get() + **cell.view().at + **cell.maybe().unwrap() != 12) { return 8; }
+    store(&mut cell, &k);
+    if (**cell.get() != 7 || m != 4) { return 9; }
+    *cell.get_mut() = &m;
+    if (*cell.value != 4 || k != 7) { return 9; }
+
+    // A variable that is a reference is lent as a `&T` of its own.
+    &i64 held = &k;
+    View<&i64> view = { .at = &held };
+    if (**view.at != 7) { return 10; }
+    return 0;
+}

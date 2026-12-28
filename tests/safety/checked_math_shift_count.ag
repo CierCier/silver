@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: `checked_shl` takes a `u32` shift count, found `f64`
+// error: `checked_shr` takes a `u32` shift count, found `i64`
+// error: integer literal -1 does not fit in type u32
+i32 main() {
+    u32 x = 1;
+    i64 count = 2;
+    let _ = x.checked_shl(2.0);
+    let _ = x.checked_shr(count);
+    let _ = x.checked_shl(-1);
+    return 0;
+}

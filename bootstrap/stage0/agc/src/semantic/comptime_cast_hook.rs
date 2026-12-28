@@ -39,7 +39,7 @@ fn fold_comptime_cast(inner: &ast::Expression) -> Option<ast::Expression> {
         return None;
     };
     let folded = cast_literal(source_literal, target_type)?;
-    let expression = |kind| ast::Expression { kind: Box::new(kind), span: inner.span, ty: Default::default() };
+    let expression = |kind| ast::Expression { kind: Box::new(kind), span: inner.span, ty: Default::default(), methods: Default::default() };
     // A negative literal is written as the negation of its magnitude.
     if let ast::Literal::Integer(value) = folded
         && value < 0
@@ -78,7 +78,7 @@ fn cast_literal(source: &ast::Literal, target_type: &ast::Type) -> Option<ast::L
         ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80 => {
             let mut value = match source {
                 ast::Literal::Float(value) => *value,
-                ast::Literal::Integer(value) => *value as f64,
+                ast::Literal::Integer(value) => *value as u128 as f64,
                 ast::Literal::Bool(value) => {
                     if *value {
                         1.0

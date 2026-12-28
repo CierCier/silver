@@ -101,8 +101,9 @@ These are hard keywords — they cannot be used as identifiers:
 | `move` | Ownership transfer | `extern` | External symbol binding |
 | `private` | Private visibility modifier (not enforced yet) | `asm` | Inline assembly block |
 | `macro` | Macro declaration | `true` / `false` | Boolean literals |
-| `void` | Empty/unit return type | `match` | Match expression |
-| `type` | Type alias / associated type | `Self` | Implementing type keyword |
+| `null` | Context-typed null pointer literal | `void` | Empty/unit return type |
+| `match` | Match expression | `type` | Type alias / associated type |
+| `Self` | Implementing type keyword | | |
 
 **Not keywords**: `pub` (items are public by default; `private` restricts visibility), `fn`.
 `let` is a keyword introducing inferred local bindings (`let x = expr;`).
@@ -136,6 +137,10 @@ char esc = '\n';
 // Booleans
 bool active = true;
 bool disabled = false;
+
+// Null pointer (takes its type from context: raw pointer, function pointer, or str; never a reference)
+Ptr<i32> none = null;
+str missing = null;
 ```
 
 Underscores may separate digits in integer and floating-point literals. Binary
@@ -225,18 +230,42 @@ void grow(&Vec<i64> v) { v.push(1); } // error: push takes `&mut self`
 ```
 
 A reference to a reference (`&&T`) cannot be written as a parameter, local
-or return type. `&r` of a reference `r` reborrows it as `&T`.
+or return type. `&r` of a reference `r` reborrows it as `&T`. In a generic
+instance whose `T` is a reference, `&x` of a `T x` does refer to `x` itself:
+`v.get_ref(0)` on a `Vec<&i64>` needs `**` to read the number.
 
 ### Raw Pointers
 
-Raw pointers (`T*`, `const T*`, `mut T*`) are the **unchecked escape
+Raw pointers (`T*`, `const T*`, `mut T*`, and the equivalent built-in names
+`Ptr<T>`, `Ptr<const T>`, `Ptr<volatile T>`) are the **unchecked escape
 hatch**: non-owning views that are never automatically dropped and create
-**no** borrow constraints.
+**no** borrow constraints. `Ptr<T>` and `T*` are the exact same type and can be
+used interchangeably anywhere.
 
 ```silver
-i32* p_mut;         // raw pointer to i32 (no borrow check)
-const i32* p_const; // raw pointer to const i32 (read-only target)
-i32** pp_mut;       // double raw pointer
+i32* p_mut;              // raw pointer to i32 (no borrow check)
+Ptr<i32> same_mut;       // identical to i32*
+const i32* p_const;      // raw pointer to const i32 (read-only target)
+Ptr<const i32> same_c;   // identical to const i32*
+i32** pp_mut;            // double raw pointer (same as Ptr<Ptr<i32>>)
+Ptr<i32> empty = null;   // context-typed null literal
+```
+
+`null` is the null-pointer literal. It takes its type from its context and fits
+any raw pointer, function pointer, or `str`, and never a reference (`&T` /
+`&mut T`). Writing `let p = null;` without a type context is an error; use an
+annotated declaration (`Ptr<Node> p = null;`) or a pointer cast
+(`let p = Ptr<Node>(null);`).
+
+A raw pointer is not a borrow: storing, returning, casting or passing one as a
+reference is a type mismatch. Write `&*p`, or `&mut *p`, if `p` points to a live
+value, or change one of the types to match:
+
+```silver
+&i64 r = p;      // error: expected the reference &i64, found the raw pointer i64*
+&i64 r = &*p;    // borrows what `p` points to, which is an unsafe operation
+read(&*p);       // the same for a parameter of type `&i64`
+p.get();         // a method that takes `&self` can still be called on `p`
 ```
 
 A leading `const` on a pointer qualifies the pointee, not the binding: a
@@ -249,7 +278,8 @@ Arithmetic, bitwise and comparison operators read a reference to a number,
 `a < b` on two `&i64` compares the numbers. `==` and `!=` between two
 references still compare addresses; a reference compared with a value
 (`x == 0`) reads through. Raw pointers are not dereferenced this way:
-`p + 1` stays pointer arithmetic.
+`p + 1` stays pointer arithmetic. An [overloaded operator](#7-operator-overloading--custom-protocols)
+takes a reference on the left as a method call does: `m + n` works on an `&M m`.
 
 Prefer `&T`/`&mut T` whenever the callee borrows caller-owned data; reserve
 raw pointers for FFI, manual address arithmetic, and state owned by the
@@ -268,17 +298,17 @@ unsafe:
 | Field access through a raw pointer | `p.x` with `p: T*` |
 | Indexing or slicing a raw pointer (no bounds check) | `p[i]`, `p[a:b]` |
 | Pointer arithmetic | `p + n`, `p - n`, `p - q` |
-| Casting an integer to a pointer | `(T*)address` |
-| Casting a pointer to a different pointee | `(f64*)bits` with `bits: i64*` |
+| Casting an integer to a pointer | `(T*)address`, `Ptr<T>(address)` |
+| Casting a pointer to a different pointee | `(f64*)bits`, `Ptr<f64>(bits)` with `bits: i64*` |
 | Casting to or from a function type | `(i64(i64))p` |
 | Raw memory builtins | `@memcpy`, `@memmove`, `@memset`, `@drop_in_place` |
 | Inline assembly | `@asm(...)` |
 | Calling a foreign function (`extern "C"` and other non-Silver ABIs) | `abs(-3)` |
 
 Making, passing, returning, storing and comparing pointers is safe, and so
-are `&x`, null checks, the null pointer `(T*)0`, casts to `void*`, adding or
-dropping `const`, reinterpreting between the one-byte types `u8*` and `i8*`,
-and casts from a pointer to an integer. Fields reached through the
+are `&x`, null checks, `null`, `Ptr<T>(null)` / `(T*)0`, casts to `void*` /
+`Ptr<void>`, adding or dropping `const`, reinterpreting between the one-byte
+types `u8*` and `i8*`, and casts from a pointer to an integer. Fields reached through the
 method receiver `self` are safe: method syntax always hands it a live place.
 So are the pointers a `lock` block makes.
 
@@ -630,7 +660,7 @@ enum SYSCALL {
 // Algebraic data type
 enum Shape {
     Circle(f64);                          // tuple variant
-    Rectangle { f64 width; f64 height; }  // struct variant
+    Rectangle { f64 width; f64 height; }; // struct variant
     Point;                                // unit variant
 }
 ```
@@ -1059,13 +1089,93 @@ types and `&expr` / `&mut expr` produce reference expressions.
 
 ### Cast & Conversion Expressions
 
+Use a type as a call for a numeric conversion. A literal takes the target
+type if it fits. With a variable, the two types decide whether the conversion
+can fail. Handle a checked conversion like any other `Result`.
+
 ```silver
-f64 float_val = (f64)int_val;     // primitive numeric cast
-void* raw_ptr = (void*)buffer;    // pointer cast
-f64 magnitude = (f64)p;           // custom struct cast (triggers cast block)
+u8 byte = u8(200);                 // u8(300) is a compile-time error
+i64 count = i64(byte);
+Result<u8, CastError> checked = u8(count);
+u8 low = u8.low_bits(count);       // discard high bits of a wider integer
+u64 bits = u64.same_bits(count);   // keep the same 64 bits
+i64 port = i64("8080") ? 80;
+String digits = String(count);
 ```
 
-Cast syntax is `(Type)expression`. Pointer casts and primitive type names are
+Numeric casts read the entire string. Surrounding whitespace gives
+`CastError.InvalidText`. A decimal such as `f32("0.1")` rounds directly to
+the nearest destination value, with ties to even.
+
+Float-to-integer calls truncate toward zero and fail for NaN, infinity or
+a result outside the destination range. Integer conversions to `char` and
+unit enums check for a Unicode scalar or a declared tag. In a generic body,
+`T(0)` checks the literal at each instance. A nonliteral cast involving
+a bare type parameter requires the same source and target type.
+
+### Checked Integer Arithmetic
+
+Plain integer `+`, `-`, and `*` stay in the operands' width and wrap on
+overflow in every build. An integer `/` or `%` by zero, or of the lowest value by
+`-1`, stops the program and prints where and with which operands, except on a
+GPU, where it only stops:
+
+```text
+integer division by zero at main.ag:4: 10 / 0
+```
+
+It is a compile error when the compiler knows the operands, as in `n / 0`.
+Dividing a float by zero gives `inf` or `NaN`.
+
+When overflow, underflow, division by zero, or an out-of-range shift must be
+handled as an error, use the `checked_*` methods on any integer type
+(`i8`..`i128`, `u8`..`u128`), which return `Result<T, MathError>`:
+
+```silver
+u8 a = 255;
+Result<u8, MathError> sum = a.checked_add(1);    // Err(MathError.Overflow)
+Result<u8, MathError> diff = u8(0).checked_sub(1); // Err(MathError.Underflow)
+Result<i8, MathError> quot = i8(10).checked_div(0); // Err(MathError.DivisionByZero)
+Result<i8, MathError> pos = i8(-128).checked_abs(); // Err(MathError.Overflow)
+Result<u8, MathError> sh = u8(1).checked_shl(8);   // Err(MathError.Overflow)
+```
+
+Available methods: `checked_add`, `checked_sub`, `checked_mul`, `checked_div`,
+`checked_rem`, `checked_neg`, `checked_shl`, `checked_shr` (all integer types),
+and `checked_abs` (signed integer types only). A shift count is a `u32`.
+`MathError` (`Overflow`, `Underflow`, `DivisionByZero`) and `Result` are
+auto-imported when used.
+
+Generic code gets these methods from the `Integer` trait of `std.integer`, and
+`checked_abs` from `SignedInteger`, which includes `Integer`. Your own type can
+implement them too:
+
+```silver
+import std.integer;
+
+Result<T, MathError> sum3<T{Integer}>(T a, T b, T c) {
+    match a.checked_add(b) {
+        Ok(sum): { return sum.checked_add(c); },
+        Err(e): { return Err(e); },
+    };
+}
+```
+
+A trait or `impl` cannot give an integer type another method with the name of a
+built-in one, such as `checked_add` or `low_bits`.
+
+```silver
+f64 float_val = (f64)int_val;       // primitive numeric cast
+Ptr<void> raw_ptr = Ptr<void>(buf); // pointer cast using Ptr<T>(value)
+Ptr<Node> node = Ptr<Node>(raw);    // pointer cast (never fails; same safety rules as (Node*)raw)
+void* legacy_ptr = (void*)buffer;   // legacy pointer cast
+f64 magnitude = (f64)p;             // custom struct cast (triggers cast block)
+```
+
+Pointer casts can be written `Ptr<T>(expression)` (including
+`Ptr<const T>(expression)`). `Node*(expression)` is **not** a cast — it parses
+as multiplication. The legacy `(Type)expression` cast syntax remains supported
+during the cast migration. Pointer casts and primitive type names are
 unambiguous. A bare user-defined type name in `(Type)expression` can be
 ambiguous with a parenthesized expression; use a pointer cast, a fully
 qualified/function type, or an implemented `cast` block when the parser cannot
@@ -1077,6 +1187,8 @@ it: the operand's owner still drops it, so the block can neither move out of it
 nor change it. A temporary operand is dropped with the scope. `(Type)view` converts the value a
 reference refers to, while a raw pointer converts as an address. Casts of a
 generic type may use its parameters, and importing a module brings its casts.
+If `S<T>` defines both `cast T` and `cast i64`, converting an `S<i64>` to
+`i64` is ambiguous. The compiler reports both casts.
 
 #### Implicit conversions
 
@@ -1146,6 +1258,16 @@ i32 res = add(10, 20);           // direct call
 f64 dist = point.magnitude();    // method call (passes self pointer)
 Vector2 v = Vector2.new(1, 2);   // static method (no self param)
 ```
+
+A method must give its own type and constant parameters names distinct from
+those of the enclosing impl or trait. Inside `impl<T> Box<T>`, write
+`i64 size<U>(&self, U value)` so `@size(T)` and `@size(U)` identify the
+receiver’s element type and the argument type respectively.
+
+If a type and a trait it implements both provide an equally good match for
+`x.name()`, the call is ambiguous. This also applies inside a function with
+a bound such as `T{Named}` when the concrete type of `x` is known. Rename
+one method or give it a distinct parameter list.
 
 ### Lambdas
 
@@ -1224,7 +1346,9 @@ Outer locals are captured automatically. Reads use shared borrows, writes use
 mutable borrows, and consuming a non-Copy value moves it into the lambda when
 the lambda is created. Copy values retain ordinary copy semantics. Captures
 do not clone values or allocate a heap environment. Conflicting outside access
-is rejected while a capture borrow is still needed. A lambda that consumes an
+is rejected while a capture borrow is still needed. This includes what the
+captured value borrows: a lambda that captures a struct with a reference in it
+keeps the reference's target borrowed. A lambda that consumes an
 owned capture can be called once; an uncalled lambda drops its owned captures.
 
 ```silver
@@ -1419,6 +1543,26 @@ BufWriter* out)`). Types without a `Display` impl fall back to a comptime
 debug expansion: structs print as `Name { field: value, ... }` and unit
 enums print their variant name.
 
+An enum gets its `Display` impl from `display` tags on its variants. The text is a
+format string for the payload values, with one `{}` for each:
+
+```silver
+enum ConfigError {
+    MissingKey(String) "display:no value for key '{}'";
+    BadLine(i64, String) "display:line {}: {}";
+    InvalidPort;                    // prints "InvalidPort"
+    At(i64);                        // At(17) prints "At(17)"
+}
+
+@println("{}", ConfigError.BadLine(4, String.from_str("expected '='")));  // line 4: expected '='
+```
+
+One tag is enough for the whole enum to implement `Display`. Untagged variants
+print their names exactly as declared. Payload values follow in parentheses,
+separated by commas and spaces in declaration order. For custom formatting,
+write `impl Display` instead of using tags. Formatting borrows the value, so
+an error can still be matched afterwards.
+
 ---
 
 ## 6. Operator Precedence & Associativity
@@ -1475,6 +1619,21 @@ blocks or via standard traits from `std/ops.ag`.
 | `c[i]` (read) | `__index_get(Self*, i64) -> Item` | `IndexedAccess<Container>` |
 | `c[i] = v` (write) | `__index_set(Self*, i64, Item)` | `IndexedAccess<Container>` |
 | `(Target) val` | `cast Target(Self) -> Target` | Custom `cast` block |
+
+A method outside of these traits can return another type than `Self`, which is
+then the type of the expression. In a generic body, `x + x` on a `T` is a `T`, so
+a call with a type whose `+` returns something else is an error:
+
+```silver
+struct Money { i64 cents; }
+impl Money { i64 __add(&self, Money o) { return self.cents + o.cents; } }
+
+T twice<T{Copy}>(T x) { return x + x; }
+
+Money m = { .cents = 5 };
+i64 cents = (m + m) * 2;   // 20
+twice(m);                  // error: '+' on 'Money' returns 'i64', not 'Money'
+```
 
 ### Iterator Protocol
 
@@ -2069,6 +2228,18 @@ arithmetic, and linear algebra.
 
 ### Error Handling
 
+Handle a `Result` before continuing, return it to the caller, or bind it.
+A bare `save();` is an error if `save` returns a `Result`. The same rule applies
+to `wait task;`, loop increments and unused match arms. Use `let _ = save();`
+only when both outcomes can safely be ignored. Each `let _` holds its value
+until the block ends. You can repeat it, but cannot read the value through `_`.
+
+**Migration for `stmt.expr` and `decl.var`.** Replace a bare `save();` with
+`return save();` when the caller expects the same result, or check the error
+locally with `if (save().is_err()) { return 1; }`. When cleanup must preserve
+an earlier error, write `let _ = try_close(fd);`. Give an old `let _` binding
+a name if you need to refer to it later.
+
 Silver uses explicit return values for recoverable failures. `Optional<T>` and
 `Result<T, E>` are payload enums; inspect them with `match` or their predicate
 methods before extracting a value. There is no exception mechanism.
@@ -2091,7 +2262,8 @@ on the wrong variant. `Result.get_error()` is a consuming alias for
 `unwrap_err()` and aborts on `Ok(T)`.
 
 The `value ? fallback` operator also selects a fallback when an `Optional` or
-`Result` has no success value; it does not propagate errors to the caller.
+`Result` has no success value; it does not propagate errors to the caller. A
+pointer on the left gives itself unless it is null.
 
 `map` and `and_then` consume `Optional` or `Result` and call a function only
 on the success/present variant. `Result.map_err` transforms only the error.

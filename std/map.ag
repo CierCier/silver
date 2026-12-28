@@ -143,9 +143,9 @@ impl HashMap<K, V> {
     /// Create empty HashMap (no allocation until first insert).
     HashMap<K, V> new() {
         HashMap<K, V> m;
-        m.keys = (K*)0;
-        m.values = (V*)0;
-        m.ctrl = (u8*)0;
+        m.keys = null;
+        m.values = null;
+        m.ctrl = null;
         m.capacity = 0;
         m.len = 0;
         return m;
@@ -191,7 +191,7 @@ impl HashMap<K, V> {
         // (String, Vec) transfers ownership (`new[slot]=move old[i]`) and the
         // old buffer's slots are left moved-from before `free`. POD-only
         // shallow copy (`key = old[i]; new[slot]=key`) removed.
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             i64 mask = new_cap - 1;
             for (i64 i = 0; i < self.capacity; i = i + 1) {
                 if (self.ctrl[i] < (u8)0x80) {
@@ -348,7 +348,7 @@ impl HashMap<K, V> {
         }
         STDOUT.write_str("HashMap::get_ptr: key not found\n");
         abort();
-        return (V*)0;
+        return null;
     }
 
     /// Check if key exists.
@@ -387,7 +387,7 @@ impl HashMap<K, V> {
     V* get_mut(&mut self, K key) {
         i64 idx = self.find_slot(move key);
         if (idx < 0) {
-            return (V*)0;
+            return null;
         }
         return &self.values[idx];
     }
@@ -427,7 +427,7 @@ impl HashMap<K, V> {
 
     /// Remove all entries and release backing memory after dropping active elements.
     void clear(&mut self) {
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             i64 i = 0;
             while (i < self.capacity) {
                 if (self.ctrl[i] < (u8)0x80) {
@@ -439,9 +439,9 @@ impl HashMap<K, V> {
             free(self.keys);
             free(self.values);
             free(self.ctrl);
-            self.keys = (K*)0;
-            self.values = (V*)0;
-            self.ctrl = (u8*)0;
+            self.keys = null;
+            self.values = null;
+            self.ctrl = null;
         }
         self.capacity = 0;
         self.len = 0;
@@ -458,9 +458,9 @@ impl HashMap<K, V> {
         d.ctrl = move self.ctrl;
         d.capacity = self.capacity;
         d.idx = 0;
-        self.keys = (K*)0;
-        self.values = (V*)0;
-        self.ctrl = (u8*)0;
+        self.keys = null;
+        self.values = null;
+        self.ctrl = null;
         self.capacity = 0;
         self.len = 0;
         return d;
@@ -551,9 +551,9 @@ impl<K, V> IntoIterator for HashMap<K, V> {
         it.ctrl = move self.ctrl;
         it.capacity = self.capacity;
         it.idx = 0;
-        self.keys = (K*)0;
-        self.values = (V*)0;
-        self.ctrl = (u8*)0;
+        self.keys = null;
+        self.values = null;
+        self.ctrl = null;
         self.capacity = 0;
         self.len = 0;
         return it;
@@ -561,7 +561,7 @@ impl<K, V> IntoIterator for HashMap<K, V> {
 }
 impl<K, V> Drop for HashMapIntoIter<K, V> {
     void drop(*self) {
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             i64 i = self.idx;
             while (i < self.capacity) {
                 if (self.ctrl[i] < (u8)0x80) {
@@ -573,9 +573,9 @@ impl<K, V> Drop for HashMapIntoIter<K, V> {
             free(self.keys);
             free(self.values);
             free(self.ctrl);
-            self.keys = (K*)0;
-            self.values = (V*)0;
-            self.ctrl = (u8*)0;
+            self.keys = null;
+            self.values = null;
+            self.ctrl = null;
         }
         self.capacity = 0;
         self.idx = 0;
@@ -595,7 +595,7 @@ impl<K, V> Iterator for HashMapIntoIter<K, V> {
     /// Consuming iterator — moves each entry out (`move keys[idx]`/`move values[idx]`)
     /// so owned K/V transfers; `Copy` K/V bitwise-copy via same `move`.
     Optional<HashMapEntry<K, V>> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return Optional<HashMapEntry<K, V>>.none();
         }
         while (self.idx < self.capacity) {
@@ -661,7 +661,7 @@ struct HashMapPairs<K, V> {
 impl<K, V> Iterator for HashMapPairs<K, V> {
     type Item = [K, V];
     Optional<[K, V]> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return Optional<[K, V]>.none();
         }
         while (self.idx < self.capacity) {
@@ -751,7 +751,7 @@ impl<K, V> IntoIterator for HashMapIter<K, V> {
 impl<K, V> Iterator for HashMapIter<K, V> {
     type Item = HashMapEntry<K, V>;
     Optional<HashMapEntry<K, V>> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return Optional<HashMapEntry<K, V>>.none();
         }
         while (self.idx < self.capacity) {
@@ -787,7 +787,7 @@ impl<K, V> IntoIterator for HashMapKeysIter<K, V> {
 impl<K, V> Iterator for HashMapKeysIter<K, V> {
     type Item = K;
     Optional<K> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return Optional<K>.none();
         }
         while (self.idx < self.capacity) {
@@ -820,7 +820,7 @@ impl<K, V> IntoIterator for HashMapValuesIter<K, V> {
 impl<K, V> Iterator for HashMapValuesIter<K, V> {
     type Item = V;
     Optional<V> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return Optional<V>.none();
         }
         while (self.idx < self.capacity) {
@@ -854,7 +854,7 @@ impl<K, V> IntoIterator for HashMapIterMut<K, V> {
 impl<K, V> Iterator for HashMapIterMut<K, V> {
     type Item = V;
     Optional<V> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return Optional<V>.none();
         }
         while (self.idx < self.capacity) {
@@ -880,7 +880,7 @@ struct HashMapDrain<K, V> {
 }
 impl<K, V> Drop for HashMapDrain<K, V> {
     void drop(*self) {
-        if (self.ctrl != (u8*)0) {
+        if (self.ctrl != null) {
             i64 i = self.idx;
             while (i < self.capacity) {
                 if (self.ctrl[i] < (u8)0x80) {
@@ -892,9 +892,9 @@ impl<K, V> Drop for HashMapDrain<K, V> {
             free(self.keys);
             free(self.values);
             free(self.ctrl);
-            self.keys = (K*)0;
-            self.values = (V*)0;
-            self.ctrl = (u8*)0;
+            self.keys = null;
+            self.values = null;
+            self.ctrl = null;
         }
         self.capacity = 0;
         self.idx = 0;
@@ -913,7 +913,7 @@ impl<K, V> Iterator for HashMapDrain<K, V> {
     /// Draining iterator — moves each tuple out (`move keys[idx]`/`move values[idx]`)
     /// so owned T transfers; same `move` is a copy for `Copy` T.
     Optional<[K, V]> next(*self) {
-        if (self.ctrl == (u8*)0) {
+        if (self.ctrl == null) {
             return Optional<[K, V]>.none();
         }
         while (self.idx < self.capacity) {
@@ -951,13 +951,13 @@ impl<K, V> HashMapEntryRef<K, V> {
     /// Returns a pointer to the value, or null when vacant. Invalidated by any
     /// later insert that grows the map.
     V* get_ptr(&self) {
-        if (self.idx < 0) { return (V*)0; }
+        if (self.idx < 0) { return null; }
         return &self.map.values[self.idx];
     }
 
     /// Returns a mutable pointer to the value, or null when vacant.
     V* get_mut_ptr(&self) {
-        if (self.idx < 0) { return (V*)0; }
+        if (self.idx < 0) { return null; }
         return &self.map.values[self.idx];
     }
 

@@ -8,6 +8,7 @@ use crate::module_artifact::{
 };
 use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
+use crate::semantic::methods::{method_declaration, method_type_params};
 use crate::semantic::monomorph::{Lineage, MonomorphRequest};
 use crate::semantic::send_check::{self, DefView};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
@@ -25,8 +26,12 @@ mod callback_abi;
 mod calls;
 mod lambda;
 mod matching;
+mod checked_math;
+mod numeric_cast;
 mod operators;
 mod overload;
+
+use overload::MethodSite;
 
 const MAX_TYPE_CHECK_DEPTH: usize = 32;
 
@@ -134,6 +139,15 @@ pub struct CallableIdentity {
     pub is_method: bool,
 }
 
+/// The method that a call on a type parameter means in one instance.
+#[derive(Debug, Default)]
+pub(crate) struct InstanceMethod {
+    /// Set if the method has type parameters.
+    pub declared: Option<ast::DeclaredMethod>,
+    /// What it returns, or the result of an operator that is built in.
+    pub result: Option<Type>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedCallable {
     pub identity: CallableIdentity,
@@ -209,11 +223,16 @@ pub struct TypeChecker {
     lambdas: lambda::LambdaState,
     errors: Vec<TypeError>,
     expression_depth: usize,
+    /// The ternary checked next is an operand of an arithmetic operator.
+    ternary_is_operand: bool,
     scopes: Vec<HashMap<String, (Type, bool)>>,
     known_types: HashSet<String>,
     struct_defs: HashMap<String, StructDef>,
     enum_defs: HashMap<String, EnumDef>,
     static_vars: Vec<HashSet<String>>,
+    /// The variables inferred from a borrow: `r` of `let r = &x;` has the type
+    /// of a raw pointer, but it is one that the borrow checker follows.
+    borrowed_vars: Vec<HashSet<String>>,
     volatile_vars: Vec<HashSet<String>>,
     volatile_globals: HashSet<String>,
     current_return: Option<Type>,
@@ -328,11 +347,13 @@ struct ImplicitReq {
 
 #[derive(Debug, Clone)]
 struct ImplicitMethodReq {
-    receiver: Type,
     name: String,
-    args: Vec<Type>,
-    style: MethodCallStyle,
+    method: ast::BoundMethod,
     origin_span: Span,
+}
+
+fn argument_texts(method: &ast::BoundMethod) -> Vec<String> {
+    method.arguments.iter().map(ToString::to_string).collect()
 }
 
 /// A bare enum constructor (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) resolved
@@ -387,6 +408,16 @@ struct FunctionSig {
     is_imported: bool,
 }
 
+fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
+    let type_bound = |predicate: &ast::WherePredicate| match predicate {
+        ast::WherePredicate::Type { bounded_type, bounds } => {
+            Some(TypeBoundPredicate { bounded: Type::from_ast(bounded_type), bounds: bounds.clone() })
+        }
+        ast::WherePredicate::Lifetime { .. } => None,
+    };
+    predicates.iter().filter_map(type_bound).collect()
+}
+
 #[derive(Debug, Clone)]
 struct TypeBoundPredicate {
     bounded: Type,
@@ -421,6 +452,7 @@ struct StructDef {
 
 #[derive(Debug, Clone)]
 struct VariantInfo {
+    value: i128,
     payload: Vec<ast::Type>,
 }
 
@@ -460,6 +492,9 @@ impl TypeChecker {
     }
 
     fn type_from_ast(&mut self, source: &ast::Type) -> Type {
+        if self.report_malformed_ptr(source) {
+            return Type::Unknown;
+        }
         let mut normalized = source.clone();
         let defaults = self
             .generic_defaults
@@ -471,6 +506,53 @@ impl TypeChecker {
             self.error(message, source.span);
         }
         Self::expand_imported_type_aliases(Type::from_ast(&normalized), &self.type_aliases)
+    }
+
+    /// Reports malformed `Ptr` spellings (bare `Ptr`, wrong arity, value arg)
+    /// that survive parsing in local annotations (which `Analyzer` leaves to
+    /// `TypeChecker`).
+    fn report_malformed_ptr(&mut self, ty: &ast::Type) -> bool {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => {
+                if named.path.len() == 1
+                    && named.path[0].name == "Ptr"
+                    && !self.current_type_params.contains("Ptr")
+                {
+                    let (message, span) = match named.generics.as_deref() {
+                        None => (msg::PTR_NEEDS_TYPE_ARG.to_string(), ty.span),
+                        Some([arg]) if matches!(*arg.kind, ast::TypeKind::Value(_)) => {
+                            (msg::const_generics::TYPE.to_string(), arg.span)
+                        }
+                        Some(args) => (msg::ptr_arity(args.len()), ty.span),
+                    };
+                    if !self.errors.iter().any(|e| e.span == span && e.message == message) {
+                        self.error(message, span);
+                    }
+                    return true;
+                }
+                named
+                    .generics
+                    .iter()
+                    .flatten()
+                    .fold(false, |bad, arg| self.report_malformed_ptr(arg) || bad)
+            }
+            ast::TypeKind::Pointer(ptr) => self.report_malformed_ptr(&ptr.inner),
+            ast::TypeKind::Reference(r) => self.report_malformed_ptr(&r.inner),
+            ast::TypeKind::Slice(s) => self.report_malformed_ptr(&s.element_type),
+            ast::TypeKind::Array(a) => self.report_malformed_ptr(&a.element_type),
+            ast::TypeKind::Optional(inner) => self.report_malformed_ptr(inner),
+            ast::TypeKind::Tuple(items) => {
+                items.iter().fold(false, |bad, item| self.report_malformed_ptr(item) || bad)
+            }
+            ast::TypeKind::Function(f) => {
+                let bad_params = f
+                    .parameters
+                    .iter()
+                    .fold(false, |bad, p| self.report_malformed_ptr(p) || bad);
+                self.report_malformed_ptr(&f.return_type) || bad_params
+            }
+            _ => false,
+        }
     }
 
     pub fn with_imported_modules(mut self, modules: &[ModuleArtifact]) -> Self {
@@ -588,7 +670,7 @@ impl TypeChecker {
                         ast::ImplItemKind::Function(func) => {
                             self.errors
                                 .extend(Self::check_function_attributes(&func.attributes));
-                            self.check_impl_method(&self_ty, func, &type_params);
+                            self.check_impl_method(impl_item, &self_ty, func, &type_params);
                         }
                         ast::ImplItemKind::Cast(cast) => {
                             self.check_impl_cast(&self_ty, cast, &type_params);
@@ -639,8 +721,7 @@ impl TypeChecker {
                     call_span,
                     ..
                 } => {
-                    let self_ty = Type::from_ast(&impl_item.self_type);
-                    let key = Self::impl_method_key(&self_ty, method);
+                    let key = method_declaration(impl_item, method);
                     self.check_implicit_guards(&key, mapping, *call_span);
                     self.check_implicit_method_guards(&key, mapping, *call_span);
                 }
@@ -774,7 +855,12 @@ impl TypeChecker {
             bounds: Vec::new(),
             source_impl: std::sync::Arc::new(ast::ImplItem {
                 generics: None,
-                trait_ref: None,
+                trait_ref: export.impl_trait.as_ref().map(|name| ast::TraitRef {
+                    path: vec![synthetic_identifier(name.clone())],
+                    generics: None,
+                    assoc_bindings: Vec::new(),
+                    span: Span::default(),
+                }),
                 self_type: owner_ty.to_ast(),
                 items: Vec::new(),
                 implicit_type_params: Vec::new(),
@@ -874,7 +960,13 @@ impl TypeChecker {
                     .map(|key| ast_type_from_canonical_key(key))
                     .collect::<Result<_, _>>()
                     .unwrap_or_default();
-                (variant.name.clone(), VariantInfo { payload })
+                (
+                    variant.name.clone(),
+                    VariantInfo {
+                        payload,
+                        value: variant.value,
+                    },
+                )
             })
             .collect();
         self.register_enum_layout(&export.name, &backing_type);
@@ -1253,8 +1345,9 @@ impl TypeChecker {
         self.end_body();
     }
 
-    fn check_impl_method(&mut self, self_ty: &Type, func: &ast::ImplFunction,
+    fn check_impl_method(&mut self, impl_item: &ast::ImplItem, self_ty: &Type, func: &ast::ImplFunction,
                          impl_type_params: &HashSet<String>) {
+        self.check_built_in_conflict(self_ty, &func.name);
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
         let impl_generics = self.current_impl_generics.clone();
@@ -1265,7 +1358,7 @@ impl TypeChecker {
         self.add_body_bounds(&func.body_bounds);
         let return_type = func.return_type.as_ref();
         self.check_body(&func.parameters, return_type, &func.body, Some(self_ty));
-        self.store_implicit_requirements(Self::impl_method_key(self_ty, func));
+        self.store_implicit_requirements(method_declaration(impl_item, func));
         self.end_body();
     }
 
@@ -1386,7 +1479,17 @@ impl TypeChecker {
             expr.kind.as_ref(),
             ast::ExpressionKind::Match { .. } | ast::ExpressionKind::Block(_)
         );
-        self.check_expr(expr, branches.then_some(&Type::Unit))
+        let ty = self.check_expr(expr, branches.then_some(&Type::Unit));
+        // Blocks check their own tail. An assignment stores the value even
+        // though its expression has the type of the destination.
+        if !branches
+            && matches!(&ty, Type::Named { path, .. } if path == &["Result"])
+            && !self.is_current_type_param(&ty)
+            && !matches!(expr.kind.as_ref(), ast::ExpressionKind::Binary { operator, .. } if operator.is_assignment())
+        {
+            self.error(msg::IGNORED_RESULT, expr.span);
+        }
+        ty
     }
 
     fn unify_match_arms(
@@ -1548,7 +1651,13 @@ impl TypeChecker {
                 site_key(span),
                 (inferred.clone(), let_stmt.pattern.span),
             );
+            let is_borrow = matches!(inferred, Type::Pointer { .. }) && self.raw_pointer(init).is_none();
             self.bind_let_pattern(let_stmt, inferred);
+            if let ast::PatternKind::Identifier(name) = &let_stmt.pattern.kind
+                && let Some(scope) = self.borrowed_vars.last_mut().filter(|_| is_borrow)
+            {
+                scope.insert(name.name.clone());
+            }
         }
     }
 
@@ -1590,6 +1699,7 @@ impl TypeChecker {
                     let expected = self.current_return.clone();
                     let found = value.as_ref().map(|value| {
                         let found = self.check_expr(value, expected.as_ref());
+                        let found = if expected.is_none() { lambda::as_reference(value, found) } else { found };
                         // Without an expected type, the first `return` decides.
                         let first = self.lambdas.frames.last().and_then(|frame| frame.returns.first());
                         if let Some(result) = expected.clone().or_else(|| first.cloned()) {
@@ -1804,7 +1914,7 @@ impl TypeChecker {
         let ty = self.check_expr_inner(expr, expected);
         self.expression_depth -= 1;
         self.check_const_expression_fits(expr, &ty);
-        if ty != Type::Unknown {
+        if ty != Type::Unknown && ty != Type::Null {
             expr.ty.set(ty.to_ast());
         }
         ty
@@ -1874,7 +1984,7 @@ impl TypeChecker {
             },
             ast::ExpressionKind::TypeName(ty) => Type::from_ast(ty),
             ast::ExpressionKind::Unary { operator, operand } => {
-                self.check_unary(operator, operand, expr.span, expected)
+                self.check_unary(operator, operand, expr, expected)
             }
             ast::ExpressionKind::Postfix { operator, operand } => self.check_postfix(operator, operand, expr.span),
             ast::ExpressionKind::Binary { .. } => self.check_binary(expr, expected),
@@ -1931,7 +2041,7 @@ impl TypeChecker {
                 self.push_scope();
                 self.check_let(init, init.pattern.span);
                 self.check_condition("for", condition);
-                self.check_expr(increment, None);
+                self.check_discarded(increment);
                 self.check_loop_body(body);
                 self.pop_scope();
                 Type::Unit
@@ -1941,6 +2051,7 @@ impl TypeChecker {
                 if let Some(Type::Slice { element }) = expected {
                     for element_expr in elements {
                         let item_ty = self.check_expr(element_expr, Some(element));
+                        self.reject_raw_pointer(element_expr, element);
                         if !self.is_assignable(element, &item_ty) {
                             self.error(
                                 format!(
@@ -1980,12 +2091,19 @@ impl TypeChecker {
                 expression,
                 target_type,
             } => {
-                let from = self.check_expr(expression, None);
                 let to = Type::from_ast(target_type);
                 self.reject_wasm_extended_float(&to, target_type.span);
+                // `Ptr<Node>(null)`, `(Node*)null`, `(str)null` type `null` from the target.
+                let wide = Type::Primitive(ast::PrimitiveType::U128);
+                let expected_operand = match expression.kind.as_ref() {
+                    ast::ExpressionKind::Literal(ast::Literal::Null) => Some(&to),
+                    _ => Self::needs_u128(expression).then_some(&wide),
+                };
+                let from = self.check_expr(expression, expected_operand);
                 if !self.is_castable(&from, &to) {
                     self.error(msg::invalid_cast(&from, &to), expr.span);
                 }
+                self.reject_raw_pointer(expression, &to);
                 to
             }
             ast::ExpressionKind::Reference { expression, .. } => self.check_address_of(expr, expression),
@@ -2126,7 +2244,7 @@ impl TypeChecker {
                             MethodCallStyle::Instance,
                             None,
                             None,
-                            iterable.span,
+                            MethodSite::of(expr, iterable.span),
                         );
 
                         let item = if iterator_ty == Type::Unknown {
@@ -2146,7 +2264,7 @@ impl TypeChecker {
                                 None,
                                 MethodCallStyle::Instance,
                                 None,
-                                expr.span,
+                                MethodSite::of(expr, expr.span),
                             );
                             match next_ret {
                                 Some(Type::Named { path, generics })
@@ -2424,10 +2542,11 @@ impl TypeChecker {
             let integral = matches!(&declared, Type::Primitive(primitive)
                 if Self::integer_layout(primitive).is_some()
                     || matches!(primitive, ast::PrimitiveType::Bool));
+            let init_type = self.check_expr(init, Some(&declared));
             if let Some(part) = Self::non_constant_part(program, init, integral) {
                 self.error(msg::GLOBAL_INITIALIZER_NOT_CONSTANT, part.span);
             }
-            let init_type = self.check_expr(init, Some(&declared));
+            self.reject_raw_pointer(init, &declared);
             if !self.is_assignable(&declared, &init_type)
                 && !self.is_implicitly_castable(&init_type, &declared)
             {
@@ -2503,6 +2622,24 @@ impl TypeChecker {
             let magnitude = *value as u128;
             return self.type_integer_literal_value(magnitude, false, expected, span);
         }
+        if matches!(literal, ast::Literal::Null) {
+            return match expected {
+                Some(ty) if ty.is_nullable() => ty.clone(),
+                Some(ty @ Type::Reference { .. }) => {
+                    self.error(msg::null_for_reference(ty), *span);
+                    Type::Unknown
+                }
+                Some(Type::Unknown) => Type::Unknown,
+                Some(other) => {
+                    self.error(msg::null_for_non_pointer(other), *span);
+                    Type::Unknown
+                }
+                None => {
+                    self.error(msg::AMBIGUOUS_NULL, *span);
+                    Type::Unknown
+                }
+            };
+        }
         if let Some(expected_ty) = expected
             && self.literal_matches_expected(literal, expected_ty)
         {
@@ -2510,7 +2647,7 @@ impl TypeChecker {
         }
 
         match literal {
-            ast::Literal::Integer(_) => unreachable!("handled above"),
+            ast::Literal::Integer(_) | ast::Literal::Null => unreachable!("handled above"),
             ast::Literal::Float(_) => Type::Primitive(ast::PrimitiveType::F64),
             ast::Literal::Complex(_, _) => Type::Primitive(ast::PrimitiveType::C64),
             ast::Literal::String(_) => Type::Primitive(ast::PrimitiveType::Str),
@@ -2543,15 +2680,7 @@ impl TypeChecker {
                 // A negated literal never fits an unsigned type
                 // (`u8 x = -5`, `u128 x = -1` both error).
                 if negated || magnitude > max {
-                    let shown = if negated {
-                        format!("-{magnitude}")
-                    } else {
-                        format!("{magnitude}")
-                    };
-                    self.error(
-                        format!("integer literal {shown} does not fit in type {expected_ty}"),
-                        *span,
-                    );
+                    self.error(msg::integer_literal_does_not_fit(negated, magnitude, expected_ty), *span);
                 }
                 return expected_ty.clone();
             }
@@ -2597,22 +2726,18 @@ impl TypeChecker {
                     }
                 };
                 if !fits {
-                    let shown = if negated {
-                        format!("-{magnitude}")
-                    } else {
-                        format!("{magnitude}")
-                    };
-                    self.error(
-                        format!("integer literal {shown} does not fit in type {expected_ty}"),
-                        *span,
-                    );
+                    self.error(msg::integer_literal_does_not_fit(negated, magnitude, expected_ty), *span);
                 }
                 return expected_ty.clone();
             }
             // A mismatch such as `str s = 2` names the literal's own type.
             return Type::Primitive(Self::literal_natural_type(magnitude as i128));
         }
-        Type::Primitive(ast::PrimitiveType::I128)
+        let natural = Type::Primitive(ast::PrimitiveType::I128);
+        if expected.is_none() && ConstInt::new(negated, magnitude).to_i128().is_none() {
+            self.error(msg::integer_literal_does_not_fit(negated, magnitude, &natural), *span);
+        }
+        natural
     }
 
     /// Inclusive maximum for an unsigned integer primitive, or None.
@@ -2654,33 +2779,38 @@ impl TypeChecker {
         Self::signed_prim_range(prim).is_some_and(|(min, max)| value >= min && value <= max)
     }
 
-    /// Extract the effective integer value of a literal expression, honoring
-    /// unary +/- (so `-128` yields -128, not 128).
-    pub(crate) fn literal_integer_value(expr: &ast::Expression) -> Option<i128> {
-        match expr.kind.as_ref() {
-            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => Some(*n),
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Minus,
-                operand,
-            } => match operand.kind.as_ref() {
-                ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => n.checked_neg(),
-                _ => None,
-            },
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Plus,
-                operand,
-            } => match operand.kind.as_ref() {
-                ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => Some(*n),
-                _ => None,
-            },
+    /// Whether an integer literal has a minus sign, and its value without it.
+    pub(crate) fn literal_sign_and_magnitude(expr: &ast::Expression) -> Option<(bool, u128)> {
+        let (negated, literal) = match expr.kind.as_ref() {
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Minus, operand } => (true, operand.as_ref()),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Plus, operand } => (false, operand.as_ref()),
+            _ => (false, expr),
+        };
+        match literal.kind.as_ref() {
+            // A value above i128::MAX is stored as its bits.
+            ast::ExpressionKind::Literal(ast::Literal::Integer(bits)) => Some((negated, *bits as u128)),
             _ => None,
         }
+    }
+
+    /// The value of an integer literal with its sign, if an i128 holds it.
+    pub(crate) fn literal_integer_value(expr: &ast::Expression) -> Option<i128> {
+        let (negated, magnitude) = Self::literal_sign_and_magnitude(expr)?;
+        ConstInt::new(negated, magnitude).to_i128()
+    }
+
+    /// Whether `expr` is made of literals and only a `u128` holds its value.
+    fn needs_u128(expr: &ast::Expression) -> bool {
+        use ast::PrimitiveType as P;
+        Self::is_integer_literal_tree(expr)
+            && Self::const_literal_misfit(expr, &P::I128).is_some()
+            && Self::const_literal_misfit(expr, &P::U128).is_none()
     }
 
     /// True when an integer magnitude is exactly representable with a
     /// `mantissa`-bit significand. Trailing zero bits go to the exponent, so
     /// 2^25 fits f32 while 2^24 + 1 does not (#214).
-    fn magnitude_fits_mantissa(magnitude: u128, mantissa: u32) -> bool {
+    pub(crate) fn magnitude_fits_mantissa(magnitude: u128, mantissa: u32) -> bool {
         if magnitude == 0 {
             return true;
         }
@@ -2951,13 +3081,13 @@ impl TypeChecker {
     }
 
     /// The type a literal-only integer expression takes without a context:
-    /// `i32`, or `i64` when a value it computes needs that. `None` when it
-    /// needs more, or is another kind of expression.
+    /// the first of `i32`, `i64` and `i128` that holds the values it computes.
+    /// `None` when none does, or for another kind of expression.
     fn natural_literal_type(expr: &ast::Expression) -> Option<ast::PrimitiveType> {
         if !Self::is_integer_literal_tree(expr) {
             return None;
         }
-        [ast::PrimitiveType::I32, ast::PrimitiveType::I64]
+        [ast::PrimitiveType::I32, ast::PrimitiveType::I64, ast::PrimitiveType::I128]
             .into_iter()
             .find(|prim| Self::const_literal_misfit(expr, prim).is_none())
     }
@@ -2980,15 +3110,24 @@ impl TypeChecker {
         Self::is_context_typed_literal(expr) && has_integer(expr) == Some(true)
     }
 
-    /// Natural type of an integer literal, `None` for any other expression.
+    /// Natural type of an integer literal, `None` for any other expression. It
+    /// is `u128` for a value that no other type holds, which only an argument
+    /// may have: `let x = 1 << 127;` is an error.
     pub(crate) fn integer_literal_type(expr: &ast::Expression) -> Option<ast::PrimitiveType> {
-        Self::literal_integer_value(expr).map(Self::literal_natural_type)
+        let (negated, _) = Self::literal_sign_and_magnitude(expr)?;
+        match Self::literal_integer_value(expr) {
+            Some(value) => Some(Self::literal_natural_type(value)),
+            None => (!negated).then_some(ast::PrimitiveType::U128),
+        }
     }
 
     /// Type-check an expression, and record the natural width of integer
     /// literals on them, so overload and generic-parameter resolution sees the
     /// literal's intrinsic type.
     fn check_expr_with_literal_naturals(&mut self, expr: &ast::Expression) -> Type {
+        if matches!(expr.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null)) {
+            return Type::Null;
+        }
         if let Some(natural) = Self::integer_literal_type(expr) {
             let natural = Type::Primitive(natural);
             // Recorded now so a literal with no parameter to type it (a C
@@ -3003,7 +3142,8 @@ impl TypeChecker {
             set_expression_type(expr, ty.clone());
             return ty;
         }
-        self.check_expr(expr, None)
+        let wide = Type::Primitive(ast::PrimitiveType::U128);
+        self.check_expr(expr, Self::needs_u128(expr).then_some(&wide))
     }
 
     fn literal_matches_expected(&self, literal: &ast::Literal, expected: &Type) -> bool {
@@ -3049,12 +3189,19 @@ impl TypeChecker {
                 false
             }
             ast::Literal::Bool(_) => is_bool(expected),
+            ast::Literal::Null => expected.is_nullable(),
         }
     }
 
     /// Whether the bounds of `impl_item` hold for its type parameters.
     pub fn impl_applies(&self, impl_item: &ast::ImplItem, mapping: &HashMap<String, Type>) -> bool {
         self.bounds_hold(&self.collect_bounds(impl_item.generics.as_ref()), mapping, 0)
+    }
+
+    /// Whether the bounds that `method` has as a trait's default hold. Without
+    /// them the type does not have the method.
+    pub fn default_applies(&self, method: &ast::ImplFunction, mapping: &HashMap<String, Type>) -> bool {
+        self.bounds_hold(&type_bounds(&method.body_bounds), mapping, 0)
     }
 
     fn collect_bounds(&self, generics: Option<&ast::Generics>) -> Vec<TypeBoundPredicate> {
@@ -3076,18 +3223,7 @@ impl TypeChecker {
             }
         }
         if let Some(where_clause) = &generics.where_clause {
-            for predicate in &where_clause.predicates {
-                if let ast::WherePredicate::Type {
-                    bounded_type,
-                    bounds: preds,
-                } = predicate
-                {
-                    bounds.push(TypeBoundPredicate {
-                        bounded: Type::from_ast(bounded_type),
-                        bounds: preds.clone(),
-                    });
-                }
-            }
+            bounds.extend(type_bounds(&where_clause.predicates));
         }
         bounds
     }
@@ -3336,7 +3472,6 @@ impl TypeChecker {
         self.monomorph_requests.push(MonomorphRequest::ImplMethod {
             impl_item: candidate.source_impl.clone(),
             method: candidate.source_method.clone(),
-            type_params: candidate.type_params.clone(),
             mapping: mapping.clone(),
             call_span: span,
         });
@@ -3573,6 +3708,18 @@ impl TypeChecker {
         type_params: &[String],
         mapping: &mut HashMap<String, Type>,
     ) -> bool {
+        if *found == Type::Null {
+            // `null` fits a nullable target or an open type parameter without
+            // binding any type parameter itself; references are never nullable.
+            if let Type::Named { path, generics } = expected
+                && path.len() == 1
+                && type_params.contains(&path[0])
+                && generics.is_empty()
+            {
+                return mapping.get(&path[0]).is_none_or(Type::is_nullable);
+            }
+            return expected.is_nullable();
+        }
         if let Type::Named { path, generics } = expected
             && path.len() == 1
             && type_params.contains(&path[0])
@@ -3723,9 +3870,78 @@ impl TypeChecker {
         self.has_user_cast(from, to)
     }
 
+    /// Rejects a raw pointer where a reference is stored, returned or passed:
+    /// nothing says that what it points to is alive. `&place` counts as a borrow,
+    /// although it has the type of a raw pointer.
+    pub(crate) fn reject_raw_pointer(&mut self, value: &ast::Expression, to: &Type) {
+        self.reject_raw_pointer_in(value, to, false);
+    }
+
+    /// As `reject_raw_pointer`, for an argument and the type of its parameter.
+    fn reject_pointer_argument(&mut self, argument: &ast::Expression, param: &Type) {
+        self.reject_raw_pointer_in(argument, param, true);
+    }
+
+    fn reject_raw_pointer_in(&mut self, value: &ast::Expression, to: &Type, is_argument: bool) {
+        if let Type::Reference { is_mutable, inner } = to
+            && !matches!(inner.as_ref(), Type::Unknown)
+            && let Some(pointer) = self.raw_pointer(value)
+        {
+            let found = pointer.ty.get().map_or(Type::Unknown, |ty| Type::from_ast(&ty));
+            let place = place_text(pointer);
+            let message =
+                msg::raw_pointer_as_reference(to, *is_mutable, &found, place.as_deref(), is_argument);
+            self.error(message, pointer.span);
+        }
+    }
+
+    /// The part of `value` that gives it a raw pointer, if it has one.
+    fn raw_pointer<'e>(&self, value: &'e ast::Expression) -> Option<&'e ast::Expression> {
+        use ast::ExpressionKind as E;
+        let tail = |block: &'e ast::Block| match block.statements.last().map(|last| &last.kind) {
+            Some(ast::StatementKind::Expression(value)) => self.raw_pointer(value),
+            _ => None,
+        };
+        match value.kind.as_ref() {
+            E::Reference { .. } => return None,
+            E::Ternary { then_expr, else_expr, .. } => {
+                return self.raw_pointer(then_expr).or_else(|| self.raw_pointer(else_expr));
+            }
+            E::If { then_branch, else_branch, .. } => {
+                return tail(then_branch).or_else(|| else_branch.as_ref().and_then(tail));
+            }
+            E::Block(block) => return tail(block),
+            E::Match { arms, .. } => return arms.iter().find_map(|arm| self.raw_pointer(&arm.body)),
+            E::Move(inner) | E::Comptime(inner) => return self.raw_pointer(inner),
+            _ => {}
+        }
+        let ty = value.ty.get()?;
+        if !matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)) {
+            return None;
+        }
+        let is_borrow = match value.kind.as_ref() {
+            E::Identifier(name) => {
+                let scope = self.scopes.iter().rposition(|scope| scope.contains_key(&name.name));
+                scope.is_some_and(|scope| self.borrowed_vars[scope].contains(&name.name))
+            }
+            // A generic function that takes a borrow as its `T` returns one.
+            E::Call { arguments, .. } => {
+                let declared = self.resolved_callables.get(&site_key(value.span)).map(|call| &call.return_type);
+                !matches!(declared, Some(Type::Pointer { .. }))
+                    && arguments.iter().any(|argument| {
+                        argument.ty.get().is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)))
+                            && self.raw_pointer(argument).is_none()
+                    })
+            }
+            _ => false,
+        };
+        (!is_borrow).then_some(value)
+    }
+
     /// Notes that a user-defined cast converts `value` where it is stored, so
-    /// that later passes see the cast written out. The elements of a tuple
-    /// literal are stored one by one.
+    /// that later passes see the cast written out, or rejects a raw pointer that
+    /// is stored as a reference. The elements of a tuple literal are stored one
+    /// by one.
     pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) {
         if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) = (value.kind.as_ref(), from, to) {
             for ((item, from), to) in items.iter().zip(from).zip(to) {
@@ -3733,6 +3949,8 @@ impl TypeChecker {
             }
         } else if from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to) {
             self.implicit_casts.insert(site_key(value.span), (from.clone(), to.clone()));
+        } else {
+            self.reject_raw_pointer(value, to);
         }
     }
 
@@ -3899,7 +4117,7 @@ impl TypeChecker {
             Type::Task(_) => {
                 Err("Task handles cannot be passed as kernel elements or uniforms".to_string())
             }
-            Type::Never | Type::Unknown => Ok(()),
+            Type::Never | Type::Null | Type::Unknown => Ok(()),
             Type::Named { path, generics } => {
                 let Some(name) = path.last() else {
                     return Err("unnamed type is not valid kernel data".to_string());
@@ -4625,7 +4843,7 @@ impl TypeChecker {
 
     /// Mantissa bits (including the implicit bit) of a real or complex
     /// float primitive, used to decide which integers it holds exactly.
-    fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
+    pub(crate) fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
         use ast::PrimitiveType as P;
         Some(match p {
             P::F32 => (24, false),
@@ -4708,6 +4926,9 @@ impl TypeChecker {
     /// literal (`f(1)`, `f('a')`) fills any numeric parameter it fits, as in
     /// a `let`. Integer range checks happen before this (#214).
     fn is_argument_castable(&self, arg: Option<&ast::Expression>, from: &Type, to: &Type) -> bool {
+        if *from == Type::Null {
+            return to.is_nullable();
+        }
         if let (Type::Primitive(from), Type::Primitive(to)) = (from, to)
             && let Some(fits) = Self::scalar_argument_fits(arg, from, to)
         {
@@ -4720,7 +4941,11 @@ impl TypeChecker {
             return from.len() == to.len()
                 && items.iter().zip(from.iter().zip(to)).all(|(item, (from, to))| {
                     let adapts = Self::is_context_typed_literal(item)
-                        || matches!(item.kind.as_ref(), ast::ExpressionKind::Tuple(_));
+                        || matches!(
+                            item.kind.as_ref(),
+                            ast::ExpressionKind::Literal(ast::Literal::Null)
+                                | ast::ExpressionKind::Tuple(_)
+                        );
                     from == to || (adapts && self.is_argument_castable(Some(item), from, to))
                 });
         }
@@ -4765,6 +4990,8 @@ impl TypeChecker {
             }
             if (!Self::is_layout_macro(arg) || Self::layout_macro_adopts(to))
                 && ((is_int(from) && (is_int(to) || is_float(to))) || (is_float(from) && is_float(to)))
+                // `1 << 127` is computed as a u128, which no float holds.
+                && (*from != ast::PrimitiveType::U128 || is_int(to) || Self::integer_literal_type(arg).is_some())
             {
                 return Some(true);
             }
@@ -4790,6 +5017,13 @@ impl TypeChecker {
                 || self.is_argument_castable(Some(argument), arg_ty, param)
             {
                 continue;
+            }
+            if *arg_ty == Type::Null {
+                return if matches!(param, Type::Reference { .. }) {
+                    format!("; {}", msg::null_for_reference(param))
+                } else {
+                    format!("; {}", msg::null_for_non_pointer(param))
+                };
             }
             if Self::is_context_typed_literal(argument)
                 && let Type::Primitive(param_prim) = param
@@ -4990,7 +5224,9 @@ impl TypeChecker {
         let expected_args: HashMap<String, Type> =
             enum_type_params.iter().cloned().zip(exp_generics.iter().cloned()).collect();
         for (arg, payload) in arguments.iter().zip(&payload_types) {
-            self.check_expr(arg, Some(&payload.substitute(&expected_args)));
+            let payload = payload.substitute(&expected_args);
+            self.check_expr(arg, Some(&payload));
+            self.reject_raw_pointer(arg, &payload);
         }
         // Infer generic args: prefer the expected type's concrete args;
         // fall back to inferring from the argument against the payload type.
@@ -5188,9 +5424,8 @@ impl TypeChecker {
                 call_span,
                 ..
             } => format!(
-                "m:{}:{}:{}:{}:{}:{}:{}",
-                Type::from_ast(&impl_item.self_type).canonical_key(),
-                method.name.name,
+                "m:{}:{}:{}:{}:{}:{}",
+                method_declaration(impl_item, method),
                 Self::mapping_key(mapping),
                 call_span.file,
                 call_span.start,
@@ -5217,15 +5452,6 @@ impl TypeChecker {
         )
     }
 
-    fn impl_method_key(self_ty: &Type, func: &ast::ImplFunction) -> String {
-        format!(
-            "m:{}:{}:{}",
-            self_ty.canonical_key(),
-            func.name.name,
-            Self::params_key(&func.parameters)
-        )
-    }
-
     fn check_implicit_method_guards(
         &mut self,
         key: &str,
@@ -5235,62 +5461,98 @@ impl TypeChecker {
         let Some(reqs) = self.implicit_method_reqs.get(key).cloned() else {
             return;
         };
-        for req in reqs {
-            let receiver = req.receiver.substitute(mapping);
-            let args = req
-                .args
-                .iter()
-                .map(|arg| arg.substitute(mapping))
-                .collect::<Vec<_>>();
-            if !self.is_concrete_type(&receiver)
-                || args.iter().any(|arg| !self.is_concrete_type(arg))
-            {
+        for ImplicitMethodReq { name, mut method, origin_span } in reqs {
+            method.update_types(|ty| *ty = ty.substitute(mapping));
+            let is_concrete = |ty: &Type| self.is_concrete_type(ty);
+            if !is_concrete(&method.receiver) || !method.arguments.iter().all(is_concrete) {
                 continue;
             }
-            // Record the method instance at the call inside the generic
-            // body, so monomorphization rewrites `v.echo` to the concrete
-            // specialization. That span is shared with the instance. The
-            // callable map is restored: borrow checking still sees the
-            // bound's signature, not one concrete impl (#198).
-            let site = (
-                req.origin_span.file,
-                req.origin_span.start,
-                req.origin_span.end,
-                req.origin_span.expansion,
-            );
-            let saved_consuming: Vec<_> = self
-                .consuming_method_calls
-                .iter()
-                .filter(|(key, _)| key.0 == site)
-                .map(|(key, value)| (key.clone(), *value))
-                .collect();
-            let (resolved, _) = self.probing_at(req.origin_span, |checker| {
-                checker.resolve_method_overload_types(
-                    &receiver,
-                    &req.name,
-                    &args,
-                    None,
-                    req.style,
-                    None,
-                    req.origin_span,
-                )
+            let found = self.resolve_for_instance(origin_span, |checker| {
+                checker.resolve_method_of_bound(&name, &method, MethodSite::probe(origin_span))
             });
-            self.consuming_method_calls.retain(|key, _| key.0 != site);
-            for (key, value) in saved_consuming {
-                self.consuming_method_calls.insert(key, value);
-            }
-            if resolved.is_none() {
-                let arg_strings = args.iter().map(ToString::to_string).collect::<Vec<_>>();
-                self.error(
-                    msg::implicit_method_guard_missing(&req.name, &receiver, &arg_strings),
-                    span,
-                );
-                self.error(
-                    msg::implicit_method_guard_origin(&req.name),
-                    req.origin_span,
-                );
+            if found.is_none() {
+                self.error(msg::implicit_method_guard_missing(&name, &method.receiver, &argument_texts(&method)), span);
+                self.error(msg::implicit_method_guard_origin(&name), origin_span);
             }
         }
+    }
+
+    /// The method of a concrete type that a call through a bound means.
+    fn resolve_method_of_bound(&mut self, name: &str, method: &ast::BoundMethod, site: MethodSite) -> Option<Type> {
+        let ast::BoundMethod { receiver, is_static, of_trait, arguments, type_arguments } = method;
+        let style = if *is_static { MethodCallStyle::Static } else { MethodCallStyle::Instance };
+        let site = MethodSite { type_arguments, of_trait: of_trait.as_deref(), ..site };
+        self.resolve_method_overload_types(receiver, name, arguments, None, style, None, site)
+    }
+
+    /// Runs `resolve` for one instance of the body that holds the call at `span`.
+    /// The instances share that place, and what checking recorded for it stays:
+    /// borrow checking sees the bound's signature, not one concrete impl (#198).
+    fn resolve_for_instance<R>(&mut self, span: Span, resolve: impl FnOnce(&mut Self) -> R) -> R {
+        let site = site_key(span);
+        let is_here = |key: &MethodCallKey| key.0 == site;
+        let consuming = self.consuming_method_calls.iter().filter(|(key, _)| is_here(key));
+        let consuming: Vec<_> = consuming.map(|(key, value)| (key.clone(), *value)).collect();
+        let (resolved, _) = self.probing_at(span, resolve);
+        self.consuming_method_calls.retain(|key, _| !is_here(key));
+        self.consuming_method_calls.extend(consuming);
+        resolved
+    }
+
+    /// The method that `expr`, in an instance's body, calls as `name` on what was
+    /// a type parameter there. There is none for an operator on numbers.
+    pub(crate) fn method_of_instance(
+        &mut self,
+        expr: &ast::Expression,
+        name: &str,
+        method: &ast::BoundMethod,
+    ) -> Result<InstanceMethod, Vec<TypeError>> {
+        let chosen = ast::MethodSlot::default();
+        let site = MethodSite { methods: Some(&chosen), ..MethodSite::probe(expr.span) };
+        let known = (self.errors.len(), self.monomorph_requests.len());
+        let found = self.resolve_for_instance(expr.span, |checker| match (expr.kind.as_ref(), method.arguments.as_slice()) {
+            (ast::ExpressionKind::Binary { operator, .. }, [right]) => {
+                let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
+                checker.operator_is_supported(&method.receiver, right, &operator, site)
+            }
+            _ => checker.resolve_method_of_bound(name, method, site),
+        });
+        // Monomorphization makes the instance.
+        self.monomorph_requests.truncate(known.1);
+        let mut errors = self.errors.split_off(known.0);
+        if found.is_none() {
+            if errors.is_empty() && method.of_trait.is_some() {
+                let message = msg::implicit_method_guard_missing(name, &method.receiver, &argument_texts(method));
+                errors.push(TypeError { message, span: expr.span });
+            }
+            return if errors.is_empty() { Ok(InstanceMethod::default()) } else { Err(errors) };
+        }
+        let declared = chosen.get(name).and_then(|callee| match callee.choice {
+            ast::MethodChoice::Declared(method) => Some(method),
+            ast::MethodChoice::Bound(_) => None,
+        });
+        Ok(InstanceMethod { declared, result: found })
+    }
+
+    /// The error of an operator in an instance whose result has another type than
+    /// its generic body was checked with: the left operand's, or `bool` for a
+    /// comparison. Following `result` instead would change what the body means.
+    pub(crate) fn check_instance_operator(
+        &self,
+        operator: &ast::BinaryOperator,
+        left: &Type,
+        result: &Type,
+    ) -> Option<String> {
+        const BOOL: Type = Type::Primitive(ast::PrimitiveType::Bool);
+        let left = left.referent();
+        let is_comparison = crate::const_fold::is_comparison(operator);
+        let checked = if is_comparison { &BOOL } else { left };
+        let read_back = |ty: &Type| Type::from_ast(&ty.to_ast()).canonical_key();
+        let fits = read_back(result) == read_back(checked)
+            || is_comparison && self.is_implicitly_castable(result, checked);
+        (!fits).then(|| {
+            msg::instance_operator_result(Self::binary_operator_symbol(operator), left, result, checked)
+        })
     }
 
     fn method_call_style(&self, receiver: &ast::Expression) -> MethodCallStyle {
@@ -5380,13 +5642,11 @@ impl TypeChecker {
                         {
                             continue;
                         }
-                        let mut type_params = impl_type_params.clone();
-                        type_params.extend(Self::type_param_names(func.generics.as_ref()));
-                        let mut seen = HashSet::default();
-                        type_params.retain(|param| seen.insert(param.clone()));
+                        let type_params = method_type_params(impl_item, func);
 
                         let mut func_bounds = bounds.clone();
                         func_bounds.extend(self.collect_bounds(func.generics.as_ref()));
+                        func_bounds.extend(type_bounds(&func.body_bounds));
 
                         let params = func
                             .parameters
@@ -5415,9 +5675,7 @@ impl TypeChecker {
                             // Use a linked signature only when this method was actually exported.
                             continue;
                         }
-                        let symbol_id = table.intern(
-                            self.method_symbol_key(&self_ty, &func.name.name, &params, &return_type),
-                        );
+                        let symbol_id = table.intern(method_declaration(impl_item, func));
                         let candidates = self
                             .methods
                             .entry((self_key.clone(), func.name.name.clone()))
@@ -5457,15 +5715,6 @@ impl TypeChecker {
                 }
             }
         }
-    }
-
-    fn method_symbol_key(&self, owner: &Type, method: &str, params: &[Type], return_type: &Type) -> String {
-        format!(
-            "method::{}::{method}({})->{}",
-            owner.canonical_key(),
-            params.iter().map(Type::canonical_key).collect::<Vec<_>>().join(","),
-            return_type.canonical_key()
-        )
     }
 
     fn method_key(&self, ty: &Type) -> String {
@@ -5574,6 +5823,11 @@ impl TypeChecker {
         integral: bool,
     ) -> Option<&'a ast::Expression> {
         match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { arguments, .. } | ast::ExpressionKind::MethodCall { arguments, .. }
+                if matches!(expr.ty.numeric_cast.borrow().as_deref(), Some(ast::NumericCast::Direct)) =>
+            {
+                Self::non_constant_part(program, &arguments[0], true)
+            }
             ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. } => Some(expr),
             ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
                 if !integral =>
@@ -5862,7 +6116,7 @@ impl TypeChecker {
                 continue;
             };
             if variants
-                .insert(variant.name.name.clone(), VariantInfo { payload })
+                .insert(variant.name.name.clone(), VariantInfo { payload, value })
                 .is_some()
             {
                 self.error(
@@ -5953,12 +6207,14 @@ impl TypeChecker {
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::default());
         self.static_vars.push(HashSet::default());
+        self.borrowed_vars.push(HashSet::default());
         self.volatile_vars.push(HashSet::default());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
         self.static_vars.pop();
+        self.borrowed_vars.pop();
         self.volatile_vars.pop();
     }
 
@@ -6071,7 +6327,7 @@ pub(crate) use rewrite::write_type_arguments;
 pub use rewrite::{Rewrites, populate_inferred_let_types, remove_same_type_casts};
 
 /// The pieces of the signature-only items that stand for imported functions.
-fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
+pub(crate) fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
     types
         .iter()
         .enumerate()
@@ -6126,7 +6382,12 @@ fn record_contextual_literal_types(
 }
 
 /// Gives a literal (or a signed literal) the type its context fixed.
+/// Passed as a `&T`, it is a `T`.
 fn record_literal_type(expression: &ast::Expression, ty: &Type) {
+    let ty = match ty {
+        Type::Reference { inner, .. } => inner,
+        _ => ty,
+    };
     match expression.kind.as_ref() {
         ast::ExpressionKind::Literal(_) => set_expression_type(expression, ty.clone()),
         ast::ExpressionKind::Unary {
@@ -6191,31 +6452,44 @@ mod tests {
     }
 
     /// Type checks `source`: the program, the error messages and the
-    /// requested specializations.
-    fn checked(source: &str) -> (ast::Program, Vec<String>, Vec<MonomorphRequest>) {
+    /// requested specializations, which `Checked` keeps with their checker.
+    fn checked(source: &str) -> (ast::Program, Vec<String>, Checked) {
         check_parsed(parsed(source))
     }
 
-    fn check_parsed(mut program: ast::Program) -> (ast::Program, Vec<String>, Vec<MonomorphRequest>) {
+    fn check_parsed(mut program: ast::Program) -> (ast::Program, Vec<String>, Checked) {
         let mut checker = TypeChecker::new();
         let (errors, requests) = checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());
         let rewrites = checker.take_rewrites();
         program.items.iter_mut().for_each(|item| rewrites.write_type_arguments(item));
-        (program, errors.into_iter().map(|error| error.message).collect(), requests)
+        (program, errors.into_iter().map(|error| error.message).collect(), Checked { requests, checker })
     }
 
-    /// Adds the requested specializations to `program`.
-    fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
-        monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &Default::default(), &TypeChecker::new())
-            .unwrap_or_else(|errors| panic!("{}", errors[0].message));
+    struct Checked {
+        requests: Vec<MonomorphRequest>,
+        checker: TypeChecker,
+    }
+
+    impl Checked {
+        /// Adds the requested specializations to `program`, and returns them.
+        fn specialize(&mut self, program: &mut ast::Program) -> Result<Vec<ast::Item>, Vec<crate::diagnostics::Diagnostic>> {
+            monomorph::refresh_monomorph_bodies(&mut self.requests, program);
+            monomorph::append_monomorphs(program, &self.requests, &[], &Default::default(), &mut self.checker)
+        }
+    }
+
+    /// The errors of the calls in `program`.
+    fn call_errors(program: &ast::Program) -> Vec<String> {
+        let methods = crate::semantic::methods::MethodTemplates::new(program.items.iter());
+        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods).err();
+        errors.into_iter().flatten().map(|error| error.message).collect()
     }
 
     /// `source`, which must check cleanly, with its specializations added.
     fn specialized(source: &str) -> ast::Program {
-        let (mut program, errors, mut requests) = checked(source);
+        let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
-        specialize(&mut program, &mut requests);
+        checked.specialize(&mut program).unwrap_or_else(|errors| panic!("{}", errors[0].message));
         program
     }
 
@@ -6314,6 +6588,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_method_tie_is_not_also_reported_as_no_match() {
+        let errors = type_errors_in(
+            "trait Named { i64 name(&self); }
+             struct S { i64 n; }
+             impl S { i64 name(&self) { return 1; } }
+             impl Named for S { i64 name(&self) { return 2; } }
+             i32 main() { S s = { .n = 1 }; return (i32)s.name(); }",
+        );
+        assert!(errors.iter().any(|e| e.contains("ambiguous overload for 'name'")), "{errors:?}");
+        assert!(!errors.iter().any(|e| e.contains("no matching overload")), "{errors:?}");
+    }
+
     /// Instantiating `go<S>` must request `S.echo` with the literal's type.
     /// The request used to be dropped after the bound was checked (#198).
     #[test]
@@ -6323,17 +6610,17 @@ mod tests {
              impl Echo for S { U echo<U>(&self, U value) { return value; } }\n\
              i64 go<T{Echo}>(&T v) { return v.echo(5); }\n\
              i32 main() { S s = { .x = 4 }; return (i32)go(&s) - 5; }\n";
-        let (mut program, errors, mut requests) = checked(source);
+        let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(
-            requests.iter().any(|request| matches!(
+            checked.requests.iter().any(|request| matches!(
                 request,
                 MonomorphRequest::ImplMethod { method, .. } if method.name.name == "echo"
             )),
             "expected a monomorph request for echo, got {} requests",
-            requests.len()
+            checked.requests.len()
         );
-        specialize(&mut program, &mut requests);
+        checked.specialize(&mut program).unwrap_or_else(|errors| panic!("{}", errors[0].message));
         assert!(
             concrete_roots(&program).iter().any(|(_, root)| matches!(
                 root.kind.as_ref(),
@@ -6361,9 +6648,10 @@ mod tests {
         let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut program);
         assert!(macro_errors.is_empty(), "{macro_errors:?}");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
-        let (mut program, errors, mut requests) = check_parsed(program);
+        let (mut program, errors, mut checked) = check_parsed(program);
         assert!(errors.is_empty(), "{errors:?}");
-        let id_sites = requests
+        let id_sites = checked
+            .requests
             .iter()
             .filter(|request| {
                 matches!(
@@ -6373,7 +6661,7 @@ mod tests {
             })
             .count();
         assert_eq!(id_sites, 2, "each expansion is its own monomorph request");
-        specialize(&mut program, &mut requests);
+        checked.specialize(&mut program).unwrap_or_else(|errors| panic!("{}", errors[0].message));
         let specialized = concrete_roots(&program)
             .iter()
             .filter(|(name, root)| {
@@ -6432,7 +6720,7 @@ mod tests {
              i64 outer<T>(&T v) { return inner(v); }\n\
              i32 main() { i32 a = 1; i64 b = 2; return (i32)(outer(&a) + outer(&b)); }\n";
         let mut program = specialized(source);
-        assert!(monomorph::check_instance_calls(&program, &Default::default()).is_ok());
+        assert_eq!(call_errors(&program), [""; 0]);
         let mut names = Vec::new();
         crate::parser::visit::expressions_in_program(&mut program, &mut |expr| {
             if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
@@ -6445,9 +6733,70 @@ mod tests {
         });
         assert_eq!(names.len(), 2);
         assert_ne!(names[0], names[1]);
-        let errors = monomorph::check_instance_calls(&program, &Default::default()).unwrap_err();
+        let errors = call_errors(&program);
         assert_eq!(errors.len(), 1);
-        assert!(errors[0].message.contains("generic instance"), "{}", errors[0].message);
+        assert!(errors[0].contains("generic instance"), "{errors:?}");
+    }
+
+    /// As for functions, also where the method is a type parameter's (#322).
+    #[test]
+    fn a_method_call_of_another_types_instance_is_reported() {
+        let source = "struct S { i64 n; }\n\
+             impl S { i64 size<U>(&self, U v) { return @size(U); } }\n\
+             i64 relay<T>(&S s, T v) { return s.size(v); }\n\
+             i32 main() { S s = { .n = 0 }; return (i32)(relay(&s, (i32)1) + relay(&s, (i64)2)); }\n";
+        let mut program = specialized(source);
+        assert_eq!(call_errors(&program), [""; 0]);
+        // The call of `relay<i32>`: the record of another instance, another
+        // name, and an instance that is gone.
+        let edit = |program: &mut ast::Program, edit: &mut dyn FnMut(&mut ast::Expression)| {
+            for item in &mut program.items {
+                if let ast::ItemKind::Function(function) = &mut item.kind
+                    && function.name.name.starts_with("relay__1_i32")
+                {
+                    crate::parser::visit::expressions_in_block(&mut function.body, &mut |expr| {
+                        if matches!(expr.kind.as_ref(), ast::ExpressionKind::MethodCall { .. }) {
+                            edit(expr);
+                        }
+                    });
+                }
+            }
+        };
+        let mut wrong = program.clone();
+        edit(&mut wrong, &mut |expr| {
+            let ast::MethodChoice::Declared(mut chosen) = expr.methods.take().remove(0).choice else { unreachable!() };
+            chosen.type_arguments = vec![crate::types::Type::Primitive(ast::PrimitiveType::I64)];
+            let templates = crate::semantic::methods::MethodTemplates::new(program.items.iter());
+            let name = templates.instance(&chosen).unwrap().name();
+            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else { unreachable!() };
+            method.name = name.clone();
+            expr.methods.set(ast::MethodCallee { name, choice: ast::MethodChoice::Declared(chosen) });
+        });
+        let errors = call_errors(&wrong);
+        assert!(errors.len() == 1 && errors[0].contains("would run the generic instance"), "{errors:?}");
+        let mut renamed = program.clone();
+        edit(&mut renamed, &mut |expr| {
+            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else { unreachable!() };
+            method.name = "size".to_string();
+        });
+        let errors = call_errors(&renamed);
+        assert!(errors.len() == 1 && errors[0].contains("no instance of"), "{errors:?}");
+        // The instance of another declaration in its place.
+        let mut replaced = program.clone();
+        for item in &mut replaced.items {
+            if let ast::ItemKind::Impl(item) = &mut item.kind
+                && let ast::ImplItemKind::Function(method) = &mut item.items[0]
+                && method.name.name.starts_with("size__1_i32")
+            {
+                method.attributes = vec![monomorph::method_instance_attr("another".to_string())];
+            }
+        }
+        let errors = call_errors(&replaced);
+        assert!(errors.len() == 1 && errors[0].contains("no instance of"), "{errors:?}");
+        program.items.retain(|item| !matches!(&item.kind, ast::ItemKind::Impl(item)
+            if matches!(&item.items[0], ast::ImplItemKind::Function(method) if method.name.name.starts_with("size__1_i32"))));
+        let errors = call_errors(&program);
+        assert!(errors.len() == 1 && errors[0].contains("no instance of"), "{errors:?}");
     }
 
     /// A generic call that no request names an instance for is reported, rather
@@ -6456,10 +6805,10 @@ mod tests {
     fn a_generic_call_without_an_instance_is_reported() {
         let source = "i64 size<T>(&T v) { return @size(T); }\n\
              i32 main() { i32 a = 1; return (i32)size(&a); }\n";
-        let (mut program, errors, _) = checked(source);
+        let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
-        let errors = monomorph::append_monomorphs(&mut program, &[], &[], &Default::default(), &Default::default(), &TypeChecker::new())
-            .unwrap_err();
+        checked.requests.clear();
+        let errors = checked.specialize(&mut program).unwrap_err();
         assert!(errors[0].message.contains("no instance of `size`"), "{}", errors[0].message);
     }
 
@@ -6478,9 +6827,9 @@ mod tests {
             )
         };
         for param in ["T", "W"] {
-            let (_, errors, requests) = checked(&source(param));
+            let (_, errors, checked) = checked(&source(param));
             assert!(errors.is_empty(), "{errors:?}");
-            let methods = requests.iter().filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
+            let methods = checked.requests.iter().filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
             assert_eq!(methods.count(), 0, "{param}");
         }
     }
@@ -6502,10 +6851,9 @@ mod tests {
             )
         };
         let instances = |width: usize| {
-            let (mut program, errors, mut requests) = checked(&chain(width));
+            let (mut program, errors, mut checked) = checked(&chain(width));
             assert!(errors.is_empty(), "{errors:?}");
-            monomorph::refresh_monomorph_bodies(&mut requests, &program);
-            monomorph::append_monomorphs(&mut program, &requests, &[], &Default::default(), &Default::default(), &TypeChecker::new())
+            checked.specialize(&mut program)
         };
         assert_eq!(instances(64).unwrap().len(), 65 + 1);
         let errors = instances(65).unwrap_err();
@@ -6868,6 +7216,40 @@ mod tests {
         assert!(type_errors_in(accepted).is_empty(), "{:?}", type_errors_in(accepted));
         let rejected = "void sink(u8* p) {}\nvoid f(u8* m) { const u8* p = m; sink(p); }\n";
         assert!(!type_errors_in(rejected).is_empty(), "sink(p) should be rejected");
+    }
+
+    #[test]
+    fn ptr_type_equals_star_and_null_is_context_typed() {
+        let ok = "struct Node { i64 x; }\n\
+            void take_mut(Node* p) {}\n\
+            void take_const(Ptr<const u8> p) {}\n\
+            void take_fn(i32(i32) f) {}\n\
+            void take_str(str s) {}\n\
+            void f(Ptr<Node> p, const u8* c) {\n\
+                Node* a = p;\n\
+                Ptr<Node> b = a;\n\
+                Ptr<const u8> d = c;\n\
+                take_mut(b);\n\
+                take_const(d);\n\
+                take_mut(null);\n\
+                take_const(null);\n\
+                take_fn(null);\n\
+                take_str(null);\n\
+                let typed = Ptr<Node>(null);\n\
+                bool checks = typed == null && null == typed && d != null;\n\
+            }\n";
+        assert!(type_errors_in(ok).is_empty(), "{:?}", type_errors_in(ok));
+
+        let const_leak = "void sink(Ptr<u8> p) {}\nvoid f(Ptr<u8> m) { Ptr<const u8> p = m; sink(p); }\n";
+        assert!(!type_errors_in(const_leak).is_empty(), "Ptr<const u8> must not pass to Ptr<u8>");
+
+        let ambig = "void f() { let p = null; }\n";
+        let errs = type_errors_in(ambig);
+        assert!(errs.iter().any(|e| e.contains("cannot infer type for `null`")), "{errs:?}");
+
+        let ref_null = "void f() { &i32 r = null; }\n";
+        let errs = type_errors_in(ref_null);
+        assert!(errs.iter().any(|e| e.contains("cannot use `null` for reference type")), "{errs:?}");
     }
 }
 

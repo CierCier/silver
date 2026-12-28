@@ -16,7 +16,9 @@ use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
 pub type FileItemCache = HashMap<PathBuf, (u128, ast::Program)>;
 
 /// The std module to import when the source names an enum or one of its constructors.
-const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 3] = [
+const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
+    ("CastError", &["CastError"], &["std", "cast_error"]),
+    ("MathError", &["MathError"], &["std", "math_error"]),
     ("Optional", &["Some", "None", "Optional"], &["std", "optional"]),
     ("Result", &["Ok", "Err", "Result"], &["std", "result"]),
     ("Error", &["Err"], &["std", "error"]),
@@ -164,6 +166,48 @@ impl<'a> FileImportResolverHook<'a> {
 
         self.lower_program_recursive(program, base_dir)?;
 
+        // Collect cast calls after conditional expansion and source-inlined
+        // imports so active `@cfg` blocks and source-imported items pull in
+        // their text/float/String helpers and `Result`/`CastError` too.
+        let mut calls = CastCalls::default();
+        program.items.iter().for_each(|item| calls.item(item));
+        let mut cast_auto_modules: Vec<&[&str]> = Vec::new();
+        if calls.0.contains("String") {
+            cast_auto_modules.push(&["std", "io"]);
+            cast_auto_modules.push(&["std", "string"]);
+        }
+        let primitives: Vec<_> = calls
+            .0
+            .iter()
+            .filter_map(|name| crate::types::parse_primitive_name(name))
+            .collect();
+        if primitives.iter().any(|p| {
+            crate::types::is_integer(&crate::types::Type::Primitive(p.clone()))
+                && *p != ast::PrimitiveType::Char
+        }) {
+            cast_auto_modules.push(&["std", "cast_text"]);
+        }
+        if primitives.iter().any(|p| {
+            matches!(
+                p,
+                ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
+            )
+        }) {
+            cast_auto_modules.push(&["std", "cast_float"]);
+        }
+        for module_path in cast_auto_modules {
+            let module_key = module_path.join(".");
+            if !self.seen_modules.contains(&module_key) {
+                let import = synthesized_import(module_path);
+                let lowered = self.lower_synthesized_import(import, base_dir)?;
+                program.items.splice(0..0, lowered.items);
+            }
+        }
+
+        let casts = !primitives.is_empty()
+            || program.items.iter().any(|item| matches!(&item.kind, ast::ItemKind::Enum(e) if calls.0.contains(&e.name.name)))
+            || self.module_imports.iter().any(|(_,m)| m.exports.iter().any(|e| e.kind == ExportKind::Enum && calls.0.contains(&e.name)));
+        let checked_math = calls.1;
         let mut post_auto_modules: Vec<&[&str]> = Vec::new();
         for ((enum_name, _, module), used) in CONSTRUCTOR_MODULES.iter().zip(used_types) {
             let imports_define_it = self.module_imports.iter().any(|(_, artifact)| {
@@ -178,7 +222,10 @@ impl<'a> FileImportResolverHook<'a> {
                         || export.fields.iter().any(|f| f.type_key.contains(enum_name))
                 })
             });
-            if (used || imports_use_it)
+            if (used
+                || imports_use_it
+                || (casts && matches!(*enum_name, "Result" | "CastError"))
+                || (checked_math && matches!(*enum_name, "Result" | "MathError")))
                 && !imports_define_it
                 && !defines_type(&program.items, enum_name)
                 && !self.seen_modules.contains(&module.join("."))
@@ -337,6 +384,14 @@ impl<'a> FileImportResolverHook<'a> {
         let cfg_block_errors = crate::cfg::expand_cfg_blocks(program, &cfg_set);
         if !cfg_block_errors.is_empty() {
             return Err(cfg_diagnostics(cfg_block_errors));
+        }
+        // The `impl Display` written for `display` tags names the trait.
+        let is_enabled = |item: &ast::Item| {
+            // Malformed attributes are reported below.
+            crate::cfg::eval_cfg_attrs(&item.attributes, &cfg_set, &mut Vec::new()) != Some(false)
+        };
+        if program.items.iter().any(|item| crate::semantic::enum_display::has_display_tag(item) && is_enabled(item)) {
+            program.items.insert(0, synthesized_import(&["std", "display"]));
         }
         let mut original_items = Vec::new();
         let mut lowered_program_attributes = std::mem::take(&mut program.attributes);
@@ -748,6 +803,39 @@ fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
     uses(items, macro_names, false, |names, expression| {
         matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
     })
+}
+
+#[derive(Default)]
+struct CastCalls(HashSet<String>, bool);
+
+impl<'a> Visit<'a> for CastCalls {
+    fn item(&mut self, item: &'a ast::Item) {
+        if let ast::ItemKind::Trait(trait_item) = &item.kind {
+            for member in &trait_item.items {
+                if let ast::TraitItemKind::Function(f) = member {
+                    f.default_body.iter().for_each(|body| self.block(body));
+                }
+            }
+        }
+        walk_item(self, item);
+    }
+
+    fn expression(&mut self, expr: &'a ast::Expression) {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { function, .. } => {
+                if let ast::ExpressionKind::Identifier(id) = function.kind.as_ref() {
+                    self.0.insert(id.name.clone());
+                }
+            }
+            ast::ExpressionKind::MethodCall { method, .. } => {
+                if ast::CheckedMathOp::from_method_name(&method.name).is_some() {
+                    self.1 = true;
+                }
+            }
+            _ => {}
+        }
+        walk_expression(self, expr);
+    }
 }
 
 /// Whether an expression names something that pulls in a std module.

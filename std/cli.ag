@@ -26,10 +26,10 @@ enum CliValueKind {
 
 /// A command-line syntax error with the offending token attached.
 enum CliError {
-    UnknownOption(String);
-    MissingValue(String);
-    UnexpectedValue(String);
-    RepeatedOption(String);
+    UnknownOption(String) "display:unknown option: {}";
+    MissingValue(String) "display:option requires a value: {}";
+    UnexpectedValue(String) "display:flag does not accept a value: {}";
+    RepeatedOption(String) "display:option may only be specified once: {}";
 }
 
 /// One declared option: long and short names, help text, and value rules.
@@ -224,11 +224,11 @@ impl CliParser {
     /// is already taken.
     bool add_option_spec(&mut self, str name, str short_name, str value_name, str help,
         CliValueKind kind, bool repeatable) {
-        if (name == (str)0 || strlen(name) == 0 || name[0] == (u8)'-') { return false; }
-        if (short_name != (str)0 && strlen(short_name) > 0
+        if (name == null || strlen(name) == 0 || name[0] == (u8)'-') { return false; }
+        if (short_name != null && strlen(short_name) > 0
             && (strlen(short_name) != 1 || short_name[0] == (u8)'-')) { return false; }
         if (self.find_long_option(name) >= 0) { return false; }
-        if (short_name != (str)0 && strlen(short_name) == 1
+        if (short_name != null && strlen(short_name) == 1
             && self.find_short_option(short_name) >= 0) { return false; }
         CliOptionSpec spec = cli_option_spec(name, short_name, value_name, help, kind, repeatable);
         self.options.push(move spec);
@@ -237,9 +237,9 @@ impl CliParser {
 
     /// Register a command name and optional short alias with its help description.
     bool add_command(&mut self, str name, str alias, str help) {
-        if (name == (str)0 || strlen(name) == 0) { return false; }
+        if (name == null || strlen(name) == 0) { return false; }
         if (self.find_command(name) >= 0) { return false; }
-        if (alias != (str)0 && strlen(alias) > 0
+        if (alias != null && strlen(alias) > 0
             && (strcmp(name, alias) == 0 || self.find_command(alias) >= 0)) { return false; }
         CliCommandSpec spec = cli_command_spec(name, alias, help);
         self.commands.push(move spec);
@@ -248,7 +248,7 @@ impl CliParser {
 
     /// Add an alternate complete spelling such as `-g0` or `--clean-cache`.
     bool add_alias(&mut self, str option_name, str token) {
-        if (self.find_long_option(option_name) < 0 || token == (str)0
+        if (self.find_long_option(option_name) < 0 || token == null
             || strlen(token) < 2 || token[0] != (u8)'-') {
             return false;
         }
@@ -728,16 +728,9 @@ impl CliParser {
 }
 
 impl CliError {
-    /// Return a plain-text diagnostic suitable for stderr.
+    /// Returns the text that `{}` prints.
     String message(&self) {
-        String text = String.new();
-        match *self {
-            UnknownOption(token) : { text.push_str("unknown option: "); text.push_str(token.to_str()); },
-            MissingValue(option) : { text.push_str("option requires a value: "); text.push_str(option.to_str()); },
-            UnexpectedValue(option) : { text.push_str("flag does not accept a value: "); text.push_str(option.to_str()); },
-            RepeatedOption(option) : { text.push_str("option may only be specified once: "); text.push_str(option.to_str()); },
-        };
-        return text;
+        return @format("{}", *self);
     }
 }
 

@@ -1,5 +1,6 @@
 //! `match`: one arm loop over the patterns each kind of scrutinee takes.
 
+use super::overload::MethodSite;
 use super::*;
 
 const BOOL: Type = Type::Primitive(ast::PrimitiveType::Bool);
@@ -41,10 +42,14 @@ impl TypeChecker {
         // A non-enum type with `__eq(&self, str) -> bool` (`Slice<u8>`,
         // `String`) matches string-literal patterns through that overload,
         // like a `str` value.
-        let str_eq = self.has_str_eq_overload(&scrutinee_ty, expression.span);
         let string_pattern = arms
             .iter()
             .find(|arm| matches!(arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_))));
+        // The match compares, so the record is its own: the scrutinee can be a
+        // call of another `__eq`.
+        let site = MethodSite::of(expr, expression.span);
+        let site = MethodSite { methods: site.methods.filter(|_| string_pattern.is_some()), ..site };
+        let str_eq = self.has_str_eq_overload(&scrutinee_ty, site);
         let catches_all = arms.iter().any(|arm| {
             arm.guard.is_none()
                 && matches!(arm.pattern.kind, ast::PatternKind::Wildcard | ast::PatternKind::Identifier(_))
@@ -153,8 +158,13 @@ impl TypeChecker {
                     "move patterns are only supported on enum payload bindings (Event(move v))",
                     arm.pattern.span,
                 ),
-                (Scrutinee::Enum(name, arguments), ast::PatternKind::Enum { variant, data, .. }) => {
-                    if let Some(data) = data {
+                (Scrutinee::Enum(name, arguments), ast::PatternKind::Enum { path, variant, data }) => {
+                    if let [named] = path.as_slice()
+                        && named.name != *name
+                        && self.enum_defs.contains_key(&named.name)
+                    {
+                        self.error(msg::pattern_of_another_enum(&named.name, &scrutinee_ty), arm.pattern.span);
+                    } else if let Some(data) = data {
                         owned = self.bind_payload(name, &variant.name, arguments, data, locked);
                     }
                 }
@@ -195,7 +205,14 @@ impl TypeChecker {
                     self.error(format!("match guard expression must have type 'bool', found '{ty}'"), guard.span);
                 }
             }
-            arm_types.push(self.check_match_arm_body(&arm.body, &arm_types, expected));
+            // `null` takes the type of the other arms, which can come later.
+            let is_open_null = expected.is_none() && is_null(&arm.body);
+            arm_types.push(if is_open_null {
+                Type::Null
+            } else {
+                let known: Vec<Type> = arm_types.iter().filter(|ty| **ty != Type::Null).cloned().collect();
+                self.check_match_arm_body(&arm.body, &known, expected)
+            });
             // Yielding an owning payload binding would give the match result a
             // second owner of the locked storage.
             if locked
@@ -205,6 +222,10 @@ impl TypeChecker {
                 self.error(msg::move_out_of_lock(&name.name), arm.body.span);
             }
             self.pop_scope();
+        }
+        let known = arm_types.iter().find(|ty| !matches!(ty, Type::Null | Type::Never)).cloned();
+        for (ty, arm) in arm_types.iter_mut().zip(arms).filter(|(ty, _)| **ty == Type::Null) {
+            *ty = self.check_expr(&arm.body, known.as_ref());
         }
         self.unify_match_arms(&arm_types, arms, expected)
     }
@@ -333,4 +354,8 @@ impl TypeChecker {
             self.error(msg::pattern_does_not_fit(&value.to_string(), scrutinee_ty), span);
         }
     }
+}
+
+fn is_null(expression: &ast::Expression) -> bool {
+    matches!(expression.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null))
 }

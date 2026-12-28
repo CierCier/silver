@@ -73,7 +73,7 @@ i32 main() {
     Result<i64, Error> pf = try_open(payload_path, O_RDWR | O_CREAT | O_TRUNC, 420);
     assert_true(pf.is_ok(), "opened sendfile payload");
     i32 payload_fd = (i32)pf.value();
-    try_write(payload_fd, (u8*)"payload", 7);
+    @assert(try_write(payload_fd, (u8*)"payload", 7).unwrap() == 7);
     i64 payload_off = 0;
     assert_eq_i64(7, client.sendfile(payload_fd, &payload_off, 7).value(), "sendfile to a socket");
     assert_eq_i64(7, payload_off, "sendfile advances the offset");
@@ -86,7 +86,7 @@ i32 main() {
     }
     got[got_len] = (u8)0;
     assert_eq_str("payload", (str)&got[0], "socket received the file bytes");
-    try_close(payload_fd);
+    @assert(try_close(payload_fd).is_ok());
     assert_true(remove_file(payload_path), "removed sendfile payload");
 
     // Test B: connection refused

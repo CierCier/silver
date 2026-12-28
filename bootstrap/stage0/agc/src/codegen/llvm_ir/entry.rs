@@ -19,7 +19,7 @@ use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, Point
 
 use crate::codegen::abi;
 use crate::codegen::llvm_ir::generate;
-use crate::codegen::llvm_ir::{CodegenInput, FunctionSig, LlvmIrGenerator};
+use crate::codegen::llvm_ir::{CalledMethod, CodegenInput, FunctionSig, LlvmIrGenerator};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::debug_info::DebugContext;
 use crate::lexer::Span;
@@ -179,7 +179,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             free_function_sigs: HashMap::default(),
             source_function_symbols: HashMap::default(),
             generic_impl_templates: HashMap::default(),
-            impl_applies: input.impl_applies,
+            methods: input.methods,
             imported_templates: input.imported_templates,
             generic_function_templates: HashMap::default(),
             late_instances: Default::default(),
@@ -578,6 +578,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     params: param_ast.iter().map(|ty| Type::from_ast(ty).canonical_key()).collect(),
                                     return_type: return_ast.as_ref().map(|ty| Type::from_ast(ty).canonical_key()),
                                     is_variadic: false,
+                                    declaration: None,
                                 });
                         }
                         let signature = FunctionSig {
@@ -599,19 +600,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         // items from cached modules never enter
                         // `program.items`, so the pass-1
                         // `display_trait_impl_owners` scan cannot see them.
-                        // An imported `fmt` with the exact Display shape
-                        // (`fmt(*self, BufWriter*) -> void`) carries the same
-                        // fact. (Generic impls are not exported; only
-                        // concrete owners resolve here.)
-                        if let Some(owner) = export.name.strip_suffix("::fmt")
-                            && !export.is_variadic
-                            && return_ast.is_none()
-                            && param_ast.len() == 2
-                            && let Some(owner_named) = Self::extract_named_type(&param_ast[0])
-                            && (Self::named_type_key(owner_named) == owner
-                                || Self::named_type_name(owner_named) == owner)
-                            && let Some(writer_named) = Self::extract_named_type(&param_ast[1])
-                            && Self::named_type_name(writer_named) == "BufWriter"
+                        if export.impl_trait.as_deref() == Some("Display")
+                            && let Some((owner, _)) = export.name.rsplit_once("::")
                         {
                             self.display_trait_impl_owners.insert(owner.to_string());
                         }
@@ -1541,7 +1531,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 *span,
             )
         };
-        self.emit_method_call_expression(val_expr, &fmt_method, &[writer_arg], true, span)?;
+        let callee = CalledMethod::Named(Some("Display"));
+        self.emit_method_call_with_values(callee, val_expr, &fmt_method, &[writer_arg], true, span, None)?;
         Ok(())
     }
 
@@ -2101,6 +2092,7 @@ pub(super) fn synthetic(kind: ast::ExpressionKind, span: Span) -> ast::Expressio
         kind: Box::new(kind),
         span,
         ty: Default::default(),
+        methods: Default::default(),
     }
 }
 

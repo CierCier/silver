@@ -1,0 +1,3 @@
+f64 imported_parse_float() {
+    return f64("3.5") ? 0.0;
+}

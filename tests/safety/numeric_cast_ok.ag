@@ -1,0 +1,29 @@
+// safety: run-pass
+enum Tag { First = -2; Last = 8; }
+T zero<T>() { return T(0); }
+i32 main() {
+    u8 small = u8(200);
+    i64 n = i64(small);
+    if (n != 200 || u8(n).unwrap() != small) { return 1; }
+    n = -1;
+    if (!u8(n).failed()) { return 2; }
+    if (u8.low_bits(n) != 255 || u64.same_bits(n) != 18446744073709551615) { return 3; }
+    if (zero<i32>() != 0) { return 4; }
+    f64 d = -128.5;
+    if (i8(d).unwrap() != -128) { return 5; }
+    if (i32(Tag(n) ? Tag.Last) != 8) { return 6; }
+    n = -2;
+    if (Tag(n).unwrap() != Tag.First) { return 7; }
+    n = 55296;
+    if (!char(n).failed()) { return 8; }
+    if (i32(true) != 1) { return 9; }
+    n = 1114111;
+    if (i64(char(n).unwrap()) != n) { return 10; }
+    n = 1114112;
+    if (!char(n).failed()) { return 11; }
+    let number = 200;
+    let checked = u8(number);
+    i64 inferred = number;
+    if (checked.unwrap() != 200 || inferred != 200) { return 12; }
+    return 0;
+}

@@ -60,10 +60,10 @@ struct BufWriter {
 /// Process-wide stdout writer, line buffered. Not synchronized: concurrent
 /// writers from several threads can interleave or race.
 BufWriter STDOUT = { .data = 0, .len = 0, .cap = 0, .fd = 1,
-    .list_next = (BufWriter*)0, .list_prev = (BufWriter*)0, .mode = 1 };
+    .list_next = null, .list_prev = null, .mode = 1 };
 /// Process-wide stderr writer, unbuffered (each write is a syscall).
 BufWriter STDERR = { .data = 0, .len = 0, .cap = 0, .fd = 2,
-    .list_next = (BufWriter*)0, .list_prev = (BufWriter*)0, .mode = 0 };
+    .list_next = null, .list_prev = null, .mode = 0 };
 
 // Buffering modes for BufWriter.
 // Internal constants — no `pub` needed (public by default in Silver).
@@ -130,7 +130,7 @@ impl BufWriter {
 
     /// Buffer a write.  Flush behavior depends on self.mode.
     void write(*self, u8* src, i64 n) {
-        if (n <= 0 || src == (u8*)0) {
+        if (n <= 0 || src == null) {
             return;
         }
         self.ensure_init();
@@ -202,7 +202,7 @@ impl BufWriter {
 
     /// Write a null-terminated string.
     void write_str(*self, str s) {
-        if (s == (str)0) {
+        if (s == null) {
             return;
         }
         self.write((u8*)s, cstr_len((u8*)s));
@@ -390,7 +390,7 @@ struct File {
 impl File {
     /// Wraps `fd`, taking ownership: `close` and drop close it.
     File from_fd(i32 fd) {
-        File file = { .fd = fd, .is_open = fd >= 0, .at_eof = false, .had_error = false, .owns_fd = true, .read_buf = (u8*)0, .read_pos = 0, .read_len = 0, .write_buf = (u8*)0, .write_len = 0 };
+        File file = { .fd = fd, .is_open = fd >= 0, .at_eof = false, .had_error = false, .owns_fd = true, .read_buf = null, .read_pos = 0, .read_len = 0, .write_buf = null, .write_len = 0 };
         return file;
     }
 
@@ -411,7 +411,7 @@ impl File {
     /// fopen-style mode string -> open(2) flags.  Unknown/empty modes
     /// conservatively map to O_RDONLY.
     i64 mode_flags(str mode) {
-        if (mode == (str)0) {
+        if (mode == null) {
             return O_RDONLY;
         }
         u8* m = (u8*)mode;
@@ -485,14 +485,14 @@ impl File {
     /// close errno. Flush errors are not reported here. Safe to call again.
     i32 close(*self) {
         self.flush();
-        if (self.write_buf != (u8*)0) {
+        if (self.write_buf != null) {
             free(self.write_buf);
-            self.write_buf = (u8*)0;
+            self.write_buf = null;
             self.write_len = 0;
         }
-        if (self.read_buf != (u8*)0) {
+        if (self.read_buf != null) {
             free(self.read_buf);
-            self.read_buf = (u8*)0;
+            self.read_buf = null;
             self.read_pos = 0;
             self.read_len = 0;
         }
@@ -521,7 +521,7 @@ impl File {
         if (self.invalid()) {
             return EOF;
         }
-        if (self.write_buf != (u8*)0 && self.write_len > 0) {
+        if (self.write_buf != null && self.write_len > 0) {
             if (self.write_all(self.write_buf, self.write_len) < self.write_len) { return EOF; }
             self.write_len = 0;
         }
@@ -530,7 +530,7 @@ impl File {
 
     /// Internal: flushes buffered writes before the file position is used.
     private bool sync_writes(*self) {
-        return self.write_buf == (u8*)0 || self.write_len <= 0 || self.flush() >= 0;
+        return self.write_buf == null || self.write_len <= 0 || self.flush() >= 0;
     }
 
     /// Internal: writes `len` bytes at `p`, retrying short writes. Returns the
@@ -560,7 +560,7 @@ impl File {
             self.read_pos = self.read_pos + 1;
             return (i32)ch;
         }
-        if (self.read_buf == (u8*)0) {
+        if (self.read_buf == null) {
             self.read_buf = alloc<u8>(4096);
         }
         self.read_pos = 0;
@@ -586,7 +586,7 @@ impl File {
         if (self.invalid()) {
             return EOF;
         }
-        if (self.write_buf == (u8*)0) {
+        if (self.write_buf == null) {
             self.write_buf = alloc<u8>(4096);
             self.write_len = 0;
         }
@@ -607,13 +607,13 @@ impl File {
         if (self.invalid()) {
             return EOF;
         }
-        if (text == (str)0) {
+        if (text == null) {
             self.had_error = true;
             return EOF;
         }
         u8* p = (u8*)text;
         i64 len = cstr_len(p);
-        if (self.write_buf == (u8*)0) {
+        if (self.write_buf == null) {
             self.write_buf = alloc<u8>(4096);
             self.write_len = 0;
         }
@@ -841,7 +841,7 @@ File stderr_file() {
 /// buffer, so it can appear before earlier buffered output that has no
 /// newline yet. Returns the bytes written, or `EOF` for null or failure.
 i32 println(str text) {
-    if (text == (str)0) {
+    if (text == null) {
         return EOF;
     }
     u8* p = (u8*)text;
@@ -858,7 +858,7 @@ i32 println(str text) {
 /// Writes `text` and a newline straight to fd 2. Returns the bytes written,
 /// or `EOF` for null or failure.
 i32 eprintln(str text) {
-    if (text == (str)0) {
+    if (text == null) {
         return EOF;
     }
     u8* p = (u8*)text;

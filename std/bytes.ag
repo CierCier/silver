@@ -38,7 +38,7 @@ impl Bytes {
         if (capacity > 0) {
             b.data = alloc_uninit_n<u8>(capacity);
         } else {
-            b.data = (u8*)0;
+            b.data = null;
         }
         return b;
     }
@@ -67,7 +67,7 @@ impl Bytes {
         out.data = self.data;
         out.len = self.len;
         out.cap = self.cap;
-        self.data = (u8*)0;
+        self.data = null;
         self.len = 0;
         self.cap = 0;
         return out;
@@ -91,12 +91,12 @@ impl Bytes {
     /// buffer; the copy stays correct across a reallocation. Null or
     /// non-positive lengths are ignored.
     void extend(&mut self, u8* src, i64 src_len) {
-        if (src_len <= 0 || src == (u8*)0) {
+        if (src_len <= 0 || src == null) {
             return;
         }
         bool is_internal = false;
         i64 src_offset = 0;
-        if (self.data != (u8*)0 && (i64)src >= (i64)self.data && (i64)src < (i64)self.data + self.cap) {
+        if (self.data != null && (i64)src >= (i64)self.data && (i64)src < (i64)self.data + self.cap) {
             is_internal = true;
             src_offset = (i64)src - (i64)self.data;
         }
@@ -144,7 +144,7 @@ impl Bytes {
 
     /// True if buffer begins with `prefix`.
     bool starts_with(&self, u8* prefix, i64 prefix_len) {
-        if (prefix == (u8*)0 || prefix_len <= 0) {
+        if (prefix == null || prefix_len <= 0) {
             return true;
         }
         if (self.len < prefix_len) {
@@ -155,7 +155,7 @@ impl Bytes {
 
     /// True if buffer ends with `suffix`.
     bool ends_with(&self, u8* suffix, i64 suffix_len) {
-        if (suffix == (u8*)0 || suffix_len <= 0) {
+        if (suffix == null || suffix_len <= 0) {
             return true;
         }
         if (self.len < suffix_len) {
@@ -166,7 +166,7 @@ impl Bytes {
 
     /// True if two byte buffers have identical contents.
     bool equals(&self, Bytes* other) {
-        if (other == (Bytes*)0) {
+        if (other == null) {
             return false;
         }
         if (self.len != other.len) {
@@ -217,9 +217,9 @@ impl Bytes {
 
 impl Drop for Bytes {
     void drop(*self) {
-        if (self.data != (u8*)0) {
+        if (self.data != null) {
             free(self.data);
-            self.data = (u8*)0;
+            self.data = null;
         }
         self.len = 0;
         self.cap = 0;
@@ -296,9 +296,9 @@ impl Iterator for BytesIntoIter {
 
 impl Drop for BytesIntoIter {
     void drop(*self) {
-        if (self.data != (u8*)0) {
+        if (self.data != null) {
             free(self.data);
-            self.data = (u8*)0;
+            self.data = null;
         }
         self.len = 0;
         self.idx = 0;
@@ -313,7 +313,7 @@ impl IntoIterator for Bytes {
         it.data = self.data;
         it.len = self.len;
         it.idx = 0;
-        self.data = (u8*)0;
+        self.data = null;
         self.len = 0;
         self.cap = 0;
         return it;

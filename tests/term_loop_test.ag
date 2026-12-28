@@ -32,10 +32,10 @@ i32 main() {
         for (i64 i = 0; i < 10; i = i + 1) {
             assert_eq_i32((i32)msg[i], (i32)buf[i], "byte round-trips");
         }
-        try_close(a[0]);
-        try_close(a[1]);
-        try_close(b[0]);
-        try_close(b[1]);
+        @assert(try_close(a[0]).is_ok());
+        @assert(try_close(a[1]).is_ok());
+        @assert(try_close(b[0]).is_ok());
+        @assert(try_close(b[1]).is_ok());
     }
 
     test_start("session relays echo to exit");

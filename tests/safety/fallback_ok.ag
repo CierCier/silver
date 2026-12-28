@@ -1,0 +1,44 @@
+// safety: run-pass
+//
+// `value ? other` evaluates `value` once, and leaves one that copies as it was.
+import std.optional;
+import std.string;
+
+struct Point { i64 x; }
+i64 cell = 5;
+i64 other = 6;
+i32 calls = 0;
+
+i64* pick(bool some) {
+    calls += 1;
+    if (some) { return &cell; }
+    return null;
+}
+
+i32 main() {
+    Optional<u32> number = Some(7);
+    if ((number ? 0) != 7 || (number ? 0) != 7 || !number.is_some()) { return 1; }
+
+    Point zero = { .x = 0 };
+    Optional<Point> point = Some({ .x = 3 });
+    if ((point ? zero).x != 3 || (point ? zero).x != 3) { return 2; }
+
+    // `move` on a payload that copies does not empty the matched value.
+    i32 seen = 0;
+    match number { Some(move n): { seen += i32.same_bits(n); }, None: { return 3; }, };
+    match number { Some(move n): { seen += i32.same_bits(n); }, None: { return 4; }, };
+    if (seen != 14) { return 5; }
+
+    // One that owns memory is still taken.
+    Optional<String> text = Some(String.from_str("hi"));
+    String taken = text ? String.new();
+    if (taken != "hi") { return 6; }
+
+    i64* found = pick(true) ? &other;
+    if (*found != 5 || calls != 1) { return 7; }
+    i64* missing = pick(false) ? pick(false) ? &other;
+    if (*missing != 6 || calls != 3) { return 8; }
+    i64* address = &cell ? &other;
+    if (*address != 5) { return 9; }
+    return 0;
+}

@@ -1,0 +1,20 @@
+// safety: compile-pass
+// warning: unsafe operation: casts an integer to pointer `i64*`
+// warning: unsafe operation: reinterprets `i64*` as `f64*`
+// warning: unsafe operation: calls `forge`, which returns a raw pointer it forged
+//
+// `Ptr<T>(...)` casts keep the exact inferred-unsafety rules of `safe.ops`.
+Ptr<i64> forge(i64 address) {
+    return Ptr<i64>(address);
+}
+
+Ptr<f64> pun(Ptr<i64> bits) {
+    return Ptr<f64>(bits);
+}
+
+i32 main() {
+    Ptr<i64> p = forge(4096);
+    i64 value = 0;
+    Ptr<f64> f = pun(&value);
+    return p == null && f == null ? 1 : 0;
+}

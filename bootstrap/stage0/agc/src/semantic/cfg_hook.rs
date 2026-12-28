@@ -151,7 +151,7 @@ impl VisitMut for Fold<'_> {
 }
 
 fn expr(kind: ast::ExpressionKind, span: Span) -> ast::Expression {
-    ast::Expression { kind: Box::new(kind), span, ty: Default::default() }
+    ast::Expression { kind: Box::new(kind), span, ty: Default::default(), methods: Default::default() }
 }
 
 fn literal(value: ast::Literal, span: Span) -> ast::Expression {

@@ -1,0 +1,124 @@
+// safety: compile-fail
+// error: cannot assign to 'from_capture' because it is borrowed
+// error: cannot assign to 'from_argument' because it is borrowed
+// error: cannot assign to 'from_generic' because it is borrowed
+// error: cannot assign to 'from_nested' because it is borrowed
+// error: cannot assign to 'from_deep' because it is borrowed
+// error: cannot borrow 'from_items' as mutable because it is already borrowed as shared
+// error: cannot assign to 'from_field' because it is borrowed
+// error: cannot assign to 'from_next' because it is borrowed
+// error: a view of 'local' is stored where it outlives it
+//
+// A lambda that stores one view in another capture leaves it there: the
+// capture borrows what the view does (#331).
+import std.iter;
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+struct Deep { &mut Holder h; }
+
+i64 capture_to_capture() {
+    i64 a = 1;
+    i64 from_capture = 2;
+    Holder h = { .r = &a };
+    let set = () => { h.r = &from_capture; };
+    set();
+    from_capture = 3;
+    return *h.r;
+}
+
+i64 argument_to_capture() {
+    i64 a = 1;
+    i64 from_argument = 2;
+    Holder h = { .r = &a };
+    let set = (&i64 x) => { h.r = x; };
+    set(&from_argument);
+    from_argument = 3;
+    return *h.r;
+}
+
+void run<F{void()}>(F f) { f(); }
+
+i64 through_generic() {
+    i64 from_generic = 2;
+    Vec<&i64> kept;
+    run(() => { kept.push(&from_generic); });
+    from_generic = 3;
+    return *kept[0];
+}
+
+i64 through_lambda() {
+    i64 a = 1;
+    i64 from_nested = 2;
+    Holder h = { .r = &a };
+    let set = (&i64 x) => { h.r = x; };
+    let again = () => { set(&from_nested); };
+    again();
+    from_nested = 3;
+    return *h.r;
+}
+
+i64 behind_reference() {
+    i64 a = 1;
+    i64 from_deep = 2;
+    Holder h = { .r = &a };
+    Deep d = { .h = &mut h };
+    let set = () => { d.h.r = &from_deep; };
+    set();
+    from_deep = 3;
+    return *h.r;
+}
+
+i64 iterator_items() {
+    Vec<i64> from_items;
+    from_items.push(1);
+    Vec<&i64> refs;
+    refs.push(from_items.get_ref(0));
+    Vec<&i64> kept;
+    refs.iter().for_each((&i64 x) => { kept.push(x); });
+    from_items.push(2);
+    return *kept[0];
+}
+
+struct Pair { &i64 r; &i64 other; }
+
+i64 into_one_field() {
+    i64 a = 1;
+    i64 from_field = 2;
+    Pair p = { .r = &a, .other = &a };
+    let set = (&i64 x) => { p.r = x; };
+    set(&from_field);
+    p.other = &a;
+    from_field = 3;
+    return *p.r;
+}
+
+struct Node { &i64 r; Vec<&mut Node> next; }
+
+// The view goes into the second node: replacing the first one's leaves it.
+i64 into_next_node() {
+    i64 a = 1;
+    i64 from_next = 2;
+    Node last = { .r = &a, .next = Vec<&mut Node>.new() };
+    Node first = { .r = &a, .next = Vec<&mut Node>.new() };
+    first.next.push(&mut last);
+    let set = (&i64 x) => { first.next[0].r = x; };
+    set(&from_next);
+    first.r = &a;
+    from_next = 3;
+    return *first.next[0].r;
+}
+
+void into_parameter(&mut Holder h) {
+    i64 local = 2;
+    let set = () => { h.r = &local; };
+    set();
+}
+
+i32 main() {
+    i64 a = 1;
+    Holder h = { .r = &a };
+    into_parameter(&mut h);
+    return (i32)(capture_to_capture() + argument_to_capture() + through_generic()
+        + through_lambda() + behind_reference() + iterator_items() + into_one_field() + into_next_node() + *h.r);
+}

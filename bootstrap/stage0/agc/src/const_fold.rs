@@ -133,6 +133,20 @@ fn fold_const_operand(
             ConstOperand::typed(i128::from(u32::from(*value)), ConstIntShape::CHAR)
         }
         ast::ExpressionKind::Identifier(identifier) => env.reference(&identifier.name)?,
+        ast::ExpressionKind::Call { arguments, .. }
+        | ast::ExpressionKind::MethodCall { arguments, .. }
+            if matches!(
+                expr.ty.numeric_cast.borrow().as_deref(),
+                Some(ast::NumericCast::Direct)
+            ) =>
+        {
+            let shape = env.shape(&expr.ty.get()?)?;
+            let inner = fold_const_operand(env, &arguments[0], ConstIntShape::WIDE)?;
+            ConstOperand::typed(
+                shape.wrap(inner.shape.unwrap_or(ConstIntShape::WIDE).wrap(inner.value)),
+                shape,
+            )
+        }
         ast::ExpressionKind::Cast {
             expression,
             target_type,
@@ -190,12 +204,16 @@ pub(crate) fn fold_const_binary(
 ) -> Option<ConstOperand> {
     use ast::BinaryOperator as Op;
     // Like the runtime operation: mixed widths widen to the wider operand,
-    // and the left operand's signedness picks signed or unsigned compares,
-    // division and right shifts.
+    // whose signedness picks signed or unsigned compares and division. A shift
+    // has the type of its left operand.
     let typed = match (lhs.shape, rhs.shape) {
         (Some(l), Some(r)) => Some(ConstIntShape {
             bits: l.bits.max(r.bits),
-            unsigned: l.unsigned,
+            unsigned: if r.bits > l.bits && !matches!(operator, Op::LeftShift | Op::RightShift) {
+                r.unsigned
+            } else {
+                l.unsigned
+            },
         }),
         (l, r) => l.or(r),
     };

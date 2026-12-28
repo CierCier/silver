@@ -11,7 +11,7 @@ use inkwell::values::{
     PointerValue,
 };
 
-use crate::codegen::llvm_ir::LlvmIrGenerator;
+use crate::codegen::llvm_ir::{CalledMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::entry::synthetic;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
@@ -115,6 +115,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_str_eq(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         scrutinee: BasicValueEnum<'ctx>,
         scrutinee_addr: &Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
         text: &str,
@@ -141,6 +142,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             span,
         };
         match self.emit_method_call_with_values(
+            CalledMethod::Checked(comparison),
             expression,
             &method,
             std::slice::from_ref(&literal),
@@ -687,7 +689,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if target.is_int_type()
             && matches!(
                 expr.kind.as_ref(),
-                ast::ExpressionKind::Unary { .. } | ast::ExpressionKind::Cast { .. }
+                ast::ExpressionKind::Unary { .. }
+                    | ast::ExpressionKind::Cast { .. }
+                    | ast::ExpressionKind::Call { .. }
+                    | ast::ExpressionKind::MethodCall { .. }
             )
             && let Some(shape) = self.const_int_shape(target_type)
             && let Some(value) = fold_const_int(self, expr, shape)
@@ -707,6 +712,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .const_int_from_string(&value.to_string(), StringRadix::Decimal)
                         .unwrap_or_else(|| int_ty.const_zero())
                         .as_basic_value_enum(),
+                    BasicTypeEnum::FloatType(float_ty) => {
+                        // The lexer stores values in [2^127, 2^128) as negative i128 bits.
+                        // Decimal digits from `u128::to_string` are always a valid LLVM float literal.
+                        let magnitude = (*value as u128).to_string();
+                        unsafe { float_ty.const_float_from_string(&magnitude) }
+                            .as_basic_value_enum()
+                    }
                     _ => self
                         .context
                         .i64_type()
@@ -714,11 +726,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .as_basic_value_enum(),
                 }
             }
-            ast::ExpressionKind::Literal(ast::Literal::Float(value)) => self
-                .context
-                .f64_type()
-                .const_float(*value)
-                .as_basic_value_enum(),
+            ast::ExpressionKind::Literal(ast::Literal::Float(value)) => match target {
+                BasicTypeEnum::FloatType(float_ty) => {
+                    float_ty.const_float(*value).as_basic_value_enum()
+                }
+                _ => self
+                    .context
+                    .f64_type()
+                    .const_float(*value)
+                    .as_basic_value_enum(),
+            },
             ast::ExpressionKind::Literal(ast::Literal::Bool(value)) => self
                 .context
                 .bool_type()
@@ -732,28 +749,52 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Literal(ast::Literal::String(value)) => {
                 self.intern_const_string_global(value).as_basic_value_enum()
             }
+            ast::ExpressionKind::Literal(ast::Literal::Null) => match target {
+                BasicTypeEnum::PointerType(ptr_ty) => ptr_ty.const_null().as_basic_value_enum(),
+                BasicTypeEnum::StructType(struct_ty)
+                    if matches!(target_type.kind.as_ref(), ast::TypeKind::Function(_)) =>
+                {
+                    struct_ty.const_zero().as_basic_value_enum()
+                }
+                _ => {
+                    return Err(CodegenError::with_span(
+                        "`null` requires a pointer, function pointer, or `str` type",
+                        expr.span,
+                    ));
+                }
+            },
             ast::ExpressionKind::Unary { operator, operand } => {
+                if matches!(operator, ast::UnaryOperator::Minus)
+                    && let BasicTypeEnum::FloatType(float_ty) = target
+                    && let ast::ExpressionKind::Literal(ast::Literal::Integer(value)) =
+                        operand.kind.as_ref()
+                {
+                    let text = format!("-{}", *value as u128);
+                    // Leading '-' plus decimal digits is always a valid LLVM float literal.
+                    return Ok(unsafe { float_ty.const_float_from_string(&text) }
+                        .as_basic_value_enum());
+                }
                 let inner = self.emit_const_value_for_type(operand, target_type)?;
                 match (operator, inner) {
                     (ast::UnaryOperator::Plus, value) => value,
                     (ast::UnaryOperator::Minus, BasicValueEnum::IntValue(int_value)) => {
                         int_value.const_neg().as_basic_value_enum()
                     }
-                    (ast::UnaryOperator::Minus, BasicValueEnum::FloatValue(float_value)) => self
-                        .context
-                        .f64_type()
-                        .const_float(
-                            -float_value
-                                .get_constant()
-                                .map(|(value, _)| value)
-                                .ok_or_else(|| {
-                                    CodegenError::with_span(
-                                        "expected float constant in global initializer",
-                                        expr.span,
-                                    )
-                                })?,
-                        )
-                        .as_basic_value_enum(),
+                    (ast::UnaryOperator::Minus, BasicValueEnum::FloatValue(float_value)) => {
+                        let negated = -float_value
+                            .get_constant()
+                            .map(|(value, _)| value)
+                            .ok_or_else(|| {
+                                CodegenError::with_span(
+                                    "expected float constant in global initializer",
+                                    expr.span,
+                                )
+                            })?;
+                        float_value
+                            .get_type()
+                            .const_float(negated)
+                            .as_basic_value_enum()
+                    }
                     (ast::UnaryOperator::Not, BasicValueEnum::IntValue(int_value))
                     | (ast::UnaryOperator::BitwiseNot, BasicValueEnum::IntValue(int_value)) => {
                         int_value.const_not().as_basic_value_enum()
@@ -766,6 +807,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
             }
+            ast::ExpressionKind::Call { arguments, .. }
+                if matches!(
+                    expr.ty.numeric_cast.borrow().as_deref(),
+                    Some(ast::NumericCast::Direct)
+                ) =>
+            {
+                let arg = &arguments[0];
+                let dest_ty = expr.ty.get().unwrap();
+                let arg_ty = self
+                    .recorded_expr_type(arg)
+                    .unwrap_or_else(|| dest_ty.clone());
+                let dest_llvm = self.lower_basic_type(&dest_ty)?;
+                if let BasicTypeEnum::FloatType(ft) = dest_llvm
+                    && let Some(shape) = self.const_int_shape(&arg_ty)
+                    && let Some(val) = fold_const_int(self, arg, shape)
+                {
+                    let decimal = if shape.unsigned {
+                        ((val as u128) & shape.mask()).to_string()
+                    } else {
+                        shape.wrap(val).to_string()
+                    };
+                    // Decimal integer strings are always valid LLVM float literals.
+                    unsafe { ft.const_float_from_string(&decimal) }.as_basic_value_enum()
+                } else {
+                    let inner = self.emit_const_value_for_type(arg, &arg_ty)?;
+                    self.const_cast_value_to_basic_type(inner, dest_llvm, &expr.span)?
+                }
+            }
             ast::ExpressionKind::Cast {
                 expression,
                 target_type: cast_target,
@@ -776,6 +845,51 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Initializer { items } => {
                 return self.emit_const_initializer_value(items, target_type, &expr.span);
+            }
+            ast::ExpressionKind::Identifier(id) if target.is_float_type() => {
+                let global = self
+                    .module
+                    .get_global(&id.name)
+                    .filter(|g| g.is_constant())
+                    .and_then(|g| g.get_initializer())
+                    .ok_or_else(|| {
+                        CodegenError::with_span(
+                            "global initializer must be a compile-time constant expression",
+                            expr.span,
+                        )
+                    })?;
+                let ft = target.into_float_type();
+                match global {
+                    BasicValueEnum::FloatValue(fv) if fv.get_type() == ft => {
+                        fv.as_basic_value_enum()
+                    }
+                    BasicValueEnum::FloatValue(fv) => {
+                        self.const_cast_value_to_basic_type(fv.as_basic_value_enum(), target, &expr.span)?
+                    }
+                    BasicValueEnum::IntValue(_) => {
+                        let ty = self.global_variables.get(&id.name).cloned();
+                        let shape = ty.as_ref().and_then(|t| self.const_int_shape(t));
+                        let folded = shape.and_then(|s| Some((fold_const_int(self, expr, s)?, s)));
+                        let (val, shape) = folded.ok_or_else(|| {
+                            CodegenError::with_span(
+                                "global initializer must be a compile-time constant expression",
+                                expr.span,
+                            )
+                        })?;
+                        let decimal = if shape.unsigned {
+                            ((val as u128) & shape.mask()).to_string()
+                        } else {
+                            shape.wrap(val).to_string()
+                        };
+                        unsafe { ft.const_float_from_string(&decimal) }.as_basic_value_enum()
+                    }
+                    _ => {
+                        return Err(CodegenError::with_span(
+                            "global initializer must be a compile-time constant expression",
+                            expr.span,
+                        ));
+                    }
+                }
             }
             ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
                 if target.is_int_type() =>
@@ -903,7 +1017,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// The monomorph name of `named`, registering that generic enum
     /// instantiation if codegen has not seen it yet.
-    fn register_named_enum_monomorph(&mut self, named: &ast::NamedType, base: &str) -> String {
+    pub(super) fn register_named_enum_monomorph(
+        &mut self,
+        named: &ast::NamedType,
+        base: &str,
+    ) -> String {
         let monomorph = Self::monomorph_owner_name_from_named(named);
         if monomorph != base
             && !self.enum_variants.contains_key(&monomorph)
@@ -1030,9 +1148,28 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.set_debug_location(&expr.span);
+        if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
+            return self.emit_numeric_cast(expr, cast);
+        }
+        if let Some(op) = *expr.ty.checked_math.borrow() {
+            return self.emit_checked_math(expr, op);
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
-                if *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {
+                // The lexer stores values in [2^127, 2^128) as negative i128 bits.
+                if *value < 0
+                    && let Some(ty) = self.recorded_expr_type(expr)
+                    && let BasicTypeEnum::FloatType(float_ty) = self.lower_basic_type(&ty)?
+                {
+                    let magnitude = (*value as u128).to_string();
+                    // Decimal digits from `u128::to_string` are always a valid LLVM float literal.
+                    return Ok(unsafe { float_ty.const_float_from_string(&magnitude) }.as_basic_value_enum());
+                }
+                let is_u128 = *value < 0
+                    && self.recorded_integer_type(expr).is_some_and(|ty| {
+                        matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::U128))
+                    });
+                if !is_u128 && *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {
                     Ok(self
                         .context
                         .i64_type()
@@ -1069,6 +1206,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Literal(ast::Literal::String(value)) => self
                 .intern_string_literal(value)
                 .map(|ptr| ptr.as_basic_value_enum()),
+            ast::ExpressionKind::Literal(ast::Literal::Null) => {
+                if let Some(ty) = self.recorded_expr_type(expr).or_else(|| expr.ty.get())
+                    && let ast::TypeKind::Function(function) = ty.kind.as_ref()
+                    && Self::function_has_reference_abi(
+                        &function.parameters,
+                        Some(&function.return_type),
+                    )
+                {
+                    return Ok(self.callable_type().const_zero().as_basic_value_enum());
+                }
+                Ok(self
+                    .context
+                    .ptr_type(AddressSpace::default())
+                    .const_null()
+                    .as_basic_value_enum())
+            }
             ast::ExpressionKind::Identifier(identifier) => {
                 if let Some((ptr, ty)) = self.lookup_storage(&identifier.name) {
                     // Array-to-pointer decay: emit pointer to first element,
@@ -1312,8 +1465,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &expr.span,
                     );
                 }
-                let value = self
-                    .emit_method_call_expression(receiver, method, arguments, false, &expr.span)?;
+                let value = self.emit_recorded_method_call(
+                    &expr.methods, receiver, method, arguments, false, &expr.span,
+                )?;
                 value.ok_or_else(|| {
                     CodegenError::with_span("void method call cannot be used as a value", expr.span)
                 })
@@ -1371,32 +1525,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let val_ty = self.resolve_receiver_type(value);
                 let is_pointer = val_ty
                     .as_ref()
-                    .map(|t| matches!(t.kind.as_ref(), ast::TypeKind::Pointer(_)))
+                    .map(|t| matches!(t.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)))
                     .unwrap_or(false);
                 if is_pointer {
-                    let target_type = val_ty.clone().expect("resolved pointer result type");
-                    let fallback = synthetic(
-                        ast::ExpressionKind::Cast {
-                            expression: fallback.clone(),
-                            target_type: Box::new(target_type),
-                        },
-                        fallback.span,
-                    );
-                    let null_expr = synthetic(
-                        ast::ExpressionKind::Literal(ast::Literal::Integer(0)),
-                        value.span,
-                    );
-                    let cond = synthetic(
-                        ast::ExpressionKind::Binary {
-                            operator: ast::BinaryOperator::NotEqual,
-                            left: value.clone(),
-                            right: Box::new(null_expr),
-                        },
-                        value.span,
-                    );
-                    let then_block = expression_block(value);
-                    let else_block = expression_block(&fallback);
-                    self.emit_if_expression_value(&cond, &then_block, &else_block, None, &expr.span)
+                    self.emit_pointer_fallback(value, fallback, &expr.span)
                 } else {
                     let is_result = if let Some(ty) = &val_ty {
                         if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
@@ -1446,12 +1578,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         arm(success, moved, unwrapped, value.span),
                         arm(failure, ignored, (**fallback).clone(), fallback.span),
                     ];
-                    self.emit_match_expression_value(value, &arms, result.as_ref(), &expr.span)
+                    self.emit_match_expression_value(value, &value.methods, &arms, result.as_ref(), &expr.span)
                 }
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 let result = self.recorded_expr_type(expr);
-                self.emit_match_expression_value(expression, arms, result.as_ref(), &expr.span)
+                self.emit_match_expression_value(expression, &expr.methods, arms, result.as_ref(), &expr.span)
             }
             ast::ExpressionKind::StructLiteral { path, fields } => {
                 self.emit_struct_literal_value(path, fields, &expr.span)
@@ -1467,7 +1599,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return Ok(value);
                 }
                 // For pointer types, use resolve_lvalue_ptr (load the pointer, GEP)
-                let object_ty = self.resolve_receiver_type(object);
+                let object_ty = self.indexed_type(object);
                 if let Some(ty) = &object_ty
                     && Self::has_builtin_place_index(ty)
                 {
@@ -1545,7 +1677,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     name: "__index_get".to_string(),
                     span: expr.span,
                 };
-                let result = self.emit_method_call_expression(
+                let result = self.emit_recorded_method_call(
+                    &expr.methods,
                     object,
                     &method_ident,
                     &[*index.clone()],
@@ -1666,7 +1799,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     name: "__slice_get".to_string(),
                     span: expr.span,
                 };
-                let result = self.emit_method_call_expression(
+                let result = self.emit_recorded_method_call(
+                    &expr.methods,
                     object,
                     &method_ident,
                     &[start_arg, end_arg],
@@ -1691,6 +1825,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else {
                     self.resolve_lvalue_place(expression)?
                 };
+                if super::symbols::refers_to_reference(expr) {
+                    return self.build_reference(place.ptr, self.initialized_reference_state());
+                }
                 // Taking the reference slot's address would change the
                 // referent. Reborrows preserve the stored address and node.
                 let volatile = self.lvalue_is_volatile(expression);
@@ -2192,7 +2329,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         if is_windows && Self::normalized_asm_contains_syscall(code) {
             return Err(CodegenError::with_span(
-                "inline asm(): the `syscall` instruction is not available to user mode on Windows targets (no stable syscall contract; WoW64 breaks it) — use the std.sys.win API instead (docs/windows-port.md §4.2)",
+                "inline asm(): the `syscall` instruction is not available to user mode on Windows targets (no stable syscall contract; WoW64 breaks it) — use the std.sys.os API instead (docs/windows-port.md)",
                 *span,
             ));
         }
@@ -2793,6 +2930,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
         target: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if let Some(value) = target.map(|ty| self.borrow_reference_slot(expr, ty)).transpose()?.flatten() {
+            return Ok(value);
+        }
         match (expr.kind.as_ref(), target) {
             (ast::ExpressionKind::Identifier(id), Some(t))
                 if matches!(*t.kind, ast::TypeKind::Array(_))
@@ -3014,10 +3154,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
         err_msg: &str,
     ) -> CodegenResult<BasicTypeEnum<'ctx>> {
-        let phi_ty = incoming[0].0.get_type();
+        // `&x` is a reference until it joins a raw pointer, as in `flag ? &v : null`.
+        let raw = incoming.iter().map(|(value, _)| value.get_type()).find(|ty| ty.is_pointer_type());
+        let phi_ty = raw.unwrap_or_else(|| incoming[0].0.get_type());
 
         for (value, bb) in incoming.iter_mut() {
             if value.get_type() == phi_ty {
+                continue;
+            }
+            if raw.is_some() && value.get_type() == self.reference_type().as_basic_type_enum() {
+                let branch = bb
+                    .get_terminator()
+                    .ok_or_else(|| CodegenError::new("expression arm has no branch"))?;
+                self.builder.position_before(&branch);
+                *value = self.reference_data(*value, *span)?.as_basic_value_enum();
                 continue;
             }
             if phi_ty.is_int_type() && value.get_type().is_int_type() {
@@ -3121,6 +3271,39 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.build_value_phi(phi_ty, &incoming, "if.expr")
     }
 
+    /// `pointer ? fallback`: the pointer, evaluated once, unless it is null.
+    fn emit_pointer_fallback(
+        &mut self,
+        value: &ast::Expression,
+        fallback: &ast::Expression,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let mut pointer = self.emit_expression_value(value)?;
+        if !pointer.is_pointer_value() {
+            pointer = self.reference_data(pointer, value.span)?.into();
+        }
+        let pointer = pointer.into_pointer_value();
+        let present_bb = self.insertion_block()?;
+        let function = self.insertion_function()?;
+        let fallback_bb = self.context.append_basic_block(function, "ptr.fallback");
+        let cont_bb = self.context.append_basic_block(function, "ptr.fallback.cont");
+        let absent = self.builder.build_is_null(pointer, "ptr.absent")?;
+        self.builder
+            .build_conditional_branch(absent, fallback_bb, cont_bb)?;
+
+        self.builder.position_at_end(fallback_bb);
+        let other = self.emit_expression_value(fallback)?;
+        let mut incoming = vec![(pointer.as_basic_value_enum(), present_bb)];
+        let end = self.insertion_block()?;
+        if end.get_terminator().is_none() {
+            self.builder.build_unconditional_branch(cont_bb)?;
+            incoming.push((other, end));
+        }
+        let ty = self.coerce_phi_incoming(&mut incoming, span, "pointer fallback has a different type")?;
+        self.builder.position_at_end(cont_bb);
+        self.build_value_phi(ty, &incoming, "ptr.fallback")
+    }
+
     /// Lowers `match` as an expression using chained condition blocks and PHI merge.
     ///
     /// Each arm gets an `arm` and `next` block. Value-producing paths branch to
@@ -3128,13 +3311,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_expression_value(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         arms: &[ast::MatchArm],
         result: Option<&ast::Type>,
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let mut incoming: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> = Vec::new();
         let (end_bb, unmatched_bb) =
-            self.emit_match_arms(expression, arms, "match.expr", |generator, arm, end_bb| {
+            self.emit_match_arms(expression, comparison, arms, "match.expr", |generator, arm, end_bb| {
                 let mut value = generator.emit_expression_value(&arm.body)?;
                 if generator.insertion_block()?.get_terminator().is_some() {
                     return Ok(());
@@ -3142,8 +3326,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 generator.clear_yielded_value_flags(&arm.body)?;
                 value = generator.convert_arm(value, Some(&arm.body), result)?;
                 // Arms may differ in integer width; the first one decides.
+                // `coerce_phi_incoming` joins references with raw pointers.
                 if let Some((first, _)) = incoming.first()
                     && value.get_type() != first.get_type()
+                    && !(value.is_pointer_value() || first.is_pointer_value())
                 {
                     let target = first.get_type();
                     value = generator.cast_value_to_basic_type(value, target, &arm.body.span)?;
@@ -3219,6 +3405,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The type of `object` as an index sees it: type checking has `&x` as a raw
+    /// pointer.
+    pub(crate) fn indexed_type(&mut self, object: &ast::Expression) -> Option<ast::Type> {
+        match object.kind.as_ref() {
+            ast::ExpressionKind::Reference { .. } => object.ty.get(),
+            _ => self.resolve_receiver_type(object),
+        }
+    }
+
+    /// Stores the pointer or reference that `object` computes, as in `(p + 1)[2]`,
+    /// where an index finds it. `None` for a place, which holds one already.
+    fn computed_pointer(
+        &mut self,
+        object: &ast::Expression,
+    ) -> CodegenResult<Option<super::reference::ResolvedPlace<'ctx>>> {
+        use ast::ExpressionKind as E;
+        let dereference = ast::UnaryOperator::Dereference;
+        if matches!(object.kind.as_ref(), E::Identifier(_) | E::FieldAccess { .. } | E::Index { .. })
+            || matches!(object.kind.as_ref(), E::Unary { operator, .. } if *operator == dereference)
+        {
+            return Ok(None);
+        }
+        let Some(ty) = self.indexed_type(object) else { return Ok(None) };
+        if !super::call::is_address_type(&ty) || !Self::has_builtin_place_index(&ty) {
+            return Ok(None);
+        }
+        let mut value = self.emit_expression_value(object)?;
+        if value.is_struct_value() && matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)) {
+            value = self.reference_data(value, object.span)?.into();
+        }
+        let function = self.current_fn.ok_or_else(|| CodegenError::new("no active function for pointer index"))?;
+        let ptr = self.create_entry_alloca(function, "ptr.idx.base", value.get_type())?;
+        self.store_value(ptr, value)?;
+        Ok(Some(super::reference::ResolvedPlace { ptr, ty, state: None, raw: true }))
+    }
+
     pub(crate) fn resolve_lvalue_place(
         &mut self,
         expr: &ast::Expression,
@@ -3276,7 +3498,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ))
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
-                let (object_ptr, object_ty, mut object_state, mut object_raw) =
+                let (mut object_ptr, mut object_ty, mut object_state, mut object_raw) =
                     match self.resolve_lvalue_place(object) {
                         Ok(res) => (res.ptr, res.ty, res.state, res.raw),
                         Err(_) => {
@@ -3315,6 +3537,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             (temp, ty, state, false)
                         }
                     };
+                // `.` reads through each reference of a `&T` whose `T` is one.
+                while let ast::TypeKind::Reference(reference) = object_ty.kind.as_ref()
+                    && matches!(
+                        reference.inner.kind.as_ref(),
+                        ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_)
+                    )
+                {
+                    let value = self.load_value(self.reference_type(), object_ptr, "reference.field")?;
+                    object_ptr = self.reference_data(value, object.span)?;
+                    object_ty = (*reference.inner).clone();
+                }
                 // Fast path for builtin Slice<T> pseudo-fields `data` and `len`.
                 // Handles Slice value, &Slice, and Slice* uniformly.
                 let slice_field = match object_ty.kind.as_ref() {
@@ -3528,7 +3761,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 })
             }
             ast::ExpressionKind::Index { object, index } => {
-                let object_place = self.resolve_lvalue_place(object)?;
+                let object_place = match self.computed_pointer(object)? {
+                    Some(place) => place,
+                    None => self.resolve_lvalue_place(object)?,
+                };
                 let object_place = self.dereference_reference_place(object_place, object.span)?;
                 let (object_ptr, object_ty, object_state) =
                     (object_place.ptr, object_place.ty, object_place.state);

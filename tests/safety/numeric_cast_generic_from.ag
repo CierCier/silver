@@ -1,0 +1,4 @@
+// safety: compile-fail
+// error: a cast involving a type parameter
+i32 f<T>(T x) { return i32(x); }
+i32 main() { return 0; }

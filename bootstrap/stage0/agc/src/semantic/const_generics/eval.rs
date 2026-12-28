@@ -246,6 +246,19 @@ fn literal(lit: &L, span: Span, hint: Option<&Type>) -> Result<Value> {
     });
     let p = match lit {
         L::Integer(n) if matches!(context, Some(P::F32 | P::F64 | P::F80)) => {
+            let target_prim = context.unwrap();
+            let (mantissa, _) = TypeChecker::float_layout(target_prim).unwrap();
+            let magnitude = n.unsigned_abs();
+            if !TypeChecker::magnitude_fits_mantissa(magnitude, mantissa) {
+                return fail(
+                    span,
+                    crate::diagnostics::messages::integer_literal_not_exact(
+                        *n < 0,
+                        magnitude,
+                        &Resolved::Primitive(target_prim.clone()),
+                    ),
+                );
+            }
             return literal(&L::Float(*n as f64), span, hint);
         }
         L::Integer(_) => context
@@ -263,6 +276,7 @@ fn literal(lit: &L, span: Span, hint: Option<&Type>) -> Result<Value> {
         L::String(_) => P::Str,
         L::Char(_) => P::Char,
         L::Bool(_) => P::Bool,
+        L::Null => return fail(span, msg::UNSUPPORTED),
     };
     let ty = primitive(p, span);
     Value {
@@ -399,6 +413,9 @@ impl Engine {
             // evaluated to learn it.
             E::Call { function, .. } => match function.kind.as_ref() {
                 E::Identifier(id) => {
+                    if let Some(p) = crate::types::parse_primitive_name(&id.name) {
+                        return Some(primitive(p, e.span));
+                    }
                     // A local or a bound parameter hides a global function.
                     let bound = match env.locals.get(&id.name) {
                         Some(local) => Some(local.as_ref()?),
@@ -728,6 +745,94 @@ impl Engine {
                     self.layout(&t).ok_or_else(|| error(s, msg::UNKNOWN))? as i128,
                     s,
                 )
+            }
+            E::Call {
+                function,
+                arguments,
+            } if matches!(function.kind.as_ref(), E::Identifier(id)
+                if crate::types::parse_primitive_name(&id.name).is_some()) =>
+            {
+                let E::Identifier(id) = function.kind.as_ref() else {
+                    unreachable!()
+                };
+                let [arg] = arguments.as_slice() else {
+                    return fail(s, msg::ARG_COUNT);
+                };
+                let target = primitive(crate::types::parse_primitive_name(&id.name).unwrap(), s);
+                if let Some((negated, magnitude)) = TypeChecker::literal_sign_and_magnitude(arg)
+                    && !matches!(
+                        *target.kind,
+                        K::Primitive(P::Bool | P::Char | P::Str | P::Void)
+                    )
+                {
+                    if let K::Primitive(p) = target.kind.as_ref()
+                        && let Some((mantissa, _)) = TypeChecker::float_layout(p)
+                    {
+                        if !TypeChecker::magnitude_fits_mantissa(magnitude, mantissa) {
+                            return fail(
+                                arg.span,
+                                crate::diagnostics::messages::integer_literal_not_exact(
+                                    negated,
+                                    magnitude,
+                                    &Resolved::from_ast(&target),
+                                ),
+                            );
+                        }
+                        if !negated && i128::try_from(magnitude).is_err() {
+                            return literal(&L::Float(magnitude as f64), arg.span, Some(&target));
+                        }
+                    }
+                    sub(arg, Some(&target))?
+                } else {
+                    let float_literal = match arg.kind.as_ref() {
+                        E::Unary {
+                            operator: U::Minus,
+                            operand,
+                        } => operand.kind.as_ref(),
+                        other => other,
+                    };
+                    if *target.kind == K::Primitive(P::F32)
+                        && let E::Literal(L::Float(v)) = float_literal
+                        && !(*v as f32).is_finite()
+                    {
+                        return fail(arg.span, crate::diagnostics::messages::FLOAT_LITERAL_RANGE);
+                    }
+                    let value = sub(arg, None)?;
+                    let kind = TypeChecker::new()
+                        .classify_numeric_cast(
+                            &Resolved::from_ast(&value.ty),
+                            &Resolved::from_ast(&target),
+                            None,
+                        )
+                        .map_err(|message| error(s, message))?;
+                    if !matches!(kind, NumericCast::Direct) {
+                        return fail(s, msg::CONVERSION);
+                    }
+                    value.convert(Some(&target), true, s)?
+                }
+            }
+            E::MethodCall {
+                receiver,
+                method,
+                arguments,
+            } if matches!(method.name.as_str(), "low_bits" | "same_bits")
+                && matches!(*receiver.kind, E::TypeName(_)) =>
+            {
+                let E::TypeName(target) = receiver.kind.as_ref() else {
+                    unreachable!()
+                };
+                let [arg] = arguments.as_slice() else {
+                    return fail(s, msg::ARG_COUNT);
+                };
+                let value = sub(arg, None)?;
+                TypeChecker::new()
+                    .classify_numeric_cast(
+                        &Resolved::from_ast(&value.ty),
+                        &Resolved::from_ast(target),
+                        Some(&method.name),
+                    )
+                    .map_err(|message| error(s, message))?;
+                value.convert(Some(target), true, s)?
             }
             E::Call {
                 function,

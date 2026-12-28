@@ -115,24 +115,24 @@ if (@cfg(os.wasi)) {
         u32 buf_size = 0;
         if (wasi_args_sizes_get(&argc, &buf_size) != 0) {
             __silver_argc = 0;
-            __silver_argv = (i8**)0;
+            __silver_argv = null;
             return;
         }
         i64 ptr_bytes = ((i64)argc + 1) * 4;
         u8* block = mem_sys_alloc(ptr_bytes + (i64)buf_size + 1);
-        if (block == (u8*)0) {
+        if (block == null) {
             __silver_argc = 0;
-            __silver_argv = (i8**)0;
+            __silver_argv = null;
             return;
         }
         i8** argv = (i8**)block;
         u8* argbuf = block + ptr_bytes;
         if (wasi_args_get(argv, argbuf) != 0) {
             __silver_argc = 0;
-            __silver_argv = (i8**)0;
+            __silver_argv = null;
             return;
         }
-        argv[argc] = (i8*)0;
+        argv[argc] = null;
         __silver_argc = (i32)argc;
         __silver_argv = argv;
     }
@@ -144,22 +144,22 @@ if (@cfg(os.wasi)) {
         u32 count = 0;
         u32 buf_size = 0;
         if (wasi_environ_sizes_get(&count, &buf_size) != 0) {
-            __silver_envp = (i8**)0;
+            __silver_envp = null;
             return;
         }
         i64 ptr_bytes = ((i64)count + 1) * 4;
         u8* block = mem_sys_alloc(ptr_bytes + (i64)buf_size + 1);
-        if (block == (u8*)0) {
-            __silver_envp = (i8**)0;
+        if (block == null) {
+            __silver_envp = null;
             return;
         }
         i8** envp = (i8**)block;
         u8* envbuf = block + ptr_bytes;
         if (wasi_environ_get(envp, envbuf) != 0) {
-            __silver_envp = (i8**)0;
+            __silver_envp = null;
             return;
         }
-        envp[count] = (i8*)0;
+        envp[count] = null;
         __silver_envp = envp;
     }
 } else if (@cfg(os.linux) && @cfg(sanitize.address)) {
@@ -184,10 +184,10 @@ if (@cfg(os.wasi)) {
     /// when the driver itself formats sanitizer reports to avoid duplication).
     #[no_sanitize("address")]
     private bool __silver_env_has_driver_flag(i8** envp) {
-        if (envp == (i8**)0) { return false; }
+        if (envp == null) { return false; }
         str prefix = "SILVER_ASAN_DRIVER=1";
         i64 i = 0;
-        while (envp[i] != (i8*)0) {
+        while (envp[i] != null) {
             u8* entry = (u8*)envp[i];
             i64 j = 0;
             bool matched = true;
@@ -477,10 +477,10 @@ if (@cfg(os.macos)) {
         u16* cmd = win_GetCommandLineW();
         i32 argcw = 0;
         u16** argvw = win_CommandLineToArgvW(cmd, &argcw);
-        if (argvw == (u16**)0 || argcw <= 0) {
+        if (argvw == null || argcw <= 0) {
             // Degenerate command line: still give main() an empty argv.
             __silver_argc = 0;
-            __silver_argv = (i8**)0;
+            __silver_argv = null;
             return;
         }
         // One allocation: (argcw + 1) pointers, then UTF-8 payloads.
@@ -495,9 +495,9 @@ if (@cfg(os.macos)) {
             i += 1;
         }
         u8* block = mem_sys_alloc(ptr_bytes + payload);
-        if (block == (u8*)0) {
+        if (block == null) {
             __silver_argc = 0;
-            __silver_argv = (i8**)0;
+            __silver_argv = null;
             win_LocalFree((u8*)argvw);
             return;
         }
@@ -512,7 +512,7 @@ if (@cfg(os.macos)) {
             cap -= used + 1;
             i += 1;
         }
-        argv[argcw] = (i8*)0;
+        argv[argcw] = null;
         __silver_argc = argcw;
         __silver_argv = argv;
         win_LocalFree((u8*)argvw);
@@ -524,7 +524,7 @@ if (@cfg(os.macos)) {
     /// as the CRT does. Runs once in `_start`; the strings live for the process.
     void __silver_win_env_setup() {
         u16* block = win_GetEnvironmentStringsW();
-        if (block == (u16*)0) {
+        if (block == null) {
             return;
         }
         i64 count = 0;
@@ -543,7 +543,7 @@ if (@cfg(os.macos)) {
         }
         i64 ptr_bytes = (count + 1) * 8;
         u8* mem = mem_sys_alloc(ptr_bytes + payload);
-        if (mem == (u8*)0) {
+        if (mem == null) {
             win_FreeEnvironmentStringsW(block);
             return;
         }
@@ -564,7 +564,7 @@ if (@cfg(os.macos)) {
             }
             pos += len + 1;
         }
-        envp[n] = (i8*)0;
+        envp[n] = null;
         __silver_envp = envp;
         win_FreeEnvironmentStringsW(block);
     }

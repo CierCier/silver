@@ -1,0 +1,150 @@
+// std/integer.ag - what every integer type can do, for generic code.
+import std.math_error;
+import std.result;
+
+/// Arithmetic that reports a result the type cannot hold. Every built-in
+/// integer type has these methods without this import; import it to write a
+/// bound such as `T{Integer}`, or to implement it for a type of your own.
+trait Integer {
+    /// `self + other`, or `Overflow` or `Underflow`.
+    Result<Self, MathError> checked_add(self, Self other);
+    /// `self - other`, or `Overflow` or `Underflow`.
+    Result<Self, MathError> checked_sub(self, Self other);
+    /// `self * other`, or `Overflow` or `Underflow`.
+    Result<Self, MathError> checked_mul(self, Self other);
+    /// `self / other`, or `DivisionByZero`, or `Overflow` for the lowest value by -1.
+    Result<Self, MathError> checked_div(self, Self other);
+    /// `self % other`, which fails when `checked_div` does.
+    Result<Self, MathError> checked_rem(self, Self other);
+    /// `-self`, or `Overflow` for the lowest value. `Underflow` for an unsigned
+    /// value other than 0.
+    Result<Self, MathError> checked_neg(self);
+    /// `self << count`, or `Overflow` if `count` is the width of the type or more.
+    /// Bits shifted out are lost.
+    Result<Self, MathError> checked_shl(self, u32 count);
+    /// `self >> count`, or `Overflow` if `count` is the width of the type or more.
+    Result<Self, MathError> checked_shr(self, u32 count);
+}
+
+/// An `Integer` with negative values.
+trait SignedInteger = Integer {
+    /// The absolute value, or `Overflow` for the lowest value.
+    Result<Self, MathError> checked_abs(self);
+}
+
+// In these bodies the call is the built-in method, not the trait's.
+impl Integer for i8 {
+    Result<i8, MathError> checked_add(self, i8 other) { return self.checked_add(other); }
+    Result<i8, MathError> checked_sub(self, i8 other) { return self.checked_sub(other); }
+    Result<i8, MathError> checked_mul(self, i8 other) { return self.checked_mul(other); }
+    Result<i8, MathError> checked_div(self, i8 other) { return self.checked_div(other); }
+    Result<i8, MathError> checked_rem(self, i8 other) { return self.checked_rem(other); }
+    Result<i8, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<i8, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<i8, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for i16 {
+    Result<i16, MathError> checked_add(self, i16 other) { return self.checked_add(other); }
+    Result<i16, MathError> checked_sub(self, i16 other) { return self.checked_sub(other); }
+    Result<i16, MathError> checked_mul(self, i16 other) { return self.checked_mul(other); }
+    Result<i16, MathError> checked_div(self, i16 other) { return self.checked_div(other); }
+    Result<i16, MathError> checked_rem(self, i16 other) { return self.checked_rem(other); }
+    Result<i16, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<i16, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<i16, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for i32 {
+    Result<i32, MathError> checked_add(self, i32 other) { return self.checked_add(other); }
+    Result<i32, MathError> checked_sub(self, i32 other) { return self.checked_sub(other); }
+    Result<i32, MathError> checked_mul(self, i32 other) { return self.checked_mul(other); }
+    Result<i32, MathError> checked_div(self, i32 other) { return self.checked_div(other); }
+    Result<i32, MathError> checked_rem(self, i32 other) { return self.checked_rem(other); }
+    Result<i32, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<i32, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<i32, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for i64 {
+    Result<i64, MathError> checked_add(self, i64 other) { return self.checked_add(other); }
+    Result<i64, MathError> checked_sub(self, i64 other) { return self.checked_sub(other); }
+    Result<i64, MathError> checked_mul(self, i64 other) { return self.checked_mul(other); }
+    Result<i64, MathError> checked_div(self, i64 other) { return self.checked_div(other); }
+    Result<i64, MathError> checked_rem(self, i64 other) { return self.checked_rem(other); }
+    Result<i64, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<i64, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<i64, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for i128 {
+    Result<i128, MathError> checked_add(self, i128 other) { return self.checked_add(other); }
+    Result<i128, MathError> checked_sub(self, i128 other) { return self.checked_sub(other); }
+    Result<i128, MathError> checked_mul(self, i128 other) { return self.checked_mul(other); }
+    Result<i128, MathError> checked_div(self, i128 other) { return self.checked_div(other); }
+    Result<i128, MathError> checked_rem(self, i128 other) { return self.checked_rem(other); }
+    Result<i128, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<i128, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<i128, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for u8 {
+    Result<u8, MathError> checked_add(self, u8 other) { return self.checked_add(other); }
+    Result<u8, MathError> checked_sub(self, u8 other) { return self.checked_sub(other); }
+    Result<u8, MathError> checked_mul(self, u8 other) { return self.checked_mul(other); }
+    Result<u8, MathError> checked_div(self, u8 other) { return self.checked_div(other); }
+    Result<u8, MathError> checked_rem(self, u8 other) { return self.checked_rem(other); }
+    Result<u8, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<u8, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<u8, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for u16 {
+    Result<u16, MathError> checked_add(self, u16 other) { return self.checked_add(other); }
+    Result<u16, MathError> checked_sub(self, u16 other) { return self.checked_sub(other); }
+    Result<u16, MathError> checked_mul(self, u16 other) { return self.checked_mul(other); }
+    Result<u16, MathError> checked_div(self, u16 other) { return self.checked_div(other); }
+    Result<u16, MathError> checked_rem(self, u16 other) { return self.checked_rem(other); }
+    Result<u16, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<u16, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<u16, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for u32 {
+    Result<u32, MathError> checked_add(self, u32 other) { return self.checked_add(other); }
+    Result<u32, MathError> checked_sub(self, u32 other) { return self.checked_sub(other); }
+    Result<u32, MathError> checked_mul(self, u32 other) { return self.checked_mul(other); }
+    Result<u32, MathError> checked_div(self, u32 other) { return self.checked_div(other); }
+    Result<u32, MathError> checked_rem(self, u32 other) { return self.checked_rem(other); }
+    Result<u32, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<u32, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<u32, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for u64 {
+    Result<u64, MathError> checked_add(self, u64 other) { return self.checked_add(other); }
+    Result<u64, MathError> checked_sub(self, u64 other) { return self.checked_sub(other); }
+    Result<u64, MathError> checked_mul(self, u64 other) { return self.checked_mul(other); }
+    Result<u64, MathError> checked_div(self, u64 other) { return self.checked_div(other); }
+    Result<u64, MathError> checked_rem(self, u64 other) { return self.checked_rem(other); }
+    Result<u64, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<u64, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<u64, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl Integer for u128 {
+    Result<u128, MathError> checked_add(self, u128 other) { return self.checked_add(other); }
+    Result<u128, MathError> checked_sub(self, u128 other) { return self.checked_sub(other); }
+    Result<u128, MathError> checked_mul(self, u128 other) { return self.checked_mul(other); }
+    Result<u128, MathError> checked_div(self, u128 other) { return self.checked_div(other); }
+    Result<u128, MathError> checked_rem(self, u128 other) { return self.checked_rem(other); }
+    Result<u128, MathError> checked_neg(self) { return self.checked_neg(); }
+    Result<u128, MathError> checked_shl(self, u32 count) { return self.checked_shl(count); }
+    Result<u128, MathError> checked_shr(self, u32 count) { return self.checked_shr(count); }
+}
+impl SignedInteger for i8 {
+    Result<i8, MathError> checked_abs(self) { return self.checked_abs(); }
+}
+impl SignedInteger for i16 {
+    Result<i16, MathError> checked_abs(self) { return self.checked_abs(); }
+}
+impl SignedInteger for i32 {
+    Result<i32, MathError> checked_abs(self) { return self.checked_abs(); }
+}
+impl SignedInteger for i64 {
+    Result<i64, MathError> checked_abs(self) { return self.checked_abs(); }
+}
+impl SignedInteger for i128 {
+    Result<i128, MathError> checked_abs(self) { return self.checked_abs(); }
+}

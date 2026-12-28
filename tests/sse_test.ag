@@ -42,7 +42,7 @@ i32 main() {
     assert_true(r4.done, "stream ends with done=true after [DONE]");
 
     // --- Chunked-transfer streaming --------------------------------------
-    Result<HttpStream, Error> cs = client.request_stream("GET", "http://127.0.0.1:18446/chunked", (str)0, (str)0);
+    Result<HttpStream, Error> cs = client.request_stream("GET", "http://127.0.0.1:18446/chunked", null, null);
     assert_true(cs.success(), "chunked stream open ok");
     HttpStream stream = cs.unwrap();
     String body = String.new();

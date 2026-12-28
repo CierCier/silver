@@ -55,6 +55,8 @@ Tests: `extern_call_result`, `cast_c_*`
 
 **`decl.var`** `T name = value;` declares a variable, and `let name = value;` takes
 the type from the value. Variables can change. There is no `mut` on a variable.
+`let _ = value;` keeps the value until the block ends but gives it no name, so one
+block can have several.
 
 **`decl.const`** A `const` variable cannot change after it is initialized, directly
 or through a `&mut` borrow. On a pointer, `const` applies to the value pointed
@@ -110,6 +112,23 @@ error.
 next one continues from there. An enum with payloads needs a different number
 for each variant.
 
+**`decl.enum-display`** A variant can end with a `"display:text"` tag. When any
+variant of an enum has one, the enum implements `Display`, and the text is what
+`{}` prints for that variant. The text is a format string whose `{}` stand for the
+payload values in order, so it needs exactly one for each value, and every value
+it prints must be printable with `{}`. An untagged variant prints its name
+exactly as declared. If it has payload values, it prints them in declaration
+order inside parentheses, separated by `, `. An enum with a `display` tag cannot
+also have a written `impl Display`.
+
+```silver prints="missing input, InvalidPort, At(17)"
+enum ConfigError { Missing "display:missing input"; InvalidPort; At(i64); }
+i32 main() {
+    @println("{}, {}, {}", ConfigError.Missing, ConfigError.InvalidPort, ConfigError.At(17));
+    return 0;
+}
+```
+
 **`decl.enum-value`** A value names the enum: `Shape.Circle(1.5)`. A pattern
 does not have to (`match.pattern`).
 
@@ -143,6 +162,11 @@ impl Area for Square { }
 i32 main() { return 0; }
 ```
 
+A default method can bound a type parameter or associated type of its trait, as in
+`where Item{Mark}`. Only the types that meet the bound have that method.
+
+Tests: `trait_default_bound_missing`
+
 **`trait.super`** `trait X = A + B { ... }` requires `A` and `B`. A type that
 implements `X` must implement them too. `trait X = A + B;` is an alias: a type
 has it when it has `A` and `B`, and nobody implements it directly.
@@ -150,7 +174,31 @@ has it when it has `A` and `B`, and nobody implements it directly.
 Tests: `impl_supertrait_*`, `trait_alias_*`, `supertrait_*`
 
 **`trait.same-name`** If two methods with the same name fit a call equally well,
-the call is an error, also when one comes from a trait and one does not.
+the call is an error, also when one comes from a trait and one does not. A call through
+a trait bound must resolve to that trait's method. If another method fits the
+call equally well when the type arguments are known, the call is ambiguous.
+
+```silver error="ambiguous overload for 'name'"
+trait Named { i64 name(&self); }
+struct S { i64 n; }
+impl S { i64 name(&self) { return 1; } }
+impl Named for S { i64 name(&self) { return 2; } }
+i64 name_of<T{Named}>(&T x) { return x.name(); }
+i32 main() { S s = { .n = 1 }; return (i32)name_of(&s); }
+```
+
+An integer type's built-in methods, the `checked_*` ones it has (`expr.checked-arith`)
+and `low_bits` and `same_bits`, cannot be declared for it again. The `impl` that does
+so is the error.
+
+```silver error="is a built-in method of"
+trait Loud { i64 checked_add(self, i64 other); }
+impl Loud for i64 { i64 checked_add(self, i64 other) { return 0; } }
+i32 main() { return 0; }
+```
+
+Tests: `method_call_same_signature_ok`, `method_call_bound_ambiguous`,
+`method_call_generic_bound_ambiguous`, `integer_method_conflict`
 
 ## Generics
 
@@ -163,6 +211,19 @@ two type or constant parameters have the same name. None is named `Self`.
 struct Pair<T, const i64 T> { T value; }
 i32 main() { return 0; }
 ```
+
+**`generic.hidden`** A method's type or constant parameter cannot have the name of
+one of its `impl` or trait, also of one that the `impl`'s type introduces without
+a list (`impl Box<T>`). Another type can have the name: inside the generic it
+means the parameter.
+
+```silver error="hides the one of its impl"
+struct Box<T> { T value; }
+impl<T> Box<T> { i64 size<T>(&self, T _x) { return @size(T); } }
+i32 main() { return 0; }
+```
+
+Tests: `generic_hidden_parameter`, `trait_default_parameter_names_ok`
 
 **`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. `where T{A}` after
 the signature says the same. Each call checks that the type arguments implement
@@ -238,7 +299,9 @@ i32 main() { return (i32)relay<i32>(); }
 Tests: `generic_call_bindings_ok`, `generic_call_uninferred`,
 `generic_method_uninferred`, `generic_expected_type_unmet_bound`,
 `generic_param_named_like_type_ok`, `generic_overload_partly_open_ok`,
-`generic_overload_open_bound_ok`
+`generic_overload_open_bound_ok`, `method_call_type_arguments_ok`,
+`method_call_receivers_ok`, `method_call_through_bound_ok`,
+`method_call_implicit_ok`, `index_set_type_arguments_ok`
 
 **`generic.defaults`** A type argument that a written type leaves out is its
 parameter's default. `Box<T>` and `Box<T, i32>` are one type if that default is

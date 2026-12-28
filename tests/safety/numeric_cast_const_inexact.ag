@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: integer literal 16777217 is not exactly representable in f32
+f32 scale<const f32 N>() { return N; }
+i32 main() {
+    let _ = scale<f32(16777217)>();
+    return 0;
+}

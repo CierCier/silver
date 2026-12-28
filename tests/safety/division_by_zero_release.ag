@@ -1,0 +1,14 @@
+// safety: run-trap
+// exit: 134
+// stderr: integer division by zero at division_by_zero_release.ag:12: 340282366920938463463374607431768211455 % 0
+// stderr:   #0  main at division_by_zero_release.ag
+// flags: -O2
+//
+// The optimizer must not remove a division that fails, although nothing uses it.
+i32 main() {
+    u128 count = 3;
+    count -= 3;
+    u128 top = 340282366920938463463374607431768211455;
+    u128 _unused = top % count;
+    return 0;
+}

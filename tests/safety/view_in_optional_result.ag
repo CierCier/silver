@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: cannot borrow 'w' as mutable because it is already borrowed as shared
+//
+// A view of the receiver stays one inside an `Optional`.
+import std.mem.vec;
+import std.optional;
+
+struct Words {
+    Vec<i64> items;
+}
+impl Words {
+    Optional<&i64> first(&self) { return Some(self.items.get_ref(0)); }
+    void add(&mut self, i64 item) { self.items.push(item); }
+}
+
+i32 main() {
+    Words w;
+    w.items.push(4);
+    let first = w.first();
+    w.add(5);
+    return (i32)*first.unwrap();
+}

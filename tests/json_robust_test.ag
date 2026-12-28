@@ -20,10 +20,7 @@ void check_number(str text, f64 expected) {
     JsonReader reader = JsonReader.new(text);
     f64 value = -1.0;
     assert_true(reader.read_f64(&value) && reader.ok(), text);
-    f64 error = value - expected;
-    if (error < 0.0) { error = -error; }
-    f64 size = expected < 0.0 ? -expected : expected;
-    assert_true(error <= size / 1000000000.0, text);
+    assert_true(value == expected, text);
 }
 
 i32 main() {
@@ -151,6 +148,12 @@ i32 main() {
 
     test_start("json: error offsets");
 
+    JsonError invalid = JsonError.invalid();
+    JsonError located = JsonError.at_index(17);
+    String diagnostic = @format("{} / {}", invalid, located);
+    assert_true(diagnostic.equals("invalid JSON / invalid JSON at byte 17"), "display includes only known offsets");
+    assert_true(located.offset() == 17, "formatting preserves the error");
+
     // A malformed payload reports the byte offset where decoding stopped.
     Result<i64, JsonError> bad = @from_json(i64, "{\"id\": \"str\"}");
     assert_true(bad.is_err(), "wrong-typed value fails");
@@ -190,13 +193,27 @@ i32 main() {
     assert_true(!decodes<Narrow>("{\"c\":1e39}"), "f32 field out of range");
 
     test_start("json: extreme exponents");
+    assert_true(!decodes<f64>("+1") && !decodes<f64>("01"), "JSON sign and leading zero");
+    assert_true(!decodes<f64>(".5") && !decodes<f64>("1."), "digits on both sides of the point");
+    assert_true(!decodes<f64>("1e+") && !decodes<f64>("1e-"), "exponent requires digits");
+    JsonReader fields = JsonReader.new("[0.125,2e+3]");
+    f64 first_number = 0.0;
+    f64 second_number = 0.0;
+    assert_true(fields.begin_array() && fields.read_f64(&first_number) && fields.comma()
+        && fields.read_f64(&second_number) && first_number == 0.125 && second_number == 2000.0,
+        "number stops at the delimiter");
 
     check_number("0e400", 0.0);
     check_number("1e-400", 0.0);
     check_number("1e-99999999999999999999", 0.0);
     check_number("-1.5e2", -150.0);
-    check_number("1e308", JSON_POW10_POS[308]);
-    check_number("0.001e310", JSON_POW10_POS[307]);
+    u64 large = 9214871658872686752;
+    check_number("1e308", *(f64*)&large);
+    u64 scaled = 9199863512903218227;
+    check_number("0.001e310", *(f64*)&scaled);
+    JsonReader halfway = JsonReader.new("1.00000005960464477539062500000000000001");
+    f32 rounded = (f32)0;
+    assert_true(halfway.read_f32(&rounded) && *(u32*)&rounded == 1065353217, "direct f32 rounding");
     assert_true(!decodes<f64>("1e400") && !decodes<f64>("1e9223372036854775808"), "beyond f64");
     assert_true(decodes<f32>("3.4e38") && !decodes<f32>("3.5e38"), "f32");
     JsonReader huge = JsonReader.new("[1e400, 1]");

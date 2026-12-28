@@ -589,6 +589,12 @@ impl VisitMut for RemapExpansion {
     }
 }
 
+/// Gives the nodes of `block`, a copy of a body that other copies share spans
+/// with, expansion ids of their own.
+pub(crate) fn separate_copy(block: &mut Block) {
+    RemapExpansion(HashMap::default()).block(block);
+}
+
 fn tag_expansion_in_block(block: &mut Block, expansion: u32) {
     TagExpansion(expansion).block(block);
 }
@@ -670,7 +676,7 @@ fn block_value(mut block: Block, span: Span) -> Expression {
     {
         return value;
     }
-    Expression { kind: Box::new(ExpressionKind::Block(block)), span, ty: Default::default() }
+    Expression { kind: Box::new(ExpressionKind::Block(block)), span, ty: Default::default(), methods: Default::default() }
 }
 
 /// Rewrites a body that returns a value into a block that ends in that value:
@@ -723,6 +729,7 @@ fn returned_value(mut block: Block) -> Option<Block> {
                 }),
                 span,
                 ty: Default::default(),
+                methods: Default::default(),
             }
         }
         StatementKind::Block(inner) if always_returns(&inner) => block_value(returned_value(inner)?, span),
@@ -888,7 +895,7 @@ impl Substitution<'_> {
 
     /// What a use of a hygienic local or the variadics becomes.
     fn replacement(&self, expr: &Expression) -> Option<Expression> {
-        let rewritten = |kind| Expression { kind: Box::new(kind), span: expr.span, ty: Default::default() };
+        let rewritten = |kind| Expression { kind: Box::new(kind), span: expr.span, ty: Default::default(), methods: Default::default() };
         let count = |values: Rc<[Expression]>| {
             rewritten(ExpressionKind::Literal(Literal::Integer(values.len() as i128)))
         };
@@ -1152,7 +1159,7 @@ fn infer_type_from_expr(expr: &Expression) -> Option<ast::Type> {
                 Literal::String(_) => ast::PrimitiveType::Str,
                 Literal::Char(_) => ast::PrimitiveType::Char,
                 Literal::Bool(_) => ast::PrimitiveType::Bool,
-                Literal::Complex(..) => return None,
+                Literal::Complex(..) | Literal::Null => return None,
             };
             let kind = Box::new(ast::TypeKind::Primitive(primitive));
             Some(ast::Type { kind, span: expr.span })

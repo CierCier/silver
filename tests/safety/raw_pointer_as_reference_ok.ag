@@ -1,0 +1,27 @@
+// safety: run-pass
+//
+// `&*p` borrows what a raw pointer points to. A borrow kept with `let`, or
+// passed through a generic function, is no raw pointer.
+struct Holder { &i64 r; }
+
+i64 read(&i64 value) { return *value; }
+&i64 shared(i64* p) { return &*p; }
+&mut i64 mutable(i64* p) { return &mut *p; }
+T same<T>(T value) { return value; }
+
+i32 main() {
+    i64 n = 1;
+    i64* p = &n;
+    &i64 a = &*p;
+    Holder h = { .r = &*p };
+    h.r = &*p;
+    *mutable(p) = 2;
+    if (*a + *h.r + read(&*p) + *shared(p) != 8) { return 1; }
+
+    let borrowed = &n;
+    &i64 again = borrowed;
+    Holder other = { .r = borrowed };
+    &i64 passed = same(&n);
+    if (read(borrowed) + *again + *other.r + *passed != 8) { return 2; }
+    return 0;
+}

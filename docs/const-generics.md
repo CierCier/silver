@@ -13,9 +13,9 @@ or [individual arguments marked with `_`](#skipping-generic-arguments).
 The [built-in `Array<T, N>`](#the-built-in-array-type) and `T[N]` name
 the same type.
 
-[Inline vectors](#vectors-and-initialized-storage) and
-[multidimensional kernels](#multidimensional-kernels) illustrate how
-libraries could use these rules. Their APIs remain separate design work.
+[Kernels](kernels.md) use const generics for a tensor's number of axes.
+[Inline vectors](#vectors-and-initialized-storage) are a separate design that
+is not implemented.
 
 ## A length that the compiler can infer
 
@@ -595,126 +595,6 @@ prefix. Only that prefix may be read or dropped. Test owned elements and
 full-capacity failures before exposing this API. Inline storage that spills
 to the heap is a separate design.
 
-## Multidimensional kernels
-
-A kernel can specialize on rank, the number of axes, while accepting the
-length of each axis at runtime. For example, a `Tensor<f32, 2>` can carry
-two lengths and two memory strides.
-Images of different resolutions then share a specialization. A fixed-size
-matrix can instead bind both lengths when the algorithm depends on them.
-
-This sketch illustrates the proposed boundary between const generics and
-the kernel API. The kernel types and attribute require separate work.
-
-```silver
-#[kernel]
-void scale<const i64 D>(
-	Kernel<D> k,
-	Input<f32, D> src,
-	Output<f32, D> dst,
-	f32 gain
-) {
-	dst[k.position] = src[k.position] * gain;
-}
-```
-
-The host calls `scale(&image, &mut result, gain)`. The compiler infers the common
-rank from the resources and supplies the invocation context. Each invocation
-reads one source element and owns one destination position. For this
-operation the runtime must also check that the shapes agree before dispatch.
-Two images can both have rank two and still differ in width. A crop from
-1,024 by 1,024 to 768 by 768 would keep the same rank and use a different
-shape rule. A centered crop reads the source 128 positions farther along
-each axis.
-
-The host entry point marshals arguments and selects an allowed backend.
-Only a kernel environment may execute the body. A CPU kernel backend is
-eligible when allowed. An unavailable required backend must fail without
-calling the body as an ordinary host function. The kernel proposal still
-needs to define how callers receive errors and how the compiler checks
-access through helpers and callbacks.
-
-## Implementation plan
-
-Each step has an observable completion check.
-
-Start with `i64 extent<const i64 N>() { return N; }` and the call
-`extent<1024>()`. Follow this example from parsing through code generation.
-Every instance has the same runtime signature. Returning the correct value
-therefore tests whether specialization accounts for `N` in the body.
-
-1. **Represent type and value arguments.** Extend the
-   [AST](../bootstrap/stage0/agc/src/parser/ast.rs) and
-   [parser](../bootstrap/stage0/agc/src/parser/types.rs) for declarations,
-   type uses, explicit calls, and symbolic array bounds. Preserve source spans.
-   `GenericParam::Const` records the binding. The parser keeps literal
-   bounds in `ArrayType.size` and symbolic bounds in a named `Array`
-   application. `TypeKind::Value` preserves each unambiguous expression.
-   Share the [argument grammar](#generic-argument-expressions) between
-   type uses and the [expression parser](../bootstrap/stage0/agc/src/parser/expressions.rs).
-   Check nested generic closers, tuple commas, comparisons, shifts, and
-   existing pointer qualifiers. Inspect the parsed forms of `extent<1024>()`,
-   `Block<f64, N * 2>`, `Matrix<f64, _, 1024>`, and `Vec<T*>`.
-   Test `&i32[3] a` and `&i32[N] a` in function signatures. The compiler currently
-   expects the parameter name before the opening bracket in the first case.
-   Keep ambiguous names unresolved. Reject `Matrix<f64, , 1024>` at the
-   empty slot.
-2. **Check and infer values.** Extend
-   [type checking](../bootstrap/stage0/agc/src/semantic/typeck.rs) to request
-   a typed compile-time value. The [integer folder](../bootstrap/stage0/agc/src/const_fold.rs)
-   and [comptime evaluator](../bootstrap/stage0/agc/src/semantic/macro_fold.rs)
-   currently cover different expressions. Share evaluation with ordinary
-   constants and check integer arithmetic before wrapping. Keep typed
-   values separate from type substitutions. Check candidate bindings before
-   selecting an overload. Expand `_` and omitted trailing const arguments
-   before comparing signatures. Check the bindings and diagnostics in the
-   [inference cases](#acceptance-cases). Verify that `extent<512 * 2>()`
-   binds the same `i64` value as `extent<1024>()`. Check the
-   [value examples](#eligible-values), forwarding, wrong argument kinds,
-   incomplete aggregates, and [arithmetic errors](#compile-time-arithmetic).
-3. **Propagate constants at each use.** Track typed values by binding and
-   program point during semantic analysis. Merge facts at branches and
-   iterate loop facts until stable, including `break` and `continue`.
-   Defer facts that depend on outer const parameters until substitution.
-   Resolve each const argument before committing to a type or overload.
-   Check the inferred values and diagnostic locations for the
-   [control flow cases](#control-flow-and-mutation).
-4. **Specialize and emit code.** [Const specialization](../bootstrap/stage0/agc/src/semantic/const_generics/resolve.rs)
-   substitutes values in signatures, fields, array lengths and bodies
-   before symbol registration. The [monomorphizer](../bootstrap/stage0/agc/src/semantic/monomorph.rs)
-   continues to handle type-only templates.
-   Resolve concrete lengths before layout and ownership analysis that needs
-   element counts. Include argument kind, declared type, and normalized value
-   in [canonical keys](../bootstrap/stage0/agc/src/types/mod.rs) and
-   [symbols](../bootstrap/stage0/agc/src/mangling.rs). Preserve existing
-   type-only identities. Inspect specialization requests before optimization.
-   `extent<512 * 2>()` and `extent<1024>()` must share one instance.
-   `extent<512>()` must select another. Both instances take zero runtime
-   arguments. Run the [block](#a-length-that-the-compiler-can-infer),
-   [propagation](#constant-propagation-at-the-point-of-use), and
-   [arithmetic](#compile-time-arithmetic) programs at `-O0` and `-O2`.
-   Test signed zero, strings containing zero bytes, and two equal
-   aggregates constructed by different expressions.
-5. **Preserve module boundaries.** Carry parameter kinds, types, values, and
-   dependent expressions through [module exports](../bootstrap/stage0/agc/src/module_artifact.rs)
-   and templates. The [`const_templates` field](agm-format.md#templates)
-   retains the source declarations. Verify that a consumer can instantiate an
-   imported generic with the source removed.
-   Repeat with a warm cache and a changed const argument. Round-trip a
-   float, a string, and an aggregate without losing their
-   [specialization identities](#specialization-identity).
-6. **Resolve fixed arrays to the built-in type.** Check the
-   [array spellings](#the-built-in-array-type) in fields, locals, signatures,
-   generic arguments, and impl targets. Run both `dot` calls and verify they
-   share one instance. Reject conflicting lengths and duplicate overloads.
-   Exercise zero lengths, nested arrays, borrowed iteration, and cleanup
-   of owned elements. Check that an array satisfies a generic `AsSlice<T>` bound
-   directly in a fixture.
-
-Extend the existing collection fixtures and the compiler's Rust tests. Before
-merging compiler changes, follow the [build and verification instructions](../AGENTS.md#builds-and-verification),
-including the workspace build and the stdlib run. Update the syntax reference only when the feature ships.
-
 ## Compiler support
 
 Track each feature independently. Mark it implemented when it passes the
@@ -734,7 +614,6 @@ behavior checks and link the evidence here.
 | Omitted trailing const arguments in parameters | Implemented | [Independent heights and a shared width](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
 | `_` in generic arguments of parameter types | Implemented | [Inferred matrix element and width](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
 | Inline vector storage | Separate design | [Ownership tests](../tests/collection_drop_glue_test.ag) extended for partial initialization |
-| Transparent multidimensional kernels | Separate design | Shape checks and execution confined to allowed backends |
 
 ### Current limits
 

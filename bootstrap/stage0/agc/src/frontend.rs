@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::attributes::collect_program_link_libraries;
 use crate::diagnostics::{Diagnostic, Severity, messages as msg};
-use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_text, published_templates};
+use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, TraitDefaults, hash_source_text, published_templates};
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression};
@@ -135,8 +135,11 @@ pub struct Frontend {
     /// Where the declarations are that `template_facts` is about.
     template_spans: Vec<lexer::Span>,
     template_facts: TemplateFacts,
+    trait_defaults: TraitDefaults,
     pub init_plan: ProgramInitPlan,
     unsafety: Unsafety,
+    /// What the functions of a module store of their arguments.
+    view_flows: Vec<(String, String, Vec<semantic::borrow_check::Flow>)>,
     pub diagnostics: Vec<Diagnostic>,
     pub facts: Facts,
 }
@@ -154,7 +157,7 @@ impl Frontend {
     /// `shares_globals` keeps inlined globals as they are.
     pub fn export_own_items(&mut self, shares_globals: bool) {
         for item in &mut self.program.items {
-            let visibility = if item.span.file == self.file {
+            let visibility = if lexer::belongs_to(item.span.file, self.file) {
                 ast::Visibility::Public
             } else if shares_globals && matches!(item.kind, ast::ItemKind::GlobalVariable(_)) {
                 continue;
@@ -195,10 +198,20 @@ impl Frontend {
             native_libs,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
-        artifact.generic_templates =
-            std::mem::take(&mut self.template_spans).iter().map(|span| source[span.start..span.end].to_string()).collect();
+        artifact.generic_templates = std::mem::take(&mut self.template_spans)
+            .into_iter()
+            .map(|span| {
+                if span.file == self.file {
+                    source[span.start..span.end].to_string()
+                } else {
+                    lexer::slice_span(span).expect("published derived template is registered")
+                }
+            })
+            .collect();
         artifact.template_facts = std::mem::take(&mut self.template_facts);
+        artifact.trait_defaults = std::mem::take(&mut self.trait_defaults);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
+        artifact.record_view_flows(std::mem::take(&mut self.view_flows));
         artifact
     }
 }
@@ -246,8 +259,10 @@ pub fn analyze(
         published: Published::default(),
         template_spans: Vec::new(),
         template_facts: TemplateFacts::default(),
+        trait_defaults: TraitDefaults::default(),
         init_plan: ProgramInitPlan::default(),
         unsafety: Unsafety::default(),
+        view_flows: Vec::new(),
         diagnostics: Vec::new(),
         facts: Facts::default(),
     };
@@ -321,6 +336,11 @@ impl Frontend {
     fn run(&mut self, input: &Path, loader: &ModuleLoader, options: &FrontendOptions) -> Phase {
         self.lower_imports(input, loader, options)?;
         let cfg_set = self.configure(loader)?;
+        let hidden_params = semantic::methods::hidden_params(&self.program, &self.imported_modules);
+        if options.tooling.is_none() && !hidden_params.is_empty() {
+            return Err(hidden_params);
+        }
+        semantic::trait_defaults::materialize_trait_defaults(&mut self.program, &self.imported_modules);
         self.link_libs = collect_program_link_libraries(&self.program)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.expand_macros()?;
@@ -354,7 +374,7 @@ impl Frontend {
         let name_errors = match self.resolve_names() {
             Err(errors) if options.tooling.is_none() => return Err(errors),
             // An editor still wants the types of everything else.
-            result => result.err().unwrap_or_default(),
+            result => hidden_params.into_iter().chain(result.err().unwrap_or_default()).collect::<Vec<_>>(),
         };
         let mut checker = TypeChecker::new().with_imported_modules(&self.imported_modules);
         checker.const_obligations = const_generics.obligations;
@@ -381,8 +401,9 @@ impl Frontend {
             return Ok(());
         }
         self.audit_types()?;
+        ensure_none(semantic::constant_division::check_program(&self.program))?;
         self.check_sanitizers(&cfg_set, options);
-        self.check_safety(&checker)?;
+        self.check_safety(&checker, options.module)?;
 
         let warnings = semantic::linter::lint_with_const_reads(
             &self.program,
@@ -494,7 +515,6 @@ impl Frontend {
                 .collect(),
         )?;
         semantic::cfg_hook::fold_and_prune(&mut self.program, &cfg_set);
-        semantic::trait_defaults::materialize_trait_defaults(&mut self.program);
         profiler::end_phase("cfg");
         Ok(cfg_set)
     }
@@ -502,6 +522,7 @@ impl Frontend {
     fn expand_macros(&mut self) -> Phase {
         profiler::begin_phase("serialize");
         semantic::serialize::synthesize_serialization_for_program(&mut self.program);
+        let display_errors = semantic::enum_display::synthesize(&mut self.program);
         profiler::end_phase("serialize");
         profiler::begin_phase("macro expansion");
         let errors = semantic::macro_expand::expand_macros_in_program(&mut self.program);
@@ -510,6 +531,7 @@ impl Frontend {
             errors
                 .into_iter()
                 .map(|error| Diagnostic::error(error.span, error.message))
+                .chain(display_errors)
                 .collect(),
         )
     }
@@ -580,7 +602,9 @@ impl Frontend {
             // source does not declare.
             let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
             self.template_spans = templates.iter().map(|item| item.span).collect();
-            self.template_facts = template_facts::collect(&templates, checker, &rewrites);
+            let (defaults, foreign) = TraitDefaults::collect(&templates, program, &self.imported_modules);
+            self.trait_defaults = defaults;
+            self.template_facts = template_facts::collect(&templates, &foreign, checker, &rewrites);
         }
         program.items.iter_mut().for_each(|item| {
             rewrites.write_type_arguments(item);
@@ -624,8 +648,7 @@ impl Frontend {
             &monomorphs,
             &self.imported_modules,
             &self.imported_templates,
-            checker.resolved_callables(),
-            &checker,
+            checker,
         );
         ensure_none(instances.err().unwrap_or_default())?;
         typeck::remove_same_type_casts(program, &self.imported_modules);
@@ -681,18 +704,22 @@ impl Frontend {
     /// The ownership checks. Typeck's lambda, inferred-let, constructor and
     /// monomorph passes preserve source call spans. A rewrite that changes call
     /// dispatch must refresh the typecheck-owned resolution map.
-    fn check_safety(&mut self, checker: &TypeChecker) -> Phase {
+    fn check_safety(&mut self, checker: &TypeChecker, is_module: bool) -> Phase {
         profiler::begin_phase("safety");
         let program = &self.program;
         let resolved_callables = checker.resolved_callables();
+        let borrows = semantic::borrow_check::check_program(
+            program,
+            self.source_items,
+            &self.imported_modules,
+            resolved_callables,
+            checker.consuming_method_calls(),
+            is_module.then_some(self.file),
+        );
+        self.view_flows = borrows.flows;
         ensure_none(
-            semantic::borrow_check::check_program(
-                program,
-                self.source_items,
-                &self.imported_modules,
-                resolved_callables,
-                checker.consuming_method_calls(),
-            )
+            borrows
+            .errors
             .into_iter()
             .map(|error| {
                 Diagnostic::error(error.span, error.message)

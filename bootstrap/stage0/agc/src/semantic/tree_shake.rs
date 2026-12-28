@@ -92,7 +92,7 @@ pub fn eliminate_dead_ast_items(
                 ItemKind::Impl(imp) => {
                     let owner = base_type_name(&imp.self_type);
                     let owner_live = owner.as_ref().map_or(false, |o| collector.names.contains(o))
-                        || root_file_id.map_or(false, |id| item.span.file == id);
+                        || root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
 
                     if owner_live {
                         let is_generic = is_generic_impl(imp);
@@ -151,9 +151,9 @@ pub fn eliminate_dead_ast_items(
             ItemKind::Impl(imp) => {
                 let owner = base_type_name(&imp.self_type);
                 let owner_live = owner.as_ref().map_or(false, |o| collector.names.contains(o))
-                    || root_file_id.map_or(false, |id| item.span.file == id);
+                    || root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
 
-                if !owner_live && !root_file_id.map_or(false, |id| item.span.file == id) {
+                if !owner_live && !root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id)) {
                     pruned_count += imp.items.len().max(1);
                     continue;
                 }
@@ -201,7 +201,7 @@ fn is_kept_method(of_trait: bool, method: &ImplFunction, root_file_id: Option<u3
         || method.name.name.starts_with("__")
         || of_trait
         || has_keep_attribute(&method.attributes)
-        || root_file_id.is_some_and(|id| method.name.span.file == id)
+        || root_file_id.is_some_and(|id| crate::lexer::belongs_to(method.name.span.file, id))
 }
 
 fn has_keep_attribute(attributes: &[Attribute]) -> bool {
@@ -215,7 +215,7 @@ fn has_keep_attribute(attributes: &[Attribute]) -> bool {
 }
 
 fn is_root_item(item: &Item, root_file_id: Option<u32>, is_module: bool) -> bool {
-    if root_file_id.map_or(false, |id| item.span.file == id) {
+    if root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id)) {
         return true;
     }
     if has_keep_attribute(&item.attributes) {
@@ -436,6 +436,13 @@ impl<'ast> Visit<'ast> for NameCollector {
     }
 
     fn expression(&mut self, expr: &'ast Expression) {
+        match expr.ty.numeric_cast.borrow().as_deref() {
+            Some(NumericCast::Format) => {
+                self.add_all(builtin_macro_uses("format"))
+            }
+            Some(NumericCast::Parse(name)) => self.add(name),
+            _ => {}
+        }
         match expr.kind.as_ref() {
             ExpressionKind::Identifier(id) => self.add(&id.name),
             ExpressionKind::Literal(literal) => self.add(match literal {
@@ -445,6 +452,7 @@ impl<'ast> Visit<'ast> for NameCollector {
                 Literal::String(_) => "str",
                 Literal::Char(_) => "char",
                 Literal::Bool(_) => "bool",
+                Literal::Null => "null",
             }),
             ExpressionKind::Binary { operator, .. } => self.add_all(binary_operator_methods(operator)),
             ExpressionKind::Unary { operator, .. } | ExpressionKind::Postfix { operator, .. } => {

@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: cannot use `null` for reference type `&i32`
+&i32 bad() {
+    return null;
+}
+
+i32 main() {
+    return 0;
+}

@@ -125,6 +125,11 @@ impl Analyzer {
     }
 
     fn insert_symbol(&mut self, ident: &ast::Identifier, kind: SymbolKind) {
+        // `Ptr<T>` always means `T*`, so a declaration would never be used.
+        if ident.name == "Ptr" {
+            self.errors.push(SemanticError { message: msg::PTR_IS_BUILT_IN.to_string(), span: ident.span });
+            return;
+        }
         if let Some(existing) = self.symbols.get(&ident.name) {
             if matches!(existing, SymbolKind::Function) && matches!(kind, SymbolKind::Function) {
                 return;
@@ -540,6 +545,25 @@ impl<'ast> Visit<'ast> for Analyzer {
                     if self.is_type_param(&name.name) {
                         return;
                     }
+                    if name.name == "Ptr" {
+                        match named.generics.as_deref() {
+                            None => self.errors.push(SemanticError {
+                                message: msg::PTR_NEEDS_TYPE_ARG.to_string(),
+                                span: ty.span,
+                            }),
+                            Some([arg]) if matches!(*arg.kind, ast::TypeKind::Value(_)) => {
+                                self.errors.push(SemanticError {
+                                    message: msg::const_generics::TYPE.to_string(),
+                                    span: arg.span,
+                                });
+                            }
+                            Some(args) => self.errors.push(SemanticError {
+                                message: msg::ptr_arity(args.len()),
+                                span: ty.span,
+                            }),
+                        }
+                        return;
+                    }
                     // `Task<T>` is the builtin handle type of `launch`.
                     Some(name).filter(|name| name.name != "Task")
                 }
@@ -590,6 +614,16 @@ impl<'ast> Visit<'ast> for Analyzer {
                     self.mark_mutated(operand);
                 }
                 walk_expression(self, expr);
+            }
+            ast::ExpressionKind::Call {
+                function,
+                arguments,
+            } if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id)
+                    if self.is_type_param(&id.name) || crate::types::parse_primitive_name(&id.name).is_some()) =>
+            {
+                for argument in arguments {
+                    self.expression(argument);
+                }
             }
             // `T.method()` on a type parameter names no variable.
             ast::ExpressionKind::MethodCall { receiver, arguments, .. } => {

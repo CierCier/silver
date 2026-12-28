@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: `MathError` must define unit variants `Overflow`, `Underflow`, and `DivisionByZero` for checked arithmetic
+enum MathError {
+    Other;
+}
+
+i32 main() {
+    u8 x = 1;
+    let _ = x.checked_add(1);
+    return 0;
+}

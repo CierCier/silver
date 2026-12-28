@@ -277,14 +277,14 @@ i32 main() {
 
     i64 huge_size = 2 * 1024 * 1024 + 123;
     u8* huge = alloc<u8>(huge_size);
-    assert_true(huge != (u8*)0, "2MB+ allocation returned non-null");
+    assert_true(huge != null, "2MB+ allocation returned non-null");
     huge[0] = 11;
     huge[huge_size - 1] = 22;
     assert_true(huge[0] == 11, "first byte of huge alloc writable");
     assert_true(huge[huge_size - 1] == 22, "last byte of huge alloc writable");
 
     huge = realloc<u8>(huge, 3 * 1024 * 1024);
-    assert_true(huge != (u8*)0, "realloc of huge block returned non-null");
+    assert_true(huge != null, "realloc of huge block returned non-null");
     assert_true(huge[0] == 11, "realloc preserves huge head byte");
     assert_true(huge[huge_size - 1] == 22, "realloc preserves huge tail byte");
     free(huge);
@@ -293,34 +293,34 @@ i32 main() {
     STDOUT.write_str("\n--- silver_rt_* Frozen Surface ---\n");
 
     u8* dangling = silver_rt_alloc(0, 8);
-    assert_true(dangling != (u8*)0, "silver_rt_alloc(0) returns non-null dangling pointer");
+    assert_true(dangling != null, "silver_rt_alloc(0) returns non-null dangling pointer");
     silver_rt_dealloc(dangling, 0, 8);
 
-    silver_rt_dealloc((u8*)0, 64, 8);
+    silver_rt_dealloc(null, 64, 8);
 
     u8* rt_buf = silver_rt_alloc(100, 16);
-    assert_true(rt_buf != (u8*)0, "silver_rt_alloc(100) returns non-null");
+    assert_true(rt_buf != null, "silver_rt_alloc(100) returns non-null");
     assert_true(((i64)rt_buf % 16) == 0, "silver_rt_alloc respects 16-byte alignment");
     rt_buf[0] = 7;
     rt_buf[99] = 8;
 
     u8* rt_grown = silver_rt_realloc(rt_buf, 100, 10000, 16);
-    assert_true(rt_grown != (u8*)0, "silver_rt_realloc grow returns non-null");
+    assert_true(rt_grown != null, "silver_rt_realloc grow returns non-null");
     assert_true(rt_grown[0] == 7 && rt_grown[99] == 8, "silver_rt_realloc preserves data");
 
     u8* rt_gone = silver_rt_realloc(rt_grown, 10000, 0, 16);
-    assert_true(rt_gone != (u8*)0, "silver_rt_realloc(new_size=0) returns dangling non-null");
+    assert_true(rt_gone != null, "silver_rt_realloc(new_size=0) returns dangling non-null");
 
-    u8* from_null = silver_rt_realloc((u8*)0, 0, 64, 16);
-    assert_true(from_null != (u8*)0, "silver_rt_realloc(null) behaves like alloc");
+    u8* from_null = silver_rt_realloc(null, 0, 64, 16);
+    assert_true(from_null != null, "silver_rt_realloc(null) behaves like alloc");
     silver_rt_dealloc(from_null, 64, 16);
 
-    u8* rt_ret = silver_rt_memset((u8*)0, (u8)1, 8);
-    assert_true(rt_ret == (u8*)0, "silver_rt_memset tolerates null and returns dst");
-    rt_ret = silver_rt_memcpy((u8*)0, (u8*)0, 8);
-    assert_true(rt_ret == (u8*)0, "silver_rt_memcpy tolerates null and returns dst");
-    rt_ret = silver_rt_memmove((u8*)0, (u8*)0, 8);
-    assert_true(rt_ret == (u8*)0, "silver_rt_memmove tolerates null and returns dst");
+    u8* rt_ret = silver_rt_memset(null, (u8)1, 8);
+    assert_true(rt_ret == null, "silver_rt_memset tolerates null and returns dst");
+    rt_ret = silver_rt_memcpy(null, null, 8);
+    assert_true(rt_ret == null, "silver_rt_memcpy tolerates null and returns dst");
+    rt_ret = silver_rt_memmove(null, null, 8);
+    assert_true(rt_ret == null, "silver_rt_memmove tolerates null and returns dst");
 
     u8* mv = alloc<u8>(32);
     for (i32 i = 0; i < 16; i = i + 1) {
@@ -332,7 +332,7 @@ i32 main() {
     free(mv);
 
     assert_eq_i64(silver_rt_strlen("hello"), 5, "silver_rt_strlen counts bytes");
-    assert_eq_i64(silver_rt_strlen((str)0), 0, "silver_rt_strlen(null) is 0");
+    assert_eq_i64(silver_rt_strlen(null), 0, "silver_rt_strlen(null) is 0");
     assert_eq_i64(strlen(""), 0, "strlen of empty string is 0");
 
     // Test: Arena allocation alignment
@@ -364,15 +364,15 @@ i32 main() {
     STDOUT.write_str("\n--- Aligned Zero-Sized Free (PR 7 fix check) ---\n");
     {
         u8* ptr_4096 = silver_rt_alloc(0, 4096);
-        assert_true(ptr_4096 != (u8*)0, "silver_rt_alloc(0, 4096) returns non-null");
+        assert_true(ptr_4096 != null, "silver_rt_alloc(0, 4096) returns non-null");
         assert_true(((i64)ptr_4096 % 4096) == 0, "silver_rt_alloc(0, 4096) is aligned");
         
         u8* ptr_8192 = silver_rt_alloc(0, 8192);
-        assert_true(ptr_8192 != (u8*)0, "silver_rt_alloc(0, 8192) returns non-null");
+        assert_true(ptr_8192 != null, "silver_rt_alloc(0, 8192) returns non-null");
         assert_true(((i64)ptr_8192 % 8192) == 0, "silver_rt_alloc(0, 8192) is aligned");
 
         u8* ptr_huge = silver_rt_alloc(0, 33554432);
-        assert_true(ptr_huge != (u8*)0, "silver_rt_alloc(0, 33554432) returns non-null");
+        assert_true(ptr_huge != null, "silver_rt_alloc(0, 33554432) returns non-null");
         assert_true((i64)ptr_huge < 33554432, "silver_rt_alloc(0, 33554432) returns sentinel below threshold");
         
         free(ptr_4096);
@@ -430,6 +430,21 @@ i32 main() {
         str text = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789x";
         u8 last = 130;
         assert_eq_i64((i64)'x', (i64)text[last], "str index with a u8 of 130");
+    }
+
+    // Ptr<T>, Ptr<const T>, Ptr<T>(expr) casts, and context-typed null.
+    STDOUT.write_str("\n--- Ptr<T> and null ---\n");
+    {
+        Ptr<i64> empty = null;
+        assert_true(empty == null && null == empty, "Ptr<i64> null equality");
+        Ptr<void> raw = malloc(@size(i64));
+        assert_true(raw != null, "Ptr<void> malloc non-null");
+        Ptr<i64> typed = Ptr<i64>(raw);
+        *typed = 1234;
+        Ptr<const i64> readonly = Ptr<const i64>(typed);
+        const i64* as_star = readonly;
+        assert_eq_i64(1234, *as_star, "Ptr<const T> interoperates with const T*");
+        free(Ptr<void>(typed));
     }
 
     return done();

@@ -1,0 +1,4 @@
+// safety: compile-fail
+// error: invalid variant tag "json:empty"; expected "display:text"
+enum Failure { Empty "json:empty"; }
+i32 main() { return 0; }

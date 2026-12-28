@@ -1,0 +1,75 @@
+// safety: run-pass
+//
+// A lambda may store a view in a capture that does not outlive it. What it
+// only reads is not stored, so `limit` can go away first (#331).
+import std.iter;
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+
+void set_from(&mut Holder h, &i64 value) {
+    let set = () => { h.r = value; };
+    set();
+}
+
+// A view of `v` does not borrow `w`.
+i64 separate_captures() {
+    Vec<i64> v;
+    v.push(1);
+    Vec<i64> w;
+    let f = () => {
+        &i64 first = v.get_ref(0);
+        w.push(3);
+        return *first;
+    };
+    return f() + f();
+}
+
+// Only the bound of the function that gets a view says whether it is lent.
+void both<T, F{void(T)}, G{void(&i64)}>(F save, T value, G inspect) {
+    save(move value);
+    i64 local = 0;
+    inspect(&local);
+}
+
+// Replacing the field that a lambda stored a view in ends that borrow.
+i64 replaced() {
+    i64 a = 1;
+    i64 b = 2;
+    Holder h = { .r = &a };
+    let set = (&i64 x) => { h.r = x; };
+    set(&b);
+    h.r = &a;
+    b = 3;
+    return *h.r;
+}
+
+i32 main() {
+    i64 a = 1;
+    i64 b = 2;
+    Holder h = { .r = &a };
+    set_from(&mut h, &b);
+    if (*h.r != 2) { return 1; }
+
+    Vec<i64> v;
+    v.push(3);
+    v.push(9);
+    Vec<&i64> kept;
+    {
+        i64 limit = 5;
+        let add = (&i64 x) => { if (*x > limit) { kept.push(x); } };
+        for (i64 i = 0; i < v.len(); i++) { add(v.get_ref(i)); }
+    }
+    if (kept.len() != 1 || *kept[0] != 9) { return 2; }
+
+    i64 total = 0;
+    v.iter().for_each((x) => { total += x; });
+    v.push(1);
+    if (total != 12) { return 3; }
+    if (separate_captures() != 2) { return 4; }
+    if (replaced() != 1) { return 5; }
+    &i64 view = &a;
+    both((&i64 x) => { h.r = x; }, view, (&i64 _y) => {});
+    if (*h.r != 1) { return 6; }
+    return 0;
+}

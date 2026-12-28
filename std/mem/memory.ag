@@ -114,7 +114,7 @@ void memset_v256(u8* d, u8 value, i64 blocks) {
 
 /// Fill `len` bytes at `dst` with `value`. Returns `dst`. Null-tolerant.
 u8* silver_rt_memset(u8* dst, u8 value, i64 len) {
-    if (dst == (u8*)0) {
+    if (dst == null) {
         return dst;
     }
     u8* result = dst;
@@ -156,7 +156,7 @@ u8* silver_rt_memset(u8* dst, u8 value, i64 len) {
 /// Copy `len` bytes from `src` to `dst` (regions must not overlap).
 /// Returns `dst`. Null-tolerant.
 u8* silver_rt_memcpy(u8* dst, u8* src, i64 len) {
-    if (dst == (u8*)0 || src == (u8*)0) {
+    if (dst == null || src == null) {
         return dst;
     }
     u8* result = dst;
@@ -276,7 +276,7 @@ void memmove_v128_back(u8* dend, u8* send, i64 blocks) {
 /// direction. Returns `dst`. A null `dst` or `src` is a no-op.
 /// Part of the frozen C-ABI runtime surface.
 u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
-    if (dst == (u8*)0 || src == (u8*)0) {
+    if (dst == null || src == null) {
         return dst;
     }
     u8* result = dst;
@@ -370,7 +370,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
 /// without tripping over-reads into poisoned redzones.
 i64 silver_rt_strlen(str s) {
     u8* p = (u8*)s;
-    if (p == (u8*)0) {
+    if (p == null) {
         return 0;
     }
     if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
@@ -453,7 +453,7 @@ i64 mem_find_byte_v256(u8* p, u8 c, i64 blocks) {
 /// Find the first occurrence of byte `c` in the first `n` bytes of `p`.
 /// Returns the byte index, or -1 when absent.
 i64 mem_find_byte(u8* p, u8 c, i64 n) {
-    if (p == (u8*)0 || n <= 0) {
+    if (p == null || n <= 0) {
         return -1;
     }
     if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
@@ -528,7 +528,7 @@ i64 mem_find_byte(u8* p, u8 c, i64 n) {
 /// Find the last occurrence of byte `c` in the first `n` bytes of `p`.
 /// Returns the byte index, or -1 when absent.
 i64 mem_find_byte_back(u8* p, u8 c, i64 n) {
-    if (p == (u8*)0 || n <= 0) {
+    if (p == null || n <= 0) {
         return -1;
     }
     if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
@@ -579,7 +579,7 @@ i64 mem_find_byte_back(u8* p, u8 c, i64 n) {
 
 /// Count occurrences of byte `c` in the first `n` bytes of `p`.
 i64 mem_count_byte(u8* p, u8 c, i64 n) {
-    if (p == (u8*)0 || n <= 0) {
+    if (p == null || n <= 0) {
         return 0;
     }
     if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
@@ -627,7 +627,7 @@ if (@cfg(sanitize.address) || @cfg(sanitize.leak)) {
 u8* memchr(const void* s, i32 c, i64 n) {
     u8* p = (u8*)s;
     i64 idx = mem_find_byte(p, (u8)c, n);
-    if (idx < 0) { return (u8*)0; }
+    if (idx < 0) { return null; }
     return (u8*)((i64)p + idx);
 }
 
@@ -635,7 +635,7 @@ u8* memchr(const void* s, i32 c, i64 n) {
 u8* memrchr(const void* s, i32 c, i64 n) {
     u8* p = (u8*)s;
     i64 idx = mem_find_byte_back(p, (u8)c, n);
-    if (idx < 0) { return (u8*)0; }
+    if (idx < 0) { return null; }
     return (u8*)((i64)p + idx);
 }
 
@@ -692,7 +692,7 @@ u8* memchr(const void* s, i32 c, i64 n) {
     u8* p = (u8*)s;
     i64 idx = mem_find_byte(p, (u8)c, n);
     if (idx < 0) {
-        return (u8*)0;
+        return null;
     }
     return (u8*)((i64)p + idx);
 }
@@ -702,7 +702,7 @@ u8* memrchr(const void* s, i32 c, i64 n) {
     u8* p = (u8*)s;
     i64 idx = mem_find_byte_back(p, (u8)c, n);
     if (idx < 0) {
-        return (u8*)0;
+        return null;
     }
     return (u8*)((i64)p + idx);
 }
@@ -917,6 +917,23 @@ private i64 assert_message_put(u8* buf, i64 n, u8* text) {
     return n;
 }
 
+/// Appends `value` in decimal, which takes up to 39 bytes.
+private i64 assert_message_put_number(u8* buf, i64 n, u128 value) {
+    u8 digits[40];
+    i64 count = 0;
+    while (value > 0 || count == 0) {
+        digits[count] = '0' + u8.low_bits(value % 10);
+        count += 1;
+        value /= 10;
+    }
+    while (count > 0 && n < 480) {
+        count -= 1;
+        buf[n] = digits[count];
+        n += 1;
+    }
+    return n;
+}
+
 /// Called by the compiler's `@assert` expansion when a debug check fails.
 /// Writes `assertion failed at <file>:<line>: <msg>\n` to stderr via raw
 /// write(2) (no stdio dependency), then aborts. In release builds the
@@ -924,7 +941,7 @@ private i64 assert_message_put(u8* buf, i64 n, u8* text) {
 void __silver_assert_failed(str file, i64 line, str msg) {
     u8 buf[512];
     i64 n = assert_message_put(&buf[0], 0, (u8*)"assertion failed at ");
-    if (file != (str)0) {
+    if (file != null) {
         n = assert_message_put(&buf[0], n, (u8*)file);
     }
     if (n < 480) { buf[n] = (u8)':'; n = n + 1; }
@@ -935,10 +952,38 @@ void __silver_assert_failed(str file, i64 line, str msg) {
     while (ln > 0 && nd < 19) { digits[nd] = (u8)((u8)'0' + (u8)(ln % 10)); nd = nd + 1; ln = ln / 10; }
     while (nd > 0 && n < 480) { nd = nd - 1; buf[n] = digits[nd]; n = n + 1; }
     if (n + 1 < 480) { buf[n] = (u8)':'; buf[n + 1] = (u8)' '; n = n + 2; }
-    if (msg != (str)0) {
+    if (msg != null) {
         n = assert_message_put(&buf[0], n, (u8*)msg);
     }
     if (n < 480) { buf[n] = (u8)'\n'; n = n + 1; }
     sys_write(2, (i64)&buf[0], n);
     abort();
+}
+
+/// Called by compiled code instead of an integer division that has no result.
+/// Writes `integer division by zero at <file>:<line>: 10 / 0` to stderr and a
+/// backtrace, then dies like `abort`. `low` and `high` are the halves of the
+/// dividend. In `kind`, 1 means unsigned, 2 a remainder, and 4 that the divisor
+/// is -1 and the quotient overflows.
+void __silver_division_failed(u8* file, i64 line, i64 low, i64 high, i64 kind) {
+    u8 buf[512];
+    bool overflow = (kind & 4) != 0;
+    i64 n = assert_message_put(&buf[0], 0, overflow ? "integer overflow at " : "integer division by zero at ");
+    n = assert_message_put(&buf[0], n, file);
+    n = assert_message_put(&buf[0], n, ":");
+    n = assert_message_put_number(&buf[0], n, u128(u64.same_bits(line)));
+    n = assert_message_put(&buf[0], n, ": ");
+    u128 left = u128(u64.same_bits(high)) << 64 | u128(u64.same_bits(low));
+    if ((kind & 1) == 0 && high < 0) {
+        left = 0 - left;
+        n = assert_message_put(&buf[0], n, "-");
+    }
+    n = assert_message_put_number(&buf[0], n, left);
+    n = assert_message_put(&buf[0], n, (kind & 2) != 0 ? " % " : " / ");
+    n = assert_message_put(&buf[0], n, overflow ? "-1\n" : "0\n");
+    sys_write(2, (i64)&buf[0], n);
+    // The trace starts at the function that divides.
+    silver_print_backtrace(1);
+    sys_kill(sys_getpid(), 6);
+    sys_exit_group(134);
 }

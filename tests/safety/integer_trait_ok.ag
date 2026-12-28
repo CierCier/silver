@@ -1,0 +1,80 @@
+// safety: run-pass
+//
+// `T{Integer}` gives generic code the checked methods, with the results that a
+// direct call has, and a program can implement it for its own type.
+import std.integer;
+
+Result<T, MathError> sum3<T{Integer}>(T a, T b, T c) {
+    match a.checked_add(b) {
+        Ok(sum): { return sum.checked_add(c); },
+        Err(e): { return Err(e); },
+    };
+}
+
+/// Mixes the checked methods with operators and a literal of type `T`.
+Result<T, MathError> average<T{Integer}>(T a, T b) {
+    T half = (a / T(2) + b / T(2));
+    return half.checked_add((a % T(2) + b % T(2)) / T(2));
+}
+
+Result<T, MathError> distance<T{SignedInteger}>(T a, T b) {
+    match a.checked_sub(b) {
+        Ok(d): { return d.checked_abs(); },
+        Err(e): { return Err(e); },
+    };
+}
+
+Result<T, MathError> shifted<T{Integer}>(T value, u32 count) { return value.checked_shl(count); }
+
+/// Hours on a clock, so its arithmetic is not that of an integer type.
+struct Hour { u8 value; }
+impl Hour {
+    Result<Hour, MathError> from(Result<u8, MathError> value) {
+        match value {
+            Ok(v): { return Ok({ .value = v % 24 }); },
+            Err(e): { return Err(e); },
+        };
+    }
+}
+impl Integer for Hour {
+    Result<Hour, MathError> checked_add(self, Hour other) { return Hour.from(self.value.checked_add(other.value)); }
+    Result<Hour, MathError> checked_sub(self, Hour other) { return Hour.from(self.value.checked_sub(other.value)); }
+    Result<Hour, MathError> checked_mul(self, Hour other) { return Hour.from(self.value.checked_mul(other.value)); }
+    Result<Hour, MathError> checked_div(self, Hour other) { return Hour.from(self.value.checked_div(other.value)); }
+    Result<Hour, MathError> checked_rem(self, Hour other) { return Hour.from(self.value.checked_rem(other.value)); }
+    Result<Hour, MathError> checked_neg(self) { return Hour.from(self.value.checked_neg()); }
+    Result<Hour, MathError> checked_shl(self, u32 count) { return Hour.from(self.value.checked_shl(count)); }
+    Result<Hour, MathError> checked_shr(self, u32 count) { return Hour.from(self.value.checked_shr(count)); }
+}
+
+// A type without the built-in method can have one from any trait.
+trait Finite { Result<Self, MathError> checked_mul(self, Self other); }
+impl Finite for f64 {
+    Result<f64, MathError> checked_mul(self, f64 other) {
+        f64 product = self * other;
+        if (product - product != 0.0) { return Err(MathError.Overflow); }
+        return Ok(product);
+    }
+}
+
+i32 main() {
+    u8 a = 200;
+    if (sum3<i32>(1, 2, 3).unwrap() != 6) { return 1; }
+    if (sum3(a, 50, 5).unwrap() != 255 || sum3(a, 50, 6).unwrap_err() != MathError.Overflow) { return 2; }
+    if (average<u8>(255, 253).unwrap() != 254 || average<i64>(-4, 2).unwrap() != -1) { return 3; }
+    if (distance<i8>(-100, 27).unwrap() != 127) { return 4; }
+    if (distance<i8>(-101, 27).unwrap_err() != MathError.Overflow) { return 5; }
+    if (distance<i8>(-102, 27).unwrap_err() != MathError.Underflow) { return 6; }
+    if (shifted<u128>(1, 127).unwrap() >> 127 != 1) { return 7; }
+    if (shifted<i32>(1, 32).unwrap_err() != MathError.Overflow) { return 8; }
+
+    Hour late = { .value = 23 };
+    Hour next = { .value = 2 };
+    if (sum3(late, next, next).unwrap().value != 3) { return 9; }
+    if (sum3(next, late, { .value = 255 }).unwrap_err() != MathError.Overflow) { return 10; }
+
+    f64 big = 1000000.0;
+    if (big.checked_mul(2.0).unwrap() != 2000000.0) { return 11; }
+    if (big.checked_mul(1.0 / 0.0).unwrap_err() != MathError.Overflow) { return 12; }
+    return 0;
+}

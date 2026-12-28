@@ -1,6 +1,7 @@
 //! Call expressions: what is being called, and the checks each form adds
 //! around overload resolution.
 
+use super::overload::MethodSite;
 use super::*;
 
 /// `name(P, Q)`, as overload errors list a candidate.
@@ -103,6 +104,9 @@ impl TypeChecker {
         arguments: &[ast::Expression],
         expected: Option<&Type>,
     ) -> Type {
+        if let Some(result) = self.check_numeric_cast(expr, function, arguments, None) {
+            return result;
+        }
         let checked_callee = (!matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(_)))
             .then(|| self.check_expr(function, None));
         if let Some(result) = self.check_lambda_call(function, arguments, expr.span, checked_callee.as_ref()) {
@@ -175,6 +179,7 @@ impl TypeChecker {
         record_contextual_literal_types(arguments, params, None);
         for (i, (param_ty, arg_ty)) in params.iter().zip(&arg_types).enumerate() {
             self.capture_argument(&arguments[i], param_ty);
+            self.reject_pointer_argument(&arguments[i], param_ty);
             // A literal argument fills the parameter when its value fits, as
             // in a named call (#214).
             if !self.is_assignable(param_ty, arg_ty)
@@ -203,7 +208,10 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(index, arg)| {
-                if matches!(arg.kind.as_ref(), ast::ExpressionKind::Lambda { .. }) {
+                if matches!(
+                    arg.kind.as_ref(),
+                    ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Literal(ast::Literal::Null)
+                ) {
                     self.check_expr(arg, params.get(index))
                 } else {
                     self.check_expr_with_literal_naturals(arg)
@@ -227,6 +235,10 @@ impl TypeChecker {
                     return self
                         .resolve_overload_with_explicit(function, ident, &explicit, None, arguments, expr.span)
                         .0;
+                }
+                [ident] if ident.name == "Ptr" => {
+                    let count = named.generics.as_ref().map_or(0, Vec::len);
+                    msg::ptr_arity(count)
                 }
                 [ident] => msg::type_not_callable(&ident.name).into(),
                 _ => "cannot call a namespaced type path; calls must use a single function name".into(),
@@ -255,6 +267,7 @@ impl TypeChecker {
         let arg_types = self.check_indirect_arguments(arguments, params);
         for (i, (param_ty, arg_ty)) in params.iter().zip(&arg_types).enumerate() {
             self.capture_argument(&arguments[i], param_ty);
+            self.reject_pointer_argument(&arguments[i], param_ty);
             let literal_ok = Self::literal_integer_value(&arguments[i]).is_some_and(|value| {
                 matches!(param_ty, Type::Primitive(prim) if Self::integer_value_fits(value, prim))
             });
@@ -279,6 +292,12 @@ impl TypeChecker {
         arguments: &[ast::Expression],
         expected: Option<&Type>,
     ) -> Type {
+        if matches!(method.name.as_str(), "low_bits" | "same_bits")
+            && let Some(result) =
+                self.check_numeric_cast(expr, receiver, arguments, Some(&method.name))
+        {
+            return result;
+        }
         let style = self.method_call_style(receiver);
         // What this call's result must become: its own expected type, or the
         // one the calls chained after it pass back (#210).
@@ -321,6 +340,11 @@ impl TypeChecker {
             self.error(msg::unknown_task_method(&method.name), method.span);
             return Type::Unknown;
         }
+        if style == MethodCallStyle::Instance
+            && let Some(result) = self.check_checked_math(expr, &receiver_ty, method, arguments)
+        {
+            return result;
+        }
         // A type parameter named like an enum is not that enum.
         if let Type::Named { path, .. } = &receiver_ty
             && let [enum_name] = path.as_slice()
@@ -335,7 +359,7 @@ impl TypeChecker {
             self.error(msg::packed_field_method(&method.name, &receiver_ty), expr.span);
             return Type::Unknown;
         }
-        self.resolve_method_overload(&receiver_ty, method, arguments, style, expected, chain.as_ref(), expr.span)
+        self.resolve_method_overload(&receiver_ty, method, arguments, style, expected, chain.as_ref(), MethodSite::of(expr, expr.span))
     }
 
     /// `Enum.Variant(...)`.
@@ -355,9 +379,19 @@ impl TypeChecker {
         };
         let receiver_mapping: HashMap<String, Type> =
             type_params.iter().cloned().zip(generics.iter().cloned()).collect();
+        let mut arg_mapping = receiver_mapping.clone();
+        if arg_mapping.is_empty()
+            && let Some(Type::Named { path: expected_path, generics: expected_args }) = expected
+            && expected_path == path
+            && expected_args.len() == type_params.len()
+        {
+            for (param, argument) in type_params.iter().zip(expected_args) {
+                arg_mapping.insert(param.clone(), argument.clone());
+            }
+        }
         let expected_types: Vec<Type> = payload
             .iter()
-            .map(|ty| Type::from_ast(ty).substitute(&receiver_mapping))
+            .map(|ty| Type::from_ast(ty).substitute(&arg_mapping))
             .collect();
         if arguments.len() != payload.len() {
             self.error(msg::variant_arg_count_mismatch(&variant.name, payload.len(), arguments.len()), expr.span);
@@ -366,6 +400,9 @@ impl TypeChecker {
         let mut arg_types = Vec::with_capacity(arguments.len());
         for (i, arg) in arguments.iter().enumerate() {
             let arg_ty = self.check_expr(arg, expected_types.get(i));
+            if let Some(payload) = expected_types.get(i) {
+                self.reject_raw_pointer(arg, payload);
+            }
             self.check_payload_moved(arg, &arg_ty);
             arg_types.push(arg_ty);
         }

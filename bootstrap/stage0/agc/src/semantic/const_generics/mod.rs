@@ -49,6 +49,7 @@ fn expr(kind: E, span: Span) -> Expression {
         kind: Box::new(kind),
         span,
         ty: Default::default(),
+        methods: Default::default(),
     }
 }
 fn named(name: &str, span: Span) -> Type {
@@ -1104,16 +1105,16 @@ pub fn lower(
         {
             local_kernel_bodies.insert(n.name.clone(), item.clone());
         }
-        let copy = (public && span.file == source).then(|| item.clone());
-        if engine.register(item, &mut ordinary)? && span.file == source {
+        let is_own = crate::lexer::belongs_to(span.file, source);
+        let copy = (public && is_own).then(|| item.clone());
+        if engine.register(item, &mut ordinary)? && is_own {
             if !public {
                 private.extend(name.map(|n| n.name));
-            } else if let Some(file) = crate::lexer::source_file(source)
-                && let Some(src) = file.text.get(span.start..span.end)
+            } else if let Some(src) = crate::lexer::slice_span(span)
                 && !src.is_empty()
                 && let Some(copy) = copy
             {
-                engine.lowered.published.templates.push(src.to_owned());
+                engine.lowered.published.templates.push(src);
                 published.push((name.map_or(span, |n| n.span), copy));
             }
         }
@@ -1145,6 +1146,7 @@ pub fn lower(
         if engine.pending.is_empty() {
             let copied = super::trait_defaults::materialize_instances(
                 &mut ordinary,
+                imports,
                 &std::mem::take(&mut instances),
             );
             if copied.is_empty() {

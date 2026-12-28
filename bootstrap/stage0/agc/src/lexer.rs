@@ -64,6 +64,7 @@ pub enum Token {
     In,
     True,
     False,
+    Null,
     // Spawn/join keywords (fearless concurrency): `launch` starts a detached
     // OS thread running the wrapped call; `wait` joins a Task and reads its
     // result.
@@ -357,6 +358,8 @@ pub fn line_col_at(text: &str, offset: usize) -> (u32, u32) {
 pub struct SourceFile {
     pub path: String,
     pub text: String,
+    /// The file that generated this synthetic source, if any.
+    pub owner: Option<u32>,
 }
 
 thread_local! {
@@ -368,17 +371,25 @@ thread_local! {
 /// id 0 is reserved for synthetic/unregistered spans). Re-registering the
 /// same path returns the existing id.
 pub fn register_source(path: &str, text: &str) -> u32 {
-    register_unless(path, text, |file| file.path == path)
+    register_unless(path, text, None, |file| file.owner.is_none() && file.path == path)
 }
 
 /// Register a source fragment (such as a macro or generic template parsed
 /// from a module artifact). Deduplicates by both `path` and `text`, so
 /// separate fragments from the same file keep their own spans and text.
 pub fn register_source_fragment(path: &str, text: &str) -> u32 {
-    register_unless(path, text, |file| file.path == path && file.text == text)
+    register_unless(path, text, None, |file| file.owner.is_none() && file.path == path && file.text == text)
 }
 
-fn register_unless(path: &str, text: &str, known: impl Fn(&SourceFile) -> bool) -> u32 {
+/// Register generated source owned by `owner` (such as a synthesized `impl`
+/// for a type declared in `owner`). It keeps its own text and spans while
+/// module export and ownership checks still see `owner`.
+pub fn register_derived_source(owner: u32, path: &str, text: &str) -> u32 {
+    let owner = Some(owner).filter(|&id| id != 0);
+    register_unless(path, text, owner, |file| file.owner == owner && file.path == path && file.text == text)
+}
+
+fn register_unless(path: &str, text: &str, owner: Option<u32>, known: impl Fn(&SourceFile) -> bool) -> u32 {
     SOURCE_REGISTRY.with(|registry| {
         let mut files = registry.borrow_mut();
         if let Some(index) = files.iter().position(known) {
@@ -387,6 +398,7 @@ fn register_unless(path: &str, text: &str, known: impl Fn(&SourceFile) -> bool) 
         files.push(SourceFile {
             path: path.to_string(),
             text: text.to_string(),
+            owner,
         });
         files.len() as u32
     })
@@ -398,6 +410,23 @@ pub fn source_file(file: u32) -> Option<SourceFile> {
         return None;
     }
     SOURCE_REGISTRY.with(|registry| registry.borrow().get(file as usize - 1).cloned())
+}
+
+/// Whether `file` is `owner` or generated source derived from `owner`.
+pub fn belongs_to(file: u32, owner: u32) -> bool {
+    file == owner
+        || SOURCE_REGISTRY.with(|registry| {
+            let index = (file as usize).checked_sub(1);
+            index.and_then(|index| registry.borrow().get(index)?.owner) == Some(owner)
+        })
+}
+
+/// The registered source text covered by `span`, if any.
+pub fn slice_span(span: Span) -> Option<String> {
+    let index = (span.file as usize).checked_sub(1)?;
+    SOURCE_REGISTRY.with(|registry| {
+        registry.borrow().get(index)?.text.get(span.start..span.end).map(str::to_string)
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -757,6 +786,7 @@ impl Lexer {
             "macro" => Token::Macro,
             "true" => Token::True,
             "false" => Token::False,
+            "null" => Token::Null,
             "launch" => Token::Launch,
             "wait" => Token::Wait,
 
@@ -968,6 +998,7 @@ impl fmt::Display for Token {
             Token::CharLiteral(c) => write!(f, "'{}'", c),
             Token::Lifetime(l) => write!(f, "'{}", l),
             Token::BoolLiteral(b) => write!(f, "{}", b),
+            Token::Null => write!(f, "null"),
             Token::Identifier(s) => write!(f, "{}", s),
             _ => write!(f, "{:?}", self),
         }

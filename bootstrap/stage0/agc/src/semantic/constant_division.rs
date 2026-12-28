@@ -1,0 +1,262 @@
+//! Integer divisions that a constant divisor makes fail whenever they run.
+//!
+//! The generated code stops on these at run time (`expr.divide`). This pass
+//! reports the ones the compiler can see. Code that a constant condition keeps
+//! from running is skipped, so `LIMIT == 0 ? 0 : n / LIMIT` is fine for any `LIMIT`.
+
+use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, ProgramConsts, fold_const_int};
+use crate::diagnostics::{Diagnostic, messages as msg};
+use crate::parser::ast::{self, BinaryOperator as Op, ExpressionKind as E, StatementKind};
+use crate::parser::visit::{Visit, walk_expression, walk_function, walk_local};
+use crate::semantic::const_generics::flow::pattern_names;
+
+pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
+    let mut finder = Finder {
+        constants: ProgramConsts::new(program),
+        locals: Vec::new(),
+        errors: Vec::new(),
+    };
+    program.items.iter().for_each(|item| finder.item(item));
+    finder.errors
+}
+
+struct Finder<'a> {
+    constants: ProgramConsts<'a>,
+    /// The locals in scope, innermost last, each with its value if it is a
+    /// constant.
+    locals: Vec<(&'a str, Option<ConstOperand>)>,
+    errors: Vec<Diagnostic>,
+}
+
+impl ConstEnv for Finder<'_> {
+    fn shape(&mut self, ty: &ast::Type) -> Option<ConstIntShape> {
+        ConstIntShape::primitive(ty)
+    }
+
+    fn reference(&mut self, name: &str) -> Option<ConstOperand> {
+        match self.locals.iter().rev().find(|(local, _)| *local == name) {
+            Some((_, value)) => *value,
+            None => self.constants.reference(name),
+        }
+    }
+}
+
+impl<'a> Finder<'a> {
+    /// The value of `expr` as `shape`, unless it depends on the argument of a
+    /// const generic: the body is written for every argument, so a division
+    /// that fails for one of them is left to the run-time check.
+    fn value(&mut self, expr: &ast::Expression, shape: ConstIntShape) -> Option<i128> {
+        if names_const_argument(expr) { None } else { fold_const_int(self, expr, shape) }
+    }
+
+    fn condition(&mut self, expr: &ast::Expression) -> Option<bool> {
+        self.value(expr, ConstIntShape::BOOL).map(|value| value != 0)
+    }
+
+    fn declare(&mut self, name: &'a str, value: Option<ConstOperand>) {
+        self.locals.push((name, value));
+    }
+
+    fn declare_pattern(&mut self, pattern: &'a ast::Pattern) {
+        let mut names = Vec::new();
+        pattern_names(pattern, &mut names);
+        names.into_iter().for_each(|name| self.declare(&name.name, None));
+    }
+
+    /// Runs `visit`, then forgets the locals it declared.
+    fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
+        let outer = self.locals.len();
+        visit(self);
+        self.locals.truncate(outer);
+    }
+
+    /// Whether `statement` stops the rest of its block from running, as
+    /// `if (LIMIT == 0) { return 0; }` does.
+    fn ends_block(&mut self, statement: &ast::Statement) -> bool {
+        if let StatementKind::Expression(value) = &statement.kind
+            && let E::If { condition, then_branch, else_branch } = value.kind.as_ref()
+            && let Some(known) = self.condition(condition)
+        {
+            let taken = if known { Some(then_branch) } else { else_branch.as_ref() };
+            return taken.is_some_and(block_leaves);
+        }
+        leaves(statement)
+    }
+
+    fn check_division(&mut self, left: &'a ast::Expression, right: &'a ast::Expression, ty: &ast::Type) {
+        let Some(shape) = ConstIntShape::primitive(ty) else {
+            return;
+        };
+        match self.value(right, shape) {
+            Some(0) => self.errors.push(Diagnostic::error(right.span, msg::const_generics::ZERO)),
+            Some(-1) if !shape.unsigned => {
+                let lowest = -1i128 << (shape.bits - 1);
+                if self.value(left, shape) == Some(lowest) {
+                    let ty = crate::types::Type::from_ast(ty);
+                    self.errors
+                        .push(Diagnostic::error(left.span.extend_to(&right.span), msg::quotient_overflows(lowest, ty)));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `expr` holds a number that replaced the name of a const parameter.
+fn names_const_argument(expr: &ast::Expression) -> bool {
+    let mut found = matches!(expr.kind.as_ref(), E::Literal(ast::Literal::Integer(_)))
+        && crate::lexer::slice_span(expr.span)
+            .is_some_and(|text| text.starts_with(|c: char| c.is_alphabetic() || c == '_'));
+    expr.for_each_child(&mut |child| found |= names_const_argument(child));
+    found
+}
+
+/// Whether control never goes past `statement`, whatever its conditions are.
+fn leaves(statement: &ast::Statement) -> bool {
+    match &statement.kind {
+        StatementKind::Return(_) | StatementKind::Break(_) | StatementKind::Continue => true,
+        StatementKind::Block(block) => block_leaves(block),
+        StatementKind::Expression(value) => expression_leaves(value),
+        _ => false,
+    }
+}
+
+fn expression_leaves(value: &ast::Expression) -> bool {
+    match value.kind.as_ref() {
+        E::Block(block) => block_leaves(block),
+        E::If { then_branch, else_branch: Some(other), .. } => block_leaves(then_branch) && block_leaves(other),
+        E::Match { arms, .. } => arms.iter().all(|arm| expression_leaves(&arm.body)),
+        _ => super::move_check::is_noreturn_call(value),
+    }
+}
+
+fn block_leaves(block: &ast::Block) -> bool {
+    block.statements.iter().any(leaves)
+}
+
+impl<'a> Visit<'a> for Finder<'a> {
+    fn function(
+        &mut self,
+        generics: Option<&'a ast::Generics>,
+        parameters: &'a [ast::Parameter],
+        return_type: Option<&'a ast::Type>,
+        body: Option<&'a ast::Block>,
+    ) {
+        let outer = std::mem::take(&mut self.locals);
+        for parameter in generics.into_iter().flat_map(|generics| &generics.params) {
+            if let ast::GenericParam::Const { name, .. } = parameter {
+                self.declare(&name.name, None);
+            }
+        }
+        parameters.iter().for_each(|parameter| self.declare(&parameter.name.name, None));
+        walk_function(self, parameters, return_type, body);
+        self.locals = outer;
+    }
+
+    fn block(&mut self, block: &'a ast::Block) {
+        self.scoped(|finder| {
+            for statement in &block.statements {
+                finder.statement(statement);
+                if finder.ends_block(statement) {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn local(&mut self, local: &'a ast::LetStatement) {
+        walk_local(self, local);
+        let ast::PatternKind::Identifier(name) = &local.pattern.kind else {
+            return self.declare_pattern(&local.pattern);
+        };
+        let constant = match (&local.type_annotation, &local.initializer) {
+            (Some(ty), Some(value)) if !local.is_mutable && !local.is_volatile => ConstIntShape::primitive(ty)
+                .and_then(|shape| Some(ConstOperand::typed(self.value(value, shape)?, shape))),
+            _ => None,
+        };
+        self.declare(&name.name, constant);
+    }
+
+    fn expression(&mut self, expression: &'a ast::Expression) {
+        match expression.kind.as_ref() {
+            E::If { condition, then_branch, else_branch } => {
+                self.expression(condition);
+                let known = self.condition(condition);
+                if known != Some(false) {
+                    self.block(then_branch);
+                }
+                if let Some(block) = else_branch
+                    && known != Some(true)
+                {
+                    self.block(block);
+                }
+            }
+            E::Ternary { condition, then_expr, else_expr } => {
+                self.expression(condition);
+                let known = self.condition(condition);
+                if known != Some(false) {
+                    self.expression(then_expr);
+                }
+                if known != Some(true) {
+                    self.expression(else_expr);
+                }
+            }
+            E::While { condition, body } => {
+                self.expression(condition);
+                if self.condition(condition) != Some(false) {
+                    self.block(body);
+                }
+            }
+            E::For { init, condition, increment, body } => self.scoped(|finder| {
+                finder.local(init);
+                finder.expression(condition);
+                if finder.condition(condition) != Some(false) {
+                    finder.expression(increment);
+                    finder.block(body);
+                }
+            }),
+            E::ForIn { binding, iterable, body, .. } => {
+                self.expression(iterable);
+                self.scoped(|finder| {
+                    finder.declare(&binding.name, None);
+                    finder.block(body);
+                });
+            }
+            E::Match { expression, arms } => {
+                self.expression(expression);
+                for arm in arms {
+                    self.scoped(|finder| {
+                        finder.declare_pattern(&arm.pattern);
+                        if let Some(guard) = &arm.guard {
+                            finder.expression(guard);
+                        }
+                        finder.expression(&arm.body);
+                    });
+                }
+            }
+            E::Lambda { parameters, body } => self.scoped(|finder| {
+                parameters.iter().for_each(|parameter| finder.declare(&parameter.name.name, None));
+                finder.block(body);
+            }),
+            E::Binary { left, operator: operator @ (Op::LogicalAnd | Op::LogicalOr), right } => {
+                self.expression(left);
+                if self.condition(left) != Some(*operator == Op::LogicalOr) {
+                    self.expression(right);
+                }
+            }
+            E::Binary { left, operator: Op::Divide | Op::Modulo, right } => {
+                walk_expression(self, expression);
+                if let Some(ty) = expression.ty.get() {
+                    self.check_division(left, right, &ty);
+                }
+            }
+            E::Binary { left, operator: Op::DivideAssign | Op::ModuloAssign, right } => {
+                walk_expression(self, expression);
+                if let Some(ty) = left.ty.get() {
+                    self.check_division(left, right, &ty);
+                }
+            }
+            _ => walk_expression(self, expression),
+        }
+    }
+}

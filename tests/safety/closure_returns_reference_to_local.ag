@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: 10:12: returned reference does not outlive the function
+// error: 16:12: returned reference does not outlive the function
+//
+// `() => &n` returns a reference into the function that made the lambda. It
+// had the type of a raw pointer, and code generation failed (#331).
+&i64 leak() {
+    i64 n = 1;
+    let read = () => &n;
+    return read();
+}
+
+&i64 leak_match(bool first) {
+    i64 n = 1;
+    let read = () => match first { true: &n, false: &n };
+    return read();
+}
+
+i32 main() { return (i32)(*leak() + *leak_match(true)); }

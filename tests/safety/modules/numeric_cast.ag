@@ -1,0 +1,6 @@
+T cast_zero<T>() { return T(0); }
+T cast_identity<T>(T value) { return T(value); }
+Result<u8, CastError> cast_byte<T>(T _unused, i64 value) {
+    return u8(value);
+}
+enum WireTag { A = 200; B = 202; }

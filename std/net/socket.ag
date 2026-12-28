@@ -49,44 +49,44 @@ impl Socket {
     /// Returns true when the socket is closed or failed to open.
     bool invalid(*self) { return !self.valid(); }
 
-    /// Set socket option. No-op on invalid sockets.
+    /// Best effort. Use `try_setsockopt` when failure must be reported.
     void set_opt(*self, SocketOptionLevel level, SocketOption optname, void* optval, i64 optlen) {
         if (self.invalid()) { return; }
-        try_setsockopt(self.fd, level, optname, optval, optlen);
+        let _ = try_setsockopt(self.fd, level, optname, optval, optlen);
     }
 
-    /// Set receive timeout in seconds.
+    /// Request a receive timeout (best effort) in seconds.
     void set_recv_timeout(*self, i64 sec) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = sec, .tv_usec = 0 };
-        try_setsockopt(self.fd, SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, (void*)&tv, 16);
     }
 
-    /// Set receive timeout in milliseconds.
+    /// Request a receive timeout (best effort) in milliseconds.
     void set_recv_timeout_ms(*self, i64 ms) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
-        try_setsockopt(self.fd, SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, (void*)&tv, 16);
     }
 
-    /// Set send timeout in seconds (SO_SNDTIMEO).
+    /// Request a send timeout (best effort) in seconds (SO_SNDTIMEO).
     void set_send_timeout(*self, i64 sec) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = sec, .tv_usec = 0 };
-        try_setsockopt(self.fd, SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, (void*)&tv, 16);
     }
 
-    /// Set send timeout in milliseconds (SO_SNDTIMEO).
+    /// Request a send timeout (best effort) in milliseconds (SO_SNDTIMEO).
     void set_send_timeout_ms(*self, i64 ms) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
-        try_setsockopt(self.fd, SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, (void*)&tv, 16);
     }
 
     /// Close the socket. Idempotent.
     void close(*self) {
         if (self.invalid()) { return; }
-        try_close(self.fd);
+        let _ = try_close(self.fd);
         self.fd = -1;
         self.is_open = false;
     }
@@ -94,11 +94,7 @@ impl Socket {
 
 impl Drop for Socket {
     void drop(*self) {
-        if (self.is_open && self.fd >= 0) {
-            try_close(self.fd);
-            self.fd = -1;
-            self.is_open = false;
-        }
+        self.close();
     }
 }
 
@@ -200,7 +196,7 @@ impl UdpSocket {
     /// Send `len` bytes to the connected peer address.
     i64 send(*self, u8* buf, i64 len) {
         if (self.sock.invalid()) { return -EINVAL; }
-        Result<i64, Error> r = try_sendto(self.sock.fd, (void*)buf, len, 0, (void*)0, 0);
+        Result<i64, Error> r = try_sendto(self.sock.fd, (void*)buf, len, 0, null, 0);
         if (r.is_err()) { return -r.errno(); }
         return r.value();
     }
@@ -208,7 +204,7 @@ impl UdpSocket {
     /// Receive up to `len` bytes from the connected peer address.
     i64 recv(*self, u8* buf, i64 len) {
         if (self.sock.invalid()) { return -EINVAL; }
-        Result<i64, Error> r = try_recvfrom(self.sock.fd, (void*)buf, len, 0, (void*)0, (u32*)0);
+        Result<i64, Error> r = try_recvfrom(self.sock.fd, (void*)buf, len, 0, null, null);
         if (r.is_err()) { return -r.errno(); }
         return r.value();
     }
@@ -236,7 +232,7 @@ impl UdpSocket {
         Result<i64, Error> r = try_recvfrom(
             self.sock.fd, (void*)buf, len, 0, (void*)&storage[0], &addr_len);
         if (r.is_err()) { return -r.errno(); }
-        if (src != (SocketAddr*)0 && addr_len >= 2) {
+        if (src != null && addr_len >= 2) {
             socket_decode_addr(&storage[0], src);
         }
         return r.value();
@@ -282,12 +278,12 @@ impl UdpSocket {
         };
     }
 
-    /// Set receive timeout in seconds (SO_RCVTIMEO).
+    /// Request a receive timeout (best effort) in seconds (SO_RCVTIMEO).
     void set_recv_timeout(*self, i64 sec) {
         self.sock.set_recv_timeout(sec);
     }
 
-    /// Set send timeout in seconds (SO_SNDTIMEO).
+    /// Request a send timeout (best effort) in seconds (SO_SNDTIMEO).
     void set_send_timeout(*self, i64 sec) {
         self.sock.set_send_timeout(sec);
     }

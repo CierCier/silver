@@ -37,7 +37,8 @@ struct BtLine {
 }
 
 /// Spilled arguments: per function {start, count, args}, each arg = {name,
-/// rbp-relative frame offset, byte size}.
+/// rbp-relative frame offset, bytes of the integer}. Negative bytes mean a signed
+/// integer, and 0 a value that is no integer.
 struct BtArg {
     u8* name;
     i64 fbreg;
@@ -104,6 +105,35 @@ void bt_write_dec(i64 fd, i64 value) {
         buf[at] = (u8)'-';
     }
     sys_write(fd, (i64)&buf[at], 20 - at);
+}
+
+/// Writes the little-endian integer at `slot` in decimal. Negative `bytes` mean
+/// that it is signed.
+void bt_write_slot(i64 fd, u8* slot, i64 bytes) {
+    bool signed = bytes < 0;
+    i64 count = signed ? -bytes : bytes;
+    u128 value = 0;
+    for (i64 k = 0; k < count; k += 1) {
+        value = value | u128(slot[k]) << k * 8;
+    }
+    bool negative = signed && slot[count - 1] >= 128;
+    if (negative) {
+        value = 0 - value;
+        // Only the bytes of the slot take part.
+        if (count < 16) { value = value & ((u128(1) << count * 8) - 1); }
+    }
+    u8 buf[40];
+    i64 at = 40;
+    while (at == 40 || value != 0) {
+        at -= 1;
+        buf[at] = '0' + u8.low_bits(value % 10);
+        value /= 10;
+    }
+    if (negative) {
+        at -= 1;
+        buf[at] = '-';
+    }
+    sys_write(fd, (i64)&buf[at], 40 - at);
 }
 
 /// Write `b` as two lowercase hex digits (no 0x prefix).
@@ -448,20 +478,11 @@ void bt_print_args(i64 fd, i64 callee_rbp, i64 fn_addr) {
             BtArg a = fa.args[j];
             bt_write_cstr(fd, a.name);
             bt_write_cstr(fd, (u8*)"=");
-            // Assemble the little-endian slot into an unsigned value.
-            i64 fbreg = a.fbreg;
-            i64 nbytes = a.size;
-            u8* slot = (u8*)(callee_rbp + fbreg);
-            if (nbytes > 8) { nbytes = 8; }
-            if (nbytes < 1) { nbytes = 1; }
-            i64 value = 0;
-            i64 k = 0;
-            while (k < nbytes) {
-                i64 b = (i64)slot[k];
-                value = value | (b << (k * 8));
-                k = k + 1;
+            if (a.size == 0) {
+                bt_write_cstr(fd, "?");
+            } else {
+                bt_write_slot(fd, Ptr<u8>(callee_rbp + a.fbreg), a.size);
             }
-            bt_write_dec(fd, value);
             j = j + 1;
             if (j < fa.count) { bt_write_cstr(fd, (u8*)" "); }
         }
@@ -513,10 +534,10 @@ void silver_print_backtrace(i64 skip) {
                 bt_write_cstr(fd, (u8*)"  ");
                 BtEntry e = __silver_bt_entries[idx];
                 bt_write_cstr(fd, e.name);
-                u8* line_file = (u8*)0;
+                u8* line_file = null;
                 i64 line_num = 0;
                 bt_line_lookup(e.addr, ret_addr, &line_file, &line_num);
-                if (line_num > 0 && line_file != (u8*)0) {
+                if (line_num > 0 && line_file != null) {
                     bt_write_cstr(fd, (u8*)" at ");
                     bt_write_cstr(fd, line_file);
                     bt_write_cstr(fd, (u8*)":");
@@ -604,9 +625,9 @@ void silver_print_backtrace(i64 skip) {
         // frame-pointer=all — is exactly the rebased rbp the args table's
         // fbreg offsets are relative to.
         u64 imgbase = 0;
-        void* fn_entry = win_RtlLookupFunctionEntry((u64)rip, &imgbase, (void*)0);
+        void* fn_entry = win_RtlLookupFunctionEntry((u64)rip, &imgbase, null);
         i64 establisher = 0;
-        if (fn_entry == (void*)0) {
+        if (fn_entry == null) {
             // Leaf frame without unwind info: the return address into its
             // caller sits at [rsp]. Print the leaf's own address, advance
             // Rsp past the return-address slot, and continue with the
@@ -640,9 +661,9 @@ void silver_print_backtrace(i64 skip) {
             frame = frame + 1;
             continue;
         }
-        void* handler_data = (void*)0;
+        void* handler_data = null;
         u64 establisher_frame = 0;
-        win_RtlVirtualUnwind(0, imgbase, (u64)rip, fn_entry, ctx, &handler_data, &establisher_frame, (void*)0);
+        win_RtlVirtualUnwind(0, imgbase, (u64)rip, fn_entry, ctx, &handler_data, &establisher_frame, null);
         // The Windows DWARF emits fbreg relative to the CFA, which equals
         // the caller's rsp restored by the unwind (post-unwind Rsp).
         i64* rsp_q = (i64*)ctx;
@@ -656,10 +677,10 @@ void silver_print_backtrace(i64 skip) {
                 bt_write_cstr(fd, (u8*)"  ");
                 BtEntry e = __silver_bt_entries[idx];
                 bt_write_cstr(fd, e.name);
-                u8* line_file = (u8*)0;
+                u8* line_file = null;
                 i64 line_num = 0;
                 bt_line_lookup(e.addr, rip, &line_file, &line_num);
-                if (line_num > 0 && line_file != (u8*)0) {
+                if (line_num > 0 && line_file != null) {
                     bt_write_cstr(fd, (u8*)" at ");
                     bt_write_cstr(fd, line_file);
                     bt_write_cstr(fd, (u8*)":");

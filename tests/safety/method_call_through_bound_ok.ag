@@ -1,0 +1,47 @@
+// safety: run-pass
+// A call through a trait bound keeps its type arguments when each instance of
+// the body gets the method of its own type, also a default of the trait.
+struct T { i8 a; i8 b; i8 c; }
+
+trait Echo {
+    i64 id(&self);
+    i64 echo<U>(&self, U x);
+    i64 twice<U>(&self, U x) { return self.id() * 100 + self.echo(x) * 2; }
+    i64 stat<U>(U x);
+}
+struct S { i32 n; }
+struct Box<T> { T value; }
+impl Echo for S {
+    i64 id(&self) { return 1; }
+    i64 echo<U>(&self, U _x) { return @size(U); }
+    i64 stat<U>(U _x) { return 10 + @size(U); }
+}
+impl<T> Echo for Box<T> {
+    i64 id(&self) { return @size(T); }
+    i64 echo<U>(&self, U _x) { return @size(T) * 10 + @size(U); }
+    i64 stat<U>(U _x) { return 1000 + @size(T) * 10 + @size(U); }
+}
+
+i64 direct<P{Echo}, T>(&P p, T x) { return p.echo(x); }
+i64 nested<T{Echo}, P>(&T p, P x) { return direct(p, x) * 1000 + p.twice(x); }
+i64 statics<P{Echo}, T>(&P _p, T x) { return P.stat(x); }
+i64 boxed<T{Copy}, U>(T value, U x) { Box<T> box = { .value = value }; return nested(&box, x); }
+
+// The impl asks for a bound that the caller has.
+struct Held<T> { T value; }
+impl<T{Echo}> Held<T> { i64 ask<U>(&self, U x) { return self.value.echo(x) + 1; } }
+i64 held<P{Copy, Echo}, T>(P p, T x) { Held<P> held = { .value = p }; return held.ask(x); }
+
+i32 main() {
+    S s = { .n = 1 };
+    T t = { .a = 1, .b = 2, .c = 3 };
+    i64 whole = 1;
+    i16 small = 1;
+    Box<i16> box = { .value = 1 };
+    if (direct(&s, whole) != 8 || direct(&s, t) != 3 || direct(&box, whole) != 28) { return 1; }
+    if (nested(&s, small) != 2104 || nested(&box, t) != 23246) { return 2; }
+    if (statics(&s, t) != 13 || statics(&box, whole) != 1028) { return 3; }
+    if (boxed(t, small) != 32364 || boxed(small, t) != 23246) { return 4; }
+    if (held(s, whole) != 9 || held(s, t) != 4) { return 5; }
+    return 0;
+}

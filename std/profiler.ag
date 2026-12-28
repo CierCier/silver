@@ -96,7 +96,7 @@ struct Profiler {
 /// Returns the display width of `s` in columns: one per codepoint, counting
 /// no combining or wide-character rules.
 i64 utf8_display_width(str s) {
-    if (s == (str)0) { return 0; }
+    if (s == null) { return 0; }
     i64 len = 0;
     i64 i = 0;
     while (s[i] != '\0') {

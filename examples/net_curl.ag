@@ -9,7 +9,7 @@ import vendor.net.curl;
 i32 main() {
     @println("Initializing libcurl handle...");
     void* curl = curl_easy_init();
-    if (curl == (void*)0) {
+    if (curl == null) {
         @eprintln("Error: failed to initialize curl handle");
         return 1;
     }

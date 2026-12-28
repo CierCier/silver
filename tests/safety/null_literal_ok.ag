@@ -1,0 +1,129 @@
+// safety: run-pass
+//
+// Context-typed `null` works for raw pointers, function pointers (plain and
+// reference-bearing), and `str` across declarations, globals, returns,
+// comparisons, calls, overloads, generics, ternaries, initializers, and match.
+import std.optional;
+
+struct Slot {
+    Ptr<i64> data;
+    str label;
+    i32(i32) hook;
+}
+
+Ptr<i64> g_ptr = null;
+Ptr<const u8> g_cptr = null;
+str g_str = null;
+i32(i32) g_cb = null;
+i32(&i32) g_ref_cb = null;
+Slot g_slot = { .data = null, .label = null, .hook = null };
+
+i32 inc(i32 x) { return x + 1; }
+i32 read_ref(&i32 x) { return *x; }
+
+Ptr<i64> make_null_ptr() { return null; }
+str make_null_str() { return null; }
+i32(i32) make_null_cb() { return null; }
+i32(&i32) make_null_ref_cb() { return null; }
+
+bool accept_ptr(Ptr<i64> p) { return p == null; }
+bool accept_const(Ptr<const u8> p) { return null == p; }
+bool accept_str(str s) { return s == null; }
+bool accept_cb(i32(i32) f) { return f == null; }
+bool accept_ref_cb(i32(&i32) f) { return null == f; }
+
+i32 pick(i32 n) { return n; }
+i32 pick(Ptr<i64> p) { return p == null ? 77 : 1; }
+
+T id<T>(T x) { return x; }
+bool is_nil<T>(Ptr<T> p) { return p == null; }
+bool same_pair<T>(Ptr<T> a, Ptr<T> b) { return a == null && b != null; }
+
+bool take_tuple([Ptr<i64>, str] pair) {
+    return pair[0] == null && pair[1] == null;
+}
+
+struct Boxed {
+    Ptr<i64> p;
+}
+
+impl Boxed {
+    Boxed from_ptr(Ptr<i64> p) {
+        return { .p = p };
+    }
+    bool matches(&self, Ptr<i64> other) {
+        return self.p == other;
+    }
+}
+
+i32 main() {
+    if (g_ptr != null || g_cptr != null || g_str != null) { return 1; }
+    if (g_cb != null || g_ref_cb != null) { return 2; }
+    if (g_slot.data != null || g_slot.label != null || g_slot.hook != null) { return 3; }
+
+    Ptr<i64> p = null;
+    Ptr<const u8> cp = null;
+    str s = null;
+    i32(i32) cb = null;
+    i32(&i32) ref_cb = null;
+
+    if (p != null || null != p) { return 4; }
+    if (cp != null || s != null || null != s) { return 5; }
+    if ("hi" == null || null == "hi") { return 6; }
+    if (cb != null || null != cb) { return 7; }
+    if (ref_cb != null || null != ref_cb) { return 8; }
+
+    cb = inc;
+    ref_cb = read_ref;
+    if (cb == null || ref_cb == null) { return 9; }
+    cb = null;
+    ref_cb = null;
+    if (cb != null || ref_cb != null) { return 10; }
+
+    if (make_null_ptr() != null || make_null_str() != null) { return 11; }
+    if (make_null_cb() != null || make_null_ref_cb() != null) { return 12; }
+
+    if (!accept_ptr(null) || !accept_const(null) || !accept_str(null)) { return 13; }
+    if (!accept_cb(null) || !accept_ref_cb(null)) { return 14; }
+
+    // Overload selection: pick(i32) vs pick(Ptr<i64>).
+    if (pick(null) != 77) { return 15; }
+
+    // Generics.
+    i64 v = 42;
+    Ptr<i64> via_ret = id(null);
+    Ptr<i64> via_explicit = id<Ptr<i64>>(null);
+    if (via_ret != null || via_explicit != null) { return 16; }
+    if (!is_nil<i64>(null) || !same_pair(null, &v)) { return 17; }
+
+    // Indirect call through function pointer variable.
+    bool(Ptr<i64>) check_fn = accept_ptr;
+    if (!check_fn(null)) { return 18; }
+
+    // Static & instance methods.
+    Boxed bx = Boxed.from_ptr(null);
+    if (!bx.matches(null)) { return 19; }
+
+    // Enum, tuple, array, ternary, unwrap-or, match.
+    Optional<Ptr<i64>> opt = Some(null);
+    if (opt.unwrap() != null) { return 20; }
+    if (!take_tuple([null, null])) { return 21; }
+
+    Ptr<i64> arr[2] = { null, &v };
+    if (arr[0] != null || arr[1] == null) { return 22; }
+
+    bool flag = false;
+    let t1 = flag ? &v : null;
+    let t2 = flag ? null : &v;
+    Ptr<i64> t3 = flag ? null : null;
+    if (t1 != null || t2 == null || t3 != null) { return 23; }
+
+    Ptr<i64> u = p ? null;
+    if (u != null) { return 24; }
+
+    i32 k = 0;
+    Ptr<i64> m = match k { 0: null, _: &v };
+    if (m != null) { return 25; }
+
+    return 0;
+}

@@ -1,0 +1,14 @@
+// safety: run-pass
+import tests.safety.modules.numeric_cast_text;
+
+if (@cfg(os.windows)) {
+    i32 cfg_parse_int() { return i32("7") ? 0; }
+} else {
+    i32 cfg_parse_int() { return i32("7") ? 0; }
+}
+
+i32 main() {
+    if (cfg_parse_int() != 7) { return 1; }
+    if (imported_parse_float() != 3.5) { return 2; }
+    return 0;
+}

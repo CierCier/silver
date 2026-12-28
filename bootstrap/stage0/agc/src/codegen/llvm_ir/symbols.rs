@@ -8,11 +8,13 @@ use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue};
 use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
-use crate::semantic::typeck::TypeChecker;
+use crate::semantic::methods::ImplTemplate;
+use crate::semantic::typeck::{TypeChecker, operator_method_name, unary_operator_method_name};
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
-use crate::semantic::monomorph::{declaration_key, impl_arguments, mangle_function_instance, signature, template_type_params};
+use crate::semantic::monomorph::{declaration_key, impl_arguments, instance_declaration, mangle_function_instance, signature, template_type_params};
 use crate::types::Type;
 
 /// Applies a generic mapping to the types in a cloned body.
@@ -425,6 +427,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .collect(),
             return_type: return_type.map(|ret| Type::from_ast(ret).canonical_key()),
             is_variadic: is_variadic || params.iter().any(|p| p.is_variadic),
+            declaration: None,
         }
     }
 
@@ -478,6 +481,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .unwrap_or(source)
     }
 
+    /// The candidates without type parameters.
+    pub(crate) fn plain_method_candidates(&self, owner: &str, method: &str) -> Vec<String> {
+        let key = (owner.to_string(), method.to_string());
+        let signatures = self.method_overload_signatures.get(&key).into_iter().flatten();
+        let plain = signatures.filter(|sig| sig.declaration.is_none());
+        plain.map(|sig| self.overloaded_method_symbol_name(owner, method, sig)).collect()
+    }
+
     /// Codegen symbol for `(owner, method)` with the given full signature
     /// (params including the receiver, return, variadic). Every method
     /// symbol carries an FNV-1a-64 hash of its full signature, so distinct
@@ -495,20 +506,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &sig.params,
             sig.return_type.as_deref(),
             sig.is_variadic,
+            sig.declaration.as_deref(),
         )
     }
 
-    /// Convenience: hashed method symbol directly from the AST method item.
-    pub(crate) fn method_symbol_from_ast(
-        &self,
-        owner: &str,
-        method: &str,
-        params: &[ast::Parameter],
-        return_type: Option<&ast::Type>,
-        is_variadic: bool,
-    ) -> String {
-        let sig = Self::free_signature_from_ast(params, return_type, is_variadic);
-        self.overloaded_method_symbol_name(owner, method, &sig)
+    pub(crate) fn method_signature(method: &ast::ImplFunction) -> FreeFunctionSig {
+        let declaration = instance_declaration(&method.attributes).map(str::to_string);
+        let sig = Self::free_signature_from_ast(&method.parameters, method.return_type.as_ref(), method.is_variadic);
+        FreeFunctionSig { declaration, ..sig }
+    }
+
+    pub(crate) fn cast_symbol(&self, owner: &str, cast: &ast::ImplCast) -> String {
+        let sig = Self::free_signature_from_ast(&cast.parameters, Some(&cast.target_type), false);
+        self.overloaded_method_symbol_name(owner, &Self::cast_method_name(&cast.target_type), &sig)
     }
 
     /// Candidate symbols for a call to `(owner, method)` — one hashed symbol
@@ -650,9 +660,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expression,
             } => {
                 let inner_ty = self.resolve_argument_type(expression)?;
-                Some(reference_to(inner_ty, *is_mutable, expr.span))
+                Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
-            ast::ExpressionKind::Literal(lit) => Some(literal_type(lit, expr.span)),
+            ast::ExpressionKind::Literal(ast::Literal::Null) => expr.ty.get(),
+            ast::ExpressionKind::Literal(lit) => literal_type(lit, expr.span),
             ast::ExpressionKind::Match { expression, arms } => {
                 let scrutinee_ty = self.resolve_argument_type(expression);
                 let mut result = None;
@@ -685,7 +696,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 receiver,
                 method,
                 arguments,
-            } => self.method_call_return_type(receiver, method, arguments),
+            } => Self::chosen_return_type(expr, &method.name)
+                .or_else(|| self.method_call_return_type(receiver, method, arguments)),
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let mut obj_ty = self.resolve_argument_type(object)?;
                 loop {
@@ -712,6 +724,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
                 None
+            }
+            ast::ExpressionKind::Index { .. } if let Some(element) = Self::chosen_return_type(expr, "__index_get") => {
+                Some(element)
             }
             ast::ExpressionKind::Index { object, index } => {
                 let obj_ty = self.resolve_argument_type(object)?;
@@ -783,18 +798,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     _ => None,
                 }
             }
-            ast::ExpressionKind::Binary { left, operator, .. } => {
+            ast::ExpressionKind::Binary { left, operator, right } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
-                    numeric_binary_result(expr, left, left_ty)
+                    if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
+                        return self.overloaded_operator_type(expr).or(left_ty);
+                    }
+                    numeric_binary_result(expr, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
-                ast::UnaryOperator::Not => {
-                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
-                }
                 ast::UnaryOperator::Dereference => {
                     // `*p` — the pointee type, not the pointer itself.
                     let pointee = self.resolve_argument_type(operand)?;
@@ -804,7 +819,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         _ => None,
                     }
                 }
-                _ => self.resolve_argument_type(operand),
+                _ => {
+                    let operand_ty = self.resolve_argument_type(operand);
+                    self.unary_result(expr, operator, operand_ty)
+                }
             },
             ast::ExpressionKind::Move(inner) | ast::ExpressionKind::Comptime(inner) => {
                 self.resolve_argument_type(inner)
@@ -1020,6 +1038,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     })),
                     span: function.span,
                     ty: Default::default(),
+                    methods: Default::default(),
                 };
             }
         }
@@ -1103,6 +1122,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(ret) = &mut func.return_type {
                 *ret = Self::substitute_generic_type(ret, &mapping);
             }
+            self.settle_calls(&mut func.body, &sem_mapping)?;
             Self::substitute_block_types(&mut func.body, &mapping);
             ConcreteGenericCalls(&mut pending).block(&func.body);
             callers.resize(pending.len(), Some(instance.clone()));
@@ -1395,7 +1415,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let named = Self::extract_named_type_owned(&template.self_type)?;
         let types = |types: &[ast::Type]| types.iter().map(Type::from_ast).collect::<Vec<_>>();
         let mapping = impl_arguments(template, &types(named.generics.as_ref()?), &types(args), Default::default())?;
-        (self.impl_applies)(template, &mapping)
+        self.methods
+            .impl_applies(template, &mapping)
             .then(|| mapping.into_iter().map(|(param, arg)| (param, arg.to_ast())).collect())
     }
 
@@ -1414,68 +1435,99 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Vec::new();
         };
         let base = Self::named_type_name(&named);
-        let owner = Self::monomorph_owner_name_from_named(&named);
         let mut methods = Vec::new();
         for template in self.generic_impl_templates.get(&base).into_iter().flatten() {
-            let trait_name = || template.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
+            let trait_name = || template.impl_item.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
             if required_trait.is_some_and(|required| trait_name().is_none_or(|name| name.name != required)) {
                 continue;
             }
             let mut mapping = None;
-            for (index, item) in template.items.iter().enumerate() {
-                let ast::ImplItemKind::Function(function) = item else { continue };
+            for (index, function) in template.methods.iter().enumerate() {
                 if function.name.name != method_name || function.generics.is_some() {
                     continue;
                 }
-                let Some(mapping) = mapping.get_or_insert_with(|| self.impl_mapping(template, args)) else {
+                let Some(mapping) = mapping.get_or_insert_with(|| self.impl_mapping(&template.impl_item, args)) else {
                     break;
                 };
-                let mut parameters = function.parameters.clone();
-                for param in &mut parameters {
-                    param.param_type = Self::substitute_generic_type(&param.param_type, mapping);
-                }
-                let return_type = function
-                    .return_type
-                    .as_ref()
-                    .map(|return_ty| Self::substitute_generic_type(return_ty, mapping));
-                // The symbol carries a hash of the substituted signature; it must
-                // agree with the declaration emitted from the monomorphized impl.
-                let symbol = self.method_symbol_from_ast(
-                    &owner,
-                    method_name,
-                    &parameters,
-                    return_type.as_ref(),
-                    function.is_variadic,
-                );
-                methods.push(GenericMethod {
-                    template: template.clone(),
-                    index,
-                    base: base.clone(),
-                    owner: owner.clone(),
-                    mapping: mapping.clone(),
-                    parameters,
-                    return_type,
-                    is_variadic: function.is_variadic,
-                    symbol,
-                });
+                methods.push(self.generic_method(template, index, mapping));
             }
         }
         methods
     }
 
+    /// The method `index` of `template` with `mapping` for its type parameters.
+    fn generic_method(
+        &self,
+        template: &std::sync::Arc<ImplTemplate>,
+        index: usize,
+        mapping: &HashMap<String, ast::Type>,
+    ) -> GenericMethod {
+        let function = &template.methods[index];
+        let types = mapping.iter().map(|(param, ty)| (param.clone(), Type::from_ast(ty))).collect();
+        let instance = template.instance(index, types);
+        let self_type = Self::substitute_generic_type(&template.impl_item.self_type, mapping);
+        let base = Self::extract_named_type_owned(&self_type).map(|named| Self::named_type_name(&named));
+        let mut parameters = function.parameters.clone();
+        for param in &mut parameters {
+            param.param_type = Self::substitute_generic_type(&param.param_type, mapping);
+        }
+        let return_type =
+            function.return_type.as_ref().map(|return_ty| Self::substitute_generic_type(return_ty, mapping));
+        GenericMethod {
+            template: template.clone(),
+            index,
+            base: base.unwrap_or_default(),
+            owner: Self::owner_name_from_type(&self_type).unwrap_or_default(),
+            mapping: mapping.clone(),
+            parameters,
+            return_type,
+            is_variadic: function.is_variadic,
+            // It carries a hash of the substituted signature, and agrees with the
+            // declaration of the instance in the program.
+            symbol: instance.symbol(),
+        }
+    }
+
+    /// The method that type checking chose for a call, which has an instance
+    /// in the program unless the call is in a body that is instantiated here.
+    pub(crate) fn chosen_method(&mut self, method: &ast::DeclaredMethod) -> CodegenResult<(String, FunctionValue<'ctx>)> {
+        let templates = self.methods.templates();
+        let Some((template, index, types)) = templates.find(method) else {
+            return Err(CodegenError::new(msg::missing_generic_instance(&method.declaration)));
+        };
+        let symbol = template.instance(index, types.clone()).symbol();
+        if self.module.get_function(&symbol).is_none() {
+            let mapping = types.iter().map(|(param, ty)| (param.clone(), ty.to_ast())).collect();
+            let method = self.generic_method(template, index, &mapping);
+            self.instantiate_generic_method(method)?;
+        }
+        let function = self.module.get_function(&symbol);
+        let missing = || CodegenError::new(msg::missing_generic_instance(&symbol));
+        function.ok_or_else(missing).map(|function| (symbol, function))
+    }
+
+    /// The type of `expr`, if it is the result of the chosen method `name`.
+    fn chosen_return_type(expr: &ast::Expression, name: &str) -> Option<ast::Type> {
+        match expr.methods.get(name)?.choice {
+            ast::MethodChoice::Declared(ast::DeclaredMethod {
+                signature: Type::Function { return_type, .. }, ..
+            }) if *return_type != Type::Unit => Some(return_type.to_ast()),
+            _ => None,
+        }
+    }
+
     /// Emits a generic impl's method for one type, unless the module has it.
     pub(crate) fn instantiate_generic_method(&mut self, method: GenericMethod) -> CodegenResult<()> {
         let GenericMethod { base: base_name, owner, mapping, symbol: mangled_name, .. } = method;
-        let ast::ImplItemKind::Function(function) = &method.template.items[method.index] else {
-            return Ok(());
-        };
+        let function = &method.template.methods[method.index];
         if self.module.get_function(&mangled_name).is_some() {
             return Ok(());
         }
         let arguments: std::collections::BTreeMap<_, _> =
             mapping.iter().map(|(param, ty)| (param, Type::from_ast(ty))).collect();
-        let named = arguments.iter().map(|(param, ty)| ((*param).clone(), ty.clone())).collect();
-        let owner_type = Type::from_ast(&method.template.self_type).substitute(&named);
+        let types: HashMap<_, _> = arguments.iter().map(|(param, ty)| ((*param).clone(), ty.clone())).collect();
+        let instance = method.template.instance(method.index, types.clone());
+        let (owner_type, name) = (instance.owner(), instance.name());
         self.late_instances
             .insert(
                 self.late_caller.as_deref(),
@@ -1487,6 +1539,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map_err(|growth| CodegenError { message: growth.message(), span: Some(function.name.span) })?;
         let caller = self.late_caller.replace(mangled_name.clone());
         let mut func = function.clone();
+        func.name.name = name;
+        self.settle_calls(&mut func.body, &types)?;
         func.parameters = method.parameters;
         func.return_type = method.return_type;
         // Rewrite bare references to the enum's own base name inside
@@ -1592,6 +1646,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(())
     }
 
+    /// Finds the methods that a body calls once it is instantiated with `types`.
+    fn settle_calls(&self, body: &mut ast::Block, types: &HashMap<String, Type>) -> CodegenResult<()> {
+        let settled = self.methods.settle(body, types);
+        settled.map_err(|error| CodegenError { message: error.message, span: error.span })
+    }
+
     /// Emits a function in the middle of another, whose state it keeps.
     fn emit_nested_function(
         &mut self,
@@ -1667,6 +1727,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         self.ensure_recorded_type(&ty);
         Some(ty)
+    }
+
+    /// The type of `expr`, an operator that is a method of its first operand:
+    /// what the method returns, which need not be the operand's type. A compound
+    /// assignment has the type that the checker gave it.
+    fn overloaded_operator_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+        let name = match expr.kind.as_ref() {
+            ast::ExpressionKind::Binary { operator, .. } => operator_method_name(operator),
+            ast::ExpressionKind::Unary { operator, .. } => unary_operator_method_name(operator),
+            _ => None,
+        };
+        name.and_then(|name| Self::chosen_return_type(expr, name)).or_else(|| self.recorded_expr_type(expr))
+    }
+
+    /// The type of a unary operator other than `*`.
+    fn unary_result(
+        &mut self,
+        expr: &ast::Expression,
+        operator: &ast::UnaryOperator,
+        operand: Option<ast::Type>,
+    ) -> Option<ast::Type> {
+        if operand.as_ref().is_some_and(|ty| self.defines_operators(ty)) {
+            return self.overloaded_operator_type(expr).or(operand);
+        }
+        match operator {
+            ast::UnaryOperator::Not => Some(primitive_type(ast::PrimitiveType::Bool, expr.span)),
+            _ => operand,
+        }
     }
 
     /// The checker's integer type for `expr`, ignoring the shape walk.
@@ -1782,9 +1870,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expression,
             } => {
                 let inner_ty = self.resolve_receiver_type(expression)?;
-                Some(reference_to(inner_ty, *is_mutable, expr.span))
+                Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
-            ast::ExpressionKind::Literal(lit) => Some(literal_type(lit, expr.span)),
+            ast::ExpressionKind::Literal(ast::Literal::Null) => expr.ty.get(),
+            ast::ExpressionKind::Literal(lit) => literal_type(lit, expr.span),
             ast::ExpressionKind::Call { function, .. } => {
                 if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
                     && let Some(sig) = self.signature_for_name(&ident.name)
@@ -1832,21 +1921,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 receiver,
                 method,
                 arguments,
-            } => self.method_call_return_type(receiver, method, arguments),
-            ast::ExpressionKind::Binary { left, operator, .. } => {
+            } => Self::chosen_return_type(expr, &method.name)
+                .or_else(|| self.method_call_return_type(receiver, method, arguments)),
+            ast::ExpressionKind::Binary { left, operator, right } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
-                    numeric_binary_result(expr, left, left_ty)
+                    if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
+                        return self.overloaded_operator_type(expr).or(left_ty);
+                    }
+                    numeric_binary_result(expr, left_ty)
                 }
             }
-            ast::ExpressionKind::Unary { operand, operator } => match operator {
-                ast::UnaryOperator::Not => {
-                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
-                }
-                _ => self.resolve_receiver_type(operand),
-            },
+            ast::ExpressionKind::Unary { operand, operator } => {
+                let operand_ty = self.resolve_receiver_type(operand);
+                self.unary_result(expr, operator, operand_ty)
+            }
             ast::ExpressionKind::UnwrapOr { value, fallback } => {
                 if let Some(val_ty) = self.resolve_receiver_type(value) {
                     match val_ty.kind.as_ref() {
@@ -1984,10 +2075,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         item: &ast::ImplItem,
         impl_visibility: &ast::Visibility,
     ) -> CodegenResult<()> {
-        if item.generics.is_some() {
-            return Ok(());
-        }
-        if self.has_generic_placeholder_type(&item.self_type) {
+        if Self::is_template_impl(item) {
             return Ok(());
         }
 
@@ -2013,13 +2101,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .entry((owner.clone(), func.name.name.clone()))
                         .or_insert(expects_ref);
 
-                    let mangled_name = self.method_symbol_from_ast(
-                        &owner,
-                        &func.name.name,
-                        &func.parameters,
-                        func.return_type.as_ref(),
-                        func.is_variadic,
-                    );
+                    let mangled_name =
+                        self.overloaded_method_symbol_name(&owner, &func.name.name, &Self::method_signature(func));
                     let effective_visibility =
                         Self::method_effective_visibility(impl_visibility, &func.visibility);
                     let signature = Self::declared_signature(
@@ -2041,14 +2124,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ) {
                         continue;
                     }
-                    let cast_method_name = Self::cast_method_name(&cast.target_type);
-                    let mangled_name = self.method_symbol_from_ast(
-                        &owner,
-                        &cast_method_name,
-                        &cast.parameters,
-                        Some(&cast.target_type),
-                        false,
-                    );
+                    let mangled_name = self.cast_symbol(&owner, cast);
                     let signature = Self::declared_signature(&cast.parameters, Some(&cast.target_type), false);
                     self.declare_method(&mangled_name, signature, impl_visibility, &[])?;
                 }
@@ -2129,8 +2205,25 @@ fn slice_of(element: ast::Type, span: Span) -> ast::Type {
 }
 
 /// The type of `&inner`; referencing a reference adds no level.
-fn reference_to(inner: ast::Type, is_mutable: bool, span: Span) -> ast::Type {
-    if matches!(inner.kind.as_ref(), ast::TypeKind::Reference(_)) {
+/// Whether `&place` refers to a place that holds a reference. The checker gives
+/// it that type only where a generic body borrows a `T` that is a reference in
+/// this instance; `&r` of a written reference reborrows what `r` refers to.
+pub(crate) fn refers_to_reference(expr: &ast::Expression) -> bool {
+    matches!(expr.kind.as_ref(), ast::ExpressionKind::Reference { .. })
+        && expr.ty.get().is_some_and(|ty| {
+            let (ast::TypeKind::Pointer(ast::PointerType { inner, .. })
+            | ast::TypeKind::Reference(ast::ReferenceType { inner, .. })) = ty.kind.as_ref()
+            else {
+                return false;
+            };
+            matches!(inner.kind.as_ref(), ast::TypeKind::Reference(_))
+        })
+}
+
+/// The type of a borrow of an `inner`. Unless it refers to a `slot` that holds a
+/// reference, that is the reference itself.
+fn reference_to(inner: ast::Type, is_mutable: bool, slot: bool, span: Span) -> ast::Type {
+    if !slot && matches!(inner.kind.as_ref(), ast::TypeKind::Reference(_)) {
         return inner;
     }
     type_of(
@@ -2143,7 +2236,7 @@ fn reference_to(inner: ast::Type, is_mutable: bool, span: Span) -> ast::Type {
     )
 }
 
-fn literal_type(literal: &ast::Literal, span: Span) -> ast::Type {
+fn literal_type(literal: &ast::Literal, span: Span) -> Option<ast::Type> {
     let primitive = match literal {
         ast::Literal::Integer(_) => ast::PrimitiveType::I32,
         ast::Literal::Float(_) => ast::PrimitiveType::F64,
@@ -2151,8 +2244,9 @@ fn literal_type(literal: &ast::Literal, span: Span) -> ast::Type {
         ast::Literal::String(_) => ast::PrimitiveType::Str,
         ast::Literal::Char(_) => ast::PrimitiveType::Char,
         ast::Literal::Bool(_) => ast::PrimitiveType::Bool,
+        ast::Literal::Null => return None,
     };
-    primitive_type(primitive, span)
+    Some(primitive_type(primitive, span))
 }
 
 /// True for the comparison and logical operators.
@@ -2194,17 +2288,19 @@ fn ternary_typed_branches<'a>(
     else_expr: &'a ast::Expression,
 ) -> Vec<&'a ast::Expression> {
     let mut branches = vec![then_expr, else_expr];
-    branches.retain(|branch| !TypeChecker::is_context_typed_literal(branch));
+    branches.retain(|branch| {
+        !TypeChecker::is_context_typed_literal(branch)
+            && !matches!(branch.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null))
+    });
     branches
 }
 
 /// The type of numeric arithmetic is the checker's recorded result (#214):
 /// the left operand alone names the narrower type of `int op float`,
-/// `f32 op f64` and `u8 op i16`, and nothing when it is unresolved. Other
-/// operands (pointers, user types) keep their existing resolution.
+/// `f32 op f64` and `u8 op i16`, and nothing when it is unresolved. A pointer
+/// keeps its existing resolution.
 fn numeric_binary_result(
     expr: &ast::Expression,
-    left: &ast::Expression,
     left_ty: Option<ast::Type>,
 ) -> Option<ast::Type> {
     let is_float = |ty: &ast::Type| {
@@ -2245,13 +2341,9 @@ fn numeric_binary_result(
     if is_float(&recorded) && left_ty.as_ref().is_none_or(|ty| is_int(ty) || is_float(ty)) {
         return Some(recorded);
     }
-    // A mixed-width integer result (`u8 + i16` is i16) wins over a resolved
-    // integer left operand. Literal-only operations keep the left type: the
-    // literal is emitted at that type.
-    if is_int(&recorded)
-        && left_ty.as_ref().is_some_and(is_int)
-        && !matches!(left.kind.as_ref(), ast::ExpressionKind::Literal(_))
-    {
+    // An integer result wins over an integer left operand: `u8 + i16` is i16,
+    // and the literal in `0 + x` says nothing about `x`.
+    if is_int(&recorded) && left_ty.as_ref().is_some_and(is_int) {
         return Some(recorded);
     }
     left_ty

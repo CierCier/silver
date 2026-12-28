@@ -37,13 +37,63 @@ and a length that view elements stored elsewhere.
 
 **`type.reference`** `&T` is a shared reference and `&mut T` a mutable one. Both
 always refer to a live value ([`borrow.live`](ownership.md)). A reference to a
-reference cannot be written.
+reference cannot be written, but a generic type or function can have one where its type
+argument is a reference: `v.get_ref(0)` on a `Vec<&i64> v` refers to the element, so
+`**v.get_ref(0)` reads the number.
 
-**`type.pointer`** `T*` is a raw pointer. It may be null, the compiler does not
-check what it points to, and it owns nothing. `const T*` is a pointer that
-cannot be used to write. The `const` applies to the value pointed to, so the
-pointer variable can still change. Making a `const T*` from a `T*` needs a cast.
-The null pointer is written `(T*)0`.
+A raw pointer does not become a reference on its own, because it can be null or
+point to a value that is gone. Storing, returning, casting or passing one as a
+reference is a type mismatch. `&*p` borrows what `p` points to, which is an unsafe
+operation (`safe.ops`). The receiver of a method call is the exception: `p.get()`
+calls a method that takes `&self`.
+
+```silver error="type mismatch: expected the reference &i64, found the raw pointer i64*"
+i64 read(&i64 value) { return *value; }
+i32 main() {
+    i64 n = 1;
+    i64* p = &n;
+    return i32.low_bits(read(p));
+}
+```
+
+```silver prints="9"
+import std.mem.vec;
+i64 n = 9;
+Vec<&i64> v;
+v.push(&n);
+@println("{}", **v.get_ref(0));
+```
+
+Tests: `reference_to_reference_ok`, `raw_pointer_*`
+
+**`type.pointer`** `T*` is a raw pointer, and `Ptr<T>` is another name for the
+same type (`Ptr<const T>` is `const T*`, and `Ptr<volatile T>` is `volatile T*`).
+A raw pointer may be null, the compiler does not check what it points to, and it
+owns nothing. `const T*` is a pointer that cannot be used to write. The `const`
+applies to the value pointed to, so the pointer variable can still change. Making
+a `const T*` from a `T*` needs a cast.
+
+**`type.null`** `null` is the null-pointer literal. It takes its type from its
+context and fits a raw pointer, a function pointer, or a `str`, and never a
+reference. Without a type context (such as `let p = null;` or `null == null`), it
+is an error.
+
+```silver prints="true true true"
+Ptr<i32> p = null;
+str s = null;
+i32(i32) cb = null;
+@println("{} {} {}", p == null, s == null, cb == null);
+```
+
+```silver error="cannot infer type for"
+let p = null;
+```
+
+```silver error="references are never null"
+&i32 r = null;
+```
+
+Tests: `ptr_*`, `null_*`
 
 **`type.function`** `R(A, B)` is a pointer to a function that takes an `A` and a
 `B` and returns an `R`.
@@ -88,7 +138,8 @@ i32 main() { return 0; }
 
 **`conv.literal`** An integer literal takes the type its context expects. The
 value must fit that type. With no expected type it is `i32`, or the first of
-`i64` and `i128` that holds it. A floating-point literal takes the expected
+`i64` and `i128` that holds it. A value that none of them holds needs a `u128` or an
+exact floating-point type from its context. A floating-point literal takes the expected
 floating-point type, and is `f64` without one. It never becomes an integer.
 
 **`conv.literal-expr`** An expression made only of literals, such as `1 << 4`, is
@@ -120,7 +171,7 @@ i64 wide = 1;
 i32 narrow = wide;
 ```
 
-Tests: `cast_implicit_*`, `cast_literal_*`, `cast_ternary_*`, `cast_tuple_elements_ok`
+Tests: `cast_implicit_*`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
 
 **`conv.operands`** When an operator has operands of two number types, both
 convert to the type that holds all values of both. If neither type does, it is
@@ -134,7 +185,10 @@ f64 total = count * scale;
 
 Tests: `cast_mixed_*`
 
-**`conv.cast`** `(T)value` converts explicitly. There is no other cast syntax.
+**`conv.cast`** `(T)value` converts explicitly. A pointer cast may also be
+written `Ptr<T>(value)` (including `Ptr<const T>(value)`), which never fails and
+carries the same safety rules as `(T*)value`. `Node*(value)` is not a cast: `*`
+is multiplication.
 
 | Cast | Result |
 | --- | --- |
@@ -146,14 +200,73 @@ Tests: `cast_mixed_*`
 | Unit enum to integer | The discriminant |
 | Between pointers, and between pointers and integers | The same address. Mostly unsafe, see `safe.ops` |
 
-```silver prints="44 -3 1"
+```silver prints="44 -3 1 7"
 i32 big = 300;
-@println("{} {} {}", (u8)big, (i32)(-3.99), (i32)true);
+i32 value = 7;
+Ptr<void> raw = Ptr<void>(&value);
+Ptr<i32> back = Ptr<i32>(raw);
+@println("{} {} {} {}", (u8)big, (i32)(-3.99), (i32)true, *back);
 ```
+
+**`conv.call`** In `T(value)`, first determine the operand's type without using
+the result context. An integer literal written directly in the call, including
+a negative literal, takes the requested numeric type under `conv.literal`.
+A float literal can take a float type. A literal outside the range of
+its contextual type is a compile-time error. Otherwise the source and destination types determine
+the result, even for a variable whose value is known.
+
+| Conversion | Result |
+| --- | --- |
+| Same type, integer to integer that holds the source range, or `bool` to integer | `T` |
+| Integer or float to float | `T`, rounded to the nearest value |
+| Other integer to integer | `Result<T, CastError>`, checked against the destination range |
+| Float to integer | `Result<T, CastError>`, truncated toward zero. NaN, infinity and a truncated value outside the range fail |
+| Integer to `char` or a unit enum | `Result<T, CastError>`, requiring a Unicode scalar value or a declared tag |
+| Unit enum to integer | The tag as `T` if all tags fit, otherwise `Result<T, CastError>` |
+
+A failed range or domain check gives `Err(CastError.OutOfRange)`. The
+legacy casts in `conv.cast` keep their existing behavior.
+
+```silver prints="200 7"
+u8 byte = u8(200);
+i64 count = 300;
+@println("{} {}", i64(byte), u8(count) ? 7);
+```
+
+Tests: `numeric_cast_ok`, `numeric_cast_widths_ok`, `numeric_cast_float_ok`,
+`numeric_cast_literal`, `numeric_cast_negative`, `numeric_cast_float_literal`,
+`numeric_cast_arity`, `numeric_cast_const_ok`, `numeric_cast_checked`, `numeric_cast_ignored`,
+`numeric_cast_bool`, `numeric_cast_payload`
+
+**`conv.bits`** For integer types, `T.low_bits(x)` keeps the low bits of a
+wider integer. `T.same_bits(x)` reads an equal-width integer as `T`. Both
+give `T`. Other widths and non-integer operands are errors.
+
+Tests: `numeric_cast_ok`, `numeric_cast_low`, `numeric_cast_same`, `numeric_cast_bits_*`
+
+**`conv.text`** Decimal text in a `str` or `String` converts to a number through
+`Result<T, CastError>`. Malformed input, including leading or trailing
+whitespace, gives `CastError.InvalidText`. Floating-point conversions round
+directly to the nearest value of the destination type, breaking ties toward
+an even significand. A result that rounds to zero retains its sign.
+Overflow gives `CastError.OutOfRange`.
+`String(n)` formats a number or boolean into an owned string. `str(n)` is
+an error because a borrowed string cannot own the formatted text.
+
+Tests: `numeric_cast_text_ok`, `numeric_cast_str`
+
+**`conv.generic`** For a type parameter `T`, `T(0)` has type `T`. Each
+instance checks the literal against its destination. A nonliteral conversion
+to or from a bare type parameter requires identical types.
+
+Tests: `numeric_cast_generic_*`, `numeric_cast_import_ok`, `numeric_cast_ok`
 
 **`conv.user`** A `cast Target(Self self)` block in an `impl` defines a
 conversion. It also applies on its own, but only one step: the compiler never
-chains two conversions.
+chains two conversions. An existing cast to a numeric type can also be
+called as `i64(port)` when the block returns `i64`.
+
+Tests: `numeric_cast_user_ok`
 
 ```silver error="type mismatch: expected i64, found Meters"
 struct Meters { i32 value; }
@@ -165,6 +278,11 @@ i32 main() {
     return 0;
 }
 ```
+
+A generic type can have two casts that get one target for its type arguments, such
+as `cast T` and `cast i64` where `T` is `i64`. Using either is an error then.
+
+Tests: `cast_ambiguous_instance`
 
 **`conv.user-self`** A cast of a type to itself runs only where it is written.
 

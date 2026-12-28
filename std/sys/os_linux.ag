@@ -339,7 +339,7 @@ i64 sys_rmdir(i64 path) {
 /// `cap` bytes). Returns the entry count, or a negative errno. "." and ".."
 /// are excluded. Overflow (names do not fit) reports ENAMETOOLONG (-36).
 i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
-    if (path == 0 || buf == (u8*)0 || cap <= 0) {
+    if (path == 0 || buf == null || cap <= 0) {
         return -22; // EINVAL
     }
     i64 fd = sys_open(path, O_DIRECTORY, 0);
@@ -435,7 +435,7 @@ i64 sys_is_tty(i64 fd) {
 /// 60-byte termios into `saved` (`len` must be >= 60). 0 on success,
 /// negative errno otherwise. Bit ops mirror termios_make_raw.
 i64 sys_raw_enable(i64 fd, u8* saved, i64 len) {
-    if (saved == (u8*)0 || len < 60) {
+    if (saved == null || len < 60) {
         return -22; // EINVAL
     }
     i64 r = sys_ioctl(fd, 0x5401, (i64)saved); // TCGETS
@@ -476,7 +476,7 @@ i64 sys_raw_enable(i64 fd, u8* saved, i64 len) {
 /// Restore a termios previously saved by sys_raw_enable. 0 on success,
 /// negative errno otherwise.
 i64 sys_raw_restore(i64 fd, u8* saved) {
-    if (saved == (u8*)0) {
+    if (saved == null) {
         return -22; // EINVAL
     }
     return sys_ioctl(fd, 0x5403, (i64)saved); // TCSETSW

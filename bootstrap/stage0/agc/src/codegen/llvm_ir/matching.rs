@@ -14,6 +14,8 @@ use crate::parser::ast;
 /// The matched value and what the arms share while testing it.
 struct Scrutinee<'a, 'ctx> {
     expression: &'a ast::Expression,
+    /// The `__eq` that compares it with a string pattern.
+    comparison: &'a ast::MethodSlot,
     value: BasicValueEnum<'ctx>,
     /// Its own storage, when it is a place.
     address: Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
@@ -33,6 +35,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_arms(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         arms: &[ast::MatchArm],
         label: &str,
         mut emit_body: impl FnMut(&mut Self, &ast::MatchArm, BasicBlock<'ctx>) -> CodegenResult<()>,
@@ -43,6 +46,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (value, address, temporary) = self.emit_match_scrutinee(expression, arms)?;
         let mut scrutinee = Scrutinee {
             expression,
+            comparison,
             value,
             address,
             temporary,
@@ -238,6 +242,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             (BasicValueEnum::StructValue(_), ast::Literal::String(literal)) => self
                 .emit_match_str_eq(
                     scrutinee.expression,
+                    scrutinee.comparison,
                     scrutinee.value,
                     &scrutinee.address,
                     literal,
@@ -269,15 +274,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         else {
             unreachable!("caller matched an enum pattern");
         };
-        // A bare `Variant` pattern takes the scrutinee's enum, which the type
-        // checker validated.
-        let enum_name = if path.len() == 1 {
-            path[0].name.clone()
-        } else if let Some(ty) = self.resolve_receiver_type(scrutinee.expression)
+        // The type checker validated any enum that the pattern names. That name
+        // is of the template where the scrutinee's enum is a const instance.
+        let enum_name = if let Some(ty) = self.resolve_receiver_type(scrutinee.expression)
             && let Some(named) = Self::extract_named_type_owned(&ty)
             && named.path.len() == 1
         {
             named.path[0].name.clone()
+        } else if path.len() == 1 {
+            path[0].name.clone()
         } else {
             return Err(CodegenError::with_span(
                 "enum type path must be a single name in match",
@@ -378,15 +383,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let offsets = self.enum_payload_field_offsets(&payload)?;
         // Resolve the scrutinee's storage and release its drop state before any
         // arm binding can shadow its name. When any payload moves, the arm owns
-        // every payload, so each one leaves that storage.
+        // every payload, so each one leaves that storage. An enum with nothing
+        // to drop is copied: its storage stays usable.
+        let consumed = any_move
+            && match self.resolve_receiver_type(scrutinee.expression) {
+                Some(ty) => self.type_needs_drop_glue(&ty, &mut Vec::new())?,
+                None => true,
+            };
         let moved_from = scrutinee
             .address
             .as_ref()
-            .filter(|_| any_move)
+            .filter(|_| consumed)
             .map(|(ptr, _, _)| *ptr);
         self.release_match_scrutinee_ownership(
             scrutinee.expression,
-            any_move,
+            consumed,
             &scrutinee.address,
             scrutinee.temporary,
         )?;

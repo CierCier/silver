@@ -171,6 +171,7 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 - `move_check.rs` walks statements in order. Loops repeat until the state is stable (at most 8 passes) and join their `break` states into the exit and their `continue` states before the step. `return`, `break`, and `continue` check the defers of the scopes they leave. A `let`, an assignment, or an initializer element that reads a tracked place moves it and records an owner transfer; codegen clears the source's drop state only at recorded transfers. A borrowed call argument is checked again after the other arguments, so `f(&t, move t)` is rejected. Moving an owned element out of a heap container by index is rejected, also as a by-value argument or a returned value. A conditional transfers each arm on its own path and joins the results. Statements after a terminating statement are not checked. A `match` arm declares its `move` bindings in a scope of its own, and a guarded refutable arm joins the guard-miss state into the next arm. A condition yields one state for each outcome, so `a && b` keeps what `b` assigned only where the condition held. A local whose type copies has a state only if it is declared without a value. A `&mut` parameter or local, and the `self` of a `*self` method, has a state for the value it refers to, which must be full at each exit from its scope.
 - `MovePathTree` + `InitState` + `move_out`/`copy_from`/`initialize`/`read`; field-granular `x.a` vs `x.b`, reinit `x.a = make()`.
 - `Borrow {place, kind}` via `places_overlap`.
+- `borrow_check/` gives each value the places it may view, and follows views held by what a view points at. It checks lambda bodies first: what a body stores in its captures (`Kept`) is applied where the lambda is made, called or passed on. `flows.rs` summarizes, for each function, which places reached from its arguments may hold a view from another one afterwards. A call applies the summary of its callee. A cached module publishes its own (`view_flows`). A callee without a summary, such as a function pointer, a trait bound's method or a C function, is taken to store any argument's views wherever its parameters allow.
 - `init_plan.rs` carries typed owner layouts and resolved places from move
   analysis to LLVM. Concrete generic instances complete their plans through the
   same semantic layout resolver.
@@ -183,9 +184,9 @@ ownership analysis. The existing monomorphizer handles type-only templates.
   - Discovers template types (structs, enums, impls, functions) matching type signatures in `MonomorphRequest`.
   - Replaces type variables with concrete types and mangles the new struct/method names.
   - Instantiates nested generic calls inside monomorphized code to fixpoint.
-- The checker binds every type parameter of a call, or reports the call. `Rewrites::write_type_arguments` then writes the arguments of a function call into the tree, as in `f<T, i32>(x)`. They are in the terms of the calling body, so substitution gives each instance of that body its own, and no later pass infers them. A method call has no place for type arguments: its instance is found from the types of its receiver and arguments.
+- The checker binds every type parameter of a call, or reports the call. `Rewrites::write_type_arguments` then writes the arguments of a function call into the tree, as in `f<T, i32>(x)`. They are in the terms of the calling body, so substitution gives each instance of that body its own, and no later pass infers them. A method call cannot be written with type arguments, so the checker records them beside it: `Expression::methods` names the declaration that each called method comes from and the arguments for its own and its impl's type parameters. That covers the methods that a `for` loop, an index, a slice or an operator calls. A method of a type parameter is recorded as such, and `TypeChecker::method_of_instance` finds the declaration when an instance gives the parameter its type: a method of the trait that the bound names. A generic body is checked with the result of an operator on a `T` as a `T`, so an instance whose operator gives another type is reported at the call that led to it (`check_instance_operator`). The symbol of an instance includes its declaration (`method_instance_attr`), since `f(&self, T)` and `f(&self, i64)` have one signature where `T` is `i64`.
 - `spell_out_defaults` runs before checking, so a type with a defaulted argument is the same type in signatures, recorded types and instances.
-- `Lineage` records which instance asked for each new one, and gives up on a chain whose types grow for `MAX_GROWTH_LEVELS`, or that reaches too large a type or too many instances first. It covers functions, methods, the types that fields need, and the instances that codegen makes itself, such as destructors. `check_instance_calls` compares every call of a generic function's instance, also one whose body is in a module's object, with the callee type the checker recorded, and reports a generic call that got no instance. It does not cover method calls.
+- `Lineage` records which instance asked for each new one, and gives up on a chain whose types grow for `MAX_GROWTH_LEVELS`, or that reaches too large a type or too many instances first. It covers functions, methods, the types that fields need, and the instances that codegen makes itself, such as destructors. `check_instance_calls` compares every call of a generic function's or method's instance, also one whose body is in a module's object, with the callee type the checker recorded, and reports a generic call that got no instance.
 
 #### 8. Codegen (`codegen/llvm_ir/`)
 - Leverages the `inkwell` LLVM bindings wrapper.
@@ -328,8 +329,11 @@ The copy replaces the trait's type parameters with the impl's arguments, spells
 `Self` as the impl's type, and spells each associated type as the impl's
 definition (`Item` becomes `U` under `type Item = U;`). A default whose `where`
 clause bounds one of those names goes only to impls that satisfy it. The pass
-runs right after cfg folding and sees impls only in source-inlined modules,
-which is why `std/ops.ag` is not cached. An impl over const parameters gets its
+runs right after cfg folding. The trait can come from an imported module's
+interface, and an interface lists the defaults that its own impls took, so an
+importer gives them the same ones (see [the AGM format](agm-format.md#templates)).
+Each copy gets expansion ids of its own (`Span::expansion`), because the checker
+can decide differently about one place in each impl. An impl over const parameters gets its
 defaults later, once const generic resolution has specialized it.
 
 A bound that fixes an associated type (`Other: Iterator<Item = T>`) also infers

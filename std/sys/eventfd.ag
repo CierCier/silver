@@ -67,7 +67,7 @@ impl EventFd {
     /// `notify`/`read_val` calls then fail.
     void close(*self) {
         if (self.is_open && self.fd >= 0) {
-            try_close(self.fd);
+            let _ = try_close(self.fd);
             self.fd = -1;
             self.is_open = false;
         }

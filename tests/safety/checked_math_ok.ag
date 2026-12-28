@@ -1,0 +1,100 @@
+// safety: run-pass
+// flags: -O2
+i32 main() {
+    // Narrow integer arithmetic stays in the operand's width everywhere.
+    u8 top = 255;
+    if (top + 1 != 0 || (top + 1 > 255)) { return 1; }
+    i8 smax = 127;
+    if (smax + 1 != -128 || !(smax + 1 < 0)) { return 2; }
+    i32 imax32 = 2147483647;
+    if (imax32 + 1 != -2147483648 || !(imax32 + 1 < 0)) { return 3; }
+
+    // Unsigned u8 checked ops.
+    if (top.checked_add(1).unwrap_err() != MathError.Overflow) { return 4; }
+    if (u8(200).checked_add(55).unwrap() != 255) { return 5; }
+    if (u8(0).checked_sub(1).unwrap_err() != MathError.Underflow) { return 6; }
+    if (u8(10).checked_sub(10).unwrap() != 0) { return 7; }
+    if (u8(20).checked_mul(20).unwrap_err() != MathError.Overflow) { return 8; }
+    if (u8(15).checked_mul(17).unwrap() != 255) { return 9; }
+    if (u8(10).checked_div(0).unwrap_err() != MathError.DivisionByZero) { return 10; }
+    if (u8(10).checked_div(3).unwrap() != 3) { return 11; }
+    if (u8(10).checked_rem(0).unwrap_err() != MathError.DivisionByZero) { return 12; }
+    if (u8(10).checked_rem(3).unwrap() != 1) { return 13; }
+    if (u8(0).checked_neg().unwrap() != 0) { return 14; }
+    if (u8(1).checked_neg().unwrap_err() != MathError.Underflow) { return 15; }
+    if (u8(1).checked_shl(7).unwrap() != 128) { return 16; }
+    if (u8(1).checked_shl(8).unwrap_err() != MathError.Overflow) { return 17; }
+    if (u8(128).checked_shr(1).unwrap() != 64) { return 19; }
+    if (u8(128).checked_shr(8).unwrap_err() != MathError.Overflow) { return 20; }
+
+    // Signed i8 checked ops (overflow vs underflow).
+    i8 smin = -128;
+    if (i8(120).checked_add(20).unwrap_err() != MathError.Overflow) { return 22; }
+    if (i8(-120).checked_add(-20).unwrap_err() != MathError.Underflow) { return 23; }
+    if (i8(-120).checked_sub(20).unwrap_err() != MathError.Underflow) { return 24; }
+    if (i8(120).checked_sub(-20).unwrap_err() != MathError.Overflow) { return 25; }
+    if (i8(0).checked_sub(-128).unwrap_err() != MathError.Overflow) { return 26; }
+    if (smin.checked_mul(-1).unwrap_err() != MathError.Overflow) { return 27; }
+    if (smin.checked_mul(2).unwrap_err() != MathError.Underflow) { return 28; }
+    if (i8(-10).checked_mul(-12).unwrap() != 120) { return 29; }
+    if (smin.checked_div(-1).unwrap_err() != MathError.Overflow) { return 30; }
+    if (smin.checked_div(0).unwrap_err() != MathError.DivisionByZero) { return 31; }
+    if (smin.checked_rem(-1).unwrap_err() != MathError.Overflow) { return 32; }
+    if (smin.checked_rem(0).unwrap_err() != MathError.DivisionByZero) { return 33; }
+    if (smin.checked_neg().unwrap_err() != MathError.Overflow) { return 34; }
+    if (i8(-127).checked_neg().unwrap() != 127) { return 35; }
+    if (smin.checked_abs().unwrap_err() != MathError.Overflow) { return 36; }
+    if (i8(-127).checked_abs().unwrap() != 127) { return 37; }
+    if (smin.checked_shr(1).unwrap() != -64) { return 38; }
+
+    // 16/32/64-bit checks and reference auto-deref.
+    i16 a16 = 32767;
+    if (a16.checked_add(1).unwrap_err() != MathError.Overflow) { return 39; }
+    u16 u16z = 0;
+    if (u16z.checked_sub(1).unwrap_err() != MathError.Underflow) { return 40; }
+    u32 u32m = 4294967295;
+    if (u32m.checked_add(1).unwrap_err() != MathError.Overflow) { return 41; }
+    i64 i64min = -9223372036854775807 - 1;
+    if (i64min.checked_abs().unwrap_err() != MathError.Overflow) { return 42; }
+    if (i64min.checked_div(-1).unwrap_err() != MathError.Overflow) { return 43; }
+    u64 u64max = 18446744073709551615;
+    if (u64max.checked_mul(2).unwrap_err() != MathError.Overflow) { return 44; }
+    &u8 r = &top;
+    if (r.checked_add(1).unwrap_err() != MathError.Overflow) { return 45; }
+    if (r.checked_sub(5).unwrap() != 250) { return 46; }
+
+    // 128-bit signed and unsigned checked ops (including inline 128-bit multiply).
+    u128 u128max = 340282366920938463463374607431768211455;
+    if (u128(1) + 340282366920938463463374607431768211455 != 0) { return 46; }
+    if (u128max.checked_add(1).unwrap_err() != MathError.Overflow) { return 47; }
+    if (u128(0).checked_sub(1).unwrap_err() != MathError.Underflow) { return 48; }
+    if (u128(1).checked_add(u128max).unwrap_err() != MathError.Overflow) { return 49; }
+    u128 p64 = (u128)1 << 64;
+    if (p64.checked_mul(p64).unwrap_err() != MathError.Overflow) { return 50; }
+    if ((p64 - 1).checked_mul(p64).unwrap() != (u128max - (p64 - 1))) { return 51; }
+    if (u128(1).checked_shl(127).unwrap() != ((u128)1 << 127)) { return 52; }
+    if (u128(1).checked_shl(128).unwrap_err() != MathError.Overflow) { return 53; }
+
+    i128 i128min = (i128)(-170141183460469231731687303715884105727) - (i128)1;
+    i128 i128max = 170141183460469231731687303715884105727;
+    if (i128max.checked_add(1).unwrap_err() != MathError.Overflow) { return 54; }
+    if (i128min.checked_sub(1).unwrap_err() != MathError.Underflow) { return 55; }
+    if (i128min.checked_mul(0).unwrap() != 0) { return 56; }
+    if (i128min.checked_mul(1).unwrap() != i128min) { return 57; }
+    if (i128min.checked_mul(-1).unwrap_err() != MathError.Overflow) { return 58; }
+    if (i128min.checked_mul(2).unwrap_err() != MathError.Underflow) { return 59; }
+    if (i128min.checked_mul(-2).unwrap_err() != MathError.Overflow) { return 60; }
+    i128 p63 = (i128)1 << 63;
+    i128 neg_p64 = -((i128)1 << 64);
+    if (p63.checked_mul(neg_p64).unwrap() != i128min) { return 61; }
+    if (i128min.checked_div(-1).unwrap_err() != MathError.Overflow) { return 62; }
+    if (i128min.checked_rem(-1).unwrap_err() != MathError.Overflow) { return 63; }
+    if (i128min.checked_neg().unwrap_err() != MathError.Overflow) { return 64; }
+    if (i128min.checked_abs().unwrap_err() != MathError.Overflow) { return 65; }
+    u8 sh_val = 255;
+    &u8 sh_ref = &sh_val;
+    if (u64(1).checked_shr(sh_ref).unwrap_err() != MathError.Overflow) { return 66; }
+    if (u128(1).checked_add(~0).unwrap_err() != MathError.Overflow) { return 67; }
+    if (u128(1) + ~0 != 0) { return 68; }
+    return 0;
+}

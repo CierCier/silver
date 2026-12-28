@@ -193,7 +193,7 @@ impl PtySession {
 impl Drop for PtySession {
     void drop(*self) {
         if (self.stdin_flags >= 0) {
-            try_fcntl(0, F_SETFL, self.stdin_flags);
+            let _ = try_fcntl(0, F_SETFL, self.stdin_flags);
         }
     }
 }

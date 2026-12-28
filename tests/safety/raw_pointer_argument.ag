@@ -1,0 +1,55 @@
+// safety: compile-fail
+// error: type mismatch: expected the reference &i64, found the raw pointer i64*; write '&*to_function' if it points to a live value, or change the parameter or the argument
+// error: write '&mut *to_mutable'
+// error: write '&*to_method'
+// error: write '&*to_static'
+// error: write '&*to_generic'
+// error: write '&*to_pointer'
+// error: write '&*to_lambda'
+// error: write '&*holder.p'
+// error: write '&*in_branch'
+// error: write '&*(pointer)'
+// error: write '&*self'
+//
+// A raw pointer is no borrow, so no call takes one for a reference.
+struct Holder { i64* p; }
+
+i64 read(&i64 r) { return *r; }
+void write(&mut i64 r) { *r = 1; }
+bool same<T>(&T a, &T b) { return a == b; }
+i64* next(i64* p) { return p; }
+
+struct Reader { i64 n; }
+i64 total(&Reader r) { return r.n; }
+impl Reader {
+    i64 read(&self, &i64 r) { return self.n + *r; }
+    i64 parse(&i64 r) { return *r; }
+    i64 total(*self) { return total(self); }
+}
+
+i32 main() {
+    i64 n = 9;
+    i64* to_function = &n;
+    i64* to_mutable = &n;
+    i64* to_method = &n;
+    i64* to_static = &n;
+    i64* to_generic = &n;
+    i64* to_pointer = &n;
+    i64* to_lambda = &n;
+    i64* in_branch = &n;
+    Holder holder = { .p = &n };
+    Reader reader = { .n = 1 };
+    let _a = read(to_function);
+    write(to_mutable);
+    let _b = reader.read(to_method);
+    let _c = Reader.parse(to_static);
+    let _d = same(&n, to_generic);
+    i64(&i64) pointer = read;
+    let _e = pointer(to_pointer);
+    let lambda = (&i64 r) => *r;
+    let _f = lambda(to_lambda);
+    let _g = read(holder.p);
+    let _h = read(n > 1 ? in_branch : &n);
+    let _i = read(next(&n));
+    return 0;
+}
