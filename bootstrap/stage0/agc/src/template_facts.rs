@@ -15,8 +15,9 @@ use crate::types::Type;
 pub struct TemplateSite {
     /// The index of the template.
     pub template: usize,
-    /// Where the expression is written: a template, which is another one if a
-    /// macro made the expression, and the start and end in its text.
+    /// Where the expression is written: a template, or past the last one a trait
+    /// of another module, and the start and end in its text. It is another
+    /// template if a macro made the expression or a trait gave the method.
     pub place: (usize, usize, usize),
     /// How many expressions with the same place come before this one in the
     /// template: each use of a macro makes one.
@@ -128,19 +129,26 @@ fn method_fact(callee: ast::MethodCallee, types: &mut Table, methods: &mut Table
 }
 
 /// The facts about the expressions in `templates`, as they are before
-/// `rewrites` change them.
-pub fn collect(templates: &[&ast::Item], checker: &TypeChecker, rewrites: &Rewrites) -> TemplateFacts {
+/// `rewrites` change them. `foreign` holds the places of the traits in other
+/// modules that the templates have default methods of.
+pub fn collect(
+    templates: &[&ast::Item],
+    foreign: &[Span],
+    checker: &TypeChecker,
+    rewrites: &Rewrites,
+) -> TemplateFacts {
+    let written_at: Vec<Span> = templates.iter().map(|item| item.span).chain(foreign.iter().copied()).collect();
     let (mut types, mut methods) = (Table::default(), Table::default());
     let mut facts = Vec::new();
     for (template, item) in templates.iter().enumerate() {
         let mut places = Places::default();
         each_expression(item, |expr| {
             let copy = places.copy(expr.span);
-            let written = templates.iter().position(|item| {
-                item.span.file == expr.span.file && item.span.start <= expr.span.start && expr.span.end <= item.span.end
+            let written = written_at.iter().position(|text| {
+                text.file == expr.span.file && text.start <= expr.span.start && expr.span.end <= text.end
             });
             let Some(written) = written else { return };
-            let start = templates[written].span.start;
+            let start = written_at[written].start;
             let place = (written, expr.span.start - start, expr.span.end - start);
             let mut add = |fact| facts.push((TemplateSite { template, place, copy }, fact));
             if let Some(index) = expr.ty.get().and_then(|ty| types.add_type(&Type::from_ast(&ty))) {
@@ -192,7 +200,7 @@ struct Decisions {
 }
 
 /// Writes `facts` into `templates`, each given with its index. `files` holds
-/// the file that each template was parsed as.
+/// the file that each template, then each trait of another module, was parsed as.
 pub fn apply(templates: &mut [(usize, ast::Item)], files: &[u32], facts: &TemplateFacts) -> ChosenCalls {
     let types: Vec<Option<Type>> = facts.types.iter().map(|key| Type::from_canonical_key(key).ok()).collect();
     let mut by_site: HashMap<&TemplateSite, Vec<&TemplateFact>> = HashMap::default();

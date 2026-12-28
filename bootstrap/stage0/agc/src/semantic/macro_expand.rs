@@ -589,6 +589,12 @@ impl VisitMut for RemapExpansion {
     }
 }
 
+/// Gives the nodes of `block`, a copy of a body that other copies share spans
+/// with, expansion ids of their own.
+pub(crate) fn separate_copy(block: &mut Block) {
+    RemapExpansion(HashMap::default()).block(block);
+}
+
 fn tag_expansion_in_block(block: &mut Block, expansion: u32) {
     TagExpansion(expansion).block(block);
 }

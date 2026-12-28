@@ -1119,6 +1119,10 @@ pub fn published_declaration_count(found: usize) -> String {
     format!("expected one declaration, found {found}")
 }
 
+pub fn invalid_copied_default(template: usize) -> String {
+    format!("invalid module interface: published declaration {template} copies a default method that its trait does not have")
+}
+
 pub fn untyped_expression(kind: &str) -> String {
     format!("internal compiler error: no resolved type for this {kind}")
 }

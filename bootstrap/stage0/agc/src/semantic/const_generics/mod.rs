@@ -1146,6 +1146,7 @@ pub fn lower(
         if engine.pending.is_empty() {
             let copied = super::trait_defaults::materialize_instances(
                 &mut ordinary,
+                imports,
                 &std::mem::take(&mut instances),
             );
             if copied.is_empty() {

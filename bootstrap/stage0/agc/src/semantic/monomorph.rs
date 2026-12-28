@@ -924,6 +924,9 @@ fn instantiate_impls(
             new_impl.generics = None;
             new_impl.implicit_type_params = Vec::new();
             new_impl.self_type = substitute_ast_type(&impl_item.self_type, &mapping);
+            new_impl.items.retain(|member| {
+                !matches!(member, ast::ImplItemKind::Function(method) if !checker.default_applies(method, &mapping))
+            });
             for item in &mut new_impl.items {
                 if let ast::ImplItemKind::Function(func) = item {
                     let mut method_mapping = mapping.clone();

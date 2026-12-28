@@ -392,6 +392,16 @@ struct FunctionSig {
     is_imported: bool,
 }
 
+fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
+    let type_bound = |predicate: &ast::WherePredicate| match predicate {
+        ast::WherePredicate::Type { bounded_type, bounds } => {
+            Some(TypeBoundPredicate { bounded: Type::from_ast(bounded_type), bounds: bounds.clone() })
+        }
+        ast::WherePredicate::Lifetime { .. } => None,
+    };
+    predicates.iter().filter_map(type_bound).collect()
+}
+
 #[derive(Debug, Clone)]
 struct TypeBoundPredicate {
     bounded: Type,
@@ -3066,6 +3076,12 @@ impl TypeChecker {
         self.bounds_hold(&self.collect_bounds(impl_item.generics.as_ref()), mapping, 0)
     }
 
+    /// Whether the bounds that `method` has as a trait's default hold. Without
+    /// them the type does not have the method.
+    pub fn default_applies(&self, method: &ast::ImplFunction, mapping: &HashMap<String, Type>) -> bool {
+        self.bounds_hold(&type_bounds(&method.body_bounds), mapping, 0)
+    }
+
     fn collect_bounds(&self, generics: Option<&ast::Generics>) -> Vec<TypeBoundPredicate> {
         let Some(generics) = generics else {
             return Vec::new();
@@ -3085,18 +3101,7 @@ impl TypeChecker {
             }
         }
         if let Some(where_clause) = &generics.where_clause {
-            for predicate in &where_clause.predicates {
-                if let ast::WherePredicate::Type {
-                    bounded_type,
-                    bounds: preds,
-                } = predicate
-                {
-                    bounds.push(TypeBoundPredicate {
-                        bounded: Type::from_ast(bounded_type),
-                        bounds: preds.clone(),
-                    });
-                }
-            }
+            bounds.extend(type_bounds(&where_clause.predicates));
         }
         bounds
     }
@@ -5397,6 +5402,7 @@ impl TypeChecker {
 
                         let mut func_bounds = bounds.clone();
                         func_bounds.extend(self.collect_bounds(func.generics.as_ref()));
+                        func_bounds.extend(type_bounds(&func.body_bounds));
 
                         let params = func
                             .parameters

@@ -328,8 +328,11 @@ The copy replaces the trait's type parameters with the impl's arguments, spells
 `Self` as the impl's type, and spells each associated type as the impl's
 definition (`Item` becomes `U` under `type Item = U;`). A default whose `where`
 clause bounds one of those names goes only to impls that satisfy it. The pass
-runs right after cfg folding and sees impls only in source-inlined modules,
-which is why `std/ops.ag` is not cached. An impl over const parameters gets its
+runs right after cfg folding. The trait can come from an imported module's
+interface, and an interface lists the defaults that its own impls took, so an
+importer gives them the same ones (see [the AGM format](agm-format.md#templates)).
+Each copy gets expansion ids of its own (`Span::expansion`), because the checker
+can decide differently about one place in each impl. An impl over const parameters gets its
 defaults later, once const generic resolution has specialized it.
 
 A bound that fixes an associated type (`Other: Iterator<Item = T>`) also infers

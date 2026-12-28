@@ -755,6 +755,20 @@ fn an_invalid_published_declaration_fails_the_import() {
         assert!(success, "{stderr}");
     }
 
+    // An impl cannot copy a default method that its trait does not have.
+    let (success, stderr) = {
+        let source = "trait Tell { i64 tell(&self); i64 twice(&self) { return self.tell() * 2; } }\n\
+                      struct Q<T> { T a; }\nimpl<T> Tell for Q<T> { i64 tell(&self) { return 1; } }\n";
+        p.write("tell.ag", source);
+        let emit = ["build", "tell.ag", "--emit=module", "--no-cache", "-o", "tell.agm"];
+        assert_success(&agc(&p, &emit).output().unwrap(), "tell");
+        std::fs::remove_file(p.path("tell.ag")).unwrap();
+        assert!(check("import tell;\ni32 main() { return 0; }\n").0);
+        edit_interface(&p.path("tell.agm"), "i64 twice(&self) { return self.tell() * 2; }", "i64 twice(&self);");
+        check("import tell;\ni32 main() { return 0; }\n")
+    };
+    assert!(!success && stderr.contains("copies a default method") && stderr.contains("tell.agm"), "{stderr}");
+
     let same = "i64 same<T>(T n) { return (i64)n; }";
     let broken_same = "i64 same<T>(T n) { return (i64)n; ";
     for (from, to, reason) in [
@@ -1562,7 +1576,7 @@ fn imported_methods_of_one_signature_stay_apart() {
     project.write(
         "deep.ag",
         r#"struct S<T> { T v; }
-impl<T> S<T> { i64 f(&self, T _x) { return 1; } i64 f(&self, i64 _x) { return 2; } i64 g(&self, T x) { return self.f(x); } i64 h(&self, i64 x) { return self.f(x); } i64 name(&self) { return 1; } }
+impl<T> S<T> { i64 f(&self, T _x) { return 1; } i64 f(&self, i64 _x) { return 2; } i64 g(&self, T x) { return self.f(x); } i64 h(&self, i64 x) { return self.f(x); } i64 name(&self, i64 _x) { return 1; } }
 trait Named { i64 name(&self); }
 i64 inner<T{Named}>(&T x) { return x.name(); }
 i64 deep_h() { S<i64> s = { .v = 1 }; return s.h(1); }
@@ -1584,6 +1598,207 @@ i32 main() { S<i64> s = { .v = 1 }; i64 one = 1; @println("{} {} {} {}", s.g(1),
         assert_success(&run, &format!("{cache:?}"));
         assert_eq!(String::from_utf8_lossy(&run.stdout), "1 2 2 25\n", "{cache:?}");
     }
+}
+
+#[test]
+fn a_bound_call_conflicts_with_a_method_added_by_the_importer() {
+    let project = Project::new("imported-bound-conflict");
+    project.write(
+        "deep.ag",
+        r#"trait Named { i64 name(&self); }
+struct S<T> { T v; }
+impl<T> Named for S<T> { i64 name(&self) { return 2; } }
+i64 inner<T{Named}>(&T x) { return x.name(); }
+"#,
+    );
+    let main = "import deep;
+i32 main() { S<i64> s = { .v = 1 }; return (i32)inner(&s); }
+";
+    project.write("main.ag", main);
+    let (build, program) = project.link(&["--cache-dir", "cache"], "program");
+    assert_success(&build, "before adding a competing method");
+    assert_exit(&program, 2, "before adding a competing method");
+
+    project.write("main.ag", &format!("{main}impl<T> S<T> {{ i64 name(&self) {{ return 1; }} }}\n"));
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, _) = project.link(cache, "program");
+        let errors = text(&build.stderr);
+        assert!(!build.status.success() && errors.contains("ambiguous overload for 'name'"), "{cache:?}: {errors}");
+    }
+}
+
+#[test]
+fn default_methods_run_from_source_and_the_module_artifact() {
+    let project = Project::new("trait-defaults");
+    project.write(
+        "deep.ag",
+        r#"trait Tell { i64 tell(&self); i64 twice(&self) { return self.tell() * 2; } }
+struct Q<T> { T a; }
+impl<T> Tell for Q<T> { i64 tell(&self) { return 1; } }
+i64 go<T>(T x) { Q<T> q = { .a = move x }; return q.twice(); }
+private trait Hidden { i64 seen(&self); i64 hidden(&self) { return self.seen() + 5; } }
+impl<T> Hidden for Q<T> { i64 seen(&self) { return 2; } }
+i64 peek<T>(T x) { Q<T> q = { .a = move x }; return q.hidden(); }
+struct Plain { i64 n; }
+impl Tell for Plain { i64 tell(&self) { return self.n; } }
+i64 told<T{Tell}>(&T x) { return x.twice(); }
+"#,
+    );
+    // An impl in the importer takes the defaults too.
+    project.write(
+        "main.ag",
+        r#"import deep;
+struct Mine { i64 n; }
+impl Tell for Mine { i64 tell(&self) { return self.n; } }
+i32 main() {
+    if (go(1) != 2 || peek(1) != 7) { return 1; }
+    Q<bool> q = { .a = true };
+    if (q.twice() != 2 || told(&q) != 2) { return 2; }
+    Plain plain = { .n = 3 };
+    if (plain.twice() != 6 || told(&plain) != 6) { return 3; }
+    Mine mine = { .n = 4 };
+    if (mine.twice() != 8 || told(&mine) != 8) { return 4; }
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
+fn imported_default_methods_mean_what_their_module_checked() {
+    // Every impl has its own copy of a default, so the checker can decide
+    // differently about one place in the trait.
+    let project = Project::new("trait-default-facts");
+    project.write(
+        "deep.ag",
+        r#"import std.iter;
+macro doubled(x) { return x * 2; }
+i64 pick<T>(T _x, i32 _y) { return 1; }
+i64 pick<T>(T _x, bool _y) { return 2; }
+i64 size<T>(T _x) { return (i64)@size(T); }
+trait Mark { i64 mark(&self); }
+struct Marked { i64 n; }
+impl Mark for Marked { i64 mark(&self) { return self.n; } }
+trait Source<U> {
+    type Item;
+    U key(&self);
+    Item item(&self);
+    i64 chosen(&self) { return pick(1, self.key()); }
+    i64 key_size(&self) { return size(self.key()); }
+    i64 looped(&self) { i64 total = 0; for n in 0..4 { total = total + n; } return @doubled(total); }
+    Optional<Item> found(&self) { let item = self.item(); return Some(item); }
+    i64 sized<T>(&self, T other) { return size(self.item()) * 10 + size(other); }
+}
+// Only an impl whose `Rating` is marked gets `rated`.
+trait Rated { type Rating; Rating rating(&self); i64 rated(&self) where Rating{Mark} { return self.rating().mark(); } }
+struct A<T> { T a; }
+struct B<T> { T b; }
+impl<T{Copy}> Source<i32> for A<T> { type Item = T; i32 key(&self) { return 1; } T item(&self) { return self.a; } }
+impl<T{Copy}> Source<bool> for B<T> { type Item = Marked; bool key(&self) { return true; } Marked item(&self) { return { .n = 7 }; } }
+impl<T{Copy}> Rated for A<T> { type Rating = i64; i64 rating(&self) { return 1; } }
+impl<T{Copy}> Rated for B<T> { type Rating = Marked; Marked rating(&self) { return { .n = 7 }; } }
+i64 through_a<T{Copy}>(T x) { A<T> a = { .a = x }; return a.chosen() * 100 + a.key_size(); }
+i64 through_b<T{Copy}>(T x) { B<T> b = { .b = x }; return b.chosen() * 100 + b.key_size() + b.rated(); }
+i64 rest<T{Copy}>(T x) { A<T> a = { .a = x }; return a.looped() * 100 + a.sized((i16)1); }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import deep;
+i32 main() {
+    if (through_a(1) != 104) { return 1; }
+    if (through_b(1) != 208) { return 2; }
+    if (rest((u8)1) != 1212 || rest(1.5) != 1282) { return 3; }
+    A<i64> a = { .a = 5 };
+    B<u8> b = { .b = 1 };
+    if (a.chosen() != 1 || b.chosen() != 2) { return 4; }
+    if (a.key_size() != 4 || b.key_size() != 1 || b.rated() != 7) { return 5; }
+    if (a.sized(true) != 81 || b.looped() != 12) { return 6; }
+    i64 found = match a.found() { Some(n) : n, None : 0 };
+    if (found != 5) { return 7; }
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
+fn impls_take_the_defaults_of_a_trait_in_another_module() {
+    let project = Project::new("foreign-trait-defaults");
+    // Whether `Unit*[2] p;` declares `p` depends on the types of `base`.
+    project.write(
+        "base.ag",
+        r#"struct Unit { i64 n; }
+i64 same<T>(T _x, i64 n) { return n; }
+trait Tell {
+    i64 tell(&self);
+    i64 twice(&self) { Unit u = { .n = self.tell() }; Unit*[2] p; p[1] = &u; return same(true, p[1].n) * 2; }
+}
+"#,
+    );
+    project.write(
+        "deep.ag",
+        r#"import base;
+import std.iter;
+struct Q<T> { T a; }
+impl<T> Tell for Q<T> { i64 tell(&self) { return 1; } }
+i64 go<T>(T x) { Q<T> q = { .a = move x }; return q.twice(); }
+struct Fixed<const i64 N> { i64 v; }
+impl<const i64 N> Tell for Fixed<N> { i64 tell(&self) { return N; } }
+struct Repeat<T> { T value; i64 left; }
+impl<T{Copy}> Iterator for Repeat<T> {
+    type Item = T;
+    Optional<T> next(&mut self) {
+        if (self.left == 0) { return None; }
+        self.left = self.left - 1;
+        return Some(self.value);
+    }
+}
+Repeat<T> repeat<T{Copy}>(T value, i64 left) { return { .value = value, .left = left }; }
+i64 counted<T{Copy}>(T value) { return (i64)repeat(value, 3).count(); }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import deep;
+i32 main() {
+    if (go(1) != 2) { return 1; }
+    Q<bool> q = { .a = true };
+    if (q.twice() != 2) { return 2; }
+    Fixed<4> fixed = { .v = 0 };
+    if (fixed.twice() != 8) { return 3; }
+    if (counted(1) != 3 || repeat(true, 5).count() != 5) { return 4; }
+    i64 base = 2;
+    if (repeat((i64)1, 3).map((i64 x) => x + base).fold((i64)0, (i64 a, i64 x) => a + x) != 9) { return 5; }
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+    // `deep` has an object of its own, whose interface needs neither source.
+    for module in ["base", "deep"] {
+        let (source, interface) = (format!("{module}.ag"), format!("{module}.agm"));
+        let mut emit = agc(&project, &["build", &source, "--emit=module", "--no-cache", "-o", &interface]);
+        assert_success(&emit.arg("-I").arg(checkout()).output().unwrap(), module);
+        std::fs::remove_file(project.path(&source)).unwrap();
+    }
+    let (build, program) = project.link(&["--no-progress", "--no-cache"], "program");
+    assert_success(&build, "interfaces");
+    assert_exit(&program, 0, "interfaces");
 }
 
 #[test]
@@ -1779,5 +1994,30 @@ fn copy_dir(from: &Path, to: &Path) {
         } else {
             std::fs::copy(entry.path(), target).unwrap();
         }
+    }
+}
+
+#[test]
+fn templates_use_macros_of_a_module_that_the_importer_does_not_name() {
+    let project = Project::new("third-module-macros");
+    project.write(
+        "base.ag",
+        "i64 tag<T>(T _value) { return 1; }\nmacro twice(x) { return x + x; }\n\
+         macro tagged(x) { return @twice(x) + tag(x); }\n",
+    );
+    project.write(
+        "mid.ag",
+        "import base;\ni64 score<T>(T _kind, i64 value) { return @tagged(value); }\n\
+         trait Tell { i64 tell(&self); i64 told(&self) { return @twice(self.tell()); } }\n\
+         struct Q<T> { T a; }\nimpl<T> Tell for Q<T> { i64 tell(&self) { return 3; } }\n",
+    );
+    project.write(
+        "main.ag",
+        "import mid;\ni32 main() { Q<bool> q = { .a = true }; return (i32)(score(true, 4) * 10 + q.told()); }\n",
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--cache-dir", "cache"], &["--no-cache"]] {
+        let (build, program) = project.link(cache, "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 96, &format!("{cache:?}"));
     }
 }

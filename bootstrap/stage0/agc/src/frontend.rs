@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::attributes::collect_program_link_libraries;
 use crate::diagnostics::{Diagnostic, Severity, messages as msg};
-use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_text, published_templates};
+use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, TraitDefaults, hash_source_text, published_templates};
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression};
@@ -136,6 +136,7 @@ pub struct Frontend {
     /// Where the declarations are that `template_facts` is about.
     template_spans: Vec<lexer::Span>,
     template_facts: TemplateFacts,
+    trait_defaults: TraitDefaults,
     pub init_plan: ProgramInitPlan,
     unsafety: Unsafety,
     pub diagnostics: Vec<Diagnostic>,
@@ -199,6 +200,7 @@ impl Frontend {
         artifact.generic_templates =
             std::mem::take(&mut self.template_spans).iter().map(|span| source[span.start..span.end].to_string()).collect();
         artifact.template_facts = std::mem::take(&mut self.template_facts);
+        artifact.trait_defaults = std::mem::take(&mut self.trait_defaults);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
         artifact
     }
@@ -247,6 +249,7 @@ pub fn analyze(
         published: Published::default(),
         template_spans: Vec::new(),
         template_facts: TemplateFacts::default(),
+        trait_defaults: TraitDefaults::default(),
         init_plan: ProgramInitPlan::default(),
         unsafety: Unsafety::default(),
         diagnostics: Vec::new(),
@@ -326,7 +329,7 @@ impl Frontend {
         if options.tooling.is_none() && !hidden_params.is_empty() {
             return Err(hidden_params);
         }
-        semantic::trait_defaults::materialize_trait_defaults(&mut self.program);
+        semantic::trait_defaults::materialize_trait_defaults(&mut self.program, &self.imported_modules);
         self.link_libs = collect_program_link_libraries(&self.program)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.expand_macros()?;
@@ -585,7 +588,9 @@ impl Frontend {
             // source does not declare.
             let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
             self.template_spans = templates.iter().map(|item| item.span).collect();
-            self.template_facts = template_facts::collect(&templates, checker, &rewrites);
+            let (defaults, foreign) = TraitDefaults::collect(&templates, program, &self.imported_modules);
+            self.trait_defaults = defaults;
+            self.template_facts = template_facts::collect(&templates, &foreign, checker, &rewrites);
         }
         program.items.iter_mut().for_each(|item| {
             rewrites.write_type_arguments(item);

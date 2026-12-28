@@ -143,6 +143,11 @@ impl Area for Square { }
 i32 main() { return 0; }
 ```
 
+A default method can bound a type parameter or associated type of its trait, as in
+`where Item{Mark}`. Only the types that meet the bound have that method.
+
+Tests: `trait_default_bound_missing`
+
 **`trait.super`** `trait X = A + B { ... }` requires `A` and `B`. A type that
 implements `X` must implement them too. `trait X = A + B;` is an alias: a type
 has it when it has `A` and `B`, and nobody implements it directly.
