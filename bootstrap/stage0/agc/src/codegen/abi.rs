@@ -2,7 +2,8 @@
 //!
 //! A struct crossing an `extern "C"` boundary by value is classified per
 //! target into a [`StructPass`]: the LLVM type that carries it in registers,
-//! or one of the two by-reference forms. Scalars never come through here.
+//! or one of the two by-reference forms. The only scalar rule here is whether
+//! narrow integers are extended.
 //!
 //! References:
 //! - System V AMD64 psABI (https://gitlab.com/x86-psABIs/x86-64-ABI)
@@ -65,8 +66,14 @@ impl<'ctx> StructPass<'ctx> {
     }
 }
 
-/// Target-specific classification of by-value C structs.
+/// Target-specific C calling rules that LLVM does not apply from the triple.
 pub trait AbiHandler {
+    /// Whether the side that passes or returns an integer narrower than 32
+    /// bits must extend it to 32 bits, because the receiver relies on it.
+    fn extends_narrow_integers(&self) -> bool {
+        false
+    }
+
     /// How `struct_ty` passes as an argument.
     fn argument<'ctx>(
         &self,
@@ -271,7 +278,8 @@ impl AbiHandler for Win64Abi {
 /// Apple arm64 classifies aggregates the same way. It differs in packing
 /// stack arguments at their natural alignment and in passing variadic
 /// arguments on the stack; LLVM applies both from the triple, as long as an
-/// HFA carries no explicit AAPCS64 8/16-byte stack alignment.
+/// HFA carries no explicit AAPCS64 8/16-byte stack alignment. It also requires
+/// narrow integers to be extended, where AAPCS64 leaves the high bits unset.
 pub struct Arm64Abi {
     pub darwin: bool,
 }
@@ -324,6 +332,10 @@ impl Arm64Abi {
 }
 
 impl AbiHandler for Arm64Abi {
+    fn extends_narrow_integers(&self) -> bool {
+        self.darwin
+    }
+
     fn argument<'ctx>(
         &self,
         context: &'ctx Context,

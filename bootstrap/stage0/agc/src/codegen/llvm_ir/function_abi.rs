@@ -1,5 +1,4 @@
 use inkwell::AddressSpace;
-use inkwell::attributes::AttributeLoc;
 use inkwell::module::Linkage;
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType, StructType};
 use inkwell::values::{
@@ -280,8 +279,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .builder
             .build_call(function, &args, name)
             .map_err(error)?;
-        for (index, attribute) in self.c_abi_attributes(&sig.params, sig.return_type.as_ref())? {
-            call.add_attribute(AttributeLoc::Param(index), attribute);
+        for (location, attribute) in self.c_abi_attributes(&sig.params, sig.return_type.as_ref())? {
+            call.add_attribute(location, attribute);
         }
         let value = match (
             result_slot,
@@ -511,10 +510,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .build_indirect_call(foreign_type, foreign, &foreign_args, "")?;
         // An indirect call has no declaration, so `sret` and `byval` must sit
         // on the call site for LLVM to pass them as C expects.
-        for (index, attribute) in
+        for (location, attribute) in
             self.c_abi_attributes(&signature.parameters, Some(&signature.return_type))?
         {
-            foreign_call.add_attribute(AttributeLoc::Param(index), attribute);
+            foreign_call.add_attribute(location, attribute);
         }
         let foreign_result = foreign_call.try_as_basic_value().basic();
         let foreign_result = if let Some(slot) = return_slot {
@@ -637,10 +636,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let adapter = self
                 .module
                 .add_function(&adapter_name, ty, Some(Linkage::Internal));
-            for (index, attribute) in
+            for (location, attribute) in
                 self.c_abi_attributes(&signature.params, signature.return_type.as_ref())?
             {
-                adapter.add_attribute(AttributeLoc::Param(index), attribute);
+                adapter.add_attribute(location, attribute);
             }
             let saved_block = self.builder.get_insert_block();
             let saved_function = self.current_fn.replace(adapter);
