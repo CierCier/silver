@@ -45,7 +45,9 @@ impl TypeChecker {
         let string_pattern = arms
             .iter()
             .find(|arm| matches!(arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_))));
-        let site = MethodSite::of(expression, expression.span);
+        // The match compares, so the record is its own: the scrutinee can be a
+        // call of another `__eq`.
+        let site = MethodSite::of(expr, expression.span);
         let site = MethodSite { methods: site.methods.filter(|_| string_pattern.is_some()), ..site };
         let str_eq = self.has_str_eq_overload(&scrutinee_ty, site);
         let catches_all = arms.iter().any(|arm| {

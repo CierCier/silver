@@ -860,6 +860,57 @@ fn a_module_publishes_only_what_its_source_declares() {
 }
 
 #[test]
+fn an_interface_names_the_symbols_of_method_instances() {
+    let p = Project::new("instance-symbols");
+    p.write(
+        "helper.ag",
+        "struct S { i64 v; }\n\
+         impl S { T same<T{Copy}>(&self, T n) { return n; } i64 get(&self) { return self.v; } }\n\
+         i64 used() { S s = { .v = 1 }; i64 n = 4; return s.same(n) + s.get(); }\n",
+    );
+    for (emit, out) in [("--emit=module", "helper.agm"), ("--emit=obj", "helper.o")] {
+        let built = agc(&p, &["build", "helper.ag", emit, "--no-cache", "-o", out]).output().unwrap();
+        assert_success(&built, emit);
+    }
+    let interface = std::fs::read(p.path("helper.agm")).unwrap();
+    let interface = agc::module_artifact::ModuleArtifact::from_bytes(&interface).unwrap();
+    let object = std::fs::read(p.path("helper.o")).unwrap();
+    let methods: Vec<_> = interface.exports.iter().filter(|export| export.name.starts_with("S::")).collect();
+    assert_eq!(methods.len(), 2, "{methods:?}");
+    for method in methods {
+        let symbol = method.link_name.as_ref().unwrap();
+        assert!(object.windows(symbol.len()).any(|name| name == symbol.as_bytes()), "no symbol {symbol}");
+    }
+}
+
+#[test]
+fn an_interface_with_unreadable_decisions_is_rejected() {
+    use agc::module_artifact::ModuleArtifact;
+    let p = Project::new("unreadable-decisions");
+    p.write(
+        "helper.ag",
+        "struct S { i64 v; }\n\
+         impl S { T same<T{Copy}>(&self, T n) { return n; } }\n\
+         T call<T{Copy}>(&S s, T n) { return s.same(n); }\n",
+    );
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    let interface = std::fs::read(p.path("helper.agm")).unwrap();
+    ModuleArtifact::from_bytes(&interface).expect("a valid interface");
+    let start = interface.iter().position(|byte| *byte == b'{').unwrap();
+    for table in ["types", "methods"] {
+        let mut read: serde_json::Value = serde_json::from_slice(&interface[start..]).unwrap();
+        let entries = read["template_facts"][table].as_array_mut().unwrap();
+        assert!(!entries.is_empty(), "{table}");
+        entries.clear();
+        let mut broken = interface[..start].to_vec();
+        serde_json::to_writer(&mut broken, &read).unwrap();
+        let error = ModuleArtifact::from_bytes(&broken).unwrap_err();
+        assert!(error.contains("cannot be read"), "{error}");
+    }
+}
+
+#[test]
 fn published_bodies_are_read_with_the_type_names_of_their_module() {
     // Whether `Name*[2] p;` declares `p` depends on `Name` being a type, which
     // a declaration cut out of its module does not show.

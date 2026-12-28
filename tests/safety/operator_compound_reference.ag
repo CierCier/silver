@@ -1,0 +1,13 @@
+// safety: compile-fail
+// A compound assignment stores what the operator returns, which is an `M` and
+// not a reference to one, also through an `&mut M`.
+// error: assignment type mismatch: M = &mut M
+struct M { i64 v; }
+impl M { &mut M __add(&mut self, &M other) { self.v += other.v; return self; } }
+i32 main() {
+    M a = { .v = 1 };
+    M b = { .v = 2 };
+    &mut M r = &mut a;
+    r += b;
+    return 0;
+}

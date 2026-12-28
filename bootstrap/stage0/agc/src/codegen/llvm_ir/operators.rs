@@ -822,7 +822,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let method = ast::Identifier { name: method_name.to_string(), span: whole_expr.span };
         // `a += b` on an `&mut M` works on what `a` refers to.
-        let referent = matches!(place.ty.kind.as_ref(), ast::TypeKind::Reference(_)).then(|| dereferenced(left));
+        let reference = match place.ty.kind.as_ref() {
+            ast::TypeKind::Reference(_) => {
+                let ty = self.lower_basic_type(&place.ty)?;
+                Some(self.load_place(left, ty, place.ptr, "assign.reference")?)
+            }
+            _ => None,
+        };
+        let referent = reference.map(|_| dereferenced(left));
         let left = referent.as_ref().unwrap_or(left);
         let place = self.dereference_reference_place(place, left.span)?;
         let (target_ptr, target_ty) = (place.ptr, place.ty.clone());
@@ -859,7 +866,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Some(state) => self.initialize_borrowed_place(target_ptr, &target_ty, state, left.span)?,
             None => self.mark_assigned(left)?,
         }
-        Ok(updated)
+        Ok(reference.unwrap_or(updated))
     }
 
     /// Converts an integer operand to the float type of the other operand,

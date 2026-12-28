@@ -4,6 +4,7 @@
 use rustc_hash::{FxHashMap as HashMap};
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut, walk_local_mut};
@@ -197,6 +198,26 @@ struct Decisions {
     calls: ChosenCalls,
     type_arguments: HashMap<CallSiteKey, Vec<ast::Type>>,
     rewrites: Rewrites,
+}
+
+impl TemplateFacts {
+    /// Checks that each fact can be read. An importer does not check the bodies
+    /// again, so one that is lost would let it choose another method.
+    pub fn check(&self) -> Result<(), String> {
+        let types: Vec<Option<Type>> = self.types.iter().map(|key| Type::from_canonical_key(key).ok()).collect();
+        let is_type = |index: &usize| types.get(*index).is_some_and(Option::is_some);
+        let is_readable = |fact: &TemplateFact| match fact {
+            TemplateFact::Type(index) => is_type(index),
+            TemplateFact::Method { .. } | TemplateFact::BoundMethod { .. } => {
+                read_method(fact, &types, &self.methods).is_some()
+            }
+            _ => Decisions::default().read(fact, CallSiteKey::default()).is_some(),
+        };
+        match self.facts.iter().find(|(_, fact)| !is_readable(fact)) {
+            Some((_, fact)) => Err(msg::invalid_template_fact(&format!("{fact:?}"))),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Writes `facts` into `templates`, each given with its index. `files` holds
