@@ -26,10 +26,10 @@ enum CliValueKind {
 
 /// A command-line syntax error with the offending token attached.
 enum CliError {
-    UnknownOption(String);
-    MissingValue(String);
-    UnexpectedValue(String);
-    RepeatedOption(String);
+    UnknownOption(String) "display:unknown option: {}";
+    MissingValue(String) "display:option requires a value: {}";
+    UnexpectedValue(String) "display:flag does not accept a value: {}";
+    RepeatedOption(String) "display:option may only be specified once: {}";
 }
 
 /// One declared option: long and short names, help text, and value rules.
@@ -728,16 +728,9 @@ impl CliParser {
 }
 
 impl CliError {
-    /// Return a plain-text diagnostic suitable for stderr.
+    /// Returns the text that `{}` prints.
     String message(&self) {
-        String text = String.new();
-        match *self {
-            UnknownOption(token) : { text.push_str("unknown option: "); text.push_str(token.to_str()); },
-            MissingValue(option) : { text.push_str("option requires a value: "); text.push_str(option.to_str()); },
-            UnexpectedValue(option) : { text.push_str("flag does not accept a value: "); text.push_str(option.to_str()); },
-            RepeatedOption(option) : { text.push_str("option may only be specified once: "); text.push_str(option.to_str()); },
-        };
-        return text;
+        return @format("{}", *self);
     }
 }
 

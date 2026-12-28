@@ -1,0 +1,5 @@
+// safety: compile-fail
+// error: the `display` text of variant 'At' has 0 `{}` for 1 payload value; write one for each
+// error: the `display` text of variant 'Empty' has 1 `{}` for 0 payload values; write one for each
+enum Failure { At(i64) "display:bad byte"; Empty "display:nothing in {}"; }
+i32 main() { return 0; }

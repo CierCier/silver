@@ -1,0 +1,6 @@
+// safety: compile-fail
+// error: enum 'Failure' has both `display` tags and its own `impl Display`; keep one of them
+import std.display;
+enum Failure { Empty "display:nothing here"; }
+impl Display for Failure { void fmt(*self, BufWriter* out) { out.write_str("empty"); } }
+i32 main() { return 0; }

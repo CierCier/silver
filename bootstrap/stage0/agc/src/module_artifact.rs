@@ -408,7 +408,7 @@ impl ModuleArtifact {
             Vec::new(),
         );
         artifact.generic_templates = published_templates(&ast, file_id)
-            .map(|item| src[item.span.start..item.span.end].to_string())
+            .map(|item| lexer::slice_span(item.span).unwrap_or_else(|| src[item.span.start..item.span.end].to_string()))
             .collect();
         artifact.set_active_cfg(artifact.active_cfg.clone()).map_err(render)?;
         Ok(artifact)
@@ -479,7 +479,10 @@ pub fn published_templates(program: &ast::Program, lib_file: u32) -> impl Iterat
         ast::ItemKind::Macro(_) => true,
         _ => false,
     };
-    let own = program.items.iter().filter(move |item| item.span.file == lib_file && item.span.start < item.span.end);
+    let own = program
+        .items
+        .iter()
+        .filter(move |item| lexer::belongs_to(item.span.file, lib_file) && item.span.start < item.span.end);
     own.filter(is_template)
 }
 
@@ -622,7 +625,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
     let items: Vec<&ast::Item> = program
         .items
         .iter()
-        .filter(|item| item.span.file == lib_file && !matches!(item.visibility, ast::Visibility::Private))
+        .filter(|item| lexer::belongs_to(item.span.file, lib_file) && !matches!(item.visibility, ast::Visibility::Private))
         .collect();
     let overloaded = overloaded_names(&items);
     let mut program_consts = crate::const_fold::ProgramConsts::new(program);

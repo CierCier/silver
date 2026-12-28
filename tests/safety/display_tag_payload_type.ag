@@ -1,0 +1,5 @@
+// safety: compile-fail
+// error: type 'Inner' cannot be formatted with {} (it does not implement Display)
+enum Inner { Value(i64); }
+enum Failure { Wrapped(Inner) "display:wrapped {}"; }
+i32 main() { @println("{}", Failure.Wrapped(Inner.Value(1))); return 0; }

@@ -269,15 +269,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         else {
             unreachable!("caller matched an enum pattern");
         };
-        // A bare `Variant` pattern takes the scrutinee's enum, which the type
-        // checker validated.
-        let enum_name = if path.len() == 1 {
-            path[0].name.clone()
-        } else if let Some(ty) = self.resolve_receiver_type(scrutinee.expression)
+        // The type checker validated any enum that the pattern names. That name
+        // is of the template where the scrutinee's enum is a const instance.
+        let enum_name = if let Some(ty) = self.resolve_receiver_type(scrutinee.expression)
             && let Some(named) = Self::extract_named_type_owned(&ty)
             && named.path.len() == 1
         {
             named.path[0].name.clone()
+        } else if path.len() == 1 {
+            path[0].name.clone()
         } else {
             return Err(CodegenError::with_span(
                 "enum type path must be a single name in match",

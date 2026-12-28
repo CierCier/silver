@@ -77,6 +77,10 @@ i32 main() {
     Result<CliMatches, CliError> missing = parser.parse(&missing_argv);
     assert_true(missing.is_err(), "missing required value fails");
     CliError missing_error = missing.unwrap_err();
+    String diagnostic = @format("tool: {}", missing_error);
+    assert_true(diagnostic.equals("tool: option requires a value: --include"), "CLI error includes the option");
+    String message = missing_error.message();
+    assert_true(message.equals("option requires a value: --include"), "message agrees with Display");
     assert_true(match missing_error { MissingValue(name) : name.equals("--include"), _ : false }, "missing value error identifies option");
 
     test_start("std.cli: unknown option and duplicate nonrepeatable option fail");
