@@ -151,22 +151,8 @@ i64 sys_close(i64 fd) {
     return raw_sys_close(fd);
 }
 
-/// Seam: openat(2). Returns the new fd or -errno.
-i64 sys_openat(i64 dirfd, i64 path, i64 flags, i64 mode) {
-    // raw/fs.ag's generated wrapper has the same name as this one; call the
-    // syscall seam directly to stay unambiguous.
-    return syscall4((i64)RAW_FS.OPENAT, dirfd, path, flags, mode);
-}
-
-/// Seam: fcntl(2) for F_GETFL/F_SETFL. Returns the result or -errno.
-i64 sys_fcntl(i64 fd, i64 cmd, i64 arg) {
-    return syscall3((i64)RAW_FS.FCNTL, fd, cmd, arg);
-}
-
-/// Seam: mremap(2). Returns the new address or -errno.
-i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr) {
-    return syscall5((i64)RAW_MEMORY.MREMAP, old_addr, old_size, new_size, flags, new_addr);
-}
+// `sys_openat`, `sys_fcntl`, and `sys_mremap` are provided directly by
+// `std.sys.raw.fs` and `std.sys.raw.memory`.
 
 /// Seam: ends the calling thread only (exit(2), not exit_group).
 i64 sys_exit(i64 code) {

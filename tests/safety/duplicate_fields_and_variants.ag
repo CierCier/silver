@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: duplicate field 'a' in struct 'Pair'
+// error: duplicate variant 'A' in enum 'Kind'
+//
+struct Pair { i32 a; i32 a; }
+enum Kind { A; A; }
+
+i32 main() { return 0; }

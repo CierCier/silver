@@ -25,53 +25,12 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 **`D3`** `decl.visibility`: `private` has no effect. Another file can read a private
 field and call a private function.
 
-**`D4`** `decl.unique`: a second function with the same parameters is accepted and
-ignored. So is a second field with the same name.
-
-```silver accepted
-i32 answer() { return 1; }
-i32 answer() { return 2; }
-i32 main() { return answer(); }
-```
-
-```silver accepted
-struct Pair { i32 a; i32 a; }
-i32 main() { return 0; }
-```
-
-With `--no-cache`, a function of the program's own is also ignored if an imported
-module has one with the same parameters. A cached build reports it.
-
 **`D5`** `type.size`: `@size` of an array variable gives the size of a pointer. The size
 in this example is 20. `@size` of a call also makes the call.
 
 ```silver wrong="8"
 i32 cells[5];
 @println("{}", @size(cells));
-```
-
-**`D6`** Code that the compiler does not understand is dropped without a word. These are
-an unknown attribute, an unknown ABI (read as `"C"`), the step in a slice, and
-the value of a `break`.
-
-```silver accepted
-#[inlinee(always)]
-i32 main() { return 0; }
-```
-
-```silver accepted
-extern "banana" i32 missing(i32 x);
-i32 main() { return 0; }
-```
-
-```silver accepted
-import std.slice;
-i32 cells[4] = { 1, 2, 3, 4 };
-[i32] every_other = cells[0:4:2];
-```
-
-```silver accepted
-while (true) { break 5; }
 ```
 
 **`D7`** `decl.main`: other signatures are accepted. `void main()` exits with an

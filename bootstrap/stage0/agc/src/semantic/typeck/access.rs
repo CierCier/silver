@@ -109,9 +109,18 @@ impl TypeChecker {
                 bounds.push(I64);
             }
         }
+        let reject_builtin_step = |checker: &mut Self, step: Option<&ast::Expression>| {
+            if let Some(step) = step {
+                checker.error(
+                    "slice step is not supported on built-in arrays, slices, or str".to_string(),
+                    step.span,
+                );
+            }
+        };
         if let ast::ExpressionKind::Identifier(ident) = object.kind.as_ref()
             && let Some(Type::Array { element, .. }) = self.lookup_type(&ident.name)
         {
+            reject_builtin_step(self, step);
             return Type::Slice { element };
         }
         if self.is_unaligned_sequence(object, &object_ty) {
@@ -125,10 +134,12 @@ impl TypeChecker {
         // An array or homogeneous tuple, directly or behind one pointer or
         // reference, is viewed as its elements.
         if let Some(element) = view.sequence_element() {
+            reject_builtin_step(self, step);
             return Type::Slice { element: Box::new(element.clone()) };
         }
         match view {
             Type::Primitive(ast::PrimitiveType::Str) => {
+                reject_builtin_step(self, step);
                 if matches!(
                     expected,
                     Some(Type::Primitive(ast::PrimitiveType::Str) | Type::Pointer { .. } | Type::Reference { .. })
@@ -138,7 +149,10 @@ impl TypeChecker {
                     Type::Slice { element: Box::new(Type::Primitive(ast::PrimitiveType::U8)) }
                 }
             }
-            Type::Array { element, .. } | Type::Slice { element } => Type::Slice { element: element.clone() },
+            Type::Array { element, .. } | Type::Slice { element } => {
+                reject_builtin_step(self, step);
+                Type::Slice { element: element.clone() }
+            }
             _ => self
                 .resolve_method_overload_types(
                     &object_ty,

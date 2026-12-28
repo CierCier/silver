@@ -1743,6 +1743,11 @@ impl TypeChecker {
                 self.check_loop_control("break", stmt.span);
                 if let Some(expr) = value {
                     self.check_expr(expr, None);
+                    self.error(
+                        "break cannot take a value; loops in Silver do not produce values"
+                            .to_string(),
+                        expr.span,
+                    );
                 }
             }
             ast::StatementKind::Continue => {
@@ -2479,16 +2484,20 @@ impl TypeChecker {
             match &item.kind {
                 ast::ItemKind::Function(func) => {
                     let is_var = func.is_variadic || func.parameters.iter().any(|p| p.is_variadic);
-                    self.collect_function_item(func, is_var, table);
+                    let synthetic = crate::semantic::monomorph::is_monomorph_instance(&item.attributes)
+                        || item.attributes.iter().any(|attr| {
+                            attr.name.name == crate::semantic::monomorph::MODULE_IMPORT_ATTR
+                        });
+                    self.collect_function_item(func, is_var, !synthetic, table);
                 }
                 ast::ItemKind::ExternFunction(func) => {
                     let stub = extern_stub(&func.name, &func.signature);
-                    self.collect_function_item(&stub, func.signature.is_variadic, table);
+                    self.collect_function_item(&stub, func.signature.is_variadic, false, table);
                 }
                 ast::ItemKind::ExternBlock(block) => {
                     for func in &block.functions {
                         let stub = extern_stub(&func.name, &func.signature);
-                        self.collect_function_item(&stub, func.signature.is_variadic, table);
+                        self.collect_function_item(&stub, func.signature.is_variadic, false, table);
                     }
                 }
                 _ => {}
@@ -2563,9 +2572,10 @@ impl TypeChecker {
         &mut self,
         func: &ast::FunctionItem,
         is_variadic: bool,
+        reject_duplicate: bool,
         table: &mut CompilerSymbolTable,
     ) {
-        let type_params = Self::type_param_names(func.generics.as_ref()).collect();
+        let type_params: Vec<String> = Self::type_param_names(func.generics.as_ref()).collect();
         let bounds = self.collect_bounds(func.generics.as_ref());
         let params = func
             .parameters
@@ -2577,6 +2587,26 @@ impl TypeChecker {
             .as_ref()
             .map(Type::from_ast)
             .unwrap_or(Type::Unit);
+        if reject_duplicate
+            && let Some(existing_ids) = self.functions.get(&func.name.name)
+            && existing_ids.iter().any(|id| {
+                self.function_symbols.get(id).is_some_and(|sig| {
+                    sig.params == params
+                        && sig.is_variadic == is_variadic
+                        && sig.type_params.len() == type_params.len()
+                        && (sig.is_imported || sig.source.name.span != func.name.span)
+                })
+            })
+        {
+            self.error(
+                format!(
+                    "duplicate function '{}' with the same parameter types",
+                    func.name.name
+                ),
+                func.name.span,
+            );
+            return;
+        }
         let symbol_id = table.intern(format!(
             "fn::{}({})->{}{}",
             func.name.name,

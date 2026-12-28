@@ -1,0 +1,5 @@
+// safety: compile-fail
+// error: unknown extern ABI 'banana'
+//
+extern "banana" i32 missing(i32 x);
+i32 main() { return 0; }
