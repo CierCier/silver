@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: unknown identifier '_'
+// `let _` gives its value no name.
+i32 main() {
+    let _ = 3;
+    i64 n = _;
+    return 0;
+}

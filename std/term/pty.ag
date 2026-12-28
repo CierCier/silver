@@ -87,7 +87,7 @@ impl Pty {
         i32 lck = 0;
         i64 u = sys_ioctl((i64)master, TIOCSPTLCK, (i64)&lck);
         if (u != 0) {
-            try_close(master);
+            let _ = try_close(master);
             return Err(-u, "unlock ptmx failed");
         }
         Pty p;
@@ -290,7 +290,7 @@ impl Pty {
     /// writes return -EBADF.
     void close(*self) {
         if (self.master >= 0) {
-            try_close(self.master);
+            let _ = try_close(self.master);
             self.master = -1;
         }
     }

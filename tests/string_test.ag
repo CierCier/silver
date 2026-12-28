@@ -563,8 +563,8 @@ i32 main(){
         if (r_w.is_ok()) {
             i32 fd = (i32)r_w.value();
             str content = "alpha\nbeta\ngamma\n";
-            try_write(fd, (u8*)content, strlen(content));
-            try_close(fd);
+            @assert(try_write(fd, (u8*)content, strlen(content)).unwrap() == strlen(content));
+            @assert(try_close(fd).is_ok());
 
             Result<String, Error> res_s = read_to_string(tmp_path);
             assert_true(res_s.success(), "read_to_string ok");

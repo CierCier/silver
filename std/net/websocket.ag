@@ -524,8 +524,9 @@ impl WebSocket {
                     ws_nul_terminate(&m.payload);
                     if (!self.close_sent) {
                         // Echo the close (RFC 6455 §5.5.1), then treat the
-                        // connection as closed.
-                        self.write_frame(WS_OP_CLOSE, true, m.payload.data, m.payload.len);
+                        // connection as closed. The peer has closed either way,
+                        // so a failed echo must not hide its code and reason.
+                        let _ = self.write_frame(WS_OP_CLOSE, true, m.payload.data, m.payload.len);
                     }
                     self.close_sent = true;
                     self.closed = true;

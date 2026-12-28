@@ -1,0 +1,31 @@
+// safety: run-pass
+import std.result;
+import std.thread;
+
+i64 drops = 0;
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { drops = drops * 10 + self.id; } }
+
+Result<i32, i32> save() { return Ok(1); }
+Owner make(i64 id) { return { .id = id }; }
+
+// This `Result` is a type parameter.
+void discard<Result>(Result value) { value; }
+
+i32 main() {
+    discard(1);
+    let _ = save();
+    let _ = save();
+    let task = launch save();
+    let _ = wait task;
+    let r = match true { true: save(), false: save() };
+    r = save();
+    if (r.is_err()) { return 1; }
+    {
+        // Each one keeps its value to the end of the block.
+        let _ = make(1);
+        let _ = make(2);
+        if (drops != 0) { return 2; }
+    }
+    return drops == 21 ? 0 : 3;
+}

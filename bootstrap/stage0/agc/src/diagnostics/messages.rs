@@ -249,6 +249,7 @@ pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) 
     }
 }
 
+pub const IGNORED_RESULT: &str = "ignored Result: handle the failure or use `let _ = ...;` to discard it explicitly";
 pub const NON_EXHAUSTIVE_STRING_MATCH: &str = "non-exhaustive match on string patterns: add a '_' arm";
 
 pub fn string_pattern_needs_eq(ty: &impl Display) -> String {

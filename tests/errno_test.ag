@@ -169,7 +169,7 @@ i32 main() {
             assert_true(zbuf[0] == (u8)0, "/dev/zero reads zeroes");
         }
         free(zbuf);
-        try_close(zfd);
+        @assert(try_close(zfd).is_ok());
     }
     }
 

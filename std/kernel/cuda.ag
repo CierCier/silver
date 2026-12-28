@@ -659,7 +659,7 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
         job.static_module
     );
     if (mod_res.is_err()) {
-        cuda_pop_ctx(st);
+        let _ = cuda_pop_ctx(st);
         return Result<i64, KernelError>.Err(mod_res.unwrap_err());
     }
     void* cu_mod = mod_res.unwrap();
@@ -668,7 +668,7 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
     i32(void**, void*, str) get_fn = st.cu_module_get_function;
     i32 fr = get_fn(&cu_func, cu_mod, job.entry);
     if (fr != 0 || cu_func == (void*)0) {
-        cuda_pop_ctx(st);
+        let _ = cuda_pop_ctx(st);
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(fr)));
     }
 
@@ -700,7 +700,7 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
             st.fatal_fault.set((i64)1);
             job.launched = true;
         }
-        cuda_pop_ctx(st);
+        let _ = cuda_pop_ctx(st);
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(lr)));
     }
     // Launch was accepted by the driver; any subsequent synchronization error

@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: ignored Result
+import std.result;
+
+Result<i32, i32> save() { return Ok(1); }
+
+i32 main() {
+    save();
+    return 0;
+}
