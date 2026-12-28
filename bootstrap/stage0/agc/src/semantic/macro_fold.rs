@@ -137,7 +137,7 @@ impl Constant {
 
     fn into_expression(self, template: &Expression) -> Option<Expression> {
         let expression =
-            |kind| Expression { kind: Box::new(kind), span: template.span, ty: Default::default() };
+            |kind| Expression { kind: Box::new(kind), span: template.span, ty: Default::default(), methods: Default::default() };
         let literal = |literal| expression(ExpressionKind::Literal(literal));
         let value = match (self.value, self.kind) {
             (Literal::Integer(value), Some(Kind::Bool)) => return Some(literal(Literal::Bool(value != 0))),

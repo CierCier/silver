@@ -1,0 +1,32 @@
+// safety: compile-fail
+// error: cannot write through a shared reference
+// error: cannot borrow
+// `a += b` on a reference changes what it refers to, so it needs an `&mut`, and
+// ends the views of it.
+import std.mem.vec;
+import std.slice;
+
+struct Money { i64 cents; }
+impl Money { Money __add(&self, Money o) { return { .cents = self.cents + o.cents }; } }
+void write_shared(&Money a, Money b) { a += b; }
+
+struct Log { Vec<i64> lines; }
+impl Log {
+    Slice<i64> view(&self) { return self.lines.as_slice(); }
+    Log __add(&self, i64 line) {
+        Vec<i64> next = Vec<i64>.new();
+        next.push(line);
+        return { .lines = move next };
+    }
+}
+i64 stale_view(&mut Log log) {
+    Slice<i64> lines = log.view();
+    log += 2;
+    return lines[0];
+}
+
+i32 main() {
+    Money m = { .cents = 1 };
+    write_shared(&m, m);
+    return 0;
+}

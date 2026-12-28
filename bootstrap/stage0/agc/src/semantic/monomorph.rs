@@ -1,4 +1,5 @@
-use super::const_generics::flow::{assignment, pattern_names};
+use super::const_generics::flow::assignment;
+use super::methods::{MethodInstance, MethodTemplates, method_declaration, method_type_params};
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -10,10 +11,10 @@ use crate::module_artifact::{
 };
 use crate::parser::ast;
 use crate::template_facts::ChosenCalls;
-use crate::semantic::typeck::{CallSiteKey, CallableIdentity, ResolvedCallable, TypeChecker};
+use crate::semantic::typeck::{CallableIdentity, TypeChecker};
 use crate::parser::visit::{
-    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
-    walk_item_mut, walk_local_mut, walk_type, walk_type_mut,
+    Visit, VisitMut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
+    walk_item_mut, walk_type, walk_type_mut,
 };
 use crate::types::Type;
 
@@ -45,6 +46,23 @@ fn has_marker(attributes: &[ast::Attribute], name: &str) -> bool {
 
 pub(crate) fn monomorph_instance_attr() -> ast::Attribute {
     marker_attr(MONOMORPH_INSTANCE_ATTR)
+}
+
+/// Marks the instance of a method, and says of which one.
+pub(crate) fn method_instance_attr(declaration: String) -> ast::Attribute {
+    let args = vec![ast::AttributeArg::Literal(ast::Literal::String(declaration))];
+    ast::Attribute { args, ..monomorph_instance_attr() }
+}
+
+/// The `methods::method_declaration` that a method is an instance of.
+pub(crate) fn instance_declaration(attributes: &[ast::Attribute]) -> Option<&str> {
+    // The instance of a const template can have type parameters left, and gets a
+    // second marker for them.
+    let markers = attributes.iter().filter(|attr| attr.name.name == MONOMORPH_INSTANCE_ATTR);
+    markers.filter_map(|marker| marker.args.first()).find_map(|argument| match argument {
+        ast::AttributeArg::Literal(ast::Literal::String(declaration)) => Some(declaration.as_str()),
+        _ => None,
+    })
 }
 
 pub(crate) fn is_monomorph_instance(attributes: &[ast::Attribute]) -> bool {
@@ -113,31 +131,62 @@ struct Instance {
 
 /// Which instance asked for each instance first.
 #[derive(Default)]
-pub(crate) struct Lineage(HashMap<String, Instance>);
+pub(crate) struct Lineage {
+    instances: HashMap<String, Instance>,
+    /// The first call of each instance, and the instance whose body holds it.
+    calls: HashMap<String, (Option<String>, Span)>,
+}
 
 impl Lineage {
     /// Adds the instance that `caller` requests, unless its chain has reached a
     /// limit. Returns the key of the instance, or the error message.
     pub(crate) fn add(&mut self, caller: Option<&str>, request: &MonomorphRequest) -> Result<String, String> {
-        let (key, declared, name, mapping) = match request {
+        match request {
             MonomorphRequest::Function { source, type_params, mapping, .. } => {
                 let generics = ordered_args(type_params, mapping);
                 let key = mangle_function_instance(source, &generics, mapping);
                 let name = Type::Named { path: vec![source.name.name.clone()], generics }.to_string();
-                (key, source.name.span, name, mapping)
+                let template = declaration_key(source.name.span);
+                self.insert(caller, &key, template, name, mapping.values()).map_err(|growth| growth.message())?;
+                self.called(caller, &key, request.call_span());
+                Ok(key)
             }
-            MonomorphRequest::ImplMethod { impl_item, method, type_params, mapping, .. } => {
-                let owner = Type::from_ast(&impl_item.self_type).substitute(mapping);
-                let declared = method.name.span;
-                let own = type_param_names(method.generics.as_ref());
-                let generics = ordered_args(&own, mapping);
-                let key = method_instance(&owner, &concrete_method_name(method, type_params, mapping), declared);
-                let method = Type::Named { path: vec![method.name.name.clone()], generics };
-                (key, declared, format!("{owner}.{method}"), mapping)
+            MonomorphRequest::ImplMethod { impl_item, method, mapping, call_span } => {
+                self.add_method(caller, &MethodInstance::new(impl_item, method, mapping.clone()), *call_span)
             }
-        };
-        self.insert(caller, &key, declaration_key(declared), name, mapping.values())
+        }
+    }
+
+    /// Records the call at `span` in the body of `caller`, unless `instance` has
+    /// one. A caller without a call of its own is not followed, so the calls have
+    /// no cycle.
+    fn called(&mut self, caller: Option<&str>, instance: &str, span: Span) {
+        if !self.calls.contains_key(instance) {
+            let caller = caller.filter(|caller| self.calls.contains_key(*caller)).map(str::to_string);
+            self.calls.insert(instance.to_string(), (caller, span));
+        }
+    }
+
+    /// The call outside of any instance that led to `instance`.
+    fn origin(&self, instance: &str) -> Option<Span> {
+        let (caller, span) = self.calls.get(instance)?;
+        let (mut caller, mut span) = (caller, *span);
+        while let Some((next, call)) = caller.as_ref().and_then(|caller| self.calls.get(caller)) {
+            (caller, span) = (next, *call);
+        }
+        Some(span)
+    }
+
+    fn add_method(&mut self, caller: Option<&str>, instance: &MethodInstance, call: Span) -> Result<String, String> {
+        let owner = instance.owner();
+        let declared = &instance.method.name;
+        let key = method_instance(&owner, &instance.name(), declared.span);
+        let generics = ordered_args(&type_param_names(instance.method.generics.as_ref()), &instance.mapping);
+        let method = Type::Named { path: vec![declared.name.clone()], generics };
+        let template = declaration_key(declared.span);
+        self.insert(caller, &key, template, format!("{owner}.{method}"), instance.mapping.values())
             .map_err(|growth| growth.message())?;
+        self.called(caller, &key, call);
         Ok(key)
     }
 
@@ -151,17 +200,17 @@ impl Lineage {
         name: String,
         arguments: impl Iterator<Item = &'t Type>,
     ) -> Result<(), Growth> {
-        if self.0.contains_key(key) {
+        if self.instances.contains_key(key) {
             return Ok(());
         }
         // A caller that is not recorded starts a chain. Callers always come
         // before what they ask for, so the chains have no cycle.
-        let caller = caller.filter(|caller| self.0.contains_key(*caller)).map(str::to_string);
+        let caller = caller.filter(|caller| self.instances.contains_key(*caller)).map(str::to_string);
         let size = arguments.map(type_size).sum();
         let mut smaller = Vec::new();
         let mut origin = None;
         let mut next = caller.as_ref();
-        while let Some((key, ancestor)) = next.and_then(|key| self.0.get_key_value(key)) {
+        while let Some((key, ancestor)) = next.and_then(|key| self.instances.get_key_value(key)) {
             if ancestor.template == template && ancestor.size < size {
                 smaller.push(ancestor);
                 origin = Some(key.clone());
@@ -179,10 +228,10 @@ impl Lineage {
             let chain = smaller.iter().rev().map(|instance| instance.name.clone()).chain([name]);
             return Err(Growth { first: chain.take(3).collect(), limit });
         }
-        if let Some(origin) = origin.and_then(|key| self.0.get_mut(&key)) {
+        if let Some(origin) = origin.and_then(|key| self.instances.get_mut(&key)) {
             origin.grown += 1;
         }
-        self.0.insert(key.to_string(), Instance { template, name, size, caller, grown: 0 });
+        self.instances.insert(key.to_string(), Instance { template, name, size, caller, grown: 0 });
         Ok(())
     }
 }
@@ -194,18 +243,6 @@ pub(crate) fn declaration_key(declared: Span) -> String {
 /// The key of a method's instance in the lineage.
 fn method_instance(owner: &Type, name: &str, declared: Span) -> String {
     format!("{}.{name} {}", owner.canonical_key(), declaration_key(declared))
-}
-
-/// The name of a method's instance, which spells out its own type arguments.
-fn concrete_method_name(method: &ast::ImplFunction, type_params: &[String], mapping: &HashMap<String, Type>) -> String {
-    if method.generics.is_none() {
-        return method.name.name.clone();
-    }
-    let concrete = |ty: &ast::Type| Type::from_ast(ty).substitute(mapping).canonical_key();
-    let args: Vec<String> = ordered_args(type_params, mapping).iter().map(Type::canonical_key).collect();
-    let params: Vec<String> = method.parameters.iter().map(|param| concrete(&param.param_type)).collect();
-    let return_type = method.return_type.as_ref().map(concrete);
-    crate::mangling::generic_instance_symbol(&method.name.name, &args, &params, return_type.as_deref(), method.is_variadic)
 }
 
 /// The number of types that `ty` is built from, itself included.
@@ -238,10 +275,11 @@ pub enum MonomorphRequest {
         /// external declaration only.
         is_imported: bool,
     },
+    /// An instance that checking has to look into. The program's calls say which
+    /// methods it needs.
     ImplMethod {
         impl_item: Arc<ast::ImplItem>,
         method: Arc<ast::ImplFunction>,
-        type_params: Vec<String>,
         mapping: HashMap<String, Type>,
         call_span: Span,
     },
@@ -257,63 +295,25 @@ impl MonomorphRequest {
     }
 }
 
+/// The requested functions get the bodies that checking has rewritten. Methods
+/// are looked up in the program.
 pub fn refresh_monomorph_bodies(monomorphs: &mut [MonomorphRequest], program: &ast::Program) {
     let mut functions = HashMap::default();
-    let mut impls = HashMap::default();
-    let mut methods = HashMap::default();
     for request in monomorphs {
-        match request {
-            MonomorphRequest::Function { source, .. } => {
-                update_shared(&mut functions, Arc::as_ptr(source), source, |source| {
-                    for item in &program.items {
-                        if let ast::ItemKind::Function(f) = &item.kind
-                            && f.name.name == source.name.name
-                            && f.generics == source.generics
-                            && f.parameters == source.parameters
-                            && f.return_type == source.return_type
-                        {
-                            source.body = f.body.clone();
-                            break;
-                        }
-                    }
-                });
+        let MonomorphRequest::Function { source, .. } = request else { continue };
+        update_shared(&mut functions, Arc::as_ptr(source), source, |source| {
+            for item in &program.items {
+                if let ast::ItemKind::Function(f) = &item.kind
+                    && f.name.name == source.name.name
+                    && f.generics == source.generics
+                    && f.parameters == source.parameters
+                    && f.return_type == source.return_type
+                {
+                    source.body = f.body.clone();
+                    break;
+                }
             }
-            MonomorphRequest::ImplMethod {
-                impl_item, method, ..
-            } => {
-                // An overload has the name of another method, and the copies of a
-                // trait's default method have one place, in different impls.
-                let declared = &method.name;
-                let is_declared = |func: &ast::ImplFunction| func.name == *declared;
-                let Some(body) = program.items.iter().rev().find_map(|item| match &item.kind {
-                    ast::ItemKind::Impl(impl_item_ast)
-                        if impl_item_ast.self_type == impl_item.self_type =>
-                    {
-                        impl_item_ast.items.iter().find_map(|member| match member {
-                            ast::ImplItemKind::Function(func) if is_declared(func) => Some(&func.body),
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                }) else {
-                    continue;
-                };
-                let impl_key = (Arc::as_ptr(impl_item), Arc::as_ptr(method));
-                update_shared(&mut impls, impl_key, impl_item, |impl_item| {
-                    for source_member in &mut impl_item.items {
-                        if let ast::ImplItemKind::Function(source_func) = source_member
-                            && is_declared(source_func)
-                        {
-                            source_func.body = body.clone();
-                            break;
-                        }
-                    }
-                });
-                update_shared(&mut methods, Arc::as_ptr(method), method, |method| {
-                    method.body = body.clone();
-                });
-            }
-        }
+        });
     }
 }
 
@@ -373,10 +373,10 @@ pub fn append_monomorphs(
     requests: &[MonomorphRequest],
     imported_modules: &[ModuleArtifact],
     imported_templates: &ImportedTemplates,
-    resolved: &HashMap<CallSiteKey, ResolvedCallable>,
-    checker: &TypeChecker,
+    checker: &mut TypeChecker,
 ) -> Result<Vec<ast::Item>, Vec<Diagnostic>> {
     let imported_generic_items = &imported_templates.items[..];
+    let methods = MethodTemplates::new(program.items.iter().chain(imported_generic_items));
     let mut generic_types = collect_generic_types(program);
     // synthesize templates from the module export metadata (type params +
     // field type keys). Local templates win on name collisions.
@@ -444,12 +444,14 @@ pub fn append_monomorphs(
     for item in &mut generic_impls {
         item.items.retain(|member| !matches!(member, ast::ImplItemKind::Cast(_)));
     }
-    let methods = collect_generic_methods(&generic_impls);
     let mut impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false, checker);
-    // The copies of a method share their spans, so its calls are resolved here,
-    // where each copy's types are known.
     let mut lineage = Lineage::default();
-    let mut found_requests = discover_generic_calls(&mut impl_items, program, resolved, &imported_fn_templates, imported_templates, &methods, checker, &generated, &mut lineage)?;
+    let mut called = MethodCalls::new(&methods, checker, &mut lineage);
+    program.items.iter_mut().for_each(|item| called.item(item));
+    let (_, mut current_methods) = called.finish()?;
+    let (mut found_requests, mut found_methods) =
+        discover_generic_calls(&mut impl_items, program, &imported_fn_templates, imported_templates, &methods, checker, &generated, &mut lineage)?;
+    current_methods.append(&mut found_methods);
     // Collect all newly generated items for remaining-call scanning
     all_new_items.reserve(impl_items.len());
     for item in &impl_items {
@@ -457,18 +459,27 @@ pub fn append_monomorphs(
         program.items.push(item.clone());
     }
 
-    // Process function/method monomorphization requests to fixpoint.
-    let mut current_requests: Vec<MonomorphRequest> = requests.to_vec();
+    // Process function and method requests to fixpoint. The methods come from
+    // the calls in the program, which say which one they mean.
+    let is_function = |request: &&MonomorphRequest| matches!(request, MonomorphRequest::Function { .. });
+    let mut current_requests: Vec<MonomorphRequest> = requests.iter().filter(is_function).cloned().collect();
+    for request in &current_requests {
+        if let MonomorphRequest::Function { source, type_params, mapping, call_span, .. } = request {
+            let instance = mangle_function_instance(source, &ordered_args(type_params, mapping), mapping);
+            lineage.called(None, &instance, *call_span);
+        }
+    }
     current_requests.append(&mut found_requests);
     let mut generation = 0usize;
     loop {
         let whole = instantiate_impls(&whole_impls, &instantiations, &mut generated, true, checker);
-        if current_requests.is_empty() && whole.is_empty() {
+        if current_requests.is_empty() && current_methods.is_empty() && whole.is_empty() {
             break;
         }
         generation += 1;
         if generation > MAX_FIXPOINT_GENERATIONS {
-            let span = current_requests.first().map(MonomorphRequest::call_span);
+            let method_span = current_methods.first().map(|request| request.call_span);
+            let span = current_requests.first().map(MonomorphRequest::call_span).or(method_span);
             return Err(did_not_converge(span.unwrap_or_default()));
         }
         let mut new_items = instantiate_requests(
@@ -477,12 +488,12 @@ pub fn append_monomorphs(
             &mut generated,
             &imported_fn_templates,
         );
+        new_items.extend(instantiate_methods(current_methods, &methods, &mut generated));
         new_items.extend(whole);
         // Each new body calls the instances for its own types.
-        let mut called_requests = discover_generic_calls(
+        let (mut called_requests, called_methods) = discover_generic_calls(
             &mut new_items,
             program,
-            resolved,
             &imported_fn_templates,
             imported_templates,
             &methods,
@@ -505,11 +516,12 @@ pub fn append_monomorphs(
             &generated,
         );
         current_requests.append(&mut called_requests);
+        current_methods = called_methods;
         if !whole_impls.is_empty() {
             collect_struct_instantiations(program, &generic_types, &mut instantiations)?;
         }
     }
-    check_instance_calls(program, &generic_fns)?;
+    check_instance_calls(program, &generic_fns, &methods)?;
     Ok(all_new_items)
 }
 
@@ -825,6 +837,7 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
         let mut scope = item_type_params(item);
         if let ast::ItemKind::Impl(item) = &item.kind
             && scope.is_empty()
+            && !is_impl_instance(item)
         {
             collect_implicit_type_params(&item.self_type, &mut scope);
         }
@@ -943,7 +956,11 @@ fn instantiate_impls(
             };
             let mut new_impl = impl_item.clone();
             new_impl.generics = None;
+            new_impl.implicit_type_params = Vec::new();
             new_impl.self_type = substitute_ast_type(&impl_item.self_type, &mapping);
+            new_impl.items.retain(|member| {
+                !matches!(member, ast::ImplItemKind::Function(method) if !checker.default_applies(method, &mapping))
+            });
             for item in &mut new_impl.items {
                 if let ast::ImplItemKind::Function(func) = item {
                     let mut method_mapping = mapping.clone();
@@ -956,21 +973,28 @@ fn instantiate_impls(
                             }
                         }
                     }
-                    func.attributes.push(monomorph_instance_attr());
+                    // A call finds a method without type parameters by its name, as in
+                    // `impl Box<Item>`.
+                    let has_params = !method_type_params(impl_item, func).is_empty();
+                    func.attributes.push(if has_params {
+                        method_instance_attr(method_declaration(impl_item, func))
+                    } else {
+                        monomorph_instance_attr()
+                    });
                     for param in &mut func.parameters {
                         param.param_type = substitute_ast_type(&param.param_type, &method_mapping);
                     }
                     if let Some(return_type) = &mut func.return_type {
                         *return_type = substitute_ast_type(return_type, &method_mapping);
                     }
-                    substitute_block_types(&mut func.body, &method_body_mapping);
+                    Substitute { names: &method_body_mapping, params: &method_mapping }.block(&mut func.body);
                 }
                 if let ast::ImplItemKind::Cast(cast) = item {
                     cast.target_type = substitute_ast_type(&cast.target_type, &mapping);
                     for param in &mut cast.parameters {
                         param.param_type = substitute_ast_type(&param.param_type, &mapping);
                     }
-                    substitute_block_types(&mut cast.body, &body_mapping);
+                    Substitute { names: &body_mapping, params: &mapping }.block(&mut cast.body);
                 }
             }
             items.push(ast::Item {
@@ -990,30 +1014,11 @@ fn monomorph_request_order_key(
 ) -> (u32, usize, usize, u32, u32, u32, u32, String) {
     let span = request.call_span();
     let symbol = match request {
-        MonomorphRequest::Function {
-            source,
-            type_params,
-            mapping,
-            ..
-        } => {
-            let args = ordered_args(type_params, mapping);
-            format!("fn::{}", mangle_function_instance(source, &args, mapping))
+        MonomorphRequest::Function { source, type_params, mapping, .. } => {
+            mangle_function_instance(source, &ordered_args(type_params, mapping), mapping)
         }
-        MonomorphRequest::ImplMethod {
-            impl_item,
-            method,
-            type_params,
-            mapping,
-            ..
-        } => {
-            let args = ordered_args(type_params, mapping);
-            let base = impl_self_base_name(&impl_item.self_type).unwrap_or_default();
-            let args = args
-                .iter()
-                .map(Type::canonical_key)
-                .collect::<Vec<_>>()
-                .join(",");
-            format!("impl::{base}::{}<{args}>", method.name.name)
+        MonomorphRequest::ImplMethod { impl_item, method, mapping, .. } => {
+            MethodInstance::new(impl_item, method, mapping.clone()).symbol()
         }
     };
     (
@@ -1065,32 +1070,8 @@ fn instantiate_requests(
 ) -> Vec<ast::Item> {
     let mut ordered_requests: Vec<_> = requests.iter().collect();
     ordered_requests.sort_by_key(|request| monomorph_request_order_key(request));
-    let structs = program
-        .items
-        .iter()
-        .filter_map(|item| match &item.kind {
-            ast::ItemKind::Struct(definition) => {
-                Some((definition.name.name.clone(), definition.clone()))
-            }
-            _ => None,
-        })
-        .collect::<HashMap<_, _>>();
     let mut items = Vec::new();
     let mut function_rewrites = FunctionCallRewrites::default();
-    // A method request can be ordered before the function instance whose body
-    // contains the call. Replay the rewrites once every instance in this
-    // batch exists (#198).
-    struct MethodRewrite {
-        base: String,
-        method: String,
-        specialized: String,
-        args: Vec<Type>,
-        /// Two copies of one generic body share a span, so the rewrite has
-        /// to tell `echo<i32>` from `echo<i64>` by the method's bindings.
-        binding: MethodBinding,
-        span: Span,
-    }
-    let mut method_rewrites: Vec<MethodRewrite> = Vec::new();
     for request in ordered_requests {
         match request {
             MonomorphRequest::Function {
@@ -1185,158 +1166,95 @@ fn instantiate_requests(
                     attributes,
                 });
             }
-            MonomorphRequest::ImplMethod {
-                impl_item,
-                method,
-                type_params,
-                mapping,
-                call_span,
-            } => {
-                let impl_item = impl_item.as_ref();
-                let method = method.as_ref();
-                let has_method_generics = method.generics.is_some();
-                let base = impl_self_base_name(&impl_item.self_type).unwrap_or_default();
-                let concrete_self_type = substitute_ast_type(&impl_item.self_type, mapping);
-                let (concrete_owner, owner_args) = impl_self_owner(&concrete_self_type);
-                let owner_params = impl_type_params(impl_item);
-                let has_unresolved_owner_arg = owner_params.iter().any(|name| {
-                    matches!(
-                        mapping.get(name),
-                        Some(Type::Named { path, generics })
-                            if path.len() == 1 && path[0] == *name && generics.is_empty()
-                    )
-                });
-                let is_unresolved_template_call = has_unresolved_owner_arg
-                    && impl_item.items.iter().any(|item| {
-                        let ast::ImplItemKind::Function(func) = item else {
-                            return false;
-                        };
-                        func.span.file == call_span.file
-                            && func.span.start <= call_span.start
-                            && func.span.end >= call_span.end
-                    });
-                let concrete_params = method
-                    .parameters
-                    .iter()
-                    .map(|param| {
-                        Type::from_ast(&param.param_type)
-                            .substitute(mapping)
-                            .canonical_key()
-                    })
-                    .collect::<Vec<_>>();
-                let concrete_return = method
-                    .return_type
-                    .as_ref()
-                    .map(|ty| Type::from_ast(ty).substitute(mapping).canonical_key());
-                let concrete_method_name = concrete_method_name(method, type_params, mapping);
-                let specialized_name = crate::mangling::method_symbol(
-                    &concrete_owner,
-                    &concrete_method_name,
-                    &concrete_params,
-                    concrete_return.as_deref(),
-                    method.is_variadic,
-                );
-                let key = format!("impl::{specialized_name}");
-                // Rewrite concrete call sites before deduplication; different
-                // requests may target different method specializations.
-                // Keep template-body calls on the generic method path until
-                // their owner is instantiated; an identity mapping can look
-                // concrete when a global type shares the parameter's name.
-                let binding = MethodBinding::new(method, mapping);
-                // Any other call has its name and its receiver's type already.
-                let names_instance = has_method_generics || method.method_kind == ast::MethodKind::Static;
-                if !is_unresolved_template_call && names_instance {
-                    method_rewrites.push(MethodRewrite {
-                        base: base.clone(),
-                        method: method.name.name.clone(),
-                        specialized: concrete_method_name.clone(),
-                        args: owner_args.clone(),
-                        binding: binding.clone(),
-                        span: *call_span,
-                    });
-                    rewrite_method_calls(
-                        program,
-                        &mut items,
-                        &base,
-                        &method.name.name,
-                        &concrete_method_name,
-                        &owner_args,
-                        &binding,
-                        call_span,
-                        &structs,
-                    );
-                }
-                // A method's generic arguments do not belong to its owner type.
-                // Emit only this method so another specialization on the same
-                // owner cannot shadow it or erase its generic signature.
-                if !generated.insert(key) {
-                    continue;
-                }
-                let mut new_impl = impl_item.clone();
-                new_impl.generics = None;
-                new_impl.self_type = substitute_ast_type(&impl_item.self_type, mapping);
-                let mut method = method.clone();
-                method.generics = None;
-                method.name.name = concrete_method_name;
-                method.attributes.push(monomorph_instance_attr());
-                for param in &mut method.parameters {
-                    param.param_type = substitute_ast_type(&param.param_type, mapping);
-                }
-                if let Some(return_type) = &mut method.return_type {
-                    *return_type = substitute_ast_type(return_type, mapping);
-                }
-                substitute_block_types(&mut method.body, mapping);
-                new_impl.items = vec![ast::ImplItemKind::Function(Box::new(method))];
-
-                items.push(ast::Item {
-                    kind: ast::ItemKind::Impl(new_impl),
-                    span: impl_item.self_type.span,
-                    visibility: ast::Visibility::Private,
-                    attributes: Vec::new(),
-                });
-            }
+            // `instantiate_methods` makes these, from the calls.
+            MonomorphRequest::ImplMethod { .. } => {}
         }
     }
-    // Instances created later in this batch were absent for the first rewrite.
-    for rewrite in &method_rewrites {
-        rewrite_method_calls(
-            program,
-            &mut items,
-            &rewrite.base,
-            &rewrite.method,
-            &rewrite.specialized,
-            &rewrite.args,
-            &rewrite.binding,
-            &rewrite.span,
-            &structs,
-        );
-    }
-    // One walk applies every function rewrite. Method rewrites above only
-    // touch method calls, so running these after them is equivalent.
+    // One walk applies every function rewrite.
     rewrite_function_calls(program, &function_rewrites);
     items
 }
 
+/// A call's method for concrete type arguments.
+struct MethodRequest {
+    method: ast::DeclaredMethod,
+    symbol: String,
+    call_span: Span,
+}
+
+/// The requested methods, each in an impl of its own, so another instance for
+/// the same type cannot shadow it.
+fn instantiate_methods(
+    mut requests: Vec<MethodRequest>,
+    methods: &MethodTemplates,
+    generated: &mut HashSet<String>,
+) -> Vec<ast::Item> {
+    requests.sort_by(|a, b| {
+        let key = |request: &MethodRequest| {
+            let span = request.call_span;
+            (span.file, span.start, span.end, span.expansion)
+        };
+        key(a).cmp(&key(b)).then_with(|| a.symbol.cmp(&b.symbol))
+    });
+    let mut items = Vec::new();
+    for request in requests {
+        if !generated.insert(request.symbol) {
+            continue;
+        }
+        let Some(instance) = methods.instance(&request.method) else { continue };
+        let name = instance.name();
+        let MethodInstance { impl_item, method, mapping } = instance;
+        let mut method = method.clone();
+        method.generics = None;
+        method.name.name = name;
+        method.attributes.push(method_instance_attr(request.method.declaration));
+        for param in &mut method.parameters {
+            param.param_type = substitute_ast_type(&param.param_type, &mapping);
+        }
+        if let Some(return_type) = &mut method.return_type {
+            *return_type = substitute_ast_type(return_type, &mapping);
+        }
+        substitute_block_types(&mut method.body, &mapping);
+        let mut new_impl = impl_item.clone();
+        new_impl.generics = None;
+        new_impl.implicit_type_params = Vec::new();
+        new_impl.self_type = substitute_ast_type(&impl_item.self_type, &mapping);
+        new_impl.items = vec![ast::ImplItemKind::Function(Box::new(method))];
+        items.push(ast::Item {
+            kind: ast::ItemKind::Impl(new_impl),
+            span: impl_item.self_type.span,
+            visibility: ast::Visibility::Private,
+            attributes: Vec::new(),
+        });
+    }
+    items
+}
+
 pub(crate) fn substitute_block_types(block: &mut ast::Block, mapping: &HashMap<String, Type>) {
-    Substitute(mapping).block(block)
+    Substitute { names: mapping, params: mapping }.block(block)
 }
 
 /// Replaces type parameters in every written type of an instance's body, and in
 /// every type the checker recorded: the generic body was checked once with its
 /// parameters opaque, so an instance's expression types are those, substituted
 /// (#179).
-struct Substitute<'a>(&'a HashMap<String, Type>);
+struct Substitute<'a> {
+    /// The type parameters, and the enum that an impl's bodies name bare.
+    names: &'a HashMap<String, Type>,
+    params: &'a HashMap<String, Type>,
+}
 
 impl VisitMut for Substitute<'_> {
     fn expression(&mut self, expr: &mut ast::Expression) {
         if let Some(ty) = expr.ty.get() {
-            expr.ty.set(substitute_ast_type(&ty, self.0));
+            expr.ty.set(substitute_ast_type(&ty, self.names));
         }
+        expr.methods.update_types(|ty| *ty = ty.substitute(self.params));
         match expr.kind.as_mut() {
             // A parameter named as a value becomes the type, which is not
             // substituted a second time.
             ast::ExpressionKind::Identifier(ident) => {
-                if let Some(rewrite) = self.0.get(&ident.name) {
+                if let Some(rewrite) = self.names.get(&ident.name) {
                     let ty = type_to_ast(rewrite, ident.span);
                     *expr.kind = ast::ExpressionKind::TypeName(ty);
                 }
@@ -1344,7 +1262,7 @@ impl VisitMut for Substitute<'_> {
             }
             ast::ExpressionKind::StructLiteral { path, .. } => {
                 if let Some(last) = path.last_mut()
-                    && let Some(Type::Named { path, .. }) = self.0.get(&last.name)
+                    && let Some(Type::Named { path, .. }) = self.names.get(&last.name)
                     && let Some(new_name) = path.last()
                 {
                     last.name = new_name.clone();
@@ -1361,14 +1279,14 @@ impl VisitMut for Substitute<'_> {
         if holds_value(ty) {
             walk_type_mut(self, ty);
         } else {
-            *ty = type_to_ast(&Type::from_ast(ty).substitute(self.0), ty.span);
+            *ty = type_to_ast(&Type::from_ast(ty).substitute(self.names), ty.span);
         }
     }
 }
 
 pub(crate) fn substitute_ast_type(ty: &ast::Type, mapping: &HashMap<String, Type>) -> ast::Type {
     let mut out = ty.clone();
-    Substitute(mapping).ty(&mut out);
+    Substitute { names: mapping, params: mapping }.ty(&mut out);
     out
 }
 
@@ -1482,15 +1400,65 @@ fn written_type_arguments(function: &ast::Expression) -> Option<(&str, Vec<Type>
 
 /// Compares each call of an instance with the callee type the checker recorded
 /// for that call, which would run another instance's code if they differ. A
-/// call of a generic function that got no instance is an error as well.
+/// call of a generic function or method that got no instance is an error too.
 pub(crate) fn check_instance_calls(
     program: &ast::Program,
     generic_fns: &HashSet<String>,
+    methods: &MethodTemplates,
 ) -> Result<(), Vec<Diagnostic>> {
     struct InstanceCalls<'a> {
-        instances: HashMap<&'a str, String>,
+        functions: HashMap<&'a str, String>,
+        /// The types of the methods in the program, by symbol, which also tells
+        /// the instances of two declarations apart.
+        methods: HashMap<String, String>,
+        /// The casts from one type to another.
+        casts: HashMap<(String, String), Vec<&'a ast::ImplCast>>,
+        templates: &'a MethodTemplates,
         generic: HashSet<&'a str>,
         errors: Vec<Diagnostic>,
+    }
+    impl InstanceCalls<'_> {
+        fn cast(&mut self, operand: &ast::Expression, target: &ast::Type, span: Span) {
+            let Some(from) = operand.ty.get() else { return };
+            let key = (Type::from_ast(&from).strip_refs().canonical_key(), Type::from_ast(target).canonical_key());
+            if let Some(casts) = self.casts.get(&key).filter(|casts| casts.len() > 1) {
+                let candidates: Vec<String> = casts.iter().map(|cast| self.templates.cast_text(cast)).collect();
+                self.errors.push(Diagnostic::error(span, msg::ambiguous_cast(&key.0, &key.1, &candidates)));
+            }
+        }
+
+        fn compare(&mut self, checked: String, instance: &str, span: Span) {
+            if checked != instance {
+                self.errors.push(Diagnostic::error(span, msg::wrong_generic_instance(&checked, instance)));
+            }
+        }
+
+        fn method(&mut self, expr: &ast::Expression, callee: &ast::MethodCallee) {
+            let instance = match &callee.choice {
+                ast::MethodChoice::Declared(method) => {
+                    self.templates.instance(method).map(|instance| (instance, method.signature.canonical_key()))
+                }
+                ast::MethodChoice::Bound(_) => None,
+            };
+            // A call goes by the name of its instance.
+            let is_named = |instance: &MethodInstance| match expr.kind.as_ref() {
+                ast::ExpressionKind::MethodCall { method, .. } if method.name == callee.name => {
+                    method.name == instance.name()
+                }
+                // A `match` compares the result with `__eq`.
+                ast::ExpressionKind::MethodCall { .. } => callee.name == instance.method.name.name,
+                _ => true,
+            };
+            let found = instance.filter(|(instance, _)| is_named(instance)).and_then(|(instance, checked)| {
+                Some((checked, self.methods.get(&instance.symbol())?.clone()))
+            });
+            match found {
+                Some((checked, instance)) => self.compare(checked, &instance, expr.span),
+                None => {
+                    self.errors.push(Diagnostic::error(expr.span, msg::missing_generic_instance(&callee.name)));
+                }
+            }
+        }
     }
     impl<'ast> Visit<'ast> for InstanceCalls<'_> {
         fn item(&mut self, item: &'ast ast::Item) {
@@ -1520,17 +1488,21 @@ pub(crate) fn check_instance_calls(
             }
             if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref()
                 && let ast::ExpressionKind::Identifier(callee) = function.kind.as_ref()
-                && let Some(instance) = self.instances.get(callee.name.as_str())
+                && let Some(instance) = self.functions.get(callee.name.as_str()).cloned()
                 && let Some(checked) = function.ty.get()
-                && recorded_key(&checked) != *instance
             {
-                let message = msg::wrong_generic_instance(&recorded_key(&checked), instance);
-                self.errors.push(Diagnostic::error(expr.span, message));
+                self.compare(recorded_key(&checked), &instance, expr.span);
+            }
+            for callee in expr.methods.all() {
+                self.method(expr, &callee);
+            }
+            if let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() {
+                self.cast(expression, target_type, expr.span);
             }
             walk_expression(self, expr);
         }
     }
-    let instances = program
+    let functions = program
         .items
         .iter()
         .filter(|item| {
@@ -1544,8 +1516,28 @@ pub(crate) fn check_instance_calls(
             _ => None,
         })
         .collect();
+    let mut defined = HashMap::default();
+    let mut casts: HashMap<_, Vec<&ast::ImplCast>> = HashMap::default();
+    for item in program.items.iter().filter(|item| item_type_params(item).is_empty()) {
+        let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
+        for member in &impl_item.items {
+            if let ast::ImplItemKind::Function(method) = member
+                && method.generics.is_none()
+            {
+                let instance = MethodInstance::new(impl_item, method, HashMap::default());
+                defined.entry(instance.symbol()).or_insert_with(|| instance.signature().canonical_key());
+            }
+            if let ast::ImplItemKind::Cast(cast) = member {
+                let from = Type::from_ast(&impl_item.self_type).canonical_key();
+                let found = casts.entry((from, Type::from_ast(&cast.target_type).canonical_key())).or_default();
+                if found.iter().all(|known| known.span != cast.span) {
+                    found.push(cast);
+                }
+            }
+        }
+    }
     let generic = generic_fns.iter().map(String::as_str).collect();
-    let mut calls = InstanceCalls { instances, generic, errors: Vec::new() };
+    let mut calls = InstanceCalls { functions, methods: defined, casts, templates: methods, generic, errors: Vec::new() };
     program.items.iter().for_each(|item| calls.item(item));
     if calls.errors.is_empty() { Ok(()) } else { Err(calls.errors) }
 }
@@ -1554,372 +1546,6 @@ pub(crate) fn check_instance_calls(
 fn rename_callee(function: &mut ast::Expression, name: String) {
     let span = function.span;
     *function.kind = ast::ExpressionKind::Identifier(ast::Identifier { name, span });
-}
-
-fn rewrite_method_calls(
-    program: &mut ast::Program,
-    pending: &mut [ast::Item],
-    base: &str,
-    method: &str,
-    specialized_name: &str,
-    args: &[Type],
-    binding: &MethodBinding,
-    span: &Span,
-    structs: &HashMap<String, ast::StructItem>,
-) {
-    let contains_call =
-        |body: Span| body.file == span.file && body.start <= span.start && body.end >= span.end;
-    let count_item = |item: &ast::Item| match &item.kind {
-        ast::ItemKind::Function(function) => usize::from(contains_call(function.body.span)),
-        ast::ItemKind::Impl(implementation) => implementation
-            .items
-            .iter()
-            .filter(|member| {
-                matches!(member, ast::ImplItemKind::Function(function) if contains_call(function.span))
-            })
-            .count(),
-        _ => 0,
-    };
-    let matching_bodies: usize = program.items.iter().map(count_item).sum::<usize>()
-        + pending.iter().map(count_item).sum::<usize>();
-    let mut rewrite = MethodCallRewrite {
-        scope: BareCallScope::default(),
-        base,
-        method,
-        specialized_name,
-        args,
-        binding,
-        span,
-        structs,
-        unique_call_site: matching_bodies == 1,
-    };
-    let mut apply = |item: &mut ast::Item| match &mut item.kind {
-        ast::ItemKind::Function(func) if contains_call(func.body.span) => {
-            rewrite.scope = rewrite.parameter_scope(&func.parameters, None);
-            rewrite.block(&mut func.body);
-        }
-        ast::ItemKind::Impl(impl_item) => {
-            let owner = Type::from_ast(&impl_item.self_type);
-            for member in &mut impl_item.items {
-                if let ast::ImplItemKind::Function(func) = member
-                    && contains_call(func.span)
-                {
-                    rewrite.scope = rewrite.parameter_scope(&func.parameters, Some(&owner));
-                    rewrite.block(&mut func.body);
-                }
-            }
-        }
-        _ => {}
-    };
-    for item in &mut program.items {
-        apply(item);
-    }
-    for item in pending {
-        apply(item);
-    }
-}
-
-struct MethodCallRewrite<'a> {
-    base: &'a str,
-    method: &'a str,
-    specialized_name: &'a str,
-    args: &'a [Type],
-    binding: &'a MethodBinding,
-    span: &'a Span,
-    structs: &'a HashMap<String, ast::StructItem>,
-    unique_call_site: bool,
-    /// Bindings visible at the node being walked.
-    scope: BareCallScope,
-}
-
-/// What one method specialization binds its own type parameters to, and
-/// the declared parameter types (receiver excluded) those come from.
-#[derive(Clone)]
-struct MethodBinding {
-    vars: HashSet<String>,
-    /// `None` for a parameter that mentions none of `vars`.
-    params: Vec<Option<Type>>,
-    bindings: HashMap<String, Type>,
-}
-
-impl MethodBinding {
-    fn new(method: &ast::ImplFunction, mapping: &HashMap<String, Type>) -> Self {
-        let vars = method
-            .generics
-            .iter()
-            .flat_map(|generics| &generics.params)
-            .filter_map(|param| match param {
-                ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
-            })
-            .collect::<HashSet<_>>();
-        let params = method
-            .parameters
-            .iter()
-            .skip(usize::from(method.method_kind != ast::MethodKind::Static))
-            .map(|param| {
-                let declared = Type::from_ast(&param.param_type);
-                type_mentions_vars(&declared, &vars).then_some(declared)
-            })
-            .collect();
-        let bindings = vars
-            .iter()
-            .filter_map(|var| Some((var.clone(), mapping.get(var)?.clone())))
-            .collect();
-        Self {
-            vars,
-            params,
-            bindings,
-        }
-    }
-}
-
-impl MethodCallRewrite<'_> {
-    fn parameter_scope(&self, params: &[ast::Parameter], owner: Option<&Type>) -> BareCallScope {
-        let mapping = owner
-            .map(|ty| HashMap::from_iter([("Self".to_string(), ty.clone())]))
-            .unwrap_or_default();
-        params
-            .iter()
-            .map(|param| {
-                (
-                    param.name.name.clone(),
-                    Some(Type::from_ast(&param.param_type).substitute(&mapping)),
-                )
-            })
-            .collect()
-    }
-
-    fn receiver_type(&self, receiver: &ast::Expression, scope: &BareCallScope) -> Option<Type> {
-        // Typeck records every receiver's type, and cloned instance bodies
-        // carry it substituted. Re-deriving it here lost the type of calls in
-        // lowered lambda bodies, whose spans also sit inside the enclosing
-        // function (#210).
-        if let Some(ty) = receiver.ty.get() {
-            return Some(Type::from_ast(&ty));
-        }
-        match receiver.kind.as_ref() {
-            ast::ExpressionKind::TypeName(ty) => Some(Type::from_ast(ty)),
-            ast::ExpressionKind::Cast { target_type, .. } => Some(Type::from_ast(target_type)),
-            ast::ExpressionKind::FieldAccess { object, field } => {
-                let owner = self.receiver_type(object, scope)?;
-                let mut owner = &owner;
-                while let Type::Pointer { inner, .. } | Type::Reference { inner, .. } = owner {
-                    owner = inner;
-                }
-                let Type::Named { path, generics } = owner else {
-                    return None;
-                };
-                let definition = self.structs.get(path.last()?)?;
-                let field = definition
-                    .fields
-                    .iter()
-                    .find(|candidate| candidate.name.name == field.name)?;
-                let mapping = build_mapping_from_generics(definition.generics.as_ref(), generics);
-                Some(Type::from_ast(&field.field_type).substitute(&mapping))
-            }
-            ast::ExpressionKind::Move(inner) | ast::ExpressionKind::Comptime(inner) => {
-                self.receiver_type(inner, scope)
-            }
-            ast::ExpressionKind::Reference {
-                is_mutable,
-                expression,
-            } => self
-                .receiver_type(expression, scope)
-                .map(|inner| Type::Pointer {
-                    is_mutable: *is_mutable,
-                    is_volatile: false,
-                    inner: Box::new(inner),
-                }),
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Dereference,
-                operand,
-            } => match self.receiver_type(operand, scope)? {
-                Type::Pointer { inner, .. } | Type::Reference { inner, .. } => Some(*inner),
-                _ => None,
-            },
-            _ => infer_bare_arg_type(receiver, scope),
-        }
-    }
-
-    fn receiver_matches(&self, receiver: &ast::Expression, scope: &BareCallScope) -> bool {
-        if matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(id)
-            if id.name == self.base && !scope.contains_key(&id.name))
-        {
-            return true;
-        }
-        let ty = self.receiver_type(receiver, scope);
-        let Some(mut ty) = ty.as_ref() else {
-            // Semantic analysis identifies a unique call directly. Cloned
-            // bodies share spans, so they also need a concrete owner match.
-            return self.unique_call_site;
-        };
-        while let Type::Pointer { inner, .. } | Type::Reference { inner, .. } = ty {
-            ty = inner;
-        }
-        match ty {
-            Type::Primitive(_) => self.args.is_empty() && ty.canonical_key() == self.base,
-            Type::Named { path, generics } => path.last().is_some_and(|name| {
-                (name == self.base && generics == self.args)
-                    || (generics.is_empty() && name == &mangle_name(self.base, self.args))
-            }),
-            _ => false,
-        }
-    }
-
-    /// The call's arguments must bind the method's own type parameters as
-    /// this specialization does. Cloned instances share the generic body's
-    /// span, so span and owner alone would rename every copy to the first
-    /// specialization. As in the checker, the first argument that mentions
-    /// a parameter binds it; a later one may reach it by a conversion the
-    /// checker accepted (`pick(wide, narrow)` is `pick<i64>`). Parameters
-    /// without one (`f64 extra`) are the same in every specialization.
-    /// A call with no recorded types is renamed only when it is the only
-    /// body that contains the span.
-    fn arguments_match(&self, arguments: &[ast::Expression]) -> bool {
-        let binding = self.binding;
-        if binding.params.len() != arguments.len() {
-            return self.unique_call_site;
-        }
-        let mut matched = true;
-        let mut bound: HashMap<String, Type> = HashMap::default();
-        for (argument, declared) in arguments.iter().zip(binding.params.iter()) {
-            let Some(declared) = declared else {
-                continue;
-            };
-            let Some(actual) = argument.ty.get() else {
-                matched = false;
-                continue;
-            };
-            let mut found = HashMap::default();
-            if unify_call_arg(declared, &Type::from_ast(&actual), &binding.vars, &mut found) {
-                for (var, ty) in found {
-                    bound.entry(var).or_insert(ty);
-                }
-            } else if type_mentions_vars(&declared.substitute(&bound), &binding.vars) {
-                // A conversion cannot bind a parameter nothing bound yet.
-                return false;
-            }
-        }
-        let agrees = bound.iter().all(|(var, ty)| {
-            binding
-                .bindings
-                .get(var)
-                .is_some_and(|expected| expected.canonical_key() == ty.canonical_key())
-        });
-        agrees && (matched || self.unique_call_site)
-    }
-
-    fn bind_let(binding: &ast::LetStatement, scope: &mut BareCallScope) {
-        let ty = binding.type_annotation.as_ref().map(Type::from_ast).or_else(|| {
-            binding.initializer.as_ref().and_then(|init| infer_bare_arg_type(init, scope))
-        });
-        bind_pattern(&binding.pattern, ty, scope);
-    }
-
-    fn rename(&self, expr: &mut ast::Expression) {
-        let ast::ExpressionKind::MethodCall { receiver, method, arguments } = expr.kind.as_mut() else {
-            return;
-        };
-        if expr.span != *self.span
-            || method.name != self.method
-            || !self.receiver_matches(receiver, &self.scope)
-            || !self.arguments_match(arguments)
-        {
-            return;
-        }
-        method.name = self.specialized_name.to_string();
-        let static_receiver = matches!(receiver.kind.as_ref(), ast::ExpressionKind::TypeName(_))
-            || matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(id)
-                if id.name == self.base && !self.scope.contains_key(&id.name));
-        if static_receiver
-            && !matches!(receiver.kind.as_ref(), ast::ExpressionKind::TypeName(ty)
-                if matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(_)))
-        {
-            let named = ast::NamedType {
-                path: vec![ast::Identifier { name: self.base.to_string(), span: receiver.span }],
-                generics: Some(self.args.iter().map(|arg| type_to_ast(arg, receiver.span)).collect()),
-            };
-            *receiver.kind = ast::ExpressionKind::TypeName(ast::Type {
-                kind: Box::new(ast::TypeKind::Named(named)),
-                span: receiver.span,
-            });
-        }
-    }
-
-    /// A generic `__index_get` has no symbol under its own name, so the index
-    /// becomes a call of the instance.
-    fn call_index(&self, expr: &mut ast::Expression) {
-        let ast::ExpressionKind::Index { object, index } = expr.kind.as_ref() else {
-            return;
-        };
-        if self.method == "__index_get"
-            && self.specialized_name != self.method
-            && (*self.span == object.span || *self.span == expr.span)
-            && self.receiver_matches(object, &self.scope)
-            && self.arguments_match(std::slice::from_ref(index))
-        {
-            let method = ast::Identifier { name: self.specialized_name.to_string(), span: expr.span };
-            let (receiver, arguments) = (object.clone(), vec![(**index).clone()]);
-            *expr.kind = ast::ExpressionKind::MethodCall { receiver, method, arguments };
-        }
-    }
-}
-
-impl VisitMut for MethodCallRewrite<'_> {
-    fn block(&mut self, block: &mut ast::Block) {
-        let saved = self.scope.clone();
-        walk_block_mut(self, block);
-        self.scope = saved;
-    }
-
-    fn local(&mut self, binding: &mut ast::LetStatement) {
-        walk_local_mut(self, binding);
-        Self::bind_let(binding, &mut self.scope);
-    }
-
-    fn expression(&mut self, expr: &mut ast::Expression) {
-        self.rename(expr);
-        let saved = match expr.kind.as_mut() {
-            // An assigned index stays one: it is not a read.
-            ast::ExpressionKind::Binary { left, operator, right }
-                if assignment(operator).is_some()
-                    && matches!(left.kind.as_ref(), ast::ExpressionKind::Index { .. }) =>
-            {
-                walk_expression_mut(self, left);
-                return self.expression(right);
-            }
-            ast::ExpressionKind::Match { expression, arms } => {
-                self.expression(expression);
-                for arm in arms {
-                    let saved = self.scope.clone();
-                    bind_pattern(&arm.pattern, None, &mut self.scope);
-                    if let Some(guard) = &mut arm.guard {
-                        self.expression(guard);
-                    }
-                    self.expression(&mut arm.body);
-                    self.scope = saved;
-                }
-                return;
-            }
-            ast::ExpressionKind::ForIn { iterable, body, binding, item_type, .. } => {
-                self.expression(iterable);
-                let saved = self.scope.clone();
-                self.scope.insert(binding.name.clone(), item_type.as_deref().map(Type::from_ast));
-                self.block(body);
-                self.scope = saved;
-                return;
-            }
-            // The loop variable lives as long as the loop.
-            ast::ExpressionKind::For { .. } => Some(self.scope.clone()),
-            _ => None,
-        };
-        walk_expression_mut(self, expr);
-        if let Some(saved) = saved {
-            self.scope = saved;
-        }
-        self.call_index(expr);
-    }
 }
 
 fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
@@ -2035,6 +1661,13 @@ fn item_type_params(item: &ast::Item) -> HashSet<String> {
 
 fn in_scope(scopes: &[HashSet<String>], name: &str) -> bool {
     scopes.iter().any(|scope| scope.contains(name))
+}
+
+fn is_impl_instance(item: &ast::ImplItem) -> bool {
+    item.items.iter().any(|member| match member {
+        ast::ImplItemKind::Function(method) => is_monomorph_instance(&method.attributes),
+        _ => false,
+    })
 }
 
 fn collect_implicit_type_params(ty: &ast::Type, params: &mut HashSet<String>) {
@@ -2162,7 +1795,7 @@ pub(crate) fn impl_arguments(
     applies.then_some(mapping)
 }
 
-fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
+pub(crate) fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
     let mut params = impl_item.implicit_type_params.clone();
     if let Some(generics) = &impl_item.generics {
         for param in &generics.params {
@@ -2417,39 +2050,6 @@ fn collect_remaining_function_requests(
     requests
 }
 
-/// Scope of known local bindings for bare-call inference. `None` means bound
-// but type-unknown (e.g. destructured): calls using it are skipped, never
-// guessed, so shadowing a generic function name can only suppress a request.
-type BareCallScope = HashMap<String, Option<Type>>;
-
-/// Best-effort type of an argument expression inside a substituted instance
-// body. Only shapes with locally knowable types are covered; anything else
-// yields None and the enclosing call is left for existing handling.
-fn infer_bare_arg_type(expr: &ast::Expression, scope: &BareCallScope) -> Option<Type> {
-    match expr.kind.as_ref() {
-        ast::ExpressionKind::Identifier(ident) => scope.get(&ident.name).cloned().flatten(),
-        ast::ExpressionKind::Reference {
-            is_mutable,
-            expression,
-        } => {
-            // Address-of always yields a Pointer (mirroring typeck); any
-            // dereference-through happens in unify_call_arg, never here.
-            infer_bare_arg_type(expression, scope).map(|inner| Type::Pointer {
-                is_mutable: *is_mutable,
-                is_volatile: false,
-                inner: Box::new(inner),
-            })
-        }
-        ast::ExpressionKind::Move(inner) | ast::ExpressionKind::Comptime(inner) => {
-            infer_bare_arg_type(inner, scope)
-        }
-        ast::ExpressionKind::Cast { target_type, .. } => Some(Type::from_ast(target_type)),
-        ast::ExpressionKind::Literal(ast::Literal::Bool(_)) => Some(Type::Primitive(ast::PrimitiveType::Bool)),
-        ast::ExpressionKind::Literal(ast::Literal::String(_)) => Some(Type::Primitive(ast::PrimitiveType::Str)),
-        _ => None,
-    }
-}
-
 /// Whether a callee parameter type mentions any of the callee's own type
 // parameters. Pairs without variables need no inference: typeck already
 // proved them in the generic body and substitution preserves typing.
@@ -2605,7 +2205,7 @@ pub(crate) fn template_type_params(source: &ast::FunctionItem) -> Vec<String> {
     type_param_names(source.generics.as_ref())
 }
 
-fn type_param_names(generics: Option<&ast::Generics>) -> Vec<String> {
+pub(crate) fn type_param_names(generics: Option<&ast::Generics>) -> Vec<String> {
     let params = generics.into_iter().flat_map(|generics| &generics.params);
     params
         .filter_map(|param| match param {
@@ -2615,60 +2215,203 @@ fn type_param_names(generics: Option<&ast::Generics>) -> Vec<String> {
         .collect()
 }
 
-/// Adds the names that `pattern` binds in a value of type `ty`.
-fn bind_pattern(pattern: &ast::Pattern, ty: Option<Type>, scope: &mut BareCallScope) {
-    match &pattern.kind {
-        ast::PatternKind::Identifier(id) | ast::PatternKind::Move(id) => {
-            scope.insert(id.name.clone(), ty);
+/// Looks up the instance of each method that concrete bodies call, points the
+/// calls at them, and requests those that are not made yet.
+struct MethodCalls<'a> {
+    templates: &'a MethodTemplates,
+    checker: &'a mut TypeChecker,
+    lineage: &'a mut Lineage,
+    /// The instance whose body is being walked.
+    caller: Option<String>,
+    seen: HashSet<String>,
+    requests: Vec<MonomorphRequest>,
+    methods: Vec<MethodRequest>,
+    errors: Vec<Diagnostic>,
+}
+
+/// What instances call: functions, and methods.
+type FoundRequests = (Vec<MonomorphRequest>, Vec<MethodRequest>);
+
+impl<'a> MethodCalls<'a> {
+    fn new(templates: &'a MethodTemplates, checker: &'a mut TypeChecker, lineage: &'a mut Lineage) -> Self {
+        Self {
+            templates,
+            checker,
+            lineage,
+            caller: None,
+            seen: HashSet::default(),
+            requests: Vec::new(),
+            methods: Vec::new(),
+            errors: Vec::new(),
         }
-        _ => {
-            // The type of a destructured part is not known here.
-            let mut names = Vec::new();
-            pattern_names(pattern, &mut names);
-            scope.extend(names.into_iter().map(|id| (id.name.clone(), None)));
+    }
+
+    fn finish(self) -> Result<FoundRequests, Vec<Diagnostic>> {
+        if self.errors.is_empty() { Ok((self.requests, self.methods)) } else { Err(self.errors) }
+    }
+
+    /// Reports `expr`, an operator on `left` in an instance's body, if its `result`
+    /// has another type than the body was checked with. The body is right for
+    /// other types, so the error is at the call that led to this instance.
+    fn operator(&mut self, expr: &ast::Expression, left: &Type, result: &Type) {
+        let ast::ExpressionKind::Binary { left: operand, operator, right } = expr.kind.as_ref() else { return };
+        // A literal takes the type of the operand next to it.
+        if [operand, right].into_iter().any(|operand| TypeChecker::is_context_typed_literal(operand)) && matches!(result, Type::Primitive(_)) {
+            return;
+        }
+        let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
+        let Some(message) = self.checker.check_instance_operator(&operator, left, result) else { return };
+        let call = self.caller.as_deref().and_then(|caller| self.lineage.origin(caller));
+        let error = Diagnostic::error(call.unwrap_or(expr.span), message);
+        let origin = call.map(|_| msg::implicit_guard_origin(TypeChecker::binary_operator_symbol(&operator)));
+        self.errors.push(error.with_note(Some(expr.span), origin));
+    }
+
+    /// Settles which methods `expr` calls. The target of an assignment is not
+    /// read, so its index does not become a call.
+    fn call(&mut self, expr: &mut ast::Expression, is_target: bool) {
+        for callee in expr.methods.take() {
+            let method = match callee.choice {
+                ast::MethodChoice::Declared(method) => method,
+                ast::MethodChoice::Bound(method) => {
+                    match self.checker.method_of_instance(expr, &callee.name, &method) {
+                        Ok(found) => {
+                            if let Some(result) = &found.result {
+                                self.operator(expr, &method.receiver, result);
+                            }
+                            let Some(method) = found.declared else { continue };
+                            method
+                        }
+                        Err(errors) => {
+                            let errors = errors.into_iter().map(|error| Diagnostic::error(error.span, error.message));
+                            self.errors.extend(errors);
+                            continue;
+                        }
+                    }
+                }
+            };
+            let Some(instance) = self.templates.instance(&method) else {
+                self.errors.push(Diagnostic::error(expr.span, msg::missing_generic_instance(&callee.name)));
+                continue;
+            };
+            let name = point_at_instance(expr, &callee.name, &instance, is_target).unwrap_or(callee.name);
+            let symbol = instance.symbol();
+            if self.seen.insert(symbol.clone()) {
+                match self.lineage.add_method(self.caller.as_deref(), &instance, expr.span) {
+                    Ok(_) => self.methods.push(MethodRequest { method: method.clone(), symbol, call_span: expr.span }),
+                    Err(message) => self.errors.push(Diagnostic::error(expr.span, message)),
+                }
+            }
+            expr.methods.set(ast::MethodCallee { name, choice: ast::MethodChoice::Declared(method) });
         }
     }
 }
 
-/// The methods of generic types that have no type parameters of their own, by
-/// type and method name.
-type GenericMethods = HashMap<(String, String), Vec<(Arc<ast::ImplItem>, Arc<ast::ImplFunction>)>>;
-
-fn collect_generic_methods(impls: &[ast::ImplItem]) -> GenericMethods {
-    let mut methods = GenericMethods::default();
-    for item in impls {
-        let Some(base) = impl_self_base_name(&item.self_type) else { continue };
-        let owner = Arc::new(item.clone());
-        for member in &item.items {
-            if let ast::ImplItemKind::Function(method) = member
-                && type_params(method.generics.as_ref()).is_empty()
-            {
-                let key = (base.clone(), method.name.name.clone());
-                methods.entry(key).or_default().push((owner.clone(), Arc::new((**method).clone())));
+/// Settles the calls in a body that code generation instantiates with `mapping`,
+/// as in the instances made here. The caller makes the instances they need.
+pub(crate) fn settle_late_calls(
+    body: &mut ast::Block,
+    mapping: &HashMap<String, Type>,
+    templates: &MethodTemplates,
+    checker: &mut TypeChecker,
+) -> Result<(), Diagnostic> {
+    struct Recorded<'a>(&'a HashMap<String, Type>);
+    impl VisitMut for Recorded<'_> {
+        fn expression(&mut self, expr: &mut ast::Expression) {
+            if let Some(ty) = expr.ty.get() {
+                expr.ty.set(substitute_ast_type(&ty, self.0));
             }
+            expr.methods.update_types(|ty| *ty = ty.substitute(self.0));
+            walk_expression_mut(self, expr);
         }
     }
-    methods
+    Recorded(mapping).block(body);
+    let mut lineage = Lineage::default();
+    let mut called = MethodCalls::new(templates, checker, &mut lineage);
+    called.block(body);
+    called.errors.into_iter().next().map_or(Ok(()), Err)
+}
+
+/// Names `instance` in a call of `name`, and returns the new name. An index
+/// becomes a call: a method with type parameters of its own goes by the name of
+/// its instance. The other implicit calls keep their form.
+fn point_at_instance(
+    expr: &mut ast::Expression,
+    name: &str,
+    instance: &MethodInstance,
+    is_target: bool,
+) -> Option<String> {
+    let span = expr.span;
+    match expr.kind.as_mut() {
+        ast::ExpressionKind::MethodCall { receiver, method, .. } if method.name == name => {
+            method.name = instance.name();
+            // `Tag.make()` leaves the arguments of `Tag` out.
+            if instance.method.method_kind == ast::MethodKind::Static
+                && let owner @ Type::Named { .. } = instance.owner()
+            {
+                *receiver.kind = ast::ExpressionKind::TypeName(type_to_ast(&owner, receiver.span));
+            }
+        }
+        ast::ExpressionKind::Index { object, index } if !is_target && instance.method.generics.is_some() => {
+            let method = ast::Identifier { name: instance.name(), span };
+            let (receiver, arguments) = (object.clone(), vec![(**index).clone()]);
+            *expr.kind = ast::ExpressionKind::MethodCall { receiver, method, arguments };
+        }
+        _ => return None,
+    }
+    Some(instance.name())
+}
+
+/// The indexed target of an assignment and the value it gets.
+fn indexed_assignment(expr: &mut ast::Expression) -> Option<(&mut ast::Expression, &mut ast::Expression)> {
+    match expr.kind.as_mut() {
+        ast::ExpressionKind::Binary { left, operator, right }
+            if assignment(operator).is_some() && matches!(left.kind.as_ref(), ast::ExpressionKind::Index { .. }) =>
+        {
+            Some((left, right))
+        }
+        _ => None,
+    }
+}
+
+impl VisitMut for MethodCalls<'_> {
+    fn item(&mut self, item: &mut ast::Item) {
+        if item_type_params(item).is_empty() {
+            walk_item_mut(self, item);
+        }
+    }
+
+    fn function(
+        &mut self,
+        generics: Option<&ast::Generics>,
+        parameters: &mut [ast::Parameter],
+        return_type: Option<&mut ast::Type>,
+        body: Option<&mut ast::Block>,
+    ) {
+        if type_params(generics).is_empty() {
+            walk_function_mut(self, parameters, return_type, body);
+        }
+    }
+
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        self.call(expr, false);
+        if let Some((target, value)) = indexed_assignment(expr) {
+            self.call(target, true);
+            walk_expression_mut(self, target);
+            return self.expression(value);
+        }
+        walk_expression_mut(self, expr);
+    }
 }
 
 /// Finds what the body of an instance calls, for the types of that instance.
 struct CallDiscoverer<'a> {
-    methods: &'a GenericMethods,
-    checker: &'a TypeChecker,
-    /// The program's generic functions and its structs, by name.
+    called: MethodCalls<'a>,
+    /// The program's generic functions, by name.
     functions: HashMap<&'a str, Vec<&'a ast::FunctionItem>>,
-    structs: HashMap<&'a str, &'a ast::StructItem>,
-    resolved: &'a HashMap<CallSiteKey, ResolvedCallable>,
     imported: &'a ImportedFunctions,
     imported_templates: &'a ImportedTemplates,
     generated: &'a HashSet<String>,
-    seen: HashSet<String>,
-    requests: Vec<MonomorphRequest>,
-    scope: BareCallScope,
-    lineage: &'a mut Lineage,
-    /// The instance whose body is being walked.
-    caller: String,
-    errors: Vec<Diagnostic>,
 }
 
 impl<'a> CallDiscoverer<'a> {
@@ -2676,7 +2419,7 @@ impl<'a> CallDiscoverer<'a> {
     fn instance(&mut self, item: &mut ast::Item) {
         let ast::ItemKind::Impl(impl_item) = &mut item.kind else {
             if let ast::ItemKind::Function(func) = &item.kind {
-                self.caller = func.name.name.clone();
+                self.called.caller = Some(func.name.name.clone());
             }
             return self.item(item);
         };
@@ -2684,11 +2427,11 @@ impl<'a> CallDiscoverer<'a> {
         for member in &mut impl_item.items {
             match member {
                 ast::ImplItemKind::Function(func) => {
-                    self.caller = method_instance(&owner, &func.name.name, func.name.span);
+                    self.called.caller = Some(method_instance(&owner, &func.name.name, func.name.span));
                     self.function(func.generics.as_ref(), &mut func.parameters, func.return_type.as_mut(), Some(&mut func.body));
                 }
                 ast::ImplItemKind::Cast(cast) => {
-                    self.caller = format!("{} cast", owner.canonical_key());
+                    self.called.caller = Some(format!("{} cast", owner.canonical_key()));
                     self.function(None, &mut cast.parameters, None, Some(&mut cast.body));
                 }
                 _ => {}
@@ -2697,9 +2440,9 @@ impl<'a> CallDiscoverer<'a> {
     }
 
     fn request(&mut self, request: MonomorphRequest) {
-        match self.lineage.add(Some(&self.caller), &request) {
-            Ok(_) => self.requests.push(request),
-            Err(message) => self.errors.push(Diagnostic::error(request.call_span(), message)),
+        match self.called.lineage.add(self.called.caller.as_deref(), &request) {
+            Ok(_) => self.called.requests.push(request),
+            Err(message) => self.called.errors.push(Diagnostic::error(request.call_span(), message)),
         }
     }
 
@@ -2707,7 +2450,7 @@ impl<'a> CallDiscoverer<'a> {
     /// imported. The checker's choice tells overloads apart, which an imported
     /// module exports for its templates.
     fn template(&self, name: &str, explicit: &[Type], arguments: &[ast::Expression], span: Span) -> Option<(&ast::FunctionItem, bool)> {
-        let resolved = self.resolved.get(&(span.file, span.start, span.end, span.expansion));
+        let resolved = self.called.checker.resolved_callables().get(&(span.file, span.start, span.end, span.expansion));
         let imported = self.imported_templates.chosen(span);
         let fits = |func: &ast::FunctionItem| {
             func.parameters.len() == arguments.len()
@@ -2733,93 +2476,6 @@ impl<'a> CallDiscoverer<'a> {
         found.first().map(|func| (*func, is_imported))
     }
 
-    /// The type of an argument, also of a field of a struct the program holds.
-    fn argument_type(&self, expr: &ast::Expression) -> Option<Type> {
-        let (object, field) = match expr.kind.as_ref() {
-            ast::ExpressionKind::FieldAccess { object, field } => (object, field),
-            ast::ExpressionKind::Reference { is_mutable, expression } => {
-                let inner = Box::new(self.argument_type(expression)?);
-                return Some(Type::Pointer { is_mutable: *is_mutable, is_volatile: false, inner });
-            }
-            ast::ExpressionKind::Move(inner) => return self.argument_type(inner),
-            _ => {
-                let checked = || expr.ty.get().map(|ty| Type::from_ast(&ty)).filter(is_concrete);
-                return infer_bare_arg_type(expr, &self.scope).or_else(checked);
-            }
-        };
-        let mut owner = self.argument_type(object)?;
-        while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = owner {
-            owner = *inner;
-        }
-        let Type::Named { path, generics } = owner else {
-            return None;
-        };
-        let name = mangle_name(path.last()?, &generics);
-        let fields = &self.structs.get(name.as_str())?.fields;
-        let field = fields.iter().find(|candidate| candidate.name.name == field.name)?;
-        Some(Type::from_ast(&field.field_type))
-    }
-
-    /// Requests the method that a call on a generic type means, which nothing
-    /// has checked for this instance. Where the types known here do not tell
-    /// the overloads apart, code generation instantiates the one it calls.
-    fn visit_method_call(
-        &mut self,
-        receiver: &ast::Expression,
-        name: &str,
-        arguments: &[ast::Expression],
-        span: Span,
-    ) {
-        let Some(mut owner) = self.argument_type(receiver) else { return };
-        while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = owner {
-            owner = *inner;
-        }
-        let Type::Named { path, generics: args } = &owner else { return };
-        let Some(base) = path.last().filter(|_| !args.is_empty() && is_concrete(&owner)) else { return };
-        let methods = self.methods;
-        // `Box<T>.new(..)` names a type, and passes no receiver.
-        let is_static = matches!(receiver.kind.as_ref(), ast::ExpressionKind::TypeName(_));
-        let skip = usize::from(!is_static);
-        let overloads = methods.get(&(base.clone(), name.to_string())).into_iter().flatten();
-        let mut found: Vec<_> = overloads
-            .filter(|(_, method)| {
-                (method.method_kind == ast::MethodKind::Static) == is_static
-                    && method.parameters.len() == arguments.len() + skip
-            })
-            .filter_map(|(item, method)| {
-                // An impl for one concrete type is no instance of a template.
-                let (_, params) = impl_self_owner(&item.self_type);
-                let mapping = impl_arguments(item, &params, args, HashSet::default())?;
-                (!mapping.is_empty() && self.checker.impl_applies(item, &mapping)).then_some((item, method, mapping))
-            })
-            .collect();
-        if found.len() > 1 {
-            let chosen = self.resolved.get(&(span.file, span.start, span.end, span.expansion));
-            let is_chosen = |method: &ast::ImplFunction| {
-                chosen.is_some_and(|chosen| {
-                    chosen.identity == CallableIdentity::from_decl_span(method.name.span, true)
-                })
-            };
-            found.retain(|(_, method, _)| is_chosen(method));
-        }
-        if found.len() == 1
-            && let Some((item, method, mapping)) = found.pop()
-        {
-            let mut type_params: Vec<String> = mapping.keys().cloned().collect();
-            type_params.sort();
-            if self.seen.insert(format!("{:p}::{}", Arc::as_ptr(method), owner.canonical_key())) {
-                let request = MonomorphRequest::ImplMethod {
-                    impl_item: item.clone(),
-                    method: method.clone(),
-                    type_params,
-                    mapping,
-                    call_span: span,
-                };
-                self.request(request);
-            }
-        }
-    }
-
     /// Points a call at the instance for its type arguments, which checking
     /// wrote out, and requests that instance if it is new.
     fn visit_function_call(&mut self, function: &mut ast::Expression, arguments: &[ast::Expression], span: Span) {
@@ -2834,7 +2490,7 @@ impl<'a> CallDiscoverer<'a> {
         let mangled = mangle_function_instance(&source, &args, &mapping);
         rename_callee(function, mangled.clone());
         let key = format!("fn::{mangled}");
-        if self.generated.contains(&key) || !self.seen.insert(key) {
+        if self.generated.contains(&key) || !self.called.seen.insert(key) {
             return;
         }
         let request =
@@ -2848,47 +2504,26 @@ impl VisitMut for CallDiscoverer<'_> {
         &mut self,
         generics: Option<&ast::Generics>,
         parameters: &mut [ast::Parameter],
-        _return_type: Option<&mut ast::Type>,
+        return_type: Option<&mut ast::Type>,
         body: Option<&mut ast::Block>,
     ) {
         // A method with type parameters of its own is a template still.
-        if !type_params(generics).is_empty() {
-            return;
+        if type_params(generics).is_empty() {
+            walk_function_mut(self, parameters, return_type, body);
         }
-        self.scope = parameters
-            .iter()
-            .map(|param| (param.name.name.clone(), Some(Type::from_ast(&param.param_type))))
-            .collect();
-        if let Some(body) = body {
-            self.block(body);
-        }
-    }
-
-    fn block(&mut self, block: &mut ast::Block) {
-        let saved = self.scope.clone();
-        walk_block_mut(self, block);
-        self.scope = saved;
-    }
-
-    fn local(&mut self, binding: &mut ast::LetStatement) {
-        walk_local_mut(self, binding);
-        MethodCallRewrite::bind_let(binding, &mut self.scope);
     }
 
     fn expression(&mut self, expr: &mut ast::Expression) {
         if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_mut() {
             self.visit_function_call(function, arguments, expr.span);
         }
-        if let ast::ExpressionKind::MethodCall { receiver, method, arguments, .. } = expr.kind.as_ref() {
-            self.visit_method_call(receiver, &method.name, arguments, expr.span);
+        self.called.call(expr, false);
+        if let Some((target, value)) = indexed_assignment(expr) {
+            self.called.call(target, true);
+            walk_expression_mut(self, target);
+            return self.expression(value);
         }
-        // The loop variable lives as long as the loop.
-        let saved = matches!(expr.kind.as_ref(), ast::ExpressionKind::For { .. })
-            .then(|| self.scope.clone());
         walk_expression_mut(self, expr);
-        if let Some(saved) = saved {
-            self.scope = saved;
-        }
     }
 }
 
@@ -2897,45 +2532,30 @@ impl VisitMut for CallDiscoverer<'_> {
 fn discover_generic_calls(
     new_items: &mut [ast::Item],
     program: &ast::Program,
-    resolved: &HashMap<CallSiteKey, ResolvedCallable>,
     imported_fn_templates: &ImportedFunctions,
     imported_templates: &ImportedTemplates,
-    methods: &GenericMethods,
-    checker: &TypeChecker,
+    methods: &MethodTemplates,
+    checker: &mut TypeChecker,
     generated: &HashSet<String>,
     lineage: &mut Lineage,
-) -> Result<Vec<MonomorphRequest>, Vec<Diagnostic>> {
+) -> Result<FoundRequests, Vec<Diagnostic>> {
     let mut functions: HashMap<&str, Vec<&ast::FunctionItem>> = HashMap::default();
-    let mut structs = HashMap::default();
     for item in &program.items {
-        match &item.kind {
-            ast::ItemKind::Function(func) if func.generics.is_some() => {
-                functions.entry(func.name.name.as_str()).or_default().push(func);
-            }
-            ast::ItemKind::Struct(item) => {
-                structs.entry(item.name.name.as_str()).or_insert(item);
-            }
-            _ => {}
+        if let ast::ItemKind::Function(func) = &item.kind
+            && func.generics.is_some()
+        {
+            functions.entry(func.name.name.as_str()).or_default().push(func);
         }
     }
     let mut discoverer = CallDiscoverer {
-        methods,
-        checker,
+        called: MethodCalls::new(methods, checker, lineage),
         functions,
-        structs,
-        resolved,
         imported: imported_fn_templates,
         imported_templates,
         generated,
-        seen: HashSet::default(),
-        requests: Vec::new(),
-        scope: BareCallScope::default(),
-        lineage,
-        caller: String::new(),
-        errors: Vec::new(),
     };
     for item in new_items {
         discoverer.instance(item);
     }
-    if discoverer.errors.is_empty() { Ok(discoverer.requests) } else { Err(discoverer.errors) }
+    discoverer.called.finish()
 }

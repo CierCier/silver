@@ -1,0 +1,23 @@
+// safety: compile-fail
+// The method's parameter would hide the one of its impl or trait: its body could
+// not name that one, and a call could not say which of the two it binds.
+// error: generic parameter 'T' of `typed` hides the one of its impl
+// error: generic parameter 'T' of `counted` hides the one of its impl
+// error: generic parameter 'K' of `implicit` hides the one of its impl
+// error: generic parameter 'N' of `size` hides the one of its impl
+// error: generic parameter 'X' of `required` hides the one of its trait
+// error: generic parameter 'X' of `provided` hides the one of its trait
+struct S<T> { T v; }
+struct Row<T, const i64 N> { T[N] data; }
+impl<T> S<T> {
+    i64 typed<T>(&self, T _x) { return @size(T); }
+    i64 counted<const i64 T>(&self) { return T; }
+}
+impl S<K> { i64 implicit<K>(&self, K _x) { return @size(K); } }
+impl<T, const i64 N> Row<T, N> { i64 size<N>(&self, N _x) { return 1; } }
+trait Put<X> {
+    i64 required<X>(&self, X x);
+    i64 provided<X>(&self, X _x) { return 1; }
+}
+
+i32 main() { return 0; }

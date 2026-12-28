@@ -12,6 +12,7 @@ pub mod enum_display;
 pub mod linter;
 pub mod macro_expand;
 mod macro_fold;
+pub mod methods;
 pub mod monomorph;
 pub mod init_plan;
 pub mod kernels;

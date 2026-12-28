@@ -283,6 +283,10 @@ pub fn ambiguous_overload(name: &str, candidates: &[String]) -> String {
     msg
 }
 
+pub fn ambiguous_cast(from: &str, to: &str, candidates: &[String]) -> String {
+    format!("ambiguous cast from `{from}` to `{to}`, candidates: {}", candidates.join(", "))
+}
+
 pub fn not_callable(name: &str) -> String {
     format!("'{name}' is not callable")
 }
@@ -722,6 +726,17 @@ pub fn implicit_guard_missing(symbol: &str, left: &impl Display, right: &impl Di
         "generic call requires '{left} {symbol} {right}', but no overload exists for that operator"
     )
 }
+pub fn instance_operator_result(
+    symbol: &str,
+    left: &impl Display,
+    result: &impl Display,
+    checked: &impl Display,
+) -> String {
+    format!(
+        "generic call uses '{symbol}' on '{left}', which returns '{result}', but the generic body takes the result \
+         as '{checked}'"
+    )
+}
 pub fn implicit_guard_origin(symbol: &str) -> String {
     format!("operator requirement for '{symbol}' originates here")
 }
@@ -844,6 +859,10 @@ pub const TRAIT_SELF_PARAM_IMPLICIT: &str =
 
 pub fn duplicate_generic_parameter(name: &str) -> String {
     format!("duplicate generic parameter '{name}'")
+}
+
+pub fn hidden_generic_parameter(name: &str, method: &str, owner: &str) -> String {
+    format!("generic parameter '{name}' of `{method}` hides the one of its {owner}; rename one of them")
 }
 
 pub fn duplicate_lifetime_parameter(name: &str) -> String {
@@ -1135,6 +1154,14 @@ pub fn published_syntax_error(line: u32, column: u32, error: &str) -> String {
 
 pub fn published_declaration_count(found: usize) -> String {
     format!("expected one declaration, found {found}")
+}
+
+pub fn invalid_copied_default(template: usize) -> String {
+    format!("invalid module interface: published declaration {template} copies a default method that its trait does not have")
+}
+
+pub fn invalid_template_fact(fact: &str) -> String {
+    format!("invalid module interface: it records a decision about a published declaration that cannot be read: {fact}")
 }
 
 pub fn untyped_expression(kind: &str) -> String {
