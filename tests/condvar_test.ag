@@ -17,7 +17,7 @@ WaitGroup g_wg;
 void worker_single(i64 _arg) {
     Guard<i64> g = g_mu.lock();
     while (g_ready == 0) {
-        g_cond.wait_on(g.raw_mutex());
+        g_cond.wait_on(&*g.raw_mutex());
     }
     g_work_done = 42;
 }
@@ -25,7 +25,7 @@ void worker_single(i64 _arg) {
 void worker_broadcast(i64 _arg) {
     Guard<i64> g = g_mu.lock();
     while (g_ready < 2) {
-        g_cond.wait_on(g.raw_mutex());
+        g_cond.wait_on(&*g.raw_mutex());
     }
     g_work_done = g_work_done + 1;
     g_wg.done();

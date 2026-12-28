@@ -41,6 +41,21 @@ reference cannot be written, but a generic type or function can have one where i
 argument is a reference: `v.get_ref(0)` on a `Vec<&i64> v` refers to the element, so
 `**v.get_ref(0)` reads the number.
 
+A raw pointer does not become a reference on its own, because it can be null or
+point to a value that is gone. Storing, returning, casting or passing one as a
+reference is a type mismatch. `&*p` borrows what `p` points to, which is an unsafe
+operation (`safe.ops`). The receiver of a method call is the exception: `p.get()`
+calls a method that takes `&self`.
+
+```silver error="type mismatch: expected the reference &i64, found the raw pointer i64*"
+i64 read(&i64 value) { return *value; }
+i32 main() {
+    i64 n = 1;
+    i64* p = &n;
+    return i32.low_bits(read(p));
+}
+```
+
 ```silver prints="9"
 import std.mem.vec;
 i64 n = 9;
@@ -49,7 +64,7 @@ v.push(&n);
 @println("{}", **v.get_ref(0));
 ```
 
-Tests: `reference_to_reference_ok`
+Tests: `reference_to_reference_ok`, `raw_pointer_*`
 
 **`type.pointer`** `T*` is a raw pointer, and `Ptr<T>` is another name for the
 same type (`Ptr<const T>` is `const T*`, and `Ptr<volatile T>` is `volatile T*`).

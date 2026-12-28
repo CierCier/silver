@@ -179,6 +179,7 @@ impl TypeChecker {
         record_contextual_literal_types(arguments, params, None);
         for (i, (param_ty, arg_ty)) in params.iter().zip(&arg_types).enumerate() {
             self.capture_argument(&arguments[i], param_ty);
+            self.reject_pointer_argument(&arguments[i], param_ty);
             // A literal argument fills the parameter when its value fits, as
             // in a named call (#214).
             if !self.is_assignable(param_ty, arg_ty)
@@ -266,6 +267,7 @@ impl TypeChecker {
         let arg_types = self.check_indirect_arguments(arguments, params);
         for (i, (param_ty, arg_ty)) in params.iter().zip(&arg_types).enumerate() {
             self.capture_argument(&arguments[i], param_ty);
+            self.reject_pointer_argument(&arguments[i], param_ty);
             let literal_ok = Self::literal_integer_value(&arguments[i]).is_some_and(|value| {
                 matches!(param_ty, Type::Primitive(prim) if Self::integer_value_fits(value, prim))
             });
@@ -398,6 +400,9 @@ impl TypeChecker {
         let mut arg_types = Vec::with_capacity(arguments.len());
         for (i, arg) in arguments.iter().enumerate() {
             let arg_ty = self.check_expr(arg, expected_types.get(i));
+            if let Some(payload) = expected_types.get(i) {
+                self.reject_raw_pointer(arg, payload);
+            }
             self.check_payload_moved(arg, &arg_ty);
             arg_types.push(arg_ty);
         }
