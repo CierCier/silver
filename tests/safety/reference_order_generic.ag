@@ -1,0 +1,13 @@
+// safety: compile-fail
+// The same in a generic body, where the call decides the type.
+// error: generic call requires '&N < &N', but no overload exists for that operator
+struct N { i64 v; }
+bool less<U>(&U a, &U b) { return a < b; }
+i32 main() {
+    N a = { .v = 1 };
+    N b = { .v = 2 };
+    i64 x = 1;
+    i64 y = 2;
+    if (!less(&x, &y)) { return 1; }
+    return less(&a, &b) ? 0 : 1;
+}

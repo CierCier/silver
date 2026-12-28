@@ -265,14 +265,13 @@ impl TypeChecker {
             }
             return BOOL;
         }
-        // An order that the referred type defines goes by the values.
-        let ordered = !identity && matches!(left_ty, Type::Reference { .. }) && self.defines_operator(&left_ty, operator);
-        if left_ty == right_ty && is_address(&left_ty) && !ordered {
+        // References are ordered by what they refer to, raw pointers by address.
+        if left_ty == right_ty && (identity || matches!(left_ty, Type::Pointer { .. })) {
             return BOOL;
         }
         // Matching generic type params: the comparison is checked at
         // monomorphization time via the recorded implicit guard.
-        if left_ty == right_ty && left_ty.bare_name().is_some_and(|name| !self.known_types.contains(name)) {
+        if left_ty == right_ty && left_ty.referent().bare_name().is_some_and(|name| !self.known_types.contains(name)) {
             self.defer_operator_if_generic(&left_ty, &right_ty, operator, MethodSite::of(expr, expr.span));
             return BOOL;
         }
@@ -409,7 +408,6 @@ impl TypeChecker {
             // `a += b` on an `&mut M` stores an `M` in what `a` refers to.
             let stored = left_ty.referent();
             if let Some(result) = result
-                && result != left_ty
                 && result != *stored
                 && !self.is_implicitly_castable(&result, stored)
             {
@@ -599,12 +597,6 @@ impl TypeChecker {
             ast::BinaryOperator::Add if is_ptr(right) && self.is_integer_type(left) => Some(right.clone()),
             _ => None,
         }
-    }
-
-    /// Whether the type that `ty` is or refers to has a method for `operator`.
-    fn defines_operator(&self, ty: &Type, operator: &ast::BinaryOperator) -> bool {
-        operator_method_name(operator)
-            .is_some_and(|name| self.methods.contains_key(&(self.method_key(ty), name.to_string())))
     }
 
     pub(super) fn is_incdec_type(&self, ty: &Type) -> bool {
@@ -930,10 +922,7 @@ impl TypeChecker {
                 if self.is_numeric_type(left) && self.is_numeric_type(right) {
                     return self.common_numeric_type(left, right).map(|_| BOOL);
                 }
-                let ordered = !matches!(op, Equal | NotEqual)
-                    && matches!(left, Type::Reference { .. })
-                    && self.defines_operator(left, op);
-                if left == right && matches!(left, Type::Pointer { .. } | Type::Reference { .. }) && !ordered {
+                if left == right && (identity || matches!(left, Type::Pointer { .. })) {
                     return Some(BOOL);
                 }
                 // str equality/inequality lowers to strcmp.

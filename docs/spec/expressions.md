@@ -66,15 +66,16 @@ signed left operand and shifts in zeros for an unsigned one.
 **`expr.compare`** Comparisons give a `bool`. Floating-point equality departs
 from IEEE 754: `NaN == NaN` is `true` and `NaN != NaN` is `false`, so `!=` is
 always the negation of `==`. `==` and `!=` between two references, or two
-pointers, compare addresses. A struct can be compared only if it defines the
-operator.
+pointers, compare addresses. `<` and the other orders compare the addresses of
+raw pointers but what two references refer to. A struct can be compared only if it
+defines the operator.
 
 ```silver prints="true false false true true"
 f64 nan = 0.0 / 0.0;
 @println("{} {} {} {} {}", nan == nan, nan != nan, nan == 1.0, nan != 1.0, -0.0 == 0.0);
 ```
 
-Tests: `float_nan_equality_ok`
+Tests: `float_nan_equality_ok`, `reference_order_*`
 
 **`expr.auto-deref`** An operator reads a reference to a number, `char` or `bool` as
 its value, so `x % 2 == 0` works on an `&i64`. The exception is `expr.compare`
