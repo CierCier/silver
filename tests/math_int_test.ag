@@ -197,7 +197,6 @@ i32 main() {
         assert_true(i8(-128).checked_abs().unwrap_err() == MathError.Overflow, "i8 checked_abs overflow");
         assert_true(i64(10).checked_div(0).unwrap_err() == MathError.DivisionByZero, "i64 checked_div zero");
         assert_true(u64(1).checked_shl(64).unwrap_err() == MathError.Overflow, "u64 checked_shl overflow");
-        assert_true(u64(1).checked_shr(-1).unwrap_err() == MathError.Underflow, "u64 checked_shr underflow");
 
         u128 u128max = 340282366920938463463374607431768211455;
         assert_true(u128max.checked_add(1).unwrap_err() == MathError.Overflow, "u128 checked_add overflow");

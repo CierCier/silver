@@ -1422,6 +1422,10 @@ pub fn checked_math_operand_mismatch(
     format!("`{method}` expects `{expected}`, found `{found}`")
 }
 
-pub fn checked_math_shift_non_integer(method: &str, found: &impl Display) -> String {
-    format!("`{method}` shift count must be an integer, found `{found}`")
+pub fn checked_math_shift_count(method: &str, found: &impl Display) -> String {
+    format!("`{method}` takes a `u32` shift count, found `{found}`")
+}
+
+pub fn built_in_method_conflict(method: &str, ty: &impl Display) -> String {
+    format!("`{method}` is a built-in method of `{ty}`; give this method another name")
 }

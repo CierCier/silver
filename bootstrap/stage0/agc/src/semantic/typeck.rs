@@ -1347,6 +1347,7 @@ impl TypeChecker {
 
     fn check_impl_method(&mut self, impl_item: &ast::ImplItem, self_ty: &Type, func: &ast::ImplFunction,
                          impl_type_params: &HashSet<String>) {
+        self.check_built_in_conflict(self_ty, &func.name);
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
         let impl_generics = self.current_impl_generics.clone();

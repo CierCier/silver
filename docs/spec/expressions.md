@@ -95,9 +95,8 @@ trapping:
   with `MathError.Underflow`.
 - `a.checked_abs()` is defined on signed integers (`i8`..`i128`) and fails on
   `MIN` with `MathError.Overflow`.
-- `a.checked_shl(n)` and `a.checked_shr(n)` take any integer shift count `n`,
-  failing with `MathError.Underflow` if `n < 0` and `MathError.Overflow` if
-  `n >= bit_width`.
+- `a.checked_shl(n)` and `a.checked_shr(n)` take a `u32` shift count `n`, and fail
+  with `MathError.Overflow` if `n >= bit_width`.
 
 Results above `MAX` return `Err(MathError.Overflow)`, results below `MIN` (or
 below `0` for unsigned types) return `Err(MathError.Underflow)`, and division
@@ -115,7 +114,10 @@ i8 s = -120;
     s.checked_div(0).unwrap_err() == MathError.DivisionByZero);
 ```
 
-Tests: `checked_math_*`, `operand_width_ok`
+In generic code the bound `T{Integer}` gives these methods, and `T{SignedInteger}`
+also `checked_abs`. Both traits are in `std.integer`. Any type can implement them.
+
+Tests: `checked_math_*`, `operand_width_ok`, `integer_trait_ok`
 
 **`expr.bits`** `& | ^ ~ << >>` work on integers only. `>>` copies the sign bit for a
 signed left operand and shifts in zeros for an unsigned one.

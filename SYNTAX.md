@@ -1125,10 +1125,11 @@ integer division by zero at main.ag:4: 10 / 0
 ```
 
 It is a compile error when the compiler knows the operands, as in `n / 0`.
-Dividing a float by zero gives `inf` or `NaN`. When overflow, underflow, division by zero, or an
-out-of-range shift must be handled as an error, use the `checked_*` methods on
-any integer type (`i8`..`i128`, `u8`..`u128`), which return
-`Result<T, MathError>`:
+Dividing a float by zero gives `inf` or `NaN`.
+
+When overflow, underflow, division by zero, or an out-of-range shift must be
+handled as an error, use the `checked_*` methods on any integer type
+(`i8`..`i128`, `u8`..`u128`), which return `Result<T, MathError>`:
 
 ```silver
 u8 a = 255;
@@ -1141,8 +1142,27 @@ Result<u8, MathError> sh = u8(1).checked_shl(8);   // Err(MathError.Overflow)
 
 Available methods: `checked_add`, `checked_sub`, `checked_mul`, `checked_div`,
 `checked_rem`, `checked_neg`, `checked_shl`, `checked_shr` (all integer types),
-and `checked_abs` (signed integer types only). `MathError` (`Overflow`,
-`Underflow`, `DivisionByZero`) and `Result` are auto-imported when used.
+and `checked_abs` (signed integer types only). A shift count is a `u32`.
+`MathError` (`Overflow`, `Underflow`, `DivisionByZero`) and `Result` are
+auto-imported when used.
+
+Generic code gets these methods from the `Integer` trait of `std.integer`, and
+`checked_abs` from `SignedInteger`, which includes `Integer`. Your own type can
+implement them too:
+
+```silver
+import std.integer;
+
+Result<T, MathError> sum3<T{Integer}>(T a, T b, T c) {
+    match a.checked_add(b) {
+        Ok(sum): { return sum.checked_add(c); },
+        Err(e): { return Err(e); },
+    };
+}
+```
+
+A trait or `impl` cannot give an integer type another method with the name of a
+built-in one, such as `checked_add` or `low_bits`.
 
 ```silver
 f64 float_val = (f64)int_val;       // primitive numeric cast

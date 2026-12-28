@@ -276,38 +276,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 (ok, res, tag_overflow)
             }
             Op::Shl | Op::Shr => {
-                let shift_arg = &arguments[0];
-                let shift_signed = !self.checked_int_is_unsigned(shift_arg);
-                let raw_shift = self.emit_checked_int_value(shift_arg, None, shift_signed)?;
+                let count = self.emit_checked_int_value(&arguments[0], None, false)?;
                 let i128_ty = self.context.i128_type();
-                let is_neg = if shift_signed {
-                    self.builder.build_int_compare(
-                        IntPredicate::SLT,
-                        raw_shift,
-                        raw_shift.get_type().const_zero(),
-                        "checked.shneg",
-                    )?
-                } else {
-                    self.context.bool_type().const_zero()
-                };
-                let wide_shift = self.builder.build_int_cast_sign_flag(
-                    raw_shift,
-                    i128_ty,
-                    shift_signed,
-                    "checked.shwide",
-                )?;
-                let too_big = self.builder.build_int_compare(
-                    IntPredicate::UGE,
+                let wide_shift = self.builder.build_int_cast_sign_flag(count, i128_ty, false, "checked.shwide")?;
+                let ok = self.builder.build_int_compare(
+                    IntPredicate::ULT,
                     wide_shift,
                     i128_ty.const_int(u64::from(bits), false),
-                    "checked.shbig",
+                    "checked.ok",
                 )?;
-                let bad = self.builder.build_or(is_neg, too_big, "checked.shbad")?;
-                let ok = self.builder.build_not(bad, "checked.ok")?;
-                let err = self
-                    .builder
-                    .build_select(is_neg, tag_underflow, tag_overflow, "checked.err")?
-                    .into_int_value();
                 let shift_amt = self.builder.build_int_truncate_or_bit_cast(
                     wide_shift,
                     int_ty,
@@ -325,7 +302,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                     _ => unreachable!(),
                 };
-                (ok, res, err)
+                (ok, res, tag_overflow)
             }
         };
 
@@ -339,29 +316,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             int_ty.const_int(1u64 << (bits - 1), false)
         }
-    }
-
-    fn checked_int_is_unsigned(&mut self, expr: &ast::Expression) -> bool {
-        if let Some(ty) = self
-            .recorded_expr_type(expr)
-            .or_else(|| self.resolve_receiver_type(expr))
-        {
-            let inner = match ty.kind.as_ref() {
-                ast::TypeKind::Reference(r) => &r.inner,
-                _ => &ty,
-            };
-            if let ast::TypeKind::Primitive(prim) = inner.kind.as_ref() {
-                return matches!(
-                    prim,
-                    ast::PrimitiveType::U8
-                        | ast::PrimitiveType::U16
-                        | ast::PrimitiveType::U32
-                        | ast::PrimitiveType::U64
-                        | ast::PrimitiveType::U128
-                );
-            }
-        }
-        self.expression_is_unsigned(expr)
     }
 
     fn emit_checked_int_value(

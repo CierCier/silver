@@ -187,8 +187,18 @@ i64 name_of<T{Named}>(&T x) { return x.name(); }
 i32 main() { S s = { .n = 1 }; return (i32)name_of(&s); }
 ```
 
+An integer type's built-in methods, the `checked_*` ones it has (`expr.checked-arith`)
+and `low_bits` and `same_bits`, cannot be declared for it again. The `impl` that does
+so is the error.
+
+```silver error="is a built-in method of"
+trait Loud { i64 checked_add(self, i64 other); }
+impl Loud for i64 { i64 checked_add(self, i64 other) { return 0; } }
+i32 main() { return 0; }
+```
+
 Tests: `method_call_same_signature_ok`, `method_call_bound_ambiguous`,
-`method_call_generic_bound_ambiguous`
+`method_call_generic_bound_ambiguous`, `integer_method_conflict`
 
 ## Generics
 

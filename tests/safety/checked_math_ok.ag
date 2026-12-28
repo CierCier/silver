@@ -24,10 +24,8 @@ i32 main() {
     if (u8(1).checked_neg().unwrap_err() != MathError.Underflow) { return 15; }
     if (u8(1).checked_shl(7).unwrap() != 128) { return 16; }
     if (u8(1).checked_shl(8).unwrap_err() != MathError.Overflow) { return 17; }
-    if (u8(1).checked_shl(-1).unwrap_err() != MathError.Underflow) { return 18; }
     if (u8(128).checked_shr(1).unwrap() != 64) { return 19; }
     if (u8(128).checked_shr(8).unwrap_err() != MathError.Overflow) { return 20; }
-    if (u8(128).checked_shr(-1).unwrap_err() != MathError.Underflow) { return 21; }
 
     // Signed i8 checked ops (overflow vs underflow).
     i8 smin = -128;
