@@ -1,10 +1,22 @@
 // safety: run-pass
 const u8 byte = u8(200);
 const i64 wide = i64(byte);
+const f32 half = f32(1.5);
+const f64 widened_float = f64(half);
+const f64 pow64 = f64(18446744073709551616);
+const f64 pow63 = f64(9223372036854775808);
+const f64 neg_pow64 = f64(-18446744073709551616);
+const f64 huge = 400000000000000000000000000000000000000.0;
 i64 size<const i64 N>() { return N; }
+f32 scale<const f32 N>() { return N; }
 i32 main() {
     if (size<i64(12)>() != 12 || wide != 200) { return 1; }
     if (size<i64(byte)>() != 200) { return 2; }
     if (size<i64(u8.low_bits(i32(257)))>() != 1) { return 3; }
+    if (widened_float != 1.5) { return 4; }
+    if (pow64 != 18446744073709551616.0 || pow63 != 9223372036854775808.0) { return 5; }
+    if (neg_pow64 != -18446744073709551616.0) { return 6; }
+    if (scale<f32(16777216)>() != f32(16777216.0)) { return 7; }
+    if (!(scale<f32(huge)>() > f32(100000000000000000000000000000000000000.0))) { return 8; }
     return 0;
 }

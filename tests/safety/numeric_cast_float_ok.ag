@@ -18,5 +18,23 @@ i32 main() {
     if (u128(p64).unwrap() != 18446744073709551616) { return 10; }
     f32 f = f32(12.75);
     if (i32(f).unwrap() != 12 || f64(f) != 12.75) { return 11; }
+    i128 exact_s = 9007199254740993;
+    u128 exact_u = 9007199254740993;
+    f80 sf = f80(exact_s);
+    f80 uf = f80(exact_u);
+    if (i128(sf).unwrap() != 9007199254740993 || u128(uf).unwrap() != 9007199254740993) { return 12; }
+    i128 exact_neg = -9007199254740993;
+    if (i128(f80(exact_neg)).unwrap() != -9007199254740993) { return 13; }
+    i128 imin = (i128)(-170141183460469231731687303715884105727) - (i128)1;
+    if (i128(f80(imin)).unwrap() != imin) { return 14; }
+    u128 big = ((u128)1 << 64) + 2;
+    if (u128(f80(big)).unwrap() != big) { return 15; }
+    u128 tie_even = ((u128)1 << 64) + 1;
+    u128 tie_odd = ((u128)1 << 64) + 3;
+    if (u128(f80(tie_even)).unwrap() != ((u128)1 << 64)) { return 16; }
+    if (u128(f80(tie_odd)).unwrap() != ((u128)1 << 64) + 4) { return 17; }
+    f80 frac = sf + f80(0.75);
+    if (i128(frac).unwrap() != 9007199254740993 || u128(frac).unwrap() != 9007199254740993) { return 18; }
+    if (i128(-frac).unwrap() != -9007199254740993) { return 19; }
     return 0;
 }

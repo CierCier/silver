@@ -2813,7 +2813,7 @@ impl TypeChecker {
     /// True when an integer magnitude is exactly representable with a
     /// `mantissa`-bit significand. Trailing zero bits go to the exponent, so
     /// 2^25 fits f32 while 2^24 + 1 does not (#214).
-    fn magnitude_fits_mantissa(magnitude: u128, mantissa: u32) -> bool {
+    pub(crate) fn magnitude_fits_mantissa(magnitude: u128, mantissa: u32) -> bool {
         if magnitude == 0 {
             return true;
         }
@@ -4827,7 +4827,7 @@ impl TypeChecker {
 
     /// Mantissa bits (including the implicit bit) of a real or complex
     /// float primitive, used to decide which integers it holds exactly.
-    fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
+    pub(crate) fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
         use ast::PrimitiveType as P;
         Some(match p {
             P::F32 => (24, false),

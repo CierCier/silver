@@ -23,5 +23,10 @@ i32 main() {
     if (f80("1e4933").unwrap_err() != CastError.OutOfRange) { return 16; }
     f32 least = f32("1e-45").unwrap();
     if (*(u32*)&least != 1) { return 17; }
+    if (i8("128x").unwrap_err() != CastError.InvalidText) { return 18; }
+    if (i8("128").unwrap_err() != CastError.OutOfRange) { return 19; }
+    if (i8("12x").unwrap_err() != CastError.InvalidText) { return 20; }
+    if (u8("-1x").unwrap_err() != CastError.InvalidText) { return 21; }
+    if (u8("-1").unwrap_err() != CastError.OutOfRange) { return 22; }
     return 0;
 }

@@ -13,15 +13,20 @@ private Result<u128, CastError> parse_integer_bits(str text, u128 positive, u128
     u128 quotient = limit / 10;
     u128 remainder = limit % 10;
     u128 value = 0;
+    bool overflow = false;
     while (*p != 0) {
         if (*p < 48 || *p > 57) { return Err(CastError.InvalidText); }
-        u128 digit = (u128)(*p - 48);
-        if (value > quotient || (value == quotient && digit > remainder)) {
-            return Err(CastError.OutOfRange);
+        if (!overflow) {
+            u128 digit = (u128)(*p - 48);
+            if (value > quotient || (value == quotient && digit > remainder)) {
+                overflow = true;
+            } else {
+                value = value * 10 + digit;
+            }
         }
-        value = value * 10 + digit;
         p = p + 1;
     }
+    if (overflow) { return Err(CastError.OutOfRange); }
     if (minus) { value = (u128)0 - value; }
     return Ok(value);
 }

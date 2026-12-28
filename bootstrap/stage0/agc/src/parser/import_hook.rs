@@ -148,33 +148,6 @@ impl<'a> FileImportResolverHook<'a> {
         let used_types =
             CONSTRUCTOR_MODULES.map(|(_, constructors, _)| uses_type_or_constructor(&program.items, constructors));
 
-        // A cast can be the only mention of Result or CastError. Collect
-        // call names before resolving imports, including imported unit enums.
-        let mut calls = CastCalls::default();
-        program.items.iter().for_each(|item| calls.item(item));
-        if calls.0.contains("String") {
-            auto_modules.push(&["std", "io"]);
-            auto_modules.push(&["std", "string"]);
-        }
-        let primitives: Vec<_> = calls
-            .0
-            .iter()
-            .filter_map(|name| crate::types::parse_primitive_name(name))
-            .collect();
-        if primitives.iter().any(|p| {
-            crate::types::is_integer(&crate::types::Type::Primitive(p.clone()))
-                && *p != ast::PrimitiveType::Char
-        }) {
-            auto_modules.push(&["std", "cast_text"]);
-        }
-        if primitives.iter().any(|p| {
-            matches!(
-                p,
-                ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
-            )
-        }) {
-            auto_modules.push(&["std", "cast_float"]);
-        }
         // Auto-import for builtin macros.
         for (macros, module) in MACRO_MODULES {
             let serializes = module == ["std", "json"] && uses_json_or_serialize(&program.items);
@@ -191,6 +164,44 @@ impl<'a> FileImportResolverHook<'a> {
         }
 
         self.lower_program_recursive(program, base_dir)?;
+
+        // Collect cast calls after conditional expansion and source-inlined
+        // imports so active `@cfg` blocks and source-imported items pull in
+        // their text/float/String helpers and `Result`/`CastError` too.
+        let mut calls = CastCalls::default();
+        program.items.iter().for_each(|item| calls.item(item));
+        let mut cast_auto_modules: Vec<&[&str]> = Vec::new();
+        if calls.0.contains("String") {
+            cast_auto_modules.push(&["std", "io"]);
+            cast_auto_modules.push(&["std", "string"]);
+        }
+        let primitives: Vec<_> = calls
+            .0
+            .iter()
+            .filter_map(|name| crate::types::parse_primitive_name(name))
+            .collect();
+        if primitives.iter().any(|p| {
+            crate::types::is_integer(&crate::types::Type::Primitive(p.clone()))
+                && *p != ast::PrimitiveType::Char
+        }) {
+            cast_auto_modules.push(&["std", "cast_text"]);
+        }
+        if primitives.iter().any(|p| {
+            matches!(
+                p,
+                ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
+            )
+        }) {
+            cast_auto_modules.push(&["std", "cast_float"]);
+        }
+        for module_path in cast_auto_modules {
+            let module_key = module_path.join(".");
+            if !self.seen_modules.contains(&module_key) {
+                let import = synthesized_import(module_path);
+                let lowered = self.lower_synthesized_import(import, base_dir)?;
+                program.items.splice(0..0, lowered.items);
+            }
+        }
 
         let casts = !primitives.is_empty()
             || program.items.iter().any(|item| matches!(&item.kind, ast::ItemKind::Enum(e) if calls.0.contains(&e.name.name)))
