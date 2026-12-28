@@ -1,0 +1,24 @@
+// safety: run-pass
+//
+// A lambda returns `&place` as a reference to the place it captured (#331).
+i64 counter = 40;
+
+i32 main() {
+    i64 n = 3;
+    i64 m = 4;
+    let pick = (bool first) => first ? &n : &m;
+    &i64 chosen = pick(true);
+    if (*chosen + *pick(false) != 7) { return 1; }
+    let matched = (bool first) => match first { true: &n, false: &m };
+    &i64 other = matched(false);
+    if (*other != 4) { return 3; }
+
+    let change = () => &mut n;
+    &mut i64 slot = change();
+    *slot = 9;
+    if (n != 9) { return 2; }
+
+    let global = () => &counter;
+    &i64 count = global();
+    return (i32)(*count - 40);
+}

@@ -620,6 +620,8 @@ pub struct EnumVariant {
     pub name: Identifier,
     pub data: EnumVariantData,
     pub discriminant: Option<i128>,
+    /// The text of a `"display:..."` tag, a format string for the payloads.
+    pub display: Option<String>,
     pub span: Span,
 }
 

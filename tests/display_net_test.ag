@@ -9,6 +9,16 @@ import std.test;
 i32 main() {
     test_start("Display for net types");
 
+    {
+        AddrError format_error = AddrError.InvalidFormat;
+        AddrError address = AddrError.InvalidAddress;
+        AddrError port = AddrError.InvalidPort;
+        AddrError path = AddrError.PathTooLong;
+        String s = @format("{}; {}; {}; {}", format_error, address, port, path);
+        assert_true(s.equals("invalid socket address format; invalid IP address; InvalidPort; Unix socket path too long"),
+                    "address errors explain which part failed");
+    }
+
     // SockAddrIn prints as dotted-quad with port.
     {
         SockAddrIn sa = SockAddrIn.v4(8080, "127.0.0.1");

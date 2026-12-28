@@ -596,19 +596,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         // items from cached modules never enter
                         // `program.items`, so the pass-1
                         // `display_trait_impl_owners` scan cannot see them.
-                        // An imported `fmt` with the exact Display shape
-                        // (`fmt(*self, BufWriter*) -> void`) carries the same
-                        // fact. (Generic impls are not exported; only
-                        // concrete owners resolve here.)
-                        if let Some(owner) = export.name.strip_suffix("::fmt")
-                            && !export.is_variadic
-                            && return_ast.is_none()
-                            && param_ast.len() == 2
-                            && let Some(owner_named) = Self::extract_named_type(&param_ast[0])
-                            && (Self::named_type_key(owner_named) == owner
-                                || Self::named_type_name(owner_named) == owner)
-                            && let Some(writer_named) = Self::extract_named_type(&param_ast[1])
-                            && Self::named_type_name(writer_named) == "BufWriter"
+                        if export.impl_trait.as_deref() == Some("Display")
+                            && let Some((owner, _)) = export.name.rsplit_once("::")
                         {
                             self.display_trait_impl_owners.insert(owner.to_string());
                         }

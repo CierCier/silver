@@ -246,7 +246,8 @@ i32 outer = 0;
 **`borrow.exclusive`** While a `&mut` borrow of a place is in use, nothing else can read,
 write or borrow that place. While a `&` borrow is in use, the place can be read
 and borrowed with `&`, but not changed or moved. A borrow is in use until the last use of the
-reference, not until the end of the block.
+reference, not until the end of the block. Using a value uses every borrow it holds, and
+every borrow held by what it refers to.
 
 ```silver error="cannot borrow 'v' as mutable because it is already borrowed as shared"
 import std.mem.vec;
@@ -255,6 +256,17 @@ v.push(1);
 &i64 first = v.get_ref(0);
 v.push(2);
 @println("{}", *first);
+```
+
+```silver error="cannot assign to 'n' because it is borrowed"
+struct Holder { &i64 r; }
+i32 main() {
+    i64 n = 1;
+    Holder h = { .r = &n };
+    &Holder p = &h;
+    n = 2;
+    return (i32)*p.r;
+}
 ```
 
 **`borrow.place`** Borrows of different fields of one variable do not conflict.

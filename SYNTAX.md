@@ -630,7 +630,7 @@ enum SYSCALL {
 // Algebraic data type
 enum Shape {
     Circle(f64);                          // tuple variant
-    Rectangle { f64 width; f64 height; }  // struct variant
+    Rectangle { f64 width; f64 height; }; // struct variant
     Point;                                // unit variant
 }
 ```
@@ -1224,7 +1224,9 @@ Outer locals are captured automatically. Reads use shared borrows, writes use
 mutable borrows, and consuming a non-Copy value moves it into the lambda when
 the lambda is created. Copy values retain ordinary copy semantics. Captures
 do not clone values or allocate a heap environment. Conflicting outside access
-is rejected while a capture borrow is still needed. A lambda that consumes an
+is rejected while a capture borrow is still needed. This includes what the
+captured value borrows: a lambda that captures a struct with a reference in it
+keeps the reference's target borrowed. A lambda that consumes an
 owned capture can be called once; an uncalled lambda drops its owned captures.
 
 ```silver
@@ -1418,6 +1420,26 @@ u64 obj_hash = @hash(my_object);
 BufWriter* out)`). Types without a `Display` impl fall back to a comptime
 debug expansion: structs print as `Name { field: value, ... }` and unit
 enums print their variant name.
+
+An enum gets its `Display` impl from `display` tags on its variants. The text is a
+format string for the payload values, with one `{}` for each:
+
+```silver
+enum ConfigError {
+    MissingKey(String) "display:no value for key '{}'";
+    BadLine(i64, String) "display:line {}: {}";
+    InvalidPort;                    // prints "InvalidPort"
+    At(i64);                        // At(17) prints "At(17)"
+}
+
+@println("{}", ConfigError.BadLine(4, String.from_str("expected '='")));  // line 4: expected '='
+```
+
+One tag is enough for the whole enum to implement `Display`. Untagged variants
+print their names exactly as declared. Payload values follow in parentheses,
+separated by commas and spaces in declaration order. For custom formatting,
+write `impl Display` instead of using tags. Formatting borrows the value, so
+an error can still be matched afterwards.
 
 ---
 
