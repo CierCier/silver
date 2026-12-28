@@ -30,6 +30,28 @@ i64 sum_fields(&Pair p) {
     return p.x + p.y;
 }
 
+struct Money {
+    i64 cents;
+}
+
+impl Money {
+    Money __add(&self, Money o) { return { .cents = self.cents + o.cents }; }
+    Money __add(&self, i64 cents) { return { .cents = self.cents + cents }; }
+    i64 __sub(self, Money o) { return self.cents - o.cents; }
+    i64 __neg(&self) { return 0 - self.cents; }
+    bool __eq(&self, &Money o) { return self.cents == o.cents; }
+    bool __lt(&self, &Money o) { return self.cents < o.cents; }
+}
+
+void deposit(&mut Money account, Money amount) {
+    account += amount;
+    account += 1;
+}
+
+T total<T{Copy}>(&T a, &T b) {
+    return a + *b;
+}
+
 i32 main() {
     i64 four = 4;
     i64 five = 5;
@@ -58,6 +80,24 @@ i32 main() {
     assert_true(both(&t, t), "bool equality reads the value");
     Pair p = { .x = 2, .y = 3 };
     assert_eq_i64(5, sum_fields(&p), "fields of a referenced struct still work");
+
+    Money four_cents = { .cents = 4 };
+    Money two_cents = { .cents = 2 };
+    &Money m = &four_cents;
+    &Money n = &two_cents;
+    assert_eq_i64(6, (m + two_cents).cents, "an overload takes a reference on the left");
+    assert_eq_i64(5, (m + 1).cents, "with an integer on the right too");
+    assert_eq_i64(2, m - two_cents, "a method that takes self by value copies it");
+    assert_eq_i64(-4, -m, "a unary overload takes a reference");
+    assert_true(n < m && !(m < n), "an order between two references is the overload's");
+    Money also_four = { .cents = 4 };
+    &Money k = &also_four;
+    assert_true(!(m == k), "== on two references still compares addresses");
+    assert_true(m == also_four, "a reference equals a value by the overload");
+    deposit(&mut four_cents, two_cents);
+    assert_eq_i64(7, four_cents.cents, "a compound assignment stores in the referent");
+    assert_eq_i64(9, total(&four_cents, &two_cents).cents, "a generic body adds what references refer to");
+    assert_eq_i64(9, total(&five, &four), "also for numbers");
 
     Vec<i64> v = Vec<i64>.new();
     v.push(1);

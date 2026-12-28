@@ -1,6 +1,6 @@
 use inkwell::values::{BasicValueEnum, PointerValue};
 
-use crate::codegen::llvm_ir::{LlvmIrGenerator, VarInfo};
+use crate::codegen::llvm_ir::{CalledMethod, LlvmIrGenerator, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::parser::ast;
 
@@ -34,12 +34,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let method = Self::json_identifier("to_json", expr.span);
         let writer_ref = Self::json_reference(&writer);
-        self.emit_method_call_expression(
+        self.emit_method_call_with_values(
+            CalledMethod::Named(Some("ToJson")),
             value,
             &method,
             std::slice::from_ref(&writer_ref),
             true,
             &expr.span,
+            None,
         )?;
         self.json_finish_writer(&writer, &expr.span)
     }
@@ -71,12 +73,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (reader, _) = self.json_begin_reader(input, &expr.span)?;
         let method = Self::json_identifier("from_json", expr.span);
         let reader_ref = Self::json_reference(&reader);
-        self.emit_method_call_expression(
+        self.emit_method_call_with_values(
+            CalledMethod::Named(Some("FromJson")),
             target,
             &method,
             std::slice::from_ref(&reader_ref),
             false,
             &expr.span,
+            None,
         )?
         .ok_or_else(|| {
             CodegenError::with_span(
@@ -108,6 +112,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             kind: Box::new(ast::ExpressionKind::TypeName(Self::json_type(name, span))),
             span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 
@@ -206,6 +211,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }),
             span: expression.span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 
@@ -216,6 +222,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ))),
             span,
             ty: Default::default(),
+            methods: Default::default(),
         }
     }
 }

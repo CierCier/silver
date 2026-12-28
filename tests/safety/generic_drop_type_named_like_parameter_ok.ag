@@ -1,0 +1,18 @@
+// safety: run-pass
+// The destructor of a generic type runs for each instance, also if the program
+// has a type with the name of the impl's type parameter.
+struct T { i64 a; i64 b; }
+struct Held<T> { T value; i64* log; }
+impl<T> Drop for Held<T> { void drop(*self) { *self.log = *self.log * 100 + @size(T); } }
+
+void hold<P>(P value, i64* log) { Held<P> _held = { .value = move value, .log = log }; }
+
+i32 main() {
+    i64 log = 0;
+    i16 small = 1;
+    T whole = { .a = 1, .b = 2 };
+    hold(small, &log);
+    hold(whole, &log);
+    { Held<T> _held = { .value = whole, .log = &log }; }
+    return log == 21616 ? 0 : 1;
+}

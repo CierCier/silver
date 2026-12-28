@@ -247,6 +247,11 @@ i32 main() {
 }
 ```
 
+A generic type can have two casts that get one target for its type arguments, such
+as `cast T` and `cast i64` where `T` is `i64`. Using either is an error then.
+
+Tests: `cast_ambiguous_instance`
+
 **`conv.user-self`** A cast of a type to itself runs only where it is written.
 
 **`conv.user-operand`** A `cast` block borrows its operand, which it takes by value.

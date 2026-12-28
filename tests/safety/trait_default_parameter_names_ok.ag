@@ -1,0 +1,36 @@
+// safety: run-pass
+// A trait's default method keeps its own type parameter where an impl, or a type
+// that the impl gives the trait, has that name.
+trait Named { i64 name(&self); }
+impl Named for i16 { i64 name(&self) { return 16; } }
+impl Named for i64 { i64 name(&self) { return 64; } }
+
+trait Tell<X> {
+    i64 own<U{Named}>(&self, X _x, U u) { return @size(X) * 1000 + @size(U) * 100 + u.name(); }
+    i64 when<U>(&self, U u) where U{Named} { return u.name() + 1; }
+}
+struct Box<T> { T value; }
+impl<U> Tell<U> for Box<U> { }
+struct U { i64 a; i64 b; }
+struct Plain { i64 n; }
+impl Tell<U> for Plain { }
+
+i64 via<A{Tell<i64>}, U{Named}>(&A a, U u) { i64 one = 1; return a.own(one, u) * 100 + a.when(u); }
+
+// An impl can list the names of the trait's method in another order.
+trait Two { i64 two<A, B>(&self, A a, B b); }
+impl Two for Plain { i64 two<B, A>(&self, A _a, B _b) { return @size(A) * 10 + @size(B); } }
+i64 both<P{Two}, A, B>(&P p, A a, B b) { return p.two(a, b); }
+
+i32 main() {
+    Box<i64> box = { .value = 1 };
+    Plain plain = { .n = 1 };
+    U u = { .a = 1, .b = 1 };
+    i16 small = 1;
+    i64 whole = 1;
+    if (box.own(whole, small) != 8216 || plain.own(u, small) != 16216) { return 1; }
+    if (box.when(small) != 17 || plain.when(whole) != 65) { return 2; }
+    if (via(&box, small) != 821617) { return 3; }
+    if (both(&plain, small, whole) != 28) { return 4; }
+    return 0;
+}

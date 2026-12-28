@@ -9,6 +9,7 @@ import std.error;
 import std.mem.memory;
 import std.net.websocket;
 import std.sys.entry;
+import std.sys.socket;
 import std.test;
 
 /// Receive a message and require it to be a Text message equal to `expect`.
@@ -86,6 +87,16 @@ i32 main() {
     Result<i64, Error> s5 = ws2.close(1000, null);
     assert_true(s5.success(), "frag close send ok");
     assert_true(expect_close(&ws2, 1000), "frag close echo received");
+
+    // --- Close whose echo cannot be sent ---------------------------------
+    Result<WebSocket, Error> c4 = WebSocket.connect("ws://127.0.0.1:18446/echo", 5);
+    assert_true(c4.success(), "half-closed connect ok");
+    WebSocket ws4 = c4.unwrap();
+    assert_true(ws4.close(1001, "bye").success(), "close request sent");
+    ws4.close_sent = false; // treat the server's Close as one it started
+    assert_true(ws4.conn.stream.shutdown(ShutdownHow.WR).is_ok(), "write side shut down");
+    assert_true(expect_close(&ws4, 1001), "close delivered although the echo failed");
+    assert_true(ws4.closed(), "connection counts as closed");
 
     // --- Rejected upgrade ------------------------------------------------
     Result<WebSocket, Error> c3 = WebSocket.connect("ws://127.0.0.1:18446/reject", 5);

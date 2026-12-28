@@ -1,0 +1,30 @@
+// safety: compile-fail
+// error: generic_operator_result.ag:25:10: generic call uses '+' on 'S', which returns 'u8', but the generic body takes the result as 'S'
+// error: generic_operator_result.ag:26:9: generic call uses '<' on 'S', which returns 'i64', but the generic body takes the result as 'bool'
+// error: generic_operator_result.ag:28:5: generic call uses '|' on 'S', which returns 'Wide', but the generic body takes the result as 'S'
+// error: operator requirement for '+' originates here
+// A generic body is checked once, with `x + x` as a `T` and `a < b` as a `bool`.
+// A type whose operator returns something else does not fit it.
+struct Wide { i64 a; i64 b; }
+impl Wide { cast S(Wide self) { return { .v = (u8)self.b }; } }
+struct S { u8 v; }
+impl S {
+    u8 __add(&self, S o) { return self.v + o.v; }
+    i64 __lt(&self, S o) { return (i64)o.v - (i64)self.v; }
+    Wide __bitor(&self, S o) { return { .a = 0, .b = (i64)self.v + (i64)o.v }; }
+}
+
+i64 twice<T{Copy}>(T x) { return (i64)(x + x); }
+bool less<T{Copy}>(T a, T b) { return a < b; }
+void join<T{Copy}>(&mut T a, T b) { a |= b; }
+
+i32 main() {
+    S s = { .v = 100 };
+    i64 n = 1;
+    n += twice(n);
+    n += twice(s);
+    if (less(s, s)) { n += 1; }
+    S t = s;
+    join(&mut t, s);
+    return (i32)n;
+}

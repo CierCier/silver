@@ -15,7 +15,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x18";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x1a";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleArtifact {
@@ -34,6 +34,8 @@ pub struct ModuleArtifact {
     pub generic_templates: Vec<String>,
     /// What the checker decided about the bodies in `generic_templates`.
     pub template_facts: TemplateFacts,
+    /// The default methods that the impls in `generic_templates` take.
+    pub trait_defaults: TraitDefaults,
     pub const_templates: Vec<String>,
     /// The names that are types in the module's source. How a published
     /// declaration parses depends on them.
@@ -69,6 +71,154 @@ pub struct ExpandedTemplates {
     macros: Vec<ast::Item>,
     items: Vec<ast::Item>,
     calls: ChosenCalls,
+}
+
+/// What the published templates take from declarations outside their own text:
+/// the default methods of the impls, which the module's build chose, as their
+/// bounds depend on what it imports, and the macros of other modules.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TraitDefaults {
+    /// The traits and macros that other modules declare.
+    foreign: Vec<ForeignItem>,
+    /// In the order in which each impl got its copies.
+    copies: Vec<CopiedDefault>,
+}
+
+/// A declaration of another module, as that module writes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ForeignItem {
+    source_path: String,
+    text: String,
+    /// The names that are types in that module's source.
+    type_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct CopiedDefault {
+    /// The index of the impl in `generic_templates`.
+    template: usize,
+    /// The index of the trait in `generic_templates`, or past its end in `foreign`.
+    source: usize,
+    /// Where the method's name starts in the text of the trait.
+    start: usize,
+}
+
+impl TraitDefaults {
+    /// The defaults that the impls in `templates` got, and where the foreign
+    /// declarations are that the templates need.
+    pub(crate) fn collect(
+        templates: &[&ast::Item],
+        program: &ast::Program,
+        modules: &[ModuleArtifact],
+    ) -> (Self, Vec<Span>) {
+        let mut defaults = Self::default();
+        let mut foreign_spans: Vec<Span> = Vec::new();
+        for (template, item) in templates.iter().enumerate() {
+            let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
+            for member in &impl_item.items {
+                let ast::ImplItemKind::Function(method) = member else { continue };
+                // A copy keeps the place where its trait writes the method.
+                let name = method.name.span;
+                if contains(item.span, name) {
+                    continue;
+                }
+                let own = templates.iter().position(|item| is_trait_around(item, name));
+                let known = || foreign_spans.iter().position(|span| contains(*span, name));
+                let source = match own.or_else(|| Some(templates.len() + known()?)) {
+                    Some(source) => source,
+                    None => {
+                        let Some((span, declaration)) = foreign_item(program, modules, |item| is_trait_around(item, name)) else { continue };
+                        foreign_spans.push(span);
+                        defaults.foreign.push(declaration);
+                        templates.len() + foreign_spans.len() - 1
+                    }
+                };
+                let declared = templates.get(source).map_or_else(|| foreign_spans[source - templates.len()], |item| item.span);
+                defaults.copies.push(CopiedDefault { template, source, start: name.start - declared.start });
+            }
+        }
+        // A macro's body can use more macros.
+        let mut pending: Vec<String> =
+            templates.iter().map(|item| item.span).chain(foreign_spans.iter().copied()).filter_map(source_text).collect();
+        while let Some(text) = pending.pop() {
+            for name in macro_calls(&text) {
+                let is_macro = |item: &ast::Item| matches!(&item.kind, ast::ItemKind::Macro(known) if known.name.name == name);
+                if templates.iter().any(|item| is_macro(item)) {
+                    continue;
+                }
+                let Some((span, declaration)) = foreign_item(program, modules, is_macro) else { continue };
+                if !foreign_spans.contains(&span) {
+                    foreign_spans.push(span);
+                    pending.push(declaration.text.clone());
+                    defaults.foreign.push(declaration);
+                }
+            }
+        }
+        (defaults, foreign_spans)
+    }
+
+    /// Adds the copies to the impls in `templates`, each parsed from its text
+    /// as the traits in `foreign` are. Gives the index of an impl whose copy the
+    /// trait does not have.
+    fn copy_into(&self, templates: &mut [ast::Program], foreign: &[ast::Program]) -> Result<(), usize> {
+        for copy in &self.copies {
+            let CopiedDefault { template, source, start } = *copy;
+            let Some(target) = templates.get_mut(template) else { return Err(template) };
+            let mut items = std::mem::take(&mut target.items);
+            let declared = templates.get(source).or_else(|| foreign.get(source.checked_sub(templates.len())?));
+            let copied = match (items.first_mut(), declared.and_then(|program| program.items.first())) {
+                (
+                    Some(ast::Item { kind: ast::ItemKind::Impl(impl_item), .. }),
+                    Some(ast::Item { kind: ast::ItemKind::Trait(trait_item), .. }),
+                ) => crate::semantic::trait_defaults::copy_default(impl_item, trait_item, start),
+                _ => false,
+            };
+            templates[template].items = items;
+            if !copied {
+                return Err(template);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn contains(outer: Span, inner: Span) -> bool {
+    outer.file == inner.file && outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn is_trait_around(item: &ast::Item, name: Span) -> bool {
+    matches!(item.kind, ast::ItemKind::Trait(_)) && contains(item.span, name)
+}
+
+/// The declaration in another module that `is_wanted` accepts, and its place.
+fn foreign_item(
+    program: &ast::Program,
+    modules: &[ModuleArtifact],
+    is_wanted: impl Fn(&ast::Item) -> bool,
+) -> Option<(Span, ForeignItem)> {
+    let find = |items: &[ast::Item]| items.iter().find(|item| is_wanted(item)).map(|item| item.span);
+    let (span, imported) = match find(&program.items) {
+        Some(span) => (span, None),
+        None => modules.iter().find_map(|module| {
+            Some((find(module.template_items()).or_else(|| find(module.macro_items()))?, Some(module)))
+        })?,
+    };
+    let file = lexer::source_file(span.file)?;
+    let type_names = imported.map_or_else(|| parser::type_names(&file.text), |module| module.type_names.clone());
+    let text = source_text(span)?;
+    Some((span, ForeignItem { source_path: file.path, text, type_names }))
+}
+
+fn source_text(span: Span) -> Option<String> {
+    lexer::source_file(span.file)?.text.get(span.start..span.end).map(str::to_string)
+}
+
+/// The names after each `@` in `text`. One in a string or a comment does no harm.
+fn macro_calls(text: &str) -> impl Iterator<Item = &str> {
+    text.split('@').skip(1).map(|rest| {
+        let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+        &rest[..end]
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -162,6 +312,10 @@ pub struct ModuleTraitRef {
 }
 
 impl ModuleExport {
+    pub fn is_type(&self) -> bool {
+        matches!(self.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+    }
+
     /// An export with nothing but its identity; callers fill in the rest.
     pub fn new(kind: ExportKind, name: impl Into<String>, signature: impl Into<String>) -> Self {
         Self {
@@ -244,6 +398,7 @@ impl ModuleArtifact {
             native_lib_paths: Vec::new(),
             generic_templates: Vec::new(),
             template_facts: TemplateFacts::default(),
+            trait_defaults: TraitDefaults::default(),
             const_templates: Vec::new(),
             type_names: parser::type_names(source_text),
             device_bitcode: Vec::new(),
@@ -288,20 +443,25 @@ impl ModuleArtifact {
     /// Checks that every published text is one declaration, so that importers
     /// can rely on it.
     fn check_published(&self) -> Result<(), String> {
-        for text in self.generic_templates.iter().chain(&self.const_templates) {
-            // Parsed as no file: registering the text here would hide the
-            // module's source from a later build of it on this thread.
-            let reason = match parser::parse_published(text, 0, &self.type_names) {
-                Ok(program) if program.items.len() == 1 => continue,
+        // Parsed as no file: registering the text here would hide the
+        // module's source from a later build of it on this thread.
+        let read = |text: &String, type_names: &[String]| {
+            let reason = match parser::parse_published(text, 0, type_names) {
+                Ok(program) if program.items.len() == 1 => return Ok(program),
                 Ok(program) => msg::published_declaration_count(program.items.len()),
                 Err(errors) => errors.first().map_or_else(String::new, |error| {
                     let span = error.span.unwrap_or_default();
                     msg::published_syntax_error(span.start_line, span.start_col, &error.message)
                 }),
             };
-            return Err(msg::invalid_published_declaration(text, &reason));
-        }
-        Ok(())
+            Err(msg::invalid_published_declaration(text, &reason))
+        };
+        let own = |texts: &[String]| texts.iter().map(|text| read(text, &self.type_names)).collect::<Result<Vec<_>, _>>();
+        let mut templates = own(&self.generic_templates)?;
+        own(&self.const_templates)?;
+        let foreign = self.trait_defaults.foreign.iter().map(|declared| read(&declared.text, &declared.type_names));
+        let foreign = foreign.collect::<Result<Vec<_>, _>>()?;
+        self.trait_defaults.copy_into(&mut templates, &foreign).map_err(msg::invalid_copied_default)
     }
 
     /// The target the module was built for, if it records one.
@@ -352,8 +512,27 @@ impl ModuleArtifact {
             files.push(file_id);
             programs.push(parser::parse_published(template, file_id, &self.type_names)?);
         }
+        let mut foreign = Vec::new();
+        for declared in &self.trait_defaults.foreign {
+            let file_id = lexer::register_source_fragment(&declared.source_path, &declared.text);
+            files.push(file_id);
+            foreign.push(parser::parse_published(&declared.text, file_id, &declared.type_names)?);
+        }
+        // Each was parsed without the module's other declarations, so it took
+        // their names for type parameters.
+        let is_type = |name: &String| {
+            self.exports.iter().any(|export| export.is_type() && export.name == *name)
+        };
+        for item in programs.iter_mut().flat_map(|program| &mut program.items) {
+            if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
+                impl_item.implicit_type_params.retain(|name| !is_type(name));
+            }
+        }
+        self.trait_defaults
+            .copy_into(&mut programs, &foreign)
+            .map_err(|template| vec![Diagnostic::unlocated(msg::invalid_copied_default(template))])?;
         let is_macro = |item: &&ast::Item| matches!(item.kind, ast::ItemKind::Macro(_));
-        let macros: Vec<_> = programs.iter().flat_map(|program| &program.items).filter(is_macro).cloned().collect();
+        let macros: Vec<_> = programs.iter().chain(&foreign).flat_map(|program| &program.items).filter(is_macro).cloned().collect();
         let mut items = Vec::new();
         for (index, mut program) in programs.into_iter().enumerate() {
             let errors = crate::semantic::macro_expand::expand_imported_macros(&macros, &mut program, &self.active_cfg);
@@ -361,19 +540,6 @@ impl ModuleArtifact {
                 return Err(errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect());
             }
             items.extend(program.items.into_iter().map(|item| (index, item)));
-        }
-        // Each was parsed without the module's other declarations, so it took
-        // their names for type parameters.
-        let is_type = |name: &String| {
-            self.exports.iter().any(|export| {
-                matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
-                    && export.name == *name
-            })
-        };
-        for (_, item) in &mut items {
-            if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
-                impl_item.implicit_type_params.retain(|name| !is_type(name));
-            }
         }
         let calls = template_facts::apply(&mut items, &files, &self.template_facts);
         Ok(ExpandedTemplates { macros, items: items.into_iter().map(|(_, item)| item).collect(), calls })
@@ -474,7 +640,13 @@ pub fn published_templates(program: &ast::Program, lib_file: u32) -> impl Iterat
         }
         ast::ItemKind::Struct(s) => s.generics.is_some(),
         ast::ItemKind::Enum(e) => e.generics.is_some(),
-        ast::ItemKind::Trait(t) => t.generics.is_some(),
+        // Impls in the importer take the default methods.
+        ast::ItemKind::Trait(t) => {
+            t.generics.is_some()
+                || t.items.iter().any(
+                    |member| matches!(member, ast::TraitItemKind::Function(function) if function.default_body.is_some()),
+                )
+        }
         // Macros expand in the importer, so they travel as source.
         ast::ItemKind::Macro(_) => true,
         _ => false,
@@ -866,7 +1038,7 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
         let ret = return_key(return_type);
         let ret = (ret != "()").then_some(ret.as_str());
         let link_name = func.and_then(|func| function_link_name(&func.attributes)).map_or_else(
-            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic),
+            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, None),
             str::to_string,
         );
         exports.push(ModuleExport {
@@ -984,7 +1156,7 @@ mod reference_abi_tests {
         assert_eq!(decoded.module_deps, artifact.module_deps);
         assert_eq!(decoded.native_libs, artifact.native_libs);
         assert_eq!(decoded.unsafe_to_call, artifact.unsafe_to_call);
-        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 22, 23] {
+        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 22, 23, 25] {
             let mut old = bytes.clone();
             old[5] = version;
             assert!(ModuleArtifact::from_bytes(&old).is_err(), "accepted ABI v{version}");

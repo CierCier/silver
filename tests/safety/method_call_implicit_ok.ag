@@ -1,0 +1,60 @@
+// safety: run-pass
+// A `for` loop, an index, a slice and an operator call methods too, and get the
+// instance for the types of the body they are in.
+import std.iter;
+import std.mem.vec;
+import std.ops;
+
+struct Counter<T> { i64 left; }
+impl<T> Counter<T> {
+    Optional<i64> next(*self) {
+        if (self.left <= 0) { return None; }
+        self.left -= 1;
+        return Some(@size(T));
+    }
+}
+struct Many<T> { i64 n; }
+impl<T> Many<T> {
+    Counter<T> into_iter(&self) { return { .left = self.n }; }
+    Many<T> __slice_get(&self, i64 a, i64 b) { return { .n = (b - a) * @size(T) }; }
+}
+struct Cell { i64 n; }
+impl Cell {
+    i64 __index_get<U>(&self, U _i) { return self.n * 10 + @size(U); }
+    Cell __mul<U>(&self, U _o) { return { .n = self.n * 100 + @size(U) }; }
+}
+struct Sum<T> { T value; i64 size; }
+impl<T{Copy}> Sum<T> {
+    Sum<T> __add(&self, Sum<T> o) { return { .value = o.value, .size = self.size + @size(T) }; }
+    bool __eq(&self, &Sum<T> o) { return self.size == o.size; }
+}
+
+i64 looped<T>() { Many<T> many = { .n = 3 }; i64 total = 0; for x in many { total += x; } return total; }
+i64 sliced<T>() { Many<T> many = { .n = 0 }; return many[1:4].n; }
+i64 indexed<T>(&Cell cell, T x) { return (*cell)[x]; }
+i64 multiplied<T>(&Cell cell, T x) { Cell product = *cell * x; return product.n; }
+i64 added<T{Copy}>(T x) {
+    Sum<T> one = { .value = x, .size = 0 };
+    Sum<T> two = one + one;
+    two += one;
+    return two == one ? 0 : two.size;
+}
+i64 chained<T{Copy}>(T x) {
+    Vec<T> all = Vec.new();
+    all.push(x);
+    all.push(x);
+    return all.iter().skip(1).count() * 10 + all.iter().count();
+}
+
+i32 main() {
+    Cell cell = { .n = 1 };
+    i64 whole = 1;
+    i16 small = 1;
+    if (looped<i64>() != 24 || looped<i16>() != 6) { return 1; }
+    if (sliced<i64>() != 24 || sliced<i16>() != 6) { return 2; }
+    if (indexed(&cell, whole) != 18 || indexed(&cell, small) != 12) { return 3; }
+    if (multiplied(&cell, whole) != 108 || multiplied(&cell, small) != 102) { return 4; }
+    if (added(whole) != 16 || added(small) != 4) { return 5; }
+    if (chained(whole) != 12 || chained(small) != 12) { return 6; }
+    return 0;
+}

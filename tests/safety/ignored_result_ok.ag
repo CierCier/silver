@@ -9,7 +9,11 @@ impl Drop for Owner { void drop(*self) { drops = drops * 10 + self.id; } }
 Result<i32, i32> save() { return Ok(1); }
 Owner make(i64 id) { return { .id = id }; }
 
+// This `Result` is a type parameter.
+void discard<Result>(Result value) { value; }
+
 i32 main() {
+    discard(1);
     let _ = save();
     let _ = save();
     let task = launch save();

@@ -53,35 +53,34 @@ method. The bound's signature is the judgment; the receiver is `Self`. The
 method's own type parameters (`U` in `U echo<U>(&self, U value)`) are
 unified with the argument types.
 
-The generic body does not name a concrete function. The method's own type
-parameters are unified with the argument types in both compilers, so
+The method's own type parameters are unified with the argument types, so
 `v.echo(5)` has type `i32`, not the unbound name `U`. Unification walks the
 parameter type: a bare `U`, a reference or pointer `&U` / `*U`, and a type
 argument such as `Vec<U>` all bind `U` from the corresponding part of the
 argument. `v.echo(&n)` on `U echo<U>(&self, &U value)` therefore has type
 `i64` when `n` is `i64`.
 
-When a call instantiates the body (`go<S>` for `go<T{Echo}>`), the compiler
-resolves the bound call against `S` and records a monomorphization request
-for that call site, including the method's own type arguments. A request's
-identity is the template, the substitution, and the call site's file, byte
-range, and macro expansion. Two expansions of one macro are two calls even
-when the copied nodes share a source range. Each call site is kept: two
-calls of `push_display<i64>` are the same instance and two rewrites.
+The generic body does not name a concrete function. The checker records what a
+call means beside the call (`Expression::methods`):
 
-Rewriting a call to its specialization also requires the call's arguments
-to bind the method's own type parameters as that specialization does. Two
-copies of one generic body (`relay<T, i32>` and `relay<T, i64>`) share the
-call's span; each keeps the method instance its arguments selected. As in
-the checker, the first argument that mentions a type parameter binds it, so
-`i32` and `i64` stay different. A later argument may reach an already bound
-parameter by a conversion the checker accepted: `pick(wide, narrow)` with
-`U pick<U>(&self, U a, U b)` is `pick<i64>`, not a concrete `pick(i128,
-i128)` overload. A parameter whose type is fixed for every specialization
-(`i64 extra`) is not compared; it may take an `i32`, or an `f32` for `f64`.
-A `&U` parameter binds through a recorded pointer. Codegen emits the instance and calls it. Dropping
-the request, keeping only one expansion, or renaming every copy to the
-first specialization is what made `unknown method` a codegen error (#198).
+- `Declared`: the declaration, and the type arguments of its impl and its own.
+  They are in the terms of the body around the call, so substitution gives each
+  instance of that body its own. Nothing infers them again.
+- `Bound`: a method of a type parameter, with the trait, the argument types and
+  the type arguments. When an instance (`go<S>` for `go<T{Echo}>`) gives the
+  parameter its type, `TypeChecker::method_of_instance` finds the declaration.
+
+An instance is its declaration and its type arguments. Two calls of
+`push_display<i64>` mean one instance, and `f(&self, T)` and `f(&self, i64)`
+stay two where `T` is `i64`, although they have one signature there.
+
+What a method returns can differ between the types that meet a bound only where
+the trait says so. An operator has no trait to say it: a body is checked with
+`x + x` on a `T` as a `T`, and an instance whose `+` returns something else is
+an error at the call that led to it.
+
+A default method that bounds a name of its trait (`where Item{Mark}`) is a method
+only of the types that meet the bound. The others get no instance of it.
 
 ## Overloads
 
@@ -94,10 +93,10 @@ kept only when:
 
 The surviving candidate with the best score is the call's meaning. No
 survivor is `no overload of method '…'` (or the free-function equivalent).
-Two survivors with the same score are ambiguous for free functions. Method
-resolution keeps the first of an equal score; a literal that rules one of
-them out is what makes `pick(u8)` / `pick(u16)` and `s.pick(300)` select
-`u16` (#220). The same score function runs in the checker and in the
+Two survivors with the same score are ambiguous, also when one is a type's own
+method and the other a trait's, and for a call through a bound. A literal can
+rule one of them out: `s.pick(300)` selects `pick(u16)` over `pick(u8)` (#220).
+The same score function runs in the checker and in the
 backend, and the backend holds the symbol table so a literal folds the same
 way in both.
 

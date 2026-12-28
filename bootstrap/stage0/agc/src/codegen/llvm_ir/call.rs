@@ -7,7 +7,7 @@ use inkwell::values::{
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
 use crate::codegen::abi::AbiSlot;
-use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
+use crate::codegen::llvm_ir::{CalledMethod, GenericMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
 use crate::codegen::llvm_ir::operators::built;
@@ -126,8 +126,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 method,
                 arguments,
             } => {
-                let value = self
-                    .emit_method_call_expression(receiver, method, arguments, true, &expr.span)?;
+                let value = self.emit_recorded_method_call(
+                    &expr.methods, receiver, method, arguments, true, &expr.span,
+                )?;
                 self.drop_discarded_value(expr, marker, value)
             }
             ast::ExpressionKind::Block(block) => self.generate_block(block),
@@ -832,6 +833,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// arity alone decides. Parameters before `skip` (a method receiver) take no
     /// argument.
     fn overload_rank(
+        &self,
         signature: Option<&FunctionSig>,
         arguments: &[ast::Expression],
         argument_types: &[Option<Type>],
@@ -871,7 +873,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             rank.misfit |= matches!(
                 (&param, found),
                 (Type::Array { .. }, Some(Type::Primitive(_)))
-            ) || TypeChecker::initializer_misfit(&param, argument);
+            ) || TypeChecker::initializer_misfit(&param, argument)
+                || found.as_ref().is_some_and(|found| self.only_one_is_a_number(found, &param));
             if let Type::Primitive(to) = &param {
                 rank.misfit |= match found {
                     Some(Type::Primitive(from)) => {
@@ -891,6 +894,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             rank.conversions += usize::from(!exact);
         }
         rank
+    }
+
+    /// Whether a number would have to become a struct, or a struct a number,
+    /// without a cast for it.
+    fn only_one_is_a_number(&self, found: &Type, param: &Type) -> bool {
+        let (found, param) = (found.referent(), param.referent());
+        match (found, param) {
+            (Type::Primitive(_), Type::Named { .. }) | (Type::Named { .. }, Type::Primitive(_)) => {
+                let (found, param) = (found.to_ast(), param.to_ast());
+                self.defines_operators(if matches!(found.kind.as_ref(), ast::TypeKind::Primitive(_)) { &param } else { &found })
+                    && self.user_cast_between(&found, &param).is_none()
+            }
+            _ => false,
+        }
     }
 
     /// Argument types come from a side-effect-free resolver, so casts
@@ -958,7 +975,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if slice_variadic && arguments.len() < declared.saturating_sub(1) {
                 continue;
             }
-            let rank = Self::overload_rank(signature.as_ref(), arguments, &argument_types, 0);
+            let rank = self.overload_rank(signature.as_ref(), arguments, &argument_types, 0);
             if best.as_ref().is_none_or(|(known, _)| rank < *known) {
                 best = Some((rank, candidate));
             }
@@ -998,9 +1015,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         receiver: &ast::Expression,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
+        callee: CalledMethod,
     ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let (owners, receiver_type) = self.receiver_owner(receiver);
-        let generic = receiver_type.map_or_else(Vec::new, |ty| self.generic_methods(&ty, &method.name, None));
+        let generic = match (callee, receiver_type) {
+            (CalledMethod::Named(of_trait), Some(ty)) => self.generic_methods(&ty, &method.name, of_trait),
+            _ => Vec::new(),
+        };
         self.select_method_overload_among(&owners, generic, receiver, method, arguments)
     }
 
@@ -1017,7 +1038,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let mut candidates = Vec::new();
         for owner_name in owners {
-            candidates.extend(self.overloaded_method_candidates(owner_name, &method.name));
+            candidates.extend(self.plain_method_candidates(owner_name, &method.name));
             // An imported overload set keeps every link; the single-link map
             // holds only the last one registered.
             let method_key = format!("{owner_name}::{}", method.name);
@@ -1107,7 +1128,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let offset = if receiver_is_type || ignores_receiver { 0 } else { 1 };
                 let rank = OverloadRank {
                     ignores_receiver,
-                    ..Self::overload_rank(signature.as_ref(), arguments, &argument_types, offset)
+                    ..self.overload_rank(signature.as_ref(), arguments, &argument_types, offset)
                 };
                 if best.as_ref().is_none_or(|(known, _)| rank < *known) {
                     best = Some((rank, (name.clone(), function)));
@@ -1134,7 +1155,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         allow_void: bool,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        self.emit_method_call_with_values(receiver, method, arguments, allow_void, span, None)
+        self.emit_method_call_with_values(CalledMethod::Named(None), receiver, method, arguments, allow_void, span, None)
+    }
+
+    /// Calls what type checking recorded in `methods` for `method`.
+    pub(crate) fn emit_recorded_method_call(
+        &mut self,
+        methods: &ast::MethodSlot,
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        allow_void: bool,
+        span: &Span,
+    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        self.emit_method_call_with_values(CalledMethod::Checked(methods), receiver, method, arguments, allow_void, span, None)
     }
 
     /// An array value such as `(flag ? a : b)` lowers to the address of the
@@ -1210,6 +1244,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The method that a call means, by the checker's record or by its name.
+    pub(crate) fn called_method(
+        &mut self,
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        callee: CalledMethod,
+    ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
+        let recorded = match callee {
+            CalledMethod::Checked(methods) => methods.get(&method.name).map(|callee| callee.choice),
+            CalledMethod::Named(_) => None,
+        };
+        match recorded {
+            Some(ast::MethodChoice::Declared(chosen)) => self.chosen_method(&chosen).map(Some),
+            _ => self.select_method_overload(receiver, method, arguments, callee),
+        }
+    }
+
     /// Lowers a method call to a regular function call.
     ///
     /// Resolution strategy:
@@ -1220,6 +1272,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// collected impl metadata / function signature.
     pub(crate) fn emit_method_call_with_values(
         &mut self,
+        callee: CalledMethod,
         receiver: &ast::Expression,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
@@ -1259,6 +1312,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }),
                 span: receiver.span,
                 ty: Default::default(),
+                methods: Default::default(),
             };
             view.ty.set(
                 Type::Slice {
@@ -1267,10 +1321,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .to_ast(),
             );
             return self
-                .emit_method_call_with_values(&view, method, arguments, allow_void, span, None);
+                .emit_method_call_with_values(callee, &view, method, arguments, allow_void, span, None);
         }
+        let callee = match callee {
+            // The slice operations are built in for the checker.
+            CalledMethod::Checked(methods)
+                if matches!(method.name.as_str(), "__index_get" | "__slice_get")
+                    && methods.get(&method.name).is_none()
+                    && self.resolve_receiver_type(receiver).is_some_and(|ty| {
+                        matches!(Type::from_ast(&ty).strip_refs(), Type::Slice { .. })
+                    }) =>
+            {
+                CalledMethod::Named(None)
+            }
+            _ => callee,
+        };
         let (call_name, function) = self
-            .select_method_overload(receiver, method, arguments)?
+            .called_method(receiver, method, arguments, callee)?
             .ok_or_else(|| CodegenError::with_span(format!("unknown method `{}`", method.name), method.span))?;
         let signature = self.signature_for_name(&call_name);
         let shape = CalleeShape::new(signature.as_ref(), Some(function));

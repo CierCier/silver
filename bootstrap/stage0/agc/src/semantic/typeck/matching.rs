@@ -1,5 +1,6 @@
 //! `match`: one arm loop over the patterns each kind of scrutinee takes.
 
+use super::overload::MethodSite;
 use super::*;
 
 const BOOL: Type = Type::Primitive(ast::PrimitiveType::Bool);
@@ -41,10 +42,12 @@ impl TypeChecker {
         // A non-enum type with `__eq(&self, str) -> bool` (`Slice<u8>`,
         // `String`) matches string-literal patterns through that overload,
         // like a `str` value.
-        let str_eq = self.has_str_eq_overload(&scrutinee_ty, expression.span);
         let string_pattern = arms
             .iter()
             .find(|arm| matches!(arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_))));
+        let site = MethodSite::of(expression, expression.span);
+        let site = MethodSite { methods: site.methods.filter(|_| string_pattern.is_some()), ..site };
+        let str_eq = self.has_str_eq_overload(&scrutinee_ty, site);
         let catches_all = arms.iter().any(|arm| {
             arm.guard.is_none()
                 && matches!(arm.pattern.kind, ast::PatternKind::Wildcard | ast::PatternKind::Identifier(_))
