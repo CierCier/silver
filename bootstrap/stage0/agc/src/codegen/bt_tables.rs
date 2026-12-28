@@ -25,12 +25,13 @@ pub(crate) const BT_LINES_COUNT: &str = "__silver_bt_lines_count";
 pub(crate) const BT_ARGS: &str = "__silver_bt_args";
 pub(crate) const BT_ARGS_COUNT: &str = "__silver_bt_args_count";
 
-/// One spilled argument the runtime can print: its name, offset from the
-/// frame pointer, and byte size (at most 8).
+/// One spilled argument: its name, offset from the frame pointer, and the
+/// bytes of the integer to print. Negative bytes mean a signed integer, and 0
+/// a value that is no integer, such as a struct or a float.
 pub(crate) struct BtArg {
     pub name: String,
     pub fbreg: i64,
-    pub size: u64,
+    pub size: i64,
 }
 
 /// One function's table rows.
@@ -48,11 +49,11 @@ pub(crate) struct BtTables {
 }
 
 impl BtTables {
-    /// Keeps the functions `param_sizes` knows (it returns each source-level
-    /// parameter's ABI size) and the arguments that live in the frame.
+    /// Keeps the functions `param_sizes` knows (it returns the name and the
+    /// `BtArg::size` of each source-level parameter) and the arguments that live in the frame.
     pub(crate) fn resolve(
         fn_debug: Vec<BtFnDebug>,
-        mut param_sizes: impl FnMut(&str) -> Option<Vec<u64>>,
+        mut param_sizes: impl FnMut(&str) -> Option<Vec<(String, i64)>>,
     ) -> Self {
         let functions = fn_debug
             .into_iter()
@@ -62,18 +63,16 @@ impl BtTables {
                 let args = function
                     .params
                     .into_iter()
-                    .enumerate()
-                    .filter_map(|(index, (name, location))| {
+                    .filter_map(|(name, location)| {
                         let fbreg = match location {
                             BtParamLoc::Fbreg(fbreg) => fbreg,
                             BtParamLoc::SpOffset(offset) => offset - fp_above_sp?,
                             BtParamLoc::Reg(_) | BtParamLoc::Unknown => return None,
                         };
-                        Some(BtArg {
-                            name,
-                            fbreg,
-                            size: sizes.get(index).copied().unwrap_or(8).min(8),
-                        })
+                        // Debug info leaves out a parameter whose type it has
+                        // no description for, so positions do not match.
+                        let size = sizes.iter().find(|(known, _)| *known == name).map_or(0, |(_, size)| *size);
+                        Some(BtArg { name, fbreg, size })
                     })
                     .collect();
                 Some(BtFunction {
@@ -271,7 +270,7 @@ pub(crate) fn write_into_elf(obj: &[u8], tables: &BtTables) -> Option<Vec<u8>> {
         relas.push(at, section_symbol, strings.at(&arg.name));
         push(&mut data, 0);
         push(&mut data, arg.fbreg as u64);
-        push(&mut data, arg.size);
+        push(&mut data, arg.size as u64);
     }
     debug_assert_eq!(data.len() as u64, strings.base);
     data.extend_from_slice(&strings.bytes);

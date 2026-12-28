@@ -50,6 +50,29 @@ fn emitted_integer_type(value: BasicValueEnum<'_>, span: Span) -> Option<ast::Ty
 }
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
+    /// How a backtrace reads an argument of type `ty`, as `BtArg::size` says. An
+    /// address prints as a number.
+    fn backtrace_size(&self, ty: &ast::Type, lowered: BasicTypeEnum<'ctx>) -> i64 {
+        use ast::PrimitiveType as P;
+        if let ast::TypeKind::Reference(_) = ty.kind.as_ref() {
+            // A reference is its address, then its owner's state.
+            return self.target_data().get_pointer_byte_size(None).into();
+        }
+        if !lowered.is_int_type() && !lowered.is_pointer_type() {
+            return 0;
+        }
+        let bytes = self.target_data().get_abi_size(&lowered) as i64;
+        let primitive = match ty.kind.as_ref() {
+            ast::TypeKind::Primitive(primitive) => Some(primitive.clone()),
+            ast::TypeKind::Named(named) => self.enum_backing_type_for_named(named),
+            _ => None,
+        };
+        match primitive {
+            Some(P::I8 | P::I16 | P::I32 | P::I64 | P::I128) => -bytes,
+            _ => bytes,
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "codegen context threading; a config struct would hide more than it clarifies"
@@ -148,10 +171,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .iter()
             .map(|ty| self.lower_basic_type(ty))
             .collect::<CodegenResult<Vec<_>>>()?;
-        let target_data = self.target_data();
-        let param_sizes = param_types
+        let param_sizes = parameters
             .iter()
-            .map(|ty| target_data.get_abi_size(ty))
+            .zip(param_ast_types.iter().zip(&param_types))
+            .map(|(parameter, (ty, lowered))| (parameter.name.name.clone(), self.backtrace_size(ty, *lowered)))
             .collect();
         self.fn_source_info.insert(
             fn_name.to_string(),

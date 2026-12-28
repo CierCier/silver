@@ -37,7 +37,8 @@ struct BtLine {
 }
 
 /// Spilled arguments: per function {start, count, args}, each arg = {name,
-/// rbp-relative frame offset, byte size}.
+/// rbp-relative frame offset, bytes of the integer}. Negative bytes mean a signed
+/// integer, and 0 a value that is no integer.
 struct BtArg {
     u8* name;
     i64 fbreg;
@@ -102,6 +103,35 @@ void bt_write_dec(i64 fd, i64 value) {
         buf[at] = (u8)'-';
     }
     sys_write(fd, (i64)&buf[at], 20 - at);
+}
+
+/// Writes the little-endian integer at `slot` in decimal. Negative `bytes` mean
+/// that it is signed.
+void bt_write_slot(i64 fd, u8* slot, i64 bytes) {
+    bool signed = bytes < 0;
+    i64 count = signed ? -bytes : bytes;
+    u128 value = 0;
+    for (i64 k = 0; k < count; k += 1) {
+        value = value | u128(slot[k]) << k * 8;
+    }
+    bool negative = signed && slot[count - 1] >= 128;
+    if (negative) {
+        value = 0 - value;
+        // Only the bytes of the slot take part.
+        if (count < 16) { value = value & ((u128(1) << count * 8) - 1); }
+    }
+    u8 buf[40];
+    i64 at = 40;
+    while (at == 40 || value != 0) {
+        at -= 1;
+        buf[at] = '0' + u8.low_bits(value % 10);
+        value /= 10;
+    }
+    if (negative) {
+        at -= 1;
+        buf[at] = '-';
+    }
+    sys_write(fd, (i64)&buf[at], 40 - at);
 }
 
 /// Write `b` as two lowercase hex digits (no 0x prefix).
@@ -446,20 +476,11 @@ void bt_print_args(i64 fd, i64 callee_rbp, i64 fn_addr) {
             BtArg a = fa.args[j];
             bt_write_cstr(fd, a.name);
             bt_write_cstr(fd, (u8*)"=");
-            // Assemble the little-endian slot into an unsigned value.
-            i64 fbreg = a.fbreg;
-            i64 nbytes = a.size;
-            u8* slot = (u8*)(callee_rbp + fbreg);
-            if (nbytes > 8) { nbytes = 8; }
-            if (nbytes < 1) { nbytes = 1; }
-            i64 value = 0;
-            i64 k = 0;
-            while (k < nbytes) {
-                i64 b = (i64)slot[k];
-                value = value | (b << (k * 8));
-                k = k + 1;
+            if (a.size == 0) {
+                bt_write_cstr(fd, "?");
+            } else {
+                bt_write_slot(fd, Ptr<u8>(callee_rbp + a.fbreg), a.size);
             }
-            bt_write_dec(fd, value);
             j = j + 1;
             if (j < fa.count) { bt_write_cstr(fd, (u8*)" "); }
         }

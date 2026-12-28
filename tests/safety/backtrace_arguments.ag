@@ -1,0 +1,27 @@
+// safety: run-trap
+// exit: 134
+// stderr: args: a=-128 b=200 c=-32768 d=-7 e=-9223372036854775808
+// stderr: args: f=18446744073709551615 g=-170141183460469231731687303715884105728 h=340282366920938463463374607431768211455
+// stderr: args: i=1 j=-3 k=? l=? n=-4 o=250
+// stderr: args: n=0
+//
+// A backtrace prints integer arguments as they are, and no number for others. It
+// leaves out a payload enum, which does not change how the next ones print.
+import std.mem.memory;
+
+enum Level { Low = -3; High = 3; }
+enum Shape { Round(f64); Flat; }
+struct Point { i64 x; i64 y; }
+
+void small(i8 a, u8 b, i16 c, i32 d, i64 e) {
+    u128 top = 340282366920938463463374607431768211455;
+    large(18446744073709551615, -170141183460469231731687303715884105728, top);
+}
+void large(u64 f, i128 g, u128 h) { other(true, Level.Low, 1.5, { .x = 1, .y = 2 }, Shape.Flat, -4, 250); }
+void other(bool i, Level j, f64 k, Point l, Shape m, i16 n, u8 o) { last(0); }
+void last(i64 n) { abort(); }
+
+i32 main() {
+    small(-128, 200, -32768, -7, -9223372036854775808);
+    return 0;
+}
