@@ -211,11 +211,22 @@ pub fn type_mismatch(expected: &impl Display, found: &impl Display) -> String {
     format!("type mismatch: expected {expected}, found {found}")
 }
 
-/// A raw pointer, spelled `place` if it is a simple one, where a `target` goes.
-pub fn raw_pointer_as_reference(target: &impl Display, is_mutable: bool, place: Option<&str>) -> String {
+/// A raw `pointer`, spelled `place` if it is a simple one, where a `target` goes.
+/// `is_argument` says that the target is the type of a parameter.
+pub fn raw_pointer_as_reference(
+    target: &impl Display,
+    is_mutable: bool,
+    pointer: &impl Display,
+    place: Option<&str>,
+    is_argument: bool,
+) -> String {
     let borrow = if is_mutable { "&mut *" } else { "&*" };
     let written = place.map_or_else(|| format!("{borrow}(pointer)"), |place| format!("{borrow}{place}"));
-    format!("a raw pointer does not become a '{target}' on its own: write '{written}' if it points to a live value")
+    let change = if is_argument { "the parameter or the argument" } else { "one of the two types" };
+    format!(
+        "type mismatch: expected the reference {target}, found the raw pointer {pointer}; \
+         write '{written}' if it points to a live value, or change {change}"
+    )
 }
 
 pub fn return_type_mismatch(expected: &impl Display, found: &impl Display) -> String {

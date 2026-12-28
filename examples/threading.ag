@@ -76,7 +76,7 @@ i64 run_with_deferred_join(i64 x) {
 // `shared i64` is a Mutex<i64>, so that is the type Arc holds.
 
 void background(Arc<Mutex<i64>> state) {
-    add_many(state.get(), 100);
+    add_many(&*state.get(), 100);
 }
 
 // The worker owns its handle, so its task may leave this function.

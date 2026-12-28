@@ -257,16 +257,16 @@ any raw pointer, function pointer, or `str`, and never a reference (`&T` /
 annotated declaration (`Ptr<Node> p = null;`) or a pointer cast
 (`let p = Ptr<Node>(null);`).
 
-A raw pointer cannot be stored, returned or cast as a reference. Write `&*p`,
-or `&mut *p`, if `p` points to a live value:
+A raw pointer is not a borrow: storing, returning, casting or passing one as a
+reference is a type mismatch. Write `&*p`, or `&mut *p`, if `p` points to a live
+value, or change one of the types to match:
 
 ```silver
-&i64 r = p;      // error: a raw pointer does not become a '&i64' on its own
+&i64 r = p;      // error: expected the reference &i64, found the raw pointer i64*
 &i64 r = &*p;    // borrows what `p` points to, which is an unsafe operation
+read(&*p);       // the same for a parameter of type `&i64`
+p.get();         // a method that takes `&self` can still be called on `p`
 ```
-
-As an argument, a raw pointer still converts to the `&T` or `&mut T` of the
-parameter.
 
 A leading `const` on a pointer qualifies the pointee, not the binding: a
 `const i32*` local can be reassigned to point elsewhere.

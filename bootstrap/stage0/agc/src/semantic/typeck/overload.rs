@@ -347,6 +347,9 @@ impl TypeChecker {
         record_contextual_literal_types(arguments, params, variadic);
         for (index, argument) in arguments.iter().enumerate() {
             let param = params.get(index).or(variadic);
+            if let Some(param) = param {
+                self.reject_pointer_argument(argument, param);
+            }
             self.validate_null_argument(argument, param);
         }
         if self.lambdas.frames.is_empty() {

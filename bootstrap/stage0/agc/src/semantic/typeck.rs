@@ -3870,15 +3870,27 @@ impl TypeChecker {
         self.has_user_cast(from, to)
     }
 
-    /// Rejects a raw pointer where a reference is stored or returned: nothing
-    /// says that what it points to is alive. An argument still converts (`Q4`). `&place` counts as a borrow, although it
-    /// has the type of a raw pointer.
+    /// Rejects a raw pointer where a reference is stored, returned or passed:
+    /// nothing says that what it points to is alive. `&place` counts as a borrow,
+    /// although it has the type of a raw pointer.
     pub(crate) fn reject_raw_pointer(&mut self, value: &ast::Expression, to: &Type) {
+        self.reject_raw_pointer_in(value, to, false);
+    }
+
+    /// As `reject_raw_pointer`, for an argument and the type of its parameter.
+    fn reject_pointer_argument(&mut self, argument: &ast::Expression, param: &Type) {
+        self.reject_raw_pointer_in(argument, param, true);
+    }
+
+    fn reject_raw_pointer_in(&mut self, value: &ast::Expression, to: &Type, is_argument: bool) {
         if let Type::Reference { is_mutable, inner } = to
             && !matches!(inner.as_ref(), Type::Unknown)
             && let Some(pointer) = self.raw_pointer(value)
         {
-            let message = msg::raw_pointer_as_reference(to, *is_mutable, place_text(pointer).as_deref());
+            let found = pointer.ty.get().map_or(Type::Unknown, |ty| Type::from_ast(&ty));
+            let place = place_text(pointer);
+            let message =
+                msg::raw_pointer_as_reference(to, *is_mutable, &found, place.as_deref(), is_argument);
             self.error(message, pointer.span);
         }
     }
@@ -5210,7 +5222,9 @@ impl TypeChecker {
         let expected_args: HashMap<String, Type> =
             enum_type_params.iter().cloned().zip(exp_generics.iter().cloned()).collect();
         for (arg, payload) in arguments.iter().zip(&payload_types) {
-            self.check_expr(arg, Some(&payload.substitute(&expected_args)));
+            let payload = payload.substitute(&expected_args);
+            self.check_expr(arg, Some(&payload));
+            self.reject_raw_pointer(arg, &payload);
         }
         // Infer generic args: prefer the expected type's concrete args;
         // fall back to inferring from the argument against the payload type.

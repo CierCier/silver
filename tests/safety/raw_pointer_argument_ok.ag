@@ -1,0 +1,32 @@
+// safety: run-pass
+//
+// A borrow or a value is still passed as a reference, a raw pointer still reaches
+// a parameter of its own type, and calls a method of what it points to.
+struct Counter { i64 n; }
+impl Counter {
+    i64 get(&self) { return self.n; }
+    void add(&mut self, &i64 by) { self.n += *by; }
+    i64 twice(*self) { return read(&self.n) * 2; }
+}
+
+i64 read(&i64 r) { return *r; }
+i64 pick(&i64 r) { return 1; }
+i64 pick(i64* p) { return 2; }
+T same<T>(T value) { return value; }
+i64 total(&Counter c) { return c.n; }
+
+i32 main() {
+    i64 n = 3;
+    i64* p = &n;
+    Counter c = { .n = 4 };
+    Counter* raw = &c;
+    raw.add(n);
+    raw.add(&n);
+    raw.add(&*p);
+    if (raw.get() != 13 || raw.twice() != 26) { return 1; }
+    if (total(c) != 13 || total(&c) != 13 || total(&*raw) != 13) { return 2; }
+    let kept = &n;
+    if (read(n) + read(&n) + read(kept) + read(&*p) + read(same(&n)) != 15) { return 3; }
+    if (pick(p) != 2) { return 4; }
+    return 0;
+}
