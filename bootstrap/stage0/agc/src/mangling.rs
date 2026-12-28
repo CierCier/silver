@@ -136,6 +136,7 @@ const LIBSYSTEM_NAMES: &[&str] = &[
     "poll",
     "pread",
     "preadv",
+    "proc_pidfdinfo",
     "pthread_attr_destroy",
     "pthread_attr_init",
     "pthread_attr_setstacksize",

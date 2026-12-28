@@ -257,6 +257,9 @@ extern "C" {
     /// libSystem `realpath`.
     #[link_name("realpath")]
     u8* mac_realpath(u8* path, u8* resolved);
+    /// libSystem `proc_pidfdinfo`: details of one open descriptor.
+    #[link_name("proc_pidfdinfo")]
+    i32 mac_proc_pidfdinfo(i32 pid, i32 fd, i32 flavor, u8* info, i32 size);
     /// Mach `task_info`.
     #[link_name("task_info")]
     i32 mac_task_info(u32 task, i32 flavor, u8* info, u32* count);
@@ -1618,7 +1621,13 @@ const i32 MAC_SOL_SOCKET = 0xFFFF;
 const i32 MAC_SO_NOSIGPIPE = 0x1022;
 /// Darwin `SO_ERROR`, `SO_RCVTIMEO`, and `SO_SNDTIMEO`.
 const i32 MAC_SO_ERROR = 0x1007;
-const i32 MAC_SO_TYPE = 0x1008;
+/// `proc_pidfdinfo` flavor for a socket, the size of its
+/// `struct socket_fdinfo`, and the offset of the u16 socket options in it.
+const i32 MAC_PROC_PIDFDSOCKETINFO = 3;
+const i32 MAC_SOCKET_FDINFO_SIZE = 792;
+const i64 MAC_SOCKET_FDINFO_OPTIONS = 188;
+/// Set in the socket options by listen(2).
+const u16 MAC_SO_ACCEPTCONN = 0x2;
 const i32 MAC_SO_RCVTIMEO = 0x1006;
 const i32 MAC_SO_SNDTIMEO = 0x1005;
 /// Largest Darwin `sockaddr_un` (Linux's is 110 bytes; Darwin's path is
@@ -1774,6 +1783,17 @@ i64 sys_listen(i64 fd, i64 backlog) {
     return mac_ret((i64)mac_listen((i32)fd, (i32)backlog));
 }
 
+/// False when `fd` is known not to be a listening socket. getsockopt does not
+/// answer SO_ACCEPTCONN on Darwin, so this asks for the descriptor's info.
+bool mac_fd_may_accept(i64 fd) {
+    u8 info[792];
+    if (mac_proc_pidfdinfo(mac_getpid(), (i32)fd, MAC_PROC_PIDFDSOCKETINFO, &info[0],
+            MAC_SOCKET_FDINFO_SIZE) != MAC_SOCKET_FDINFO_SIZE) {
+        return mac_neg_errno() != -88; // ENOTSOCK
+    }
+    return (*(u16*)&info[MAC_SOCKET_FDINFO_OPTIONS] & MAC_SO_ACCEPTCONN) != (u16)0;
+}
+
 /// Serializes accepts on blocking listeners, so a connection one thread saw
 /// queued cannot be taken by another of this process's accepts first.
 i64 g_mac_accept_lock;
@@ -1799,13 +1819,9 @@ i64 sys_accept4(i64 fd, i64 addr, i64 len_ptr, i64 flags) {
     }
     bool blocking = (status & (i64)MAC_O_NONBLOCK) == 0;
     if (blocking) {
-        // Waiting for readiness on a non-socket would hide ENOTSOCK.
-        i32 sock_type = 0;
-        u32 type_len = 4;
-        i64 is_socket = mac_ret((i64)mac_getsockopt((i32)fd, MAC_SOL_SOCKET, MAC_SO_TYPE, (u8*)&sock_type, &type_len));
-        if (is_socket < 0) {
-            return is_socket;
-        }
+        // Only a listening socket ever becomes ready. On anything else accept
+        // fails at once (ENOTSOCK, EINVAL, EOPNOTSUPP), so do not wait for it.
+        blocking = sys_wait_readable(fd, 0) != 0 || mac_fd_may_accept(fd);
     }
     i64 conn = 0;
     while (true) {

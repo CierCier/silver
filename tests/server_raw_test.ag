@@ -546,7 +546,7 @@ void test_dup2_drops_seam_state() {
 
 /// getsockname into a one-byte buffer copies the first byte of the Linux
 /// address (the family's low byte), touches nothing past it, and reports the
-/// full length; accept on a pipe reports ENOTSOCK.
+/// full length; accept on anything but a listening socket fails at once.
 void test_short_sockaddr_buffer() {
     i64 fd = sys_socket(2, 1, 0); // AF_INET, SOCK_STREAM
     @assert(fd >= 0);
@@ -569,6 +569,12 @@ void test_short_sockaddr_buffer() {
     i32 fds[2];
     @assert(sys_pipe2((i64)&fds[0], 0) == 0);
     @assert(sys_accept4((i64)fds[0], 0, 0, 0) == -88); // ENOTSOCK
+    i64 idle = sys_socket(2, 1, 0);
+    @assert(sys_accept4(idle, 0, 0, 0) == -22); // EINVAL: not listening
+    sys_close(idle);
+    i64 datagram = sys_socket(2, 2, 0);
+    @assert(sys_accept4(datagram, 0, 0, 0) == -95); // EOPNOTSUPP
+    sys_close(datagram);
     sys_close((i64)fds[0]);
     sys_close((i64)fds[1]);
 }
