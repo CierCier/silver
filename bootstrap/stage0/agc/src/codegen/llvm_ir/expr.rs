@@ -1151,9 +1151,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
             return self.emit_numeric_cast(expr, cast);
         }
+        if let Some(op) = *expr.ty.checked_math.borrow() {
+            return self.emit_checked_math(expr, op);
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
-                if *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {
+                // The lexer stores values in [2^127, 2^128) as negative i128 bits.
+                let is_u128 = *value < 0
+                    && self.recorded_integer_type(expr).is_some_and(|ty| {
+                        matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::U128))
+                    });
+                if !is_u128 && *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {
                     Ok(self
                         .context
                         .i64_type()
@@ -1509,32 +1517,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let val_ty = self.resolve_receiver_type(value);
                 let is_pointer = val_ty
                     .as_ref()
-                    .map(|t| matches!(t.kind.as_ref(), ast::TypeKind::Pointer(_)))
+                    .map(|t| matches!(t.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)))
                     .unwrap_or(false);
                 if is_pointer {
-                    let target_type = val_ty.clone().expect("resolved pointer result type");
-                    let fallback = synthetic(
-                        ast::ExpressionKind::Cast {
-                            expression: fallback.clone(),
-                            target_type: Box::new(target_type),
-                        },
-                        fallback.span,
-                    );
-                    let null_expr = synthetic(
-                        ast::ExpressionKind::Literal(ast::Literal::Integer(0)),
-                        value.span,
-                    );
-                    let cond = synthetic(
-                        ast::ExpressionKind::Binary {
-                            operator: ast::BinaryOperator::NotEqual,
-                            left: value.clone(),
-                            right: Box::new(null_expr),
-                        },
-                        value.span,
-                    );
-                    let then_block = expression_block(value);
-                    let else_block = expression_block(&fallback);
-                    self.emit_if_expression_value(&cond, &then_block, &else_block, None, &expr.span)
+                    self.emit_pointer_fallback(value, fallback, &expr.span)
                 } else {
                     let is_result = if let Some(ty) = &val_ty {
                         if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
@@ -3275,6 +3261,39 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.builder.position_at_end(cont_bb);
         self.build_value_phi(phi_ty, &incoming, "if.expr")
+    }
+
+    /// `pointer ? fallback`: the pointer, evaluated once, unless it is null.
+    fn emit_pointer_fallback(
+        &mut self,
+        value: &ast::Expression,
+        fallback: &ast::Expression,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let mut pointer = self.emit_expression_value(value)?;
+        if !pointer.is_pointer_value() {
+            pointer = self.reference_data(pointer, value.span)?.into();
+        }
+        let pointer = pointer.into_pointer_value();
+        let present_bb = self.insertion_block()?;
+        let function = self.insertion_function()?;
+        let fallback_bb = self.context.append_basic_block(function, "ptr.fallback");
+        let cont_bb = self.context.append_basic_block(function, "ptr.fallback.cont");
+        let absent = self.builder.build_is_null(pointer, "ptr.absent")?;
+        self.builder
+            .build_conditional_branch(absent, fallback_bb, cont_bb)?;
+
+        self.builder.position_at_end(fallback_bb);
+        let other = self.emit_expression_value(fallback)?;
+        let mut incoming = vec![(pointer.as_basic_value_enum(), present_bb)];
+        let end = self.insertion_block()?;
+        if end.get_terminator().is_none() {
+            self.builder.build_unconditional_branch(cont_bb)?;
+            incoming.push((other, end));
+        }
+        let ty = self.coerce_phi_incoming(&mut incoming, span, "pointer fallback has a different type")?;
+        self.builder.position_at_end(cont_bb);
+        self.build_value_phi(ty, &incoming, "ptr.fallback")
     }
 
     /// Lowers `match` as an expression using chained condition blocks and PHI merge.

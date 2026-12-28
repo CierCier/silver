@@ -1113,6 +1113,28 @@ unit enums check for a Unicode scalar or a declared tag. In a generic body,
 `T(0)` checks the literal at each instance. A nonliteral cast involving
 a bare type parameter requires the same source and target type.
 
+### Checked Integer Arithmetic
+
+Plain integer `+`, `-`, and `*` stay in the operands' width and wrap on
+overflow in every build. When overflow, underflow, division by zero, or an
+out-of-range shift must be handled as an error, use the `checked_*` methods on
+any integer type (`i8`..`i128`, `u8`..`u128`), which return
+`Result<T, MathError>`:
+
+```silver
+u8 a = 255;
+Result<u8, MathError> sum = a.checked_add(1);    // Err(MathError.Overflow)
+Result<u8, MathError> diff = u8(0).checked_sub(1); // Err(MathError.Underflow)
+Result<i8, MathError> quot = i8(10).checked_div(0); // Err(MathError.DivisionByZero)
+Result<i8, MathError> pos = i8(-128).checked_abs(); // Err(MathError.Overflow)
+Result<u8, MathError> sh = u8(1).checked_shl(8);   // Err(MathError.Overflow)
+```
+
+Available methods: `checked_add`, `checked_sub`, `checked_mul`, `checked_div`,
+`checked_rem`, `checked_neg`, `checked_shl`, `checked_shr` (all integer types),
+and `checked_abs` (signed integer types only). `MathError` (`Overflow`,
+`Underflow`, `DivisionByZero`) and `Result` are auto-imported when used.
+
 ```silver
 f64 float_val = (f64)int_val;       // primitive numeric cast
 Ptr<void> raw_ptr = Ptr<void>(buf); // pointer cast using Ptr<T>(value)
@@ -2211,7 +2233,8 @@ on the wrong variant. `Result.get_error()` is a consuming alias for
 `unwrap_err()` and aborts on `Ok(T)`.
 
 The `value ? fallback` operator also selects a fallback when an `Optional` or
-`Result` has no success value; it does not propagate errors to the caller.
+`Result` has no success value; it does not propagate errors to the caller. A
+pointer on the left gives itself unless it is null.
 
 `map` and `and_then` consume `Optional` or `Result` and call a function only
 on the success/present variant. `Result.map_err` transforms only the error.

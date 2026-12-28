@@ -249,12 +249,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         )
                     }
                     ast::UnaryOperator::BitwiseNot => {
-                        let BasicValueEnum::IntValue(value) = operand_val else {
+                        let BasicValueEnum::IntValue(mut value) = operand_val else {
                             return Err(CodegenError::with_span(
                                 "bitwise not requires integer operand",
                                 whole_expr.span,
                             ));
                         };
+                        if TypeChecker::is_context_typed_literal(operand)
+                            && let Some(ast_ty) = self.recorded_expr_type(whole_expr)
+                            && let Ok(BasicTypeEnum::IntType(target_ty)) =
+                                self.lower_basic_type(&ast_ty)
+                            && value.get_type() != target_ty
+                        {
+                            let signed = !self.expression_is_unsigned(operand);
+                            value = self.builder.build_int_cast_sign_flag(
+                                value,
+                                target_ty,
+                                signed,
+                                "bnot.width",
+                            )?;
+                        }
                         built(
                             self.builder.build_not(value, "bnot"),
                             "failed bitwise not",
@@ -692,6 +706,43 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     operator,
                     ast::BinaryOperator::LeftShift | ast::BinaryOperator::RightShift
                 );
+                // An integer literal takes the width the checker gave it, so
+                // narrow arithmetic (`u8 x + 1`) stays in `u8` instead of
+                // silently widening to `i64` in codegen, and `u128` literals
+                // stored as negative `i128` bits keep all 128 bits.
+                if !is_ptr_arith && !is_shift {
+                    let coerce_int_literal = |this: &mut Self,
+                                              operand: &ast::Expression,
+                                              val: BasicValueEnum<'ctx>|
+                     -> CodegenResult<BasicValueEnum<'ctx>> {
+                        if !val.is_int_value() || !TypeChecker::is_context_typed_literal(operand)
+                        {
+                            return Ok(val);
+                        }
+                        let Some(ast_ty) = this.recorded_expr_type(operand) else {
+                            return Ok(val);
+                        };
+                        let Ok(BasicTypeEnum::IntType(target_ty)) = this.lower_basic_type(&ast_ty)
+                        else {
+                            return Ok(val);
+                        };
+                        if val.get_type() == target_ty.as_basic_type_enum() {
+                            return Ok(val);
+                        }
+                        let signed = !this.expression_is_unsigned(operand);
+                        Ok(this
+                            .builder
+                            .build_int_cast_sign_flag(
+                                val.into_int_value(),
+                                target_ty,
+                                signed,
+                                "lit.width",
+                            )?
+                            .as_basic_value_enum())
+                    };
+                    lhs = coerce_int_literal(self, left, lhs)?;
+                    rhs = coerce_int_literal(self, right, rhs)?;
+                }
                 if is_shift
                     && lhs.get_type().is_int_type()
                     && rhs.get_type().is_int_type()
@@ -950,7 +1001,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Used to pick unsigned LLVM compare predicates (ULT/UGT/ULE/UGE) and
     /// zero-extending casts.
     pub(crate) fn expression_is_unsigned(&mut self, expr: &ast::Expression) -> bool {
-        self.resolve_receiver_type(expr)
+        // The shape of `0 + x` or `c ? 0 : x` starts with the literal, whose own
+        // type says nothing about `x`.
+        self.recorded_integer_type(expr)
+            .or_else(|| self.resolve_receiver_type(expr))
             .is_some_and(|ty| type_is_unsigned(&ty))
     }
 
@@ -1186,17 +1240,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         _ => None,
                     };
                     if let Some(name) = helper {
-                        let i128_ty = lhs.get_type();
-                        let r = self
-                            .call_rt_helper(
-                                name,
-                                &[i128_ty.as_basic_type_enum(), i128_ty.as_basic_type_enum()],
-                                Some(i128_ty.as_basic_type_enum()),
-                                &[lhs.as_basic_value_enum(), rhs.as_basic_value_enum()],
-                                &whole_expr.span,
-                            )?
-                            .unwrap();
-                        return Ok(r);
+                        return Ok(self
+                            .call_wide_int_helper(name, *lhs, *rhs, &whole_expr.span)?
+                            .into());
                     }
                 }
                 let value = match operator {
@@ -1621,6 +1667,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 *span,
             )),
         }
+    }
+
+    /// A 128-bit multiplication, division or remainder through its helper.
+    pub(crate) fn call_wide_int_helper(
+        &mut self,
+        name: &'static str,
+        lhs: inkwell::values::IntValue<'ctx>,
+        rhs: inkwell::values::IntValue<'ctx>,
+        span: &Span,
+    ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
+        let ty = lhs.get_type().as_basic_type_enum();
+        let result = self.call_rt_helper(name, &[ty, ty], Some(ty), &[lhs.into(), rhs.into()], span)?;
+        Ok(result
+            .ok_or_else(|| CodegenError::with_span(format!("{name} returned no value"), *span))?
+            .into_int_value())
     }
 
     /// Calls a pure-Silver compiler-rt helper with value-semantics 128-bit

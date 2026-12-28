@@ -1,0 +1,16 @@
+// safety: run-pass
+trait Bump {
+    u8 bump(&self) {
+        u8 x = 255;
+        return x.checked_add(1) ? 42;
+    }
+}
+
+struct Counter { u8 v; }
+impl Bump for Counter {}
+
+i32 main() {
+    Counter c = { .v = 0 };
+    if (c.bump() != 42) { return 1; }
+    return 0;
+}

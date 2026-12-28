@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: `checked_neg` expects 0 argument(s), found 1
+i32 main() {
+    i32 x = 1;
+    let _ = x.checked_neg(2);
+    return 0;
+}

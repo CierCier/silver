@@ -26,6 +26,7 @@ mod callback_abi;
 mod calls;
 mod lambda;
 mod matching;
+mod checked_math;
 mod numeric_cast;
 mod operators;
 mod overload;
@@ -222,6 +223,8 @@ pub struct TypeChecker {
     lambdas: lambda::LambdaState,
     errors: Vec<TypeError>,
     expression_depth: usize,
+    /// The ternary checked next is an operand of an arithmetic operator.
+    ternary_is_operand: bool,
     scopes: Vec<HashMap<String, (Type, bool)>>,
     known_types: HashSet<String>,
     struct_defs: HashMap<String, StructDef>,

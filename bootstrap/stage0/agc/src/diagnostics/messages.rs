@@ -1392,3 +1392,31 @@ pub const MISSING_CAST_TYPE: &str = "numeric cast has no recorded type";
 pub const MISSING_PARSE_RESULT: &str = "numeric parser did not return a result";
 pub const GENERIC_LITERAL_TARGET: &str =
     "a generic literal cast must give its target type directly";
+
+pub const MISSING_CHECKED_MATH_TYPE: &str = "checked arithmetic call has no recorded type";
+pub const INVALID_MATH_ERROR: &str =
+    "`MathError` must define unit variants `Overflow`, `Underflow`, and `DivisionByZero` for checked arithmetic";
+
+pub fn checked_math_non_integer(method: &str, receiver: &impl Display) -> String {
+    format!("`{method}` is only defined on integer types, not `{receiver}`")
+}
+
+pub fn checked_math_unsigned_abs(receiver: &impl Display) -> String {
+    format!("`checked_abs` is only defined on signed integer types, not `{receiver}`")
+}
+
+pub fn checked_math_arity(method: &str, expected: usize, found: usize) -> String {
+    format!("`{method}` expects {expected} argument(s), found {found}")
+}
+
+pub fn checked_math_operand_mismatch(
+    method: &str,
+    expected: &impl Display,
+    found: &impl Display,
+) -> String {
+    format!("`{method}` expects `{expected}`, found `{found}`")
+}
+
+pub fn checked_math_shift_non_integer(method: &str, found: &impl Display) -> String {
+    format!("`{method}` shift count must be an integer, found `{found}`")
+}

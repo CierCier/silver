@@ -65,6 +65,7 @@ enum TemplateFact {
     /// A user-defined cast that converts a stored value on its own.
     Cast { from: String, to: String },
     NumericCast(ast::NumericCast),
+    CheckedMath(ast::CheckedMathOp),
 }
 
 /// The key of `ty`, if an importer can read the type back from it.
@@ -158,6 +159,9 @@ pub fn collect(
             }
             if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
                 add(TemplateFact::NumericCast(cast.clone()));
+            }
+            if let Some(op) = *expr.ty.checked_math.borrow() {
+                add(TemplateFact::CheckedMath(op));
             }
             let called = expr.methods.all().into_iter();
             called.filter_map(|callee| method_fact(callee, &mut types, &mut methods)).for_each(&mut add);
@@ -256,6 +260,9 @@ pub fn apply(templates: &mut [(usize, ast::Item)], files: &[u32], facts: &Templa
                     TemplateFact::NumericCast(cast) => {
                         *expr.ty.numeric_cast.borrow_mut() = Some(Box::new(cast.clone()));
                     }
+                    TemplateFact::CheckedMath(op) => {
+                        *expr.ty.checked_math.borrow_mut() = Some(*op);
+                    }
                     _ => {
                         decisions.read(fact, site_key(span));
                     }
@@ -337,7 +344,11 @@ impl Decisions {
     fn read(&mut self, fact: &TemplateFact, site: CallSiteKey) -> Option<()> {
         let ty = |key: &String| Type::from_canonical_key(key).ok();
         match fact {
-            TemplateFact::NumericCast(_) | TemplateFact::Type(_) | TemplateFact::Method { .. } | TemplateFact::BoundMethod { .. } => {}
+            TemplateFact::NumericCast(_)
+            | TemplateFact::CheckedMath(_)
+            | TemplateFact::Type(_)
+            | TemplateFact::Method { .. }
+            | TemplateFact::BoundMethod { .. } => {}
             TemplateFact::Call { parameters, return_type, type_arguments } => {
                 self.calls.insert(site, (types(parameters)?, ty(return_type)?));
                 if !type_arguments.is_empty() {

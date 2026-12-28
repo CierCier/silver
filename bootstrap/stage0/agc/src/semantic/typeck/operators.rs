@@ -47,7 +47,7 @@ impl TypeChecker {
             return ty;
         }
         let operand_expected = expected.filter(|ty| self.is_numeric_type(ty) || is_bool(ty));
-        let ty = self.check_expr(operand, operand_expected);
+        let ty = self.check_operand(operand, operand_expected);
         let (builtin, result) = match operator {
             Op::Plus | Op::Minus => (self.is_numeric_type(&ty), ty.clone()),
             Op::Not => (is_bool(&ty), BOOL),
@@ -450,6 +450,7 @@ impl TypeChecker {
         else_expr: &ast::Expression,
         expected: Option<&Type>,
     ) -> Type {
+        let is_operand = std::mem::take(&mut self.ternary_is_operand) && expected.is_some();
         self.check_condition("ternary", condition);
         // A literal branch takes the other branch's type (#214).
         let adopts = |this: &mut Self, typed: &ast::Expression, literal: &ast::Expression| {
@@ -483,6 +484,14 @@ impl TypeChecker {
         } else if expected.is_none() && then_literal && !else_literal {
             let (else_ty, then_ty) = adopts(self, else_expr, then_expr);
             (then_ty, else_ty)
+        } else if is_operand && then_literal != else_literal {
+            let (typed, literal) = if else_literal { (then_expr, else_expr) } else { (else_expr, then_expr) };
+            let typed_ty = self.check_operand(typed, expected);
+            let adopts = self.numeric_type(&typed_ty).is_some() && Self::literal_can_adopt(literal, &typed_ty);
+            let literal_ty = self.check_expr(literal, if adopts { Some(&typed_ty) } else { expected });
+            if else_literal { (typed_ty, literal_ty) } else { (literal_ty, typed_ty) }
+        } else if is_operand && !then_literal {
+            (self.check_operand(then_expr, expected), self.check_operand(else_expr, expected))
         } else {
             // `flag ? <past i64> : 1`: both branches take the wide type.
             let wide = (expected.is_none() && Self::is_integer_literal_tree(expr))
@@ -500,6 +509,11 @@ impl TypeChecker {
             && self.is_assignable(expected, &then_ty)
             && self.is_assignable(expected, &else_ty)
         {
+            if is_operand
+                && let Some(common) = self.common_numeric_type(&then_ty, &else_ty)
+            {
+                return common;
+            }
             return expected.clone();
         }
         self.error(format!("ternary branches must have the same type, found {then_ty} and {else_ty}"), expr.span);
@@ -728,14 +742,22 @@ impl TypeChecker {
         let left_literal = Self::is_context_typed_literal(left);
         let right_literal = Self::is_context_typed_literal(right);
         if left_literal == right_literal {
-            return (self.check_expr(left, expected), self.check_expr(right, expected));
+            return (self.check_operand(left, expected), self.check_operand(right, expected));
         }
         let (typed, literal) = if right_literal { (left, right) } else { (right, left) };
-        let typed_ty = self.check_expr(typed, expected);
+        let typed_ty = self.check_operand(typed, expected);
         let operand = self.deref_primitive_operand(typed_ty.clone());
         let adopts = self.numeric_type(&operand).is_some() && Self::literal_can_adopt(literal, &operand);
         let literal_ty = self.check_expr(literal, if adopts { Some(&operand) } else { expected });
         if right_literal { (typed_ty, literal_ty) } else { (literal_ty, typed_ty) }
+    }
+
+    /// Checks an operand of an arithmetic operator. The width of
+    /// `(flag ? byte : 9) * byte` comes from its operands, not from `expected`,
+    /// the type of the whole expression, which literals alone can take.
+    fn check_operand(&mut self, operand: &ast::Expression, expected: Option<&Type>) -> Type {
+        self.ternary_is_operand = matches!(operand.kind.as_ref(), ast::ExpressionKind::Ternary { .. });
+        self.check_expr(operand, expected)
     }
 
     /// True when `ty` is a non-enum type whose `__eq(&self, str) -> bool`

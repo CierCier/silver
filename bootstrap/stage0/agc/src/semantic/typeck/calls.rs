@@ -338,6 +338,11 @@ impl TypeChecker {
             self.error(msg::unknown_task_method(&method.name), method.span);
             return Type::Unknown;
         }
+        if style == MethodCallStyle::Instance
+            && let Some(result) = self.check_checked_math(expr, &receiver_ty, method, arguments)
+        {
+            return result;
+        }
         // A type parameter named like an enum is not that enum.
         if let Type::Named { path, .. } = &receiver_ty
             && let [enum_name] = path.as_slice()
