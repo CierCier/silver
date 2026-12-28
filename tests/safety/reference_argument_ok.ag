@@ -14,6 +14,7 @@ f32 single(&f32 x) { return *x; }
 i64 second(&Slice<i64> items) { return items[1]; }
 i64 length(&Slice<u8> bytes) { return bytes.len(); }
 i64 through(&i64* items) { return (*items)[1]; }
+i64 sum_pair(&[i64, i64] pair) { return (*pair)[0] + (*pair)[1]; }
 
 struct Id { i64 n; }
 struct Label { i64 tag; i64 n; }
@@ -37,6 +38,10 @@ i32 main() {
     list.push(2);
     if (second(items) != 2 || second(&items) != 2 || second(list) != 2) { return 5; }
     if (through(items) != 2 || wide(items) != 1) { return 6; }
+    i64 three[3] = { 10, 20, 30 };
+    Slice<i64> slices[2] = { three[:], items[:] };
+    if (second(slices) != 20) { return 11; }
+    if (sum_pair([1, 2]) != 3) { return 12; }
     str word = "hello";
     &str held = &word;
     if (length(held) != 5 || length(&word) != 5) { return 10; }

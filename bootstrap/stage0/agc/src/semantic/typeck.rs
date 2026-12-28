@@ -4950,7 +4950,10 @@ impl TypeChecker {
         }
         // A literal passed as a `&T` is a `T`.
         if let Type::Reference { is_mutable: false, inner } = to
-            && arg.is_some_and(Self::is_context_typed_literal)
+            && arg.is_some_and(|arg| {
+                Self::is_context_typed_literal(arg)
+                    || matches!(arg.kind.as_ref(), ast::ExpressionKind::Tuple(_))
+            })
         {
             return self.is_argument_castable(arg, from, inner);
         }

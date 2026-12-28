@@ -272,11 +272,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let target = Type::from_ast(target);
         match Type::from_ast(source) {
             // As a `&T`, an array of `T` lends its first element.
-            Type::Array { .. } => matches!(target, Type::Slice { .. } | Type::Pointer { .. }),
+            Type::Array { element, .. } => {
+                *element != target && matches!(target, Type::Slice { .. } | Type::Pointer { .. })
+            }
             source @ Type::Primitive(_) => source != target,
             Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
                 matches!(target, Type::Slice { .. })
-                    && matches!(inner.as_ref(), Type::Array { .. } | Type::Primitive(ast::PrimitiveType::Str))
+                    && match inner.as_ref() {
+                        Type::Array { element, .. } => element.as_ref() != &target,
+                        Type::Primitive(ast::PrimitiveType::Str) => true,
+                        _ => false,
+                    }
             }
             _ => false,
         }

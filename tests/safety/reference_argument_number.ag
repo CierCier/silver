@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: no matching overload for 'read', given i32, expected one of: read(&i64); argument 1: &i64 borrows a value of type i64, and this one has type i32; convert it first, as in `i64(value)`
+// error: reference_argument_number.ag:30:13: no matching overload for 'read', given i32, expected one of: read(&i64); argument 1: &i64 borrows a value of type i64, and this one has type i32; convert it first, as in `i64(value)`
 // error: reference_argument_number.ag:31:13: no matching overload for 'read', given i32
 // error: reference_argument_number.ag:32:13: no matching overload for 'float', given f32
 // error: reference_argument_number.ag:33:13: no matching overload for 'same', given (i64, i32)

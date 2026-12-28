@@ -172,7 +172,7 @@ i32 narrow = wide;
 ```
 
 A `&T` borrows a value as it is, so a number passed, stored or returned as one must
-already be a `T`. A literal takes that type.
+already be a `T`. A literal passed to a `&T` parameter takes that type.
 
 ```silver error="&i64 borrows a value of type i64, and this one has type i32"
 i64 read(&i64 value) { return *value; }
