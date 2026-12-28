@@ -49,6 +49,7 @@ fn expr(kind: E, span: Span) -> Expression {
         kind: Box::new(kind),
         span,
         ty: Default::default(),
+        methods: Default::default(),
     }
 }
 fn named(name: &str, span: Span) -> Type {
@@ -1145,6 +1146,7 @@ pub fn lower(
         if engine.pending.is_empty() {
             let copied = super::trait_defaults::materialize_instances(
                 &mut ordinary,
+                imports,
                 &std::mem::take(&mut instances),
             );
             if copied.is_empty() {

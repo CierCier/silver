@@ -218,6 +218,7 @@ fn typed(kind: ast::ExpressionKind, ty: ast::Type, span: Span) -> ast::Expressio
         span,
         kind: Box::new(kind),
         ty: Default::default(),
+        methods: Default::default(),
     };
     expr.ty.set(ty);
     expr

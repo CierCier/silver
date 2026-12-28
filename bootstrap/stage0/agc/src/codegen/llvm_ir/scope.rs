@@ -735,18 +735,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return false;
         };
         self.generic_impl_templates.get(&base).into_iter().flatten().any(|template| {
-            let Some(trait_ref) = &template.trait_ref else {
+            let Some(trait_ref) = &template.impl_item.trait_ref else {
                 return false;
             };
             if trait_ref.path.last().map(|id| id.name.as_str()) != Some("Display") {
                 return false;
             }
-            if self.impl_mapping(template, args).is_none() {
+            if self.impl_mapping(&template.impl_item, args).is_none() {
                 return false;
             }
-            template.items.iter().any(
-                |item| matches!(item, ast::ImplItemKind::Function(func) if func.name.name == "fmt"),
-            )
+            template.methods.iter().any(|method| method.name.name == "fmt")
         })
     }
 

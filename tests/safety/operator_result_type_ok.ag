@@ -1,0 +1,145 @@
+// safety: run-pass
+// The method of an operator decides the type of the result, which need not be
+// the type of the operand: what is done with the result goes by that type.
+import std.mem.vec;
+
+i64 drops = 0;
+
+struct M { i64 v; }
+impl M {
+    i64 __add(&self, M o) { return self.v + o.v; }
+    f64 __div(&self, M _o) { return 1.5; }
+    str __mod(&self, M _o) { return "rest"; }
+    Sum __sub(&self, M o) { return { .n = self.v - o.v }; }
+    &i64 __shl(&self, i64 _n) { return &self.v; }
+    i64 __neg(&self) { return 0 - self.v; }
+    i64 __bitnot(&self) { return self.v + 1; }
+    Sum __not(&self) { return { .n = self.v }; }
+}
+
+// Owned, so a result that no variable holds has to be dropped as a `Sum`.
+struct Sum { i64 n; }
+impl Sum {
+    i64 get(&self) { return self.n; }
+    i64 __mul(&self, i64 k) { return self.n * k; }
+    i64 __neg(&self) { return 0 - self.n; }
+}
+impl Drop for Sum { void drop(*self) { drops += 1; } }
+
+struct Small { u8 v; }
+impl Small {
+    u8 __add(&self, Small o) { return self.v + o.v; }
+    u8 __neg(&self) { return self.v; }
+}
+
+struct Cell<T> { T v; }
+impl<T{Copy}> Cell<T> {
+    T __add(&self, Cell<T> o) { return o.v; }
+    i64 __bitxor(&self, i64 n) { return n + @size(T); }
+}
+i64 sized<T{Copy}>(T x) { Cell<T> c = { .v = x }; return (c ^ 1) * 2; }
+
+// `+=` stores a `Total` and a comparison gives a `bool`, whatever type the
+// method returns for them to convert.
+struct Total { i64 v; }
+struct Step { i64 pad[3]; i64 v; }
+impl Drop for Step { void drop(*self) { drops += 1; } }
+impl Step { cast Total(Step self) { return { .v = self.v }; } }
+struct Order { i64 by; i64 pad; }
+impl Order { cast bool(Order self) { return self.by < 0; } }
+impl Total {
+    Step __add(&self, Total o) { return { .pad = { 7, 8, 9 }, .v = self.v + o.v }; }
+    Order __lt(&self, Total o) { return { .by = self.v - o.v, .pad = 1 }; }
+}
+
+enum Shape { Dot; Line(i64); }
+impl Shape { i64 __add(&self, i64 n) { return n; } }
+
+i64 pick(i64 _x) { return 1; }
+i64 pick(f64 _x) { return 2; }
+i64 pick(str _x) { return 3; }
+
+i32 binary() {
+    M m = { .v = 4 };
+    i64 x = (m + m) * 10;
+    if (x != 80 || 10 * (m + m) != 80 || (m + m) + (m + m) != 16) { return 1; }
+    if (m / m + 1.0 != 2.5 || (m % m) != "rest") { return 2; }
+    // A reference to a number reads as its value, also from an operator.
+    if ((m << 1) * 10 != 40) { return 3; }
+    if (pick(m + m) != 1 || pick(m / m) != 2 || pick(m % m) != 3) { return 4; }
+    Shape line = Shape.Line(1);
+    if ((line + 4) * 2 != 8) { return 5; }
+    return 0;
+}
+
+i32 unary() {
+    M m = { .v = 4 };
+    if ((-m) * 10 != -40 || (~m) + 1 != 6) { return 1; }
+    if ((!m).n != 4 || drops != 0) { return 2; }
+    return 0;
+}
+
+i32 owned() {
+    M a = { .v = 5 };
+    M b = { .v = 2 };
+    { if ((a - b).get() != 3) { return 1; } }
+    if (drops != 1) { return 2; }
+    { if ((a - b) * 7 != 21) { return 3; } }
+    if (drops != 2) { return 4; }
+    return 0;
+}
+
+i32 converted() {
+    drops = 0;
+    {
+        Total one = { .v = 1 };
+        Total all[2] = { { .v = 2 }, { .v = 3 } };
+        Vec<Total> list = Vec<Total>.new();
+        list.push(one);
+        list.push(one);
+        all[0] += one;
+        list[0] += all[1];
+        if (all[0].v != 3 || all[1].v != 3 || list[0].v != 4 || list[1].v != 1) { return 1; }
+        Total sum = one;
+        sum += one;
+        if (sum.v != 2 || one.v != 1) { return 2; }
+        if (sum < one || !(one < sum)) { return 3; }
+    }
+    // The casts only borrow the `Step`s, which go with the block.
+    return drops == 3 ? 0 : 4;
+}
+
+// A `u8` result widens without a sign, whatever the struct holds.
+i32 unsigned_result() {
+    Small s = { .v = 100 };
+    i64 wide = s + s;
+    if (wide != 200 || (i64)(s + s) != 200) { return 1; }
+    if ((s + s) < 150 || (s + s) >> 1 != 100) { return 2; }
+    Small t = { .v = 200 };
+    wide = -t;
+    if (wide != 200) { return 3; }
+    return 0;
+}
+
+i32 generic() {
+    Cell<i64> c = { .v = 4 };
+    if ((c + c) * 10 != 40) { return 1; }
+    if (sized((i64)1) != 18 || sized((i16)1) != 6) { return 2; }
+    return 0;
+}
+
+i32 main() {
+    i32 failed = binary();
+    if (failed != 0) { return failed; }
+    failed = unary();
+    if (failed != 0) { return 10 + failed; }
+    drops = 0;
+    failed = owned();
+    if (failed != 0) { return 20 + failed; }
+    failed = unsigned_result();
+    if (failed != 0) { return 30 + failed; }
+    failed = generic();
+    if (failed != 0) { return 40 + failed; }
+    failed = converted();
+    return failed == 0 ? 0 : 50 + failed;
+}

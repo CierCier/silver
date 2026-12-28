@@ -1,0 +1,62 @@
+// safety: run-pass
+// A method call runs the instance that it was checked with, whatever the caller
+// calls its own type parameters. `T` and `U` are also types of the program.
+struct T { i8 a; i8 b; i8 c; }
+struct U { i8[5] all; }
+
+struct S { i32 n; }
+impl S {
+    i64 size<U>(&self, U _x) { return @size(U); }
+    // The result is all that names the type parameter.
+    Tag<U> tag<U>(&self) { return { .n = @size(U) }; }
+    Tag<U> stat<U>() { return { .n = 100 + @size(U) }; }
+}
+struct Tag<T> { i64 n; }
+impl<T> Tag<T> {
+    Tag<T> make() { return { .n = @size(T) }; }
+    Tag<T> again(&self) { Tag<T> other = Tag.make(); return { .n = self.n + other.n }; }
+    i64 two<U>(U _u) { return @size(T) * 10 + @size(U); }
+    i64 with<U>(&self, U _u) { return self.n * 10 + @size(U); }
+}
+
+i64 own_t<T>(&S s, T x) { return s.size(x); }
+i64 own_u<U>(&S s, U x) { return s.size(x); }
+i64 own_p<P>(&S s, P x) { return s.size(x); }
+i64 owner_t<T>() { Tag<T> tag = Tag.make(); return tag.again().n; }
+i64 owner_u<U>() { Tag<U> tag = Tag.make(); return tag.again().n; }
+i64 owner_p<P>() { Tag<P> tag = Tag.make(); return tag.again().n; }
+i64 result<T>(&S s) { Tag<T> a = s.tag(); Tag<T> b = S.stat(); return a.n * 1000 + b.n; }
+// The caller's names are those of the owner and the method, exchanged.
+i64 both<U, T>(U _u, T t) {
+    Tag<U> tag = Tag.make();
+    return tag.with(t) * 100 + Tag<U>.two(t);
+}
+
+struct Pair<A, B> { A a; B b; }
+impl<A{Copy}, B{Copy}> Pair<A, B> {
+    Pair<B, A> swap(&self) { return { .a = self.b, .b = self.a }; }
+    i64 id<C>(&self, C _c) { return @size(A) * 100 + @size(B) * 10 + @size(C); }
+    i64 swapped<C>(&self, C c) { return self.swap().id(c); }
+}
+i64 exchanged<B{Copy}, A{Copy}>(B p, A q) {
+    Pair<B, A> pair = { .a = p, .b = q };
+    return pair.swapped(p) * 1000 + pair.swap().swap().id(q);
+}
+
+i32 main() {
+    S s = { .n = 1 };
+    T t = { .a = 1, .b = 2, .c = 3 };
+    U u = { .all = {1, 2, 3, 4, 5} };
+    i64 whole = 1;
+    i16 small = 1;
+    if (own_t(&s, whole) != 8 || own_u(&s, whole) != 8 || own_p(&s, whole) != 8) { return 1; }
+    if (own_t(&s, t) != 3 || own_u(&s, t) != 3 || own_p(&s, t) != 3) { return 2; }
+    if (own_t(&s, u) != 5 || own_u(&s, u) != 5 || own_p(&s, u) != 5) { return 3; }
+    if (owner_t<i64>() != 16 || owner_u<i64>() != 16 || owner_p<i64>() != 16) { return 4; }
+    if (owner_t<T>() != 6 || owner_u<T>() != 6 || owner_p<T>() != 6) { return 5; }
+    if (owner_t<U>() != 10 || owner_u<U>() != 10 || owner_p<U>() != 10) { return 6; }
+    if (result<i64>(&s) != 8108 || result<T>(&s) != 3103 || result<U>(&s) != 5105) { return 7; }
+    if (both(t, u) != 3535 || both(u, t) != 5353 || both(small, whole) != 2828) { return 8; }
+    if (exchanged(whole, small) != 288822 || exchanged(small, whole) != 822288) { return 9; }
+    return 0;
+}

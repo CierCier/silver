@@ -15,6 +15,7 @@ use crate::codegen::abi::AbiHandler;
 use crate::debug_info::DebugContext;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
+use crate::semantic::methods::{ImplTemplate, LateMethods};
 use crate::semantic::monomorph::{ImportedTemplates, Lineage};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::types::Type;
@@ -36,6 +37,19 @@ pub(crate) struct FreeFunctionSig {
     pub(crate) params: Vec<String>,
     pub(crate) return_type: Option<String>,
     pub(crate) is_variadic: bool,
+    /// Of an instance: the method with type parameters that it is one of.
+    pub(crate) declaration: Option<String>,
+}
+
+/// How a method call says which method it means.
+#[derive(Clone, Copy)]
+pub(crate) enum CalledMethod<'a> {
+    /// By what type checking recorded. Without a record, the method has no type
+    /// parameters.
+    Checked(&'a ast::MethodSlot),
+    /// By name, in a call that code generation makes up or that is built in for
+    /// type checking. It is a method of the trait, if one is given.
+    Named(Option<&'a str>),
 }
 
 impl PartialEq for FunctionSig {
@@ -147,14 +161,11 @@ impl SanitizeConfig {
     }
 }
 
-/// Whether the bounds of an impl hold for its type parameters.
-pub type ImplApplies<'a> = &'a dyn Fn(&ast::ImplItem, &HashMap<String, crate::types::Type>) -> bool;
-
-/// A method of a generic impl for the type of one receiver.
+/// A method with type parameters for one set of type arguments.
 #[derive(Clone)]
 pub(crate) struct GenericMethod {
-    template: std::rc::Rc<ast::ImplItem>,
-    /// The method among the items of `template`.
+    template: std::sync::Arc<ImplTemplate>,
+    /// The method among those of `template`.
     index: usize,
     base: String,
     owner: String,
@@ -171,7 +182,7 @@ pub struct CodegenInput<'a> {
     pub imported_modules: &'a [ModuleArtifact],
     /// The generic declarations of `imported_modules`.
     pub imported_templates: &'a ImportedTemplates,
-    pub impl_applies: ImplApplies<'a>,
+    pub methods: &'a LateMethods,
     pub ownership: &'a crate::semantic::init_plan::ProgramInitPlan,
     /// The path and text of the main source file.
     pub source: (&'a Path, &'a str),
@@ -274,8 +285,8 @@ pub struct LlvmIrGenerator<'ctx> {
     /// Shared so per-call scans (every drop-glue lookup walks them) copy
     /// pointers, not impl bodies.
     /// By the name of the type.
-    pub(crate) generic_impl_templates: HashMap<String, Vec<std::rc::Rc<ast::ImplItem>>>,
-    pub(crate) impl_applies: ImplApplies<'ctx>,
+    pub(crate) generic_impl_templates: HashMap<String, Vec<std::sync::Arc<ImplTemplate>>>,
+    pub(crate) methods: &'ctx LateMethods,
     pub(crate) imported_templates: &'ctx ImportedTemplates,
     /// Generic free-function templates (functions with `generics`), keyed by
     /// name. The lazy generic-impl instantiation path emits nested instances

@@ -23,6 +23,7 @@ use crate::module_artifact::ModuleCodeArtifacts;
 use crate::module_loader::{ModuleLoader, ResolvedSourceImportKind};
 use crate::parser::ast;
 use crate::semantic::linter::WarningConfig;
+use crate::semantic::methods::LateMethods;
 
 /// The names of the leading counters of [`CodegenElements`]; type aliases,
 /// the last one, only count towards the total.
@@ -888,11 +889,12 @@ fn compile_module(
     );
 
     let temp_o = std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
+    let methods = LateMethods::new(&unit.program, &unit.imported_templates.items, std::mem::take(&mut unit.checker));
     let input = CodegenInput {
         program: &unit.program,
         imported_modules: &unit.imported_modules,
         imported_templates: &unit.imported_templates,
-        impl_applies: &|impl_item, mapping| unit.checker.impl_applies(impl_item, mapping),
+        methods: &methods,
         ownership: &unit.init_plan,
         source: (path, &src),
         options: CodegenOptions {

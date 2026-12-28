@@ -3,6 +3,7 @@
 //! `T`, typed from `Dispose`'s signature; a method no bound provides is an
 //! error that names the bounds, never a guess from the call site.
 
+use super::overload::MethodSite;
 use super::{
     ImplicitMethodReq, MethodCallStyle, TypeChecker, TypeError, record_contextual_literal_types,
 };
@@ -25,6 +26,10 @@ pub(super) struct BoundMethodSig {
     /// inferred from each call's arguments.
     type_params: Vec<String>,
 }
+
+/// The trait whose method a call means, and what the call binds the method's
+/// own type parameters to.
+pub(super) type TraitMethod = (String, Vec<(String, Type)>);
 
 /// A trait's methods, type parameters and supertraits, for bound lookup.
 #[derive(Debug, Clone, Default)]
@@ -430,8 +435,9 @@ impl TypeChecker {
         &mut self,
         object_ty: &Type,
         index: &ast::Expression,
-        span: Span,
+        site: MethodSite,
     ) -> Option<Type> {
+        let span = site.span;
         let method = ast::Identifier { name: "__index_get".to_string(), span };
         let param = self.bounded_receiver_name(object_ty)?;
         let declares = |bound: &DeclaredBound| {
@@ -443,7 +449,7 @@ impl TypeChecker {
             return None;
         }
         let index_ty = self.check_expr_with_literal_naturals(index);
-        let element = self.resolve_bound_method(
+        let (element, chosen) = self.resolve_bound_method(
             object_ty,
             &param,
             &method,
@@ -453,19 +459,36 @@ impl TypeChecker {
             span,
         );
         // Each instantiation needs the concrete `__index_get` generated.
-        self.current_implicit_method_reqs.push(ImplicitMethodReq {
-            receiver: object_ty.clone(),
-            name: method.name,
-            args: vec![index_ty],
-            style: MethodCallStyle::Instance,
-            origin_span: span,
-        });
+        let style = MethodCallStyle::Instance;
+        self.require_method(object_ty, &method.name, vec![index_ty], chosen, style, site);
         Some(element)
     }
 
+    /// Records a call of a type parameter's method. Each instance has to have
+    /// one, and calls its own.
+    pub(super) fn require_method(
+        &mut self,
+        receiver: &Type,
+        name: &str,
+        arguments: Vec<Type>,
+        chosen: Option<TraitMethod>,
+        style: MethodCallStyle,
+        site: MethodSite,
+    ) {
+        let is_static = style == MethodCallStyle::Static;
+        let (of_trait, type_arguments) = chosen.map_or((None, Vec::new()), |chosen| (Some(chosen.0), chosen.1));
+        let method = ast::BoundMethod { receiver: receiver.clone(), is_static, of_trait, arguments, type_arguments };
+        if let Some(methods) = site.methods {
+            let choice = ast::MethodChoice::Bound(method.clone());
+            methods.set(ast::MethodCallee { name: name.to_string(), choice });
+        }
+        let name = name.to_string();
+        self.current_implicit_method_reqs.push(ImplicitMethodReq { name, method, origin_span: site.span });
+    }
+
     /// Types a method call on a bounded type parameter from the one bound
-    /// that declares the method. Reports an error when no bound (or more than
-    /// one) provides it.
+    /// that declares the method, and returns which one it is. Reports an error
+    /// when no bound (or more than one) provides it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_bound_method(
         &mut self,
@@ -476,7 +499,7 @@ impl TypeChecker {
         arg_types: &[Type],
         style: MethodCallStyle,
         span: Span,
-    ) -> Type {
+    ) -> (Type, Option<TraitMethod>) {
         let bounds = self.expanded_bounds(param);
         let is_callable = |sig: &&BoundMethodSig| sig.has_receiver == (style == MethodCallStyle::Instance);
         let mut found: Vec<(DeclaredBound, BoundMethodSig, Vec<String>)> = Vec::new();
@@ -510,7 +533,7 @@ impl TypeChecker {
                     message: msg::method_not_in_bounds(param, &method.name, &bound_names, &providers),
                     span,
                 });
-                Type::Unknown
+                (Type::Unknown, None)
             }
             1 => {
                 let (bound, method_sig, trait_params) = found.remove(0);
@@ -552,7 +575,7 @@ impl TypeChecker {
                                 ),
                                 span,
                             });
-                            return Type::Unknown;
+                            return (Type::Unknown, None);
                         }
                     }
                     params = params.iter().map(|p| p.substitute(&inferred)).collect();
@@ -567,7 +590,7 @@ impl TypeChecker {
                         ),
                         span,
                     });
-                    return Type::Unknown;
+                    return (Type::Unknown, None);
                 }
                 for ((param_ty, arg_ty), argument) in params.iter().zip(arg_types).zip(arguments) {
                     // A literal takes its type from the parameter (`give(5)`
@@ -591,7 +614,10 @@ impl TypeChecker {
                 }
                 record_contextual_literal_types(arguments, &params, None);
                 let ret = method_sig.return_type.substitute(&mapping);
-                if inferred.is_empty() { ret } else { ret.substitute(&inferred) }
+                let ret = if inferred.is_empty() { ret } else { ret.substitute(&inferred) };
+                let own = method_sig.type_params.into_iter().zip(&fresh_params);
+                let type_arguments = own.map(|(name, fresh)| (name, inferred[fresh].clone())).collect();
+                (ret, Some((bound.trait_name, type_arguments)))
             }
             _ => {
                 let names: Vec<String> = found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();
@@ -599,7 +625,7 @@ impl TypeChecker {
                     message: msg::bound_method_ambiguous(param, &method.name, &names),
                     span,
                 });
-                Type::Unknown
+                (Type::Unknown, None)
             }
         }
     }

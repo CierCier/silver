@@ -265,7 +265,8 @@ Arithmetic, bitwise and comparison operators read a reference to a number,
 `a < b` on two `&i64` compares the numbers. `==` and `!=` between two
 references still compare addresses; a reference compared with a value
 (`x == 0`) reads through. Raw pointers are not dereferenced this way:
-`p + 1` stays pointer arithmetic.
+`p + 1` stays pointer arithmetic. An [overloaded operator](#7-operator-overloading--custom-protocols)
+takes a reference on the left as a method call does: `m + n` works on an `&M m`.
 
 Prefer `&T`/`&mut T` whenever the callee borrows caller-owned data; reserve
 raw pointers for FFI, manual address arithmetic, and state owned by the
@@ -1098,6 +1099,8 @@ it: the operand's owner still drops it, so the block can neither move out of it
 nor change it. A temporary operand is dropped with the scope. `(Type)view` converts the value a
 reference refers to, while a raw pointer converts as an address. Casts of a
 generic type may use its parameters, and importing a module brings its casts.
+If `S<T>` defines both `cast T` and `cast i64`, converting an `S<i64>` to
+`i64` is ambiguous. The compiler reports both casts.
 
 #### Implicit conversions
 
@@ -1167,6 +1170,16 @@ i32 res = add(10, 20);           // direct call
 f64 dist = point.magnitude();    // method call (passes self pointer)
 Vector2 v = Vector2.new(1, 2);   // static method (no self param)
 ```
+
+A method must give its own type and constant parameters names distinct from
+those of the enclosing impl or trait. Inside `impl<T> Box<T>`, write
+`i64 size<U>(&self, U value)` so `@size(T)` and `@size(U)` identify the
+receiver’s element type and the argument type respectively.
+
+If a type and a trait it implements both provide an equally good match for
+`x.name()`, the call is ambiguous. This also applies inside a function with
+a bound such as `T{Named}` when the concrete type of `x` is known. Rename
+one method or give it a distinct parameter list.
 
 ### Lambdas
 
@@ -1518,6 +1531,21 @@ blocks or via standard traits from `std/ops.ag`.
 | `c[i]` (read) | `__index_get(Self*, i64) -> Item` | `IndexedAccess<Container>` |
 | `c[i] = v` (write) | `__index_set(Self*, i64, Item)` | `IndexedAccess<Container>` |
 | `(Target) val` | `cast Target(Self) -> Target` | Custom `cast` block |
+
+A method outside of these traits can return another type than `Self`, which is
+then the type of the expression. In a generic body, `x + x` on a `T` is a `T`, so
+a call with a type whose `+` returns something else is an error:
+
+```silver
+struct Money { i64 cents; }
+impl Money { i64 __add(&self, Money o) { return self.cents + o.cents; } }
+
+T twice<T{Copy}>(T x) { return x + x; }
+
+Money m = { .cents = 5 };
+i64 cents = (m + m) * 2;   // 20
+twice(m);                  // error: '+' on 'Money' returns 'i64', not 'Money'
+```
 
 ### Iterator Protocol
 

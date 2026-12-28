@@ -1,6 +1,7 @@
 //! Call expressions: what is being called, and the checks each form adds
 //! around overload resolution.
 
+use super::overload::MethodSite;
 use super::*;
 
 /// `name(P, Q)`, as overload errors list a candidate.
@@ -342,7 +343,7 @@ impl TypeChecker {
             self.error(msg::packed_field_method(&method.name, &receiver_ty), expr.span);
             return Type::Unknown;
         }
-        self.resolve_method_overload(&receiver_ty, method, arguments, style, expected, chain.as_ref(), expr.span)
+        self.resolve_method_overload(&receiver_ty, method, arguments, style, expected, chain.as_ref(), MethodSite::of(expr, expr.span))
     }
 
     /// `Enum.Variant(...)`.
