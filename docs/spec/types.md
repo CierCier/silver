@@ -217,7 +217,11 @@ give `T`. Other widths and non-integer operands are errors.
 Tests: `numeric_cast_ok`, `numeric_cast_low`, `numeric_cast_same`, `numeric_cast_bits_*`
 
 **`conv.text`** Decimal text in a `str` or `String` converts to a number through
-`Result<T, CastError>`. Malformed input gives `CastError.InvalidText`.
+`Result<T, CastError>`. Malformed input, including leading or trailing
+whitespace, gives `CastError.InvalidText`. Floating-point conversions round
+directly to the nearest value of the destination type, breaking ties toward
+an even significand. A result that rounds to zero retains its sign.
+Overflow gives `CastError.OutOfRange`.
 `String(n)` formats a number or boolean into an owned string. `str(n)` is
 an error because a borrowed string cannot own the formatted text.
 

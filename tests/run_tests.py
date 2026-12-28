@@ -343,10 +343,13 @@ def get_test_stdin(name: str) -> Optional[bytes]:
     if name == "scanner_test":
         return b"\xef\xbb\xbf3\n10 -20 caf\xc3\xa9\nlast line\n"
     elif name == "scanner_wide_test":
+        # 1024 finite doubles from Random(733).randbytes(8), big endian,
+        # formatted with repr, followed by fixed rounding boundaries.
+        vectors = Path(__file__).with_name("decimal_vectors.txt").read_bytes()
         return (
             b"-5 -300 70000 -9000000000 170141183460469231731687303715884105727 255 65000 4000000000 "
             b"18446744073709551615 340282366920938463463374607431768211455 300 -40000 256 -1 3.5 -2.25 1e3 true false hello\n"
-        )
+        ) + vectors + b"1" + b"0" * 1000000 + b"e-1000000 4607182418800017408\n"
     return None
 
 

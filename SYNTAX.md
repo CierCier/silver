@@ -1090,6 +1090,10 @@ i64 port = i64("8080") ? 80;
 String digits = String(count);
 ```
 
+Numeric casts read the entire string. Surrounding whitespace gives
+`CastError.InvalidText`. A decimal such as `f32("0.1")` rounds directly to
+the nearest destination value, with ties to even.
+
 Float-to-integer calls truncate toward zero and fail for NaN, infinity or
 a result outside the destination range. Integer conversions to `char` and
 unit enums check for a Unicode scalar or a declared tag. In a generic body,

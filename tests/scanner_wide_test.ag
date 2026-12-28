@@ -75,6 +75,20 @@ i32 main() {
     check(owned.equals("hello!"), "String still owns its buffer after cast");
     owned.drop();
 
+    i64 count = 0;
+    bool rounded = true;
+    bool roundtrip = true;
+    while (s.has_next()) {
+        f64 value = s.next_f64();
+        u64 expected = s.next_u64();
+        if (*(u64*)&value != expected) { rounded = false; }
+        String printed = String(value);
+        f64 parsed = f64(printed).unwrap();
+        if (*(u64*)&parsed != expected) { roundtrip = false; }
+        count += 1;
+    }
+    check(count == 1034 && rounded, "decimal vectors match Python bits");
+    check(roundtrip, "formatted f64 values round trip");
     check(s.good(), "scanner good() at end");
     s.drop();
 

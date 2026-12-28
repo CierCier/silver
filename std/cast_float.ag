@@ -1,33 +1,34 @@
 import std.cast_error;
 import std.result;
-import std.io.scanner;
-import std.math { is_finite };
+import std.decimal;
+import std.mem.memory;
 
-/// Parses one complete numeric token using the scanner's decimal syntax.
+/// Rounds one complete decimal to f64, rejecting malformed text and overflow.
 Result<f64, CastError> __silver_parse_f64(str text) {
-    if (text == null) { return Err(CastError.InvalidText); }
-    Scanner input = Scanner.from_str(text);
-    f64 value = input.next_f64();
-    if (!input.good() || input.has_next()) { return Err(CastError.InvalidText); }
-    if (!is_finite(value)) { return Err(CastError.OutOfRange); }
-    return Ok(value);
+    DecimalResult value = parse_decimal_bits((u8*)text, strlen(text), 53);
+    if (!value.valid) { return Err(CastError.InvalidText); }
+    if (value.overflow) { return Err(CastError.OutOfRange); }
+    u64 bits = (u64)value.bits;
+    return Ok(*(f64*)&bits);
 }
 
-/// Parses one complete numeric token and checks the narrower range.
+/// Rounds one complete decimal to f32, rejecting malformed text and overflow.
 Result<f32, CastError> __silver_parse_f32(str text) {
-    match __silver_parse_f64(text) {
-        Ok(value): {
-            f32 narrow = (f32)value;
-            if (!is_finite(narrow)) { return Err(CastError.OutOfRange); }
-            return Ok(narrow);
-        }
-        Err(e): { return Err(e); }
-    }
+    DecimalResult value = parse_decimal_bits((u8*)text, strlen(text), 24);
+    if (!value.valid) { return Err(CastError.InvalidText); }
+    if (value.overflow) { return Err(CastError.OutOfRange); }
+    u32 bits = (u32)value.bits;
+    return Ok(*(f32*)&bits);
 }
 
 if (!@cfg(os.wasi)) {
-/// Widens the scanner's parsed decimal value on targets with extended floats.
+
+/// Rounds one complete decimal to f80, rejecting malformed text and overflow.
 Result<f80, CastError> __silver_parse_f80(str text) {
-    return match __silver_parse_f64(text) { Ok(v): Ok((f80)v), Err(e): Err(e) };
+    DecimalResult value = parse_decimal_bits((u8*)text, strlen(text), 64);
+    if (!value.valid) { return Err(CastError.InvalidText); }
+    if (value.overflow) { return Err(CastError.OutOfRange); }
+    u128 bits = (u128)value.bits;
+    return Ok(*(f80*)&bits);
 }
 }
