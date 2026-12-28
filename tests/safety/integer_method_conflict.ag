@@ -1,0 +1,25 @@
+// safety: compile-fail
+// error: `checked_add` is a built-in method of `i64`; give this method another name
+// error: `low_bits` is a built-in method of `u8`; give this method another name
+// error: `checked_abs` is a built-in method of `i8`; give this method another name
+//
+// No trait can give an integer type a second method with a built-in's name.
+import std.result;
+
+trait Odd {
+    Result<Self, MathError> checked_add(self, Self other);
+}
+impl Odd for i64 {
+    Result<i64, MathError> checked_add(self, i64 other) { return Ok(42); }
+}
+
+trait Low { u8 low_bits(&self); }
+impl Low for u8 { u8 low_bits(&self) { return 1; } }
+
+trait Size {
+    Result<Self, MathError> checked_abs(self) { return Err(MathError.Overflow); }
+}
+impl Size for i8 {}
+impl Size for u8 {}    // an unsigned type has no built-in one
+
+i32 main() { return 0; }

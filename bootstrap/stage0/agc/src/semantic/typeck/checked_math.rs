@@ -19,6 +19,10 @@ impl TypeChecker {
             P::I8 | P::I16 | P::I32 | P::I64 | P::I128 | P::U8 | P::U16 | P::U32 | P::U64 | P::U128
         );
         if !is_int {
+            // `f64` has no built-in one, so a trait can declare it.
+            if self.methods.contains_key(&(self.method_key(&recv), method.name.clone())) {
+                return None;
+            }
             for arg in arguments {
                 self.check_expr(arg, None);
             }
@@ -59,25 +63,10 @@ impl TypeChecker {
             }
             Op::Shl | Op::Shr => {
                 let arg = &arguments[0];
-                let checked = self.check_expr(arg, None);
-                let arg_ty = self.deref_primitive_operand(checked);
-                let arg_is_int = matches!(
-                    arg_ty,
-                    Type::Primitive(
-                        P::I8
-                            | P::I16
-                            | P::I32
-                            | P::I64
-                            | P::I128
-                            | P::U8
-                            | P::U16
-                            | P::U32
-                            | P::U64
-                            | P::U128
-                    )
-                );
-                if arg_ty != Type::Unknown && !arg_is_int {
-                    self.error(msg::checked_math_shift_non_integer(&method.name, &arg_ty), arg.span);
+                let checked = self.check_expr(arg, Some(&Type::Primitive(P::U32)));
+                let count = self.deref_primitive_operand(checked);
+                if !matches!(count, Type::Primitive(P::U8 | P::U16 | P::U32) | Type::Unknown) {
+                    self.error(msg::checked_math_shift_count(&method.name, &count), arg.span);
                     return Some(Type::Unknown);
                 }
             }
@@ -105,5 +94,26 @@ impl TypeChecker {
                 },
             ],
         })
+    }
+
+    /// Rejects a method that would hide a built-in one of the integer types.
+    /// `std.integer` declares the built-in ones for generic code.
+    pub(super) fn check_built_in_conflict(&mut self, self_ty: &Type, method: &ast::Identifier) {
+        let Type::Primitive(prim) = self_ty else {
+            return;
+        };
+        let Some((_, signed)) = Self::integer_layout(prim).filter(|_| *prim != P::Char) else {
+            return;
+        };
+        let built_in = match Op::from_method_name(&method.name) {
+            Some(Op::Abs) => signed,
+            Some(_) => true,
+            None => matches!(method.name.as_str(), "low_bits" | "same_bits"),
+        };
+        let in_std = crate::lexer::source_file(method.span.file)
+            .is_some_and(|file| std::path::Path::new(&file.path).ends_with("std/integer.ag"));
+        if built_in && !in_std {
+            self.error(msg::built_in_method_conflict(&method.name, self_ty), method.span);
+        }
     }
 }
