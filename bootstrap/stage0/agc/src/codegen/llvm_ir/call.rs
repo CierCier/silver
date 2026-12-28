@@ -251,7 +251,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for (index, argument) in arguments.iter().enumerate() {
             let parameter = func_type.parameters.get(index);
             let mut value = if parameter.is_some_and(is_reference_type) {
-                self.emit_reference_argument(argument)?
+                self.emit_reference_argument(argument, parameter)?
             } else {
                 self.emit_value_with_target(argument, parameter)?
             };
@@ -509,7 +509,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let semantic_reference = parameter.is_some_and(is_reference_type);
         let by_address = auto_borrow && parameter.is_some_and(is_address_type);
         let mut value = if semantic_reference {
-            self.emit_reference_argument(argument)?
+            self.emit_reference_argument(argument, parameter)?
         } else if by_address
             && self.resolve_argument_type(argument).is_some_and(|ty| {
                 !is_address_type(&ty)

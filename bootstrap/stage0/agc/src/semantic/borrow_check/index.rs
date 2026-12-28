@@ -7,12 +7,14 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::lexer::Span;
-use crate::module_artifact::ModuleArtifact;
+use crate::module_artifact::{ExportKind, ModuleArtifact, function_signature};
 use crate::parser::ast;
 use crate::semantic::LAMBDA_TYPE_PREFIX;
 use crate::semantic::move_check::Facts;
 use crate::semantic::typeck::{CallSiteKey, CallableIdentity, MethodCallKey, ResolvedCallable};
 use crate::types::Type;
+
+use super::flows::{Flow, Summaries};
 
 /// A function, method or trait method a call can reach.
 #[derive(Clone, Copy)]
@@ -23,8 +25,10 @@ pub(super) struct Callable<'a> {
     pub(super) body: Option<&'a ast::Block>,
     /// It is called on a receiver, its first parameter.
     pub(super) takes_receiver: bool,
+    /// What its module says that a call stores, when that has no body here.
+    pub(super) published: Option<&'a [Flow]>,
     /// Its own type parameters, then its impl's.
-    generics: [Option<&'a ast::Generics>; 2],
+    pub(super) generics: [Option<&'a ast::Generics>; 2],
 }
 
 /// Where a view that a lambda keeps came from.
@@ -63,6 +67,55 @@ impl Callable<'_> {
     }
 }
 
+/// A function or method of a cached module, which has a signature but no body
+/// here.
+pub(super) struct Imported {
+    /// The type a method belongs to.
+    owner: Option<String>,
+    name: String,
+    declared: Vec<Type>,
+    parameters: Vec<ast::Parameter>,
+    return_type: ast::Type,
+    flows: Option<Vec<Flow>>,
+}
+
+impl Imported {
+    pub(super) fn collect(modules: &[ModuleArtifact]) -> Vec<Imported> {
+        let exports = modules.iter().flat_map(|module| module.exports.iter().map(move |export| (module, export)));
+        let functions = exports.filter(|(_, export)| export.kind == ExportKind::Function);
+        let signatures = functions.filter_map(|(module, export)| {
+            let (declared, return_type) = crate::types::parse_canonical_function_signature(&export.signature).ok()?;
+            let (owner, name) = match export.name.split_once("::") {
+                Some((owner, name)) => (Some(Type::from_canonical_key(owner).ok()?), name),
+                None => (None, export.name.as_str()),
+            };
+            let link_name = export.link_name.as_ref();
+            let flows = module.view_flows.iter().find(|(symbol, _)| Some(symbol) == link_name);
+            Some(Imported {
+                owner: owner.as_ref().and_then(owner_name).map(str::to_string),
+                name: name.to_string(),
+                parameters: crate::semantic::typeck::placeholder_parameters(&declared),
+                declared,
+                return_type: return_type.to_ast(),
+                flows: flows.map(|(_, flows)| flows.clone()),
+            })
+        });
+        signatures.collect()
+    }
+
+    fn callable(&self) -> Callable<'_> {
+        Callable {
+            name: &self.name,
+            parameters: &self.parameters,
+            return_type: Some(&self.return_type),
+            body: None,
+            takes_receiver: self.owner.is_some(),
+            published: self.flows.as_deref(),
+            generics: [None, None],
+        }
+    }
+}
+
 /// Which borrows count, for `Index::holds`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Holds {
@@ -75,6 +128,21 @@ enum Holds {
     /// `View` for a type as its declaration spells it: type parameters stay
     /// opaque, so `Optional<T>` holds none while `SliceIter<T>` does.
     Declared,
+    /// `View` for a type of a generic body, where a type parameter may be one.
+    Possible,
+    /// `Mutable`, in the same way.
+    PossiblyMutable,
+}
+
+impl Holds {
+    fn is_mutable(self) -> bool {
+        matches!(self, Holds::Mutable | Holds::PossiblyMutable)
+    }
+
+    /// Whether a type that nothing declares counts.
+    fn is_possible(self) -> bool {
+        matches!(self, Holds::Possible | Holds::PossiblyMutable)
+    }
 }
 
 struct Members {
@@ -86,6 +154,7 @@ pub(super) struct Index<'a> {
     pub(super) facts: Facts,
     members: FxHashMap<String, Members>,
     callables: FxHashMap<CallableIdentity, Callable<'a>>,
+    imported: &'a [Imported],
     methods: FxHashMap<String, FxHashMap<&'a str, Vec<Callable<'a>>>>,
     trait_methods: FxHashMap<&'a str, Vec<Callable<'a>>>,
     /// The types with a destructor, and whether a bound on one of its type
@@ -98,9 +167,12 @@ pub(super) struct Index<'a> {
     holds: RefCell<FxHashMap<(String, Holds), bool>>,
     /// What each lambda's body keeps, by the lambda's type.
     kept: RefCell<FxHashMap<String, Vec<Kept>>>,
+    summaries: RefCell<Summaries>,
     owned: RefCell<FxHashMap<String, bool>>,
     /// The type parameters of the body being checked.
     type_parameters: RefCell<FxHashSet<String>>,
+    /// Those of them that are functions, with the type each is called as.
+    callable_bounds: RefCell<Vec<(String, Type)>>,
 }
 
 fn site(span: Span) -> CallSiteKey {
@@ -121,6 +193,7 @@ impl<'a> Index<'a> {
     pub(super) fn new(
         program: &'a ast::Program,
         imported_modules: &[ModuleArtifact],
+        imported: &'a [Imported],
         resolved: &'a FxHashMap<CallSiteKey, ResolvedCallable>,
         consuming: &'a FxHashMap<MethodCallKey, bool>,
     ) -> Self {
@@ -137,6 +210,7 @@ impl<'a> Index<'a> {
             facts,
             members,
             callables: FxHashMap::default(),
+            imported,
             methods: FxHashMap::default(),
             trait_methods: FxHashMap::default(),
             destructors: FxHashMap::default(),
@@ -145,11 +219,20 @@ impl<'a> Index<'a> {
             consuming,
             holds: RefCell::default(),
             kept: RefCell::default(),
+            summaries: RefCell::default(),
             owned: RefCell::default(),
             type_parameters: RefCell::default(),
+            callable_bounds: RefCell::default(),
         };
         for item in &program.items {
             index.add_item(item);
+        }
+        for method in imported {
+            let Some(owner) = &method.owner else { continue };
+            let named = index.methods.entry(owner.clone()).or_default().entry(&method.name).or_default();
+            if named.iter().all(|known| known.body.is_none()) {
+                named.push(method.callable());
+            }
         }
         index
     }
@@ -168,6 +251,7 @@ impl<'a> Index<'a> {
                         return_type: function.return_type.as_ref(),
                         body: Some(&function.body),
                         takes_receiver: false,
+                        published: None,
                         generics: [function.generics.as_ref(), None],
                     });
             }
@@ -196,6 +280,7 @@ impl<'a> Index<'a> {
                         return_type: method.return_type.as_ref(),
                         body: Some(&method.body),
                         takes_receiver: method.method_kind != ast::MethodKind::Static,
+                        published: None,
                         generics: [method.generics.as_ref(), implementation.generics.as_ref()],
                     };
                     self.callables
@@ -220,8 +305,10 @@ impl<'a> Index<'a> {
                         name: &method.name.name,
                         parameters: &method.parameters,
                         return_type: method.return_type.as_ref(),
-                        body: method.default_body.as_ref(),
+                        // An impl may have a body of its own.
+                        body: None,
                         takes_receiver,
+                        published: None,
                         generics: [method.generics.as_ref(), None],
                     };
                     self.callables
@@ -238,11 +325,18 @@ impl<'a> Index<'a> {
     pub(super) fn enter_body(&self, generics: &[Option<&ast::Generics>]) {
         let mut names = self.type_parameters.borrow_mut();
         names.clear();
+        *self.callable_bounds.borrow_mut() = callable_bounds(generics);
         for parameter in generics.iter().flatten().flat_map(|generics| &generics.params) {
             if let ast::GenericParam::Type(parameter) = parameter {
                 names.insert(parameter.name.name.clone());
             }
         }
+    }
+
+    /// The function type that a value of `ty` is called as in the body being
+    /// checked.
+    pub(super) fn called_as(&self, ty: &Type) -> Option<Type> {
+        called_as(ty, &self.callable_bounds.borrow())
     }
 
     /// Whether a value of `ty` stores a value of a type parameter's type.
@@ -276,21 +370,49 @@ impl<'a> Index<'a> {
             return_type: function.signature.return_type.as_ref(),
             body: None,
             takes_receiver: false,
+            published: None,
             generics: [None, None],
         });
     }
 
-    /// The function a plain call at `span` runs, when it is declared here.
-    pub(super) fn function(&self, span: Span) -> Option<Callable<'a>> {
+    /// The function that `call` runs, when it is declared here or in a module.
+    pub(super) fn function(&self, call: &ast::Expression) -> Option<Callable<'a>> {
+        let (owner, name) = match call.kind.as_ref() {
+            ast::ExpressionKind::Call { function, .. } => match function.kind.as_ref() {
+                ast::ExpressionKind::Identifier(name) => (None, name.name.as_str()),
+                _ => (None, ""),
+            },
+            ast::ExpressionKind::MethodCall { receiver, method, .. } => {
+                (receiver.ty.get().map(|ty| Type::from_ast(&ty)), method.name.as_str())
+            }
+            _ => (None, ""),
+        };
+        self.resolved_callable(call.span, owner.as_ref().and_then(owner_name), name)
+    }
+
+    fn resolved_callable(&self, span: Span, owner: Option<&str>, name: &str) -> Option<Callable<'a>> {
         let resolved = self.resolved.get(&site(span))?;
-        self.callables.get(&resolved.identity).copied()
+        self.callables.get(&resolved.identity).copied().or_else(|| {
+            let is_method = resolved.identity.is_method;
+            let mut same_name = self.imported.iter().filter(|known| {
+                known.name == name
+                    && known.owner.is_some() == is_method
+                    && (owner.is_none() || known.owner.as_deref() == owner)
+            });
+            let declared = |known: &&Imported| {
+                let declared = known.declared.as_slice();
+                declared == resolved.parameters || declared.get(1..) == Some(&resolved.parameters)
+            };
+            same_name.find(declared).map(Imported::callable)
+        })
     }
 
     /// The method a call at `span` runs. The recorded callee can be the
     /// `into_iter` of a `for` loop over the call, and a generic body's bound
     /// methods have none, so the declarations of that name are next.
     pub(super) fn method(&self, span: Span, receiver: &Type, name: &str) -> Option<Callable<'a>> {
-        if let Some(callable) = self.function(span).filter(|callable| callable.name == name) {
+        let resolved = self.resolved_callable(span, owner_name(receiver), name);
+        if let Some(callable) = resolved.filter(|callable| callable.name == name) {
             return Some(callable);
         }
         let of = |owner: &str| self.methods.get(owner)?.get(name);
@@ -301,8 +423,11 @@ impl<'a> Index<'a> {
                 receiver.strip_refs().sequence_element().and_then(|_| of("Slice"))
             })
             .or_else(|| self.trait_methods.get(name))
-            .and_then(|overloads| overloads.first())
-            .copied()
+            .and_then(|overloads| {
+                let first = *overloads.first()?;
+                // Its signature stands for the others', but not what it does.
+                Some(if overloads.len() == 1 { first } else { Callable { body: None, published: None, ..first } })
+            })
     }
 
     /// Whether the instance call at `span` takes its receiver by value.
@@ -339,6 +464,225 @@ impl<'a> Index<'a> {
         self.holds(ty, Holds::View, &mut FxHashSet::default())
     }
 
+    /// What a call of `callable` stores of its arguments in others, or None if
+    /// that is not known.
+    pub(super) fn flows(&self, callable: Callable<'a>) -> Option<Rc<[Flow]>> {
+        self.summaries.borrow_mut().of(self, callable)
+    }
+
+    /// The flows of `file`'s own functions, each with its module export's name
+    /// and signature.
+    pub(super) fn own_flows(&self, items: &'a [ast::Item], file: u32) -> Vec<(String, String, Vec<Flow>)> {
+        let mut found = Vec::new();
+        let mut publish = |name: String, span: Span, is_method: bool| {
+            let Some(callable) = self.callables.get(&CallableIdentity::from_decl_span(span, is_method)) else { return };
+            let leads = |parameter: &ast::Parameter| {
+                let ty = Type::from_ast(&parameter.param_type);
+                matches!(ty, Type::Pointer { .. }) || self.may_carry(&ty)
+            };
+            if callable.parameters.iter().any(leads)
+                && let Some(flows) = self.flows(*callable)
+            {
+                let signature = function_signature(callable.parameters, callable.return_type);
+                found.push((name, signature, flows.to_vec()));
+            }
+        };
+        for item in items.iter().filter(|item| item.span.file == file) {
+            match &item.kind {
+                ast::ItemKind::Function(function) => {
+                    publish(function.name.name.clone(), function.name.span, false);
+                }
+                ast::ItemKind::Impl(implementation) if implementation.generics.is_none() => {
+                    let owner = Type::from_ast(&implementation.self_type).canonical_key();
+                    for member in &implementation.items {
+                        if let ast::ImplItemKind::Function(method) = member {
+                            publish(format!("{owner}::{}", method.name.name), method.name.span, true);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Whether a value of `ty` can hold a view for some type arguments.
+    pub(super) fn may_carry(&self, ty: &Type) -> bool {
+        self.holds(ty, Holds::Possible, &mut FxHashSet::default())
+    }
+
+    /// Whether a value of `ty` can hold a `&mut` for some type arguments.
+    pub(super) fn may_hold_mutable(&self, ty: &Type) -> bool {
+        self.holds(ty, Holds::PossiblyMutable, &mut FxHashSet::default())
+    }
+
+    /// Whether `ty` spells a view, itself or in a part, so that a call that
+    /// returns it can borrow what it was given.
+    pub(super) fn may_view(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Unknown | Type::Slice { .. } | Type::Reference { .. } | Type::Pointer { .. } => true,
+            Type::Optional { inner } | Type::Array { element: inner, .. } | Type::Task(inner) => self.may_view(inner),
+            Type::Tuple(items) => items.iter().any(|item| self.may_view(item)),
+            Type::Named { generics, .. } => {
+                generics.iter().any(|ty| self.may_view(ty)) || self.holds(ty, Holds::Declared, &mut FxHashSet::default())
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether destroying a value of `ty` can store a view that it holds in a
+    /// place that it leads to.
+    pub(super) fn destructor_stores(&self, ty: &Type) -> bool {
+        self.destructors_of(ty)
+            .into_iter()
+            .any(|(drop, _)| self.flows(drop).is_none_or(|flows| !flows.is_empty()))
+    }
+
+    /// The destructors that destroying a value of `ty` runs, and whether each is
+    /// that of a part of it.
+    pub(super) fn destructors_of(&self, ty: &Type) -> Vec<(Callable<'a>, bool)> {
+        let mut parts = Vec::new();
+        self.collect_parts(ty, &mut parts, &mut FxHashSet::default());
+        let whole = ty.bare_name();
+        parts
+            .iter()
+            .filter(|name| self.destructors.contains_key(*name))
+            .flat_map(|name| {
+                let drops = self.methods.get(name).and_then(|methods| methods.get("drop")).into_iter().flatten();
+                drops.map(move |drop| (*drop, whole != Some(name)))
+            })
+            .collect()
+    }
+
+    /// The names of the types that a value of `ty` is made of.
+    fn collect_parts(&self, ty: &Type, found: &mut Vec<String>, seen: &mut FxHashSet<String>) {
+        match ty {
+            Type::Named { path, generics } => {
+                if !seen.insert(ty.canonical_key()) {
+                    return;
+                }
+                let name = path.last().map(String::as_str).unwrap_or_default();
+                found.push(name.to_string());
+                generics.iter().for_each(|ty| self.collect_parts(ty, found, seen));
+                self.member_types(name, generics).iter().for_each(|ty| self.collect_parts(ty, found, seen));
+            }
+            Type::Optional { inner } | Type::Array { element: inner, .. } => self.collect_parts(inner, found, seen),
+            Type::Tuple(items) => items.iter().for_each(|ty| self.collect_parts(ty, found, seen)),
+            _ => {}
+        }
+    }
+
+    /// Whether a value of `ty` can lead to another of its type.
+    pub(super) fn contains_itself(&self, ty: &Type) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![ty.clone()];
+        while let Some(part) = pending.pop() {
+            match &part {
+                Type::Reference { inner, .. } | Type::Pointer { inner, .. } | Type::Optional { inner }
+                | Type::Array { element: inner, .. } | Type::Slice { element: inner } | Type::Task(inner) => {
+                    pending.push((**inner).clone());
+                }
+                Type::Tuple(items) => pending.extend(items.iter().cloned()),
+                Type::Named { path, generics } => {
+                    if !seen.insert(part.canonical_key()) {
+                        if part == *ty {
+                            return true;
+                        }
+                        continue;
+                    }
+                    pending.extend(generics.iter().cloned());
+                    pending.extend(self.member_types(path.last().map_or("", String::as_str), generics));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether `view` can point into storage that a value of `owner` frees or
+    /// reuses while it lives on: the memory behind its pointers, or a payload.
+    pub(super) fn may_lend(&self, owner: &Type, view: &Type) -> bool {
+        let (mut viewed, mut lent) = (Vec::new(), Vec::new());
+        self.collect_viewed(view, &mut viewed, &mut FxHashSet::default());
+        self.collect_lent(owner, false, &mut lent, &mut FxHashSet::default());
+        let is_open = |ty: &Type| *ty == Type::Unknown || self.holds_type_parameter(ty);
+        !lent.is_empty()
+            && viewed.iter().any(|ty| is_open(ty) || lent.iter().any(|lent| lent == ty || is_open(lent)))
+    }
+
+    /// The types that the views in a value of `ty` point at.
+    fn collect_viewed(&self, ty: &Type, found: &mut Vec<Type>, seen: &mut FxHashSet<String>) {
+        match ty {
+            Type::Reference { inner, .. } | Type::Slice { element: inner } => {
+                found.push((**inner).clone());
+                self.collect_viewed(inner, found, seen);
+            }
+            Type::Optional { inner } | Type::Array { element: inner, .. } => self.collect_viewed(inner, found, seen),
+            Type::Tuple(items) => items.iter().for_each(|ty| self.collect_viewed(ty, found, seen)),
+            Type::Named { path, generics } if seen.insert(ty.canonical_key()) => {
+                let name = path.last().map_or("", String::as_str);
+                generics.iter().for_each(|ty| self.collect_viewed(ty, found, seen));
+                self.member_types(name, generics).iter().for_each(|ty| self.collect_viewed(ty, found, seen));
+            }
+            Type::Named { .. } | Type::Primitive(_) | Type::Unit => {}
+            _ => found.push(Type::Unknown),
+        }
+    }
+
+    /// The types of the values in the storage of `ty` that `may_lend` is about.
+    /// `is_lent` says that `ty` lies in such storage itself.
+    fn collect_lent(&self, ty: &Type, is_lent: bool, found: &mut Vec<Type>, seen: &mut FxHashSet<(String, bool)>) {
+        if is_lent {
+            found.push(ty.clone());
+        }
+        match ty {
+            Type::Pointer { inner, .. } | Type::Optional { inner } => self.collect_lent(inner, true, found, seen),
+            Type::Array { element: inner, .. } => self.collect_lent(inner, is_lent, found, seen),
+            Type::Tuple(items) => items.iter().for_each(|ty| self.collect_lent(ty, is_lent, found, seen)),
+            Type::Named { path, generics } if seen.insert((ty.canonical_key(), is_lent)) => {
+                let name = path.last().map_or("", String::as_str);
+                let is_lent = is_lent || self.facts.variant_payloads.keys().any(|(owner, _)| owner == name);
+                self.member_types(name, generics).iter().for_each(|ty| self.collect_lent(ty, is_lent, found, seen));
+            }
+            _ => {}
+        }
+    }
+
+    /// The type of `field` of a value of `ty`.
+    pub(super) fn member(&self, ty: &Type, field: &str) -> Option<Type> {
+        let Type::Named { path, generics } = ty else { return None };
+        let info = self.facts.struct_fields.get(path.last()?)?;
+        let (_, member) = info.fields.iter().find(|(name, _)| name == field)?;
+        let arguments = info.generic_params.iter().cloned().zip(generics.iter().cloned()).collect();
+        Some(Type::from_ast(member).substitute(&arguments))
+    }
+
+    /// The bodies of the lambdas that a value of `ty` is or holds.
+    pub(super) fn lambdas(&self, ty: &Type) -> Vec<Callable<'a>> {
+        let mut found = Vec::new();
+        self.collect_lambdas(ty, &mut found, &mut FxHashSet::default());
+        found.iter().filter_map(|name| self.methods.get(name)?.get("__call")?.first().copied()).collect()
+    }
+
+    fn collect_lambdas(&self, ty: &Type, found: &mut Vec<String>, seen: &mut FxHashSet<String>) {
+        match ty {
+            Type::Named { path, generics } => {
+                if !seen.insert(ty.canonical_key()) {
+                    return;
+                }
+                let name = path.last().map(String::as_str).unwrap_or_default();
+                found.extend(closure_name(ty).map(str::to_string));
+                generics.iter().for_each(|ty| self.collect_lambdas(ty, found, seen));
+                self.member_types(name, generics).iter().for_each(|ty| self.collect_lambdas(ty, found, seen));
+            }
+            Type::Reference { inner, .. } | Type::Optional { inner } | Type::Array { element: inner, .. } => {
+                self.collect_lambdas(inner, found, seen);
+            }
+            Type::Tuple(items) => items.iter().for_each(|ty| self.collect_lambdas(ty, found, seen)),
+            _ => {}
+        }
+    }
+
     /// Whether a value of `ty` can hold a `Slice` or is a closure that holds a
     /// view: an expired one is reported by its owner's name.
     pub(super) fn holds_slice(&self, ty: &Type) -> bool {
@@ -355,8 +699,12 @@ impl<'a> Index<'a> {
     /// return type holds a borrow of its own (`Slice<T> as_slice(&self)`),
     /// not one a type argument brings (`T get(&self, i64 i)`).
     pub(super) fn returns_view(&self, callable: Callable) -> bool {
-        callable.return_type.is_some_and(|ty| {
-            self.holds(&Type::from_ast(ty), Holds::Declared, &mut FxHashSet::default())
+        // A `*self` receiver borrows nothing, so only a view by itself is
+        // taken to be one of it, and not an iterator's `Optional<Item>`.
+        let is_borrowed = matches!(callable.parameters.first().map(|own| own.param_type.kind.as_ref()),
+            Some(ast::TypeKind::Reference(_)));
+        callable.return_type.map(Type::from_ast).is_some_and(|ty| {
+            self.holds(&ty, Holds::Declared, &mut FxHashSet::default()) || (is_borrowed && self.may_view(&ty))
         })
     }
 
@@ -412,19 +760,7 @@ impl<'a> Index<'a> {
     /// `position` of the function it is given as its parameter `operand`: the
     /// bound takes a reference there, as `Pred{bool(&Item)}` does.
     pub(super) fn lends_argument(&self, callable: Callable, operand: usize, position: usize) -> bool {
-        let mut bounds: Vec<(String, Type)> = Vec::new();
-        for generics in callable.generics.into_iter().flatten() {
-            for parameter in &generics.params {
-                if let ast::GenericParam::Type(parameter) = parameter {
-                    collect_callable_bounds(&parameter.name.name, &parameter.bounds, &mut bounds);
-                }
-            }
-            for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
-                if let ast::WherePredicate::Type { bounded_type, bounds: written } = predicate {
-                    collect_callable_bounds(&Type::from_ast(bounded_type).canonical_key(), written, &mut bounds);
-                }
-            }
-        }
+        let bounds = callable_bounds(&callable.generics);
         let lends = |bound: &Type| {
             let Type::Function { params, .. } = bound else { return false };
             params.get(position).is_some_and(|ty| self.holds(ty, Holds::Declared, &mut FxHashSet::default()))
@@ -475,19 +811,24 @@ impl<'a> Index<'a> {
 
     fn holds(&self, ty: &Type, what: Holds, seen: &mut FxHashSet<String>) -> bool {
         match ty {
-            Type::Slice { .. } => what != Holds::Mutable,
+            Type::Unknown => what.is_possible(),
+            // A slice lends its elements for writing, and those may be views.
+            Type::Slice { element } => !what.is_mutable() || (what.is_possible() && self.holds(element, Holds::Possible, seen)),
             Type::Reference { is_mutable, inner } => match what {
-                Holds::View | Holds::Declared => true,
-                Holds::Mutable => *is_mutable || self.holds(inner, what, seen),
+                Holds::View | Holds::Declared | Holds::Possible => true,
+                Holds::Mutable | Holds::PossiblyMutable => *is_mutable || self.holds(inner, what, seen),
                 Holds::Slice => self.holds(inner, what, seen),
             },
             Type::Array { element: inner, .. } => self.holds(inner, what, seen),
             Type::Optional { inner } => what != Holds::Declared && self.holds(inner, what, seen),
             // A task holds what its launch was given.
-            Type::Task(_) => what == Holds::View,
+            Type::Task(_) => matches!(what, Holds::View | Holds::Possible | Holds::PossiblyMutable),
             Type::Tuple(items) => items.iter().any(|item| self.holds(item, what, seen)),
             Type::Named { path, generics } => {
                 let Some(name) = path.last() else { return false };
+                if !self.members.contains_key(name) && what.is_possible() {
+                    return true;
+                }
                 let key = (ty.canonical_key(), what);
                 if let Some(known) = self.holds.borrow().get(&key) {
                     return *known;
@@ -562,8 +903,33 @@ pub(super) fn owns_storage(ty: &Type) -> bool {
         || matches!(ty, Type::Named { .. })
 }
 
-/// Adds each function type that `bounds` of the type parameter `name` hold.
-fn collect_callable_bounds(name: &str, bounds: &[ast::TraitBound], found: &mut Vec<(String, Type)>) {
-    let types = bounds.iter().flat_map(|bound| bound.trait_ref.generics.iter().flatten());
-    found.extend(types.map(Type::from_ast).filter(|ty| matches!(ty, Type::Function { .. })).map(|ty| (name.to_string(), ty)));
+/// The type parameters of `generics` that a bound such as `F{bool(T)}` makes
+/// callable, with that type.
+pub(super) fn callable_bounds(generics: &[Option<&ast::Generics>]) -> Vec<(String, Type)> {
+    let mut found = Vec::new();
+    let mut collect = |name: &str, bounds: &[ast::TraitBound]| {
+        let types = bounds.iter().flat_map(|bound| bound.trait_ref.generics.iter().flatten()).map(Type::from_ast);
+        let functions = types.filter(|ty| matches!(ty, Type::Function { .. }));
+        found.extend(functions.map(|ty| (name.to_string(), ty)));
+    };
+    for generics in generics.iter().flatten() {
+        for parameter in &generics.params {
+            let ast::GenericParam::Type(parameter) = parameter else { continue };
+            collect(&parameter.name.name, &parameter.bounds);
+        }
+        for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
+            let ast::WherePredicate::Type { bounded_type, bounds } = predicate else { continue };
+            collect(&Type::from_ast(bounded_type).canonical_key(), bounds);
+        }
+    }
+    found
+}
+
+/// The function type that a value of `ty` is called as, given the callable
+/// type parameters.
+pub(super) fn called_as(ty: &Type, bounds: &[(String, Type)]) -> Option<Type> {
+    match ty.strip_refs() {
+        ty @ Type::Function { .. } => Some(ty.clone()),
+        ty => bounds.iter().find(|(name, _)| ty.bare_name() == Some(name)).map(|(_, bound)| bound.clone()),
+    }
 }
