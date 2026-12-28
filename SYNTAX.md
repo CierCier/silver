@@ -230,7 +230,9 @@ void grow(&Vec<i64> v) { v.push(1); } // error: push takes `&mut self`
 ```
 
 A reference to a reference (`&&T`) cannot be written as a parameter, local
-or return type. `&r` of a reference `r` reborrows it as `&T`.
+or return type. `&r` of a reference `r` reborrows it as `&T`. In a generic
+instance whose `T` is a reference, `&x` of a `T x` does refer to `x` itself:
+`v.get_ref(0)` on a `Vec<&i64>` needs `**` to read the number.
 
 ### Raw Pointers
 
@@ -254,6 +256,17 @@ any raw pointer, function pointer, or `str`, and never a reference (`&T` /
 `&mut T`). Writing `let p = null;` without a type context is an error; use an
 annotated declaration (`Ptr<Node> p = null;`) or a pointer cast
 (`let p = Ptr<Node>(null);`).
+
+A raw pointer cannot be stored, returned or cast as a reference. Write `&*p`,
+or `&mut *p`, if `p` points to a live value:
+
+```silver
+&i64 r = p;      // error: a raw pointer does not become a '&i64' on its own
+&i64 r = &*p;    // borrows what `p` points to, which is an unsafe operation
+```
+
+As an argument, a raw pointer still converts to the `&T` or `&mut T` of the
+parameter.
 
 A leading `const` on a pointer qualifies the pointee, not the binding: a
 `const i32*` local can be reassigned to point elsewhere.

@@ -1,0 +1,122 @@
+// safety: compile-fail
+// error: cannot assign to 'by_copy' because it is borrowed
+// error: cannot assign to 'by_swap' because it is borrowed
+// error: cannot assign to 'by_keep' because it is borrowed
+// error: cannot assign to 'by_drive' because it is borrowed
+// error: cannot borrow 'by_reborrow' as mutable more than once at a time
+// error: cannot borrow 'self.own' as mutable more than once at a time
+// error: cannot assign to 'self.last' because it is borrowed
+// error: cannot assign to 'self.count' because it is borrowed
+// error: cannot use 'self.pool' because it was mutably borrowed
+// error: this lambda keeps a view that it is lent only for one call: store a copy of the value instead
+//
+// The unsound twins of `call_stores_view_precise_ok`.
+import std.slice;
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+struct Bag { Vec<&i64> kept; Vec<&i64> spare; Vec<i64> own; [i64] view; i64 count; }
+struct Cell { Optional<i64> last; &i64 seen; }
+struct Pool { i64 hits; }
+struct Job { &mut Pool pool; &i64 id; }
+
+void copy(&mut Holder a, &mut Holder b) { a.r = b.r; }
+void swap_refs(&mut Holder a, &mut Holder b) {
+    &i64 t = a.r;
+    a.r = b.r;
+    b.r = t;
+}
+impl Bag {
+    void keep(&mut self) {
+        for (i64 i = 0; i < self.spare.len(); i += 1) {
+            self.kept.push(self.spare[i]);
+        }
+    }
+    void look(&mut self) { self.view = self.own.as_slice(); }
+    // `look` may have made it a view of memory that `push` frees.
+    i64 grow(&mut self) {
+        [i64] view = self.view;
+        self.own.push(1);
+        return view[0];
+    }
+    // So does a reference to a field that is not one itself.
+    i64 bump(&mut self) {
+        &i64 count = &self.count;
+        self.count = 2;
+        return *count;
+    }
+}
+impl Cell {
+    // `seen` may point into the payload that `last` holds.
+    i64 clear(&mut self) {
+        &i64 seen = self.seen;
+        self.last = None;
+        return *seen;
+    }
+}
+impl Job {
+    // A `&mut` is not copied out of its field.
+    i64 split(&mut self) {
+        &mut Pool first = self.pool;
+        &mut Pool second = self.pool;
+        first.hits = 1;
+        second.hits = 2;
+        return first.hits;
+    }
+}
+void drive(&mut Job a, &mut Job b) { a.id = b.id; a.pool.hits += 1; }
+void lend<F{void(&Holder)}>(F f) {
+    i64 local = 5;
+    Holder h = { .r = &local };
+    f(&h);
+}
+
+i32 main() {
+    i64 n = 1;
+    Holder a = { .r = &n };
+    Holder b = { .r = &n };
+
+    i64 by_copy = 2;
+    b.r = &by_copy;
+    copy(&mut a, &mut b);
+    b.r = &n;
+    by_copy = 3;
+    i64 sum = *a.r;
+
+    i64 by_swap = 2;
+    a.r = &by_swap;
+    swap_refs(&mut a, &mut b);
+    a.r = &n;
+    by_swap = 3;
+    sum += *b.r;
+
+    i64 by_keep = 2;
+    i64 items[1] = { 1 };
+    Bag bag = { .kept = Vec<&i64>.new(), .spare = Vec<&i64>.new(), .own = Vec<i64>.new(), .view = items[:], .count = 0 };
+    bag.spare.push(&by_keep);
+    bag.keep();
+    by_keep = 3;
+    sum += *bag.kept[0];
+
+    Pool p = { .hits = 0 };
+    Pool q = { .hits = 0 };
+    i64 by_drive = 2;
+    Job j = { .pool = &mut p, .id = &n };
+    {
+        Job k = { .pool = &mut q, .id = &by_drive };
+        drive(&mut j, &mut k);
+        drive(&mut j, &mut k);
+    }
+    by_drive = 3;
+    sum += *j.id;
+
+    Holder by_reborrow = { .r = &n };
+    let held = &mut by_reborrow;
+    copy(&mut by_reborrow, &mut b);
+    copy(held, &mut b);
+
+    bag.look();
+    Cell cell = { .last = Some(1), .seen = &n };
+    lend((&Holder h) => { a.r = h.r; });
+    return (i32)(sum + *a.r + bag.grow() + cell.clear() + bag.bump() + j.split());
+}

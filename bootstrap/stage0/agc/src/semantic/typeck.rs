@@ -226,6 +226,9 @@ pub struct TypeChecker {
     struct_defs: HashMap<String, StructDef>,
     enum_defs: HashMap<String, EnumDef>,
     static_vars: Vec<HashSet<String>>,
+    /// The variables inferred from a borrow: `r` of `let r = &x;` has the type
+    /// of a raw pointer, but it is one that the borrow checker follows.
+    borrowed_vars: Vec<HashSet<String>>,
     volatile_vars: Vec<HashSet<String>>,
     volatile_globals: HashSet<String>,
     current_return: Option<Type>,
@@ -1636,7 +1639,13 @@ impl TypeChecker {
                 site_key(span),
                 (inferred.clone(), let_stmt.pattern.span),
             );
+            let is_borrow = matches!(inferred, Type::Pointer { .. }) && self.raw_pointer(init).is_none();
             self.bind_let_pattern(let_stmt, inferred);
+            if let ast::PatternKind::Identifier(name) = &let_stmt.pattern.kind
+                && let Some(scope) = self.borrowed_vars.last_mut().filter(|_| is_borrow)
+            {
+                scope.insert(name.name.clone());
+            }
         }
     }
 
@@ -2030,6 +2039,7 @@ impl TypeChecker {
                 if let Some(Type::Slice { element }) = expected {
                     for element_expr in elements {
                         let item_ty = self.check_expr(element_expr, Some(element));
+                        self.reject_raw_pointer(element_expr, element);
                         if !self.is_assignable(element, &item_ty) {
                             self.error(
                                 format!(
@@ -2081,6 +2091,7 @@ impl TypeChecker {
                 if !self.is_castable(&from, &to) {
                     self.error(msg::invalid_cast(&from, &to), expr.span);
                 }
+                self.reject_raw_pointer(expression, &to);
                 to
             }
             ast::ExpressionKind::Reference { expression, .. } => self.check_address_of(expr, expression),
@@ -2523,6 +2534,7 @@ impl TypeChecker {
                 self.error(msg::GLOBAL_INITIALIZER_NOT_CONSTANT, part.span);
             }
             let init_type = self.check_expr(init, Some(&declared));
+            self.reject_raw_pointer(init, &declared);
             if !self.is_assignable(&declared, &init_type)
                 && !self.is_implicitly_castable(&init_type, &declared)
             {
@@ -3846,9 +3858,66 @@ impl TypeChecker {
         self.has_user_cast(from, to)
     }
 
+    /// Rejects a raw pointer where a reference is stored or returned: nothing
+    /// says that what it points to is alive. An argument still converts (`Q4`). `&place` counts as a borrow, although it
+    /// has the type of a raw pointer.
+    pub(crate) fn reject_raw_pointer(&mut self, value: &ast::Expression, to: &Type) {
+        if let Type::Reference { is_mutable, inner } = to
+            && !matches!(inner.as_ref(), Type::Unknown)
+            && let Some(pointer) = self.raw_pointer(value)
+        {
+            let message = msg::raw_pointer_as_reference(to, *is_mutable, place_text(pointer).as_deref());
+            self.error(message, pointer.span);
+        }
+    }
+
+    /// The part of `value` that gives it a raw pointer, if it has one.
+    fn raw_pointer<'e>(&self, value: &'e ast::Expression) -> Option<&'e ast::Expression> {
+        use ast::ExpressionKind as E;
+        let tail = |block: &'e ast::Block| match block.statements.last().map(|last| &last.kind) {
+            Some(ast::StatementKind::Expression(value)) => self.raw_pointer(value),
+            _ => None,
+        };
+        match value.kind.as_ref() {
+            E::Reference { .. } => return None,
+            E::Ternary { then_expr, else_expr, .. } => {
+                return self.raw_pointer(then_expr).or_else(|| self.raw_pointer(else_expr));
+            }
+            E::If { then_branch, else_branch, .. } => {
+                return tail(then_branch).or_else(|| else_branch.as_ref().and_then(tail));
+            }
+            E::Block(block) => return tail(block),
+            E::Match { arms, .. } => return arms.iter().find_map(|arm| self.raw_pointer(&arm.body)),
+            E::Move(inner) | E::Comptime(inner) => return self.raw_pointer(inner),
+            _ => {}
+        }
+        let ty = value.ty.get()?;
+        if !matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)) {
+            return None;
+        }
+        let is_borrow = match value.kind.as_ref() {
+            E::Identifier(name) => {
+                let scope = self.scopes.iter().rposition(|scope| scope.contains_key(&name.name));
+                scope.is_some_and(|scope| self.borrowed_vars[scope].contains(&name.name))
+            }
+            // A generic function that takes a borrow as its `T` returns one.
+            E::Call { arguments, .. } => {
+                let declared = self.resolved_callables.get(&site_key(value.span)).map(|call| &call.return_type);
+                !matches!(declared, Some(Type::Pointer { .. }))
+                    && arguments.iter().any(|argument| {
+                        argument.ty.get().is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)))
+                            && self.raw_pointer(argument).is_none()
+                    })
+            }
+            _ => false,
+        };
+        (!is_borrow).then_some(value)
+    }
+
     /// Notes that a user-defined cast converts `value` where it is stored, so
-    /// that later passes see the cast written out. The elements of a tuple
-    /// literal are stored one by one.
+    /// that later passes see the cast written out, or rejects a raw pointer that
+    /// is stored as a reference. The elements of a tuple literal are stored one
+    /// by one.
     pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) {
         if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) = (value.kind.as_ref(), from, to) {
             for ((item, from), to) in items.iter().zip(from).zip(to) {
@@ -3856,6 +3925,8 @@ impl TypeChecker {
             }
         } else if from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to) {
             self.implicit_casts.insert(site_key(value.span), (from.clone(), to.clone()));
+        } else {
+            self.reject_raw_pointer(value, to);
         }
     }
 
@@ -6103,12 +6174,14 @@ impl TypeChecker {
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::default());
         self.static_vars.push(HashSet::default());
+        self.borrowed_vars.push(HashSet::default());
         self.volatile_vars.push(HashSet::default());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
         self.static_vars.pop();
+        self.borrowed_vars.pop();
         self.volatile_vars.pop();
     }
 
@@ -6221,7 +6294,7 @@ pub(crate) use rewrite::write_type_arguments;
 pub use rewrite::{Rewrites, populate_inferred_let_types, remove_same_type_casts};
 
 /// The pieces of the signature-only items that stand for imported functions.
-fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
+pub(crate) fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
     types
         .iter()
         .enumerate()

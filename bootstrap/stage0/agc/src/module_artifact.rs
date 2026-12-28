@@ -9,6 +9,7 @@ use crate::lexer::{self, Span};
 use crate::mangling::fnv1a64;
 use crate::parser;
 use crate::parser::ast;
+use crate::semantic::borrow_check::Flow;
 use crate::semantic::monomorph::instance_declaration;
 use crate::semantic::unsafety::UnsafeReason;
 use crate::template_facts::{self, ChosenCalls, TemplateFacts};
@@ -16,7 +17,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x1a";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x1b";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleArtifact {
@@ -52,6 +53,10 @@ pub struct ModuleArtifact {
     /// Link names of the functions that are unsafe to call: that depends on
     /// their bodies, which importers do not see.
     pub unsafe_to_call: Vec<(String, UnsafeReason)>,
+    /// What a call of an exported function stores of its arguments in others,
+    /// by link name. Lists each function whose arguments can lead to a view.
+    #[serde(default)]
+    pub view_flows: Vec<(String, Vec<Flow>)>,
     #[serde(skip)]
     pub artifact_path: Option<PathBuf>,
     /// Active cfg flags of the current build when this artifact was imported.
@@ -405,9 +410,24 @@ impl ModuleArtifact {
             device_bitcode: Vec::new(),
             device_trap_symbols: Vec::new(),
             unsafe_to_call: Vec::new(),
+            view_flows: Vec::new(),
             artifact_path: None,
             active_cfg,
             expanded_templates: None,
+        }
+    }
+
+    /// Records what calls of the exported functions store, each function given
+    /// by name and signature.
+    pub fn record_view_flows(&mut self, functions: Vec<(String, String, Vec<Flow>)>) {
+        for (name, signature, flows) in functions {
+            let export = self
+                .exports
+                .iter()
+                .find(|export| export.is_function() && export.name == name && export.signature == signature);
+            if let Some(link_name) = export.and_then(|export| export.link_name.clone()) {
+                self.view_flows.push((link_name, flows));
+            }
         }
     }
 

@@ -1,0 +1,226 @@
+// safety: compile-fail
+// error: cannot assign to 'by_method' because it is borrowed
+// error: cannot assign to 'by_function' because it is borrowed
+// error: cannot assign to 'by_nested_call' because it is borrowed
+// error: cannot assign to 'by_recursion' because it is borrowed
+// error: cannot assign to 'by_generic' because it is borrowed
+// error: cannot assign to 'by_trait_impl' because it is borrowed
+// error: cannot assign to 'by_trait_bound' because it is borrowed
+// error: cannot assign to 'by_function_pointer' because it is borrowed
+// error: cannot assign to 'by_raw_pointer' because it is borrowed
+// error: cannot assign to 'by_lambda' because it is borrowed
+// error: cannot assign to 'by_passed_lambda' because it is borrowed
+// error: cannot assign to 'by_inner_reference' because it is borrowed
+// error: cannot assign to 'by_argument' because it is borrowed
+// error: cannot assign to 'by_receiver' because it is borrowed
+// error: cannot assign to 'by_items' because it is borrowed
+// error: cannot assign to 'by_destructor' because it is borrowed
+//
+// A call that stores what one argument holds in a place that another, or the
+// same one, leads to leaves the borrow there.
+import std.mem.vec;
+
+struct Pair { &i64 a; &i64 b; }
+struct Both<T> { T a; T b; }
+struct Holder { &i64 r; }
+struct Setter { &mut Holder h; &i64 value; }
+struct Parting { &mut Holder h; &i64 value; }
+impl Drop for Parting { void drop(&mut self) { self.h.r = self.value; } }
+struct Bag { Vec<&i64> kept; Vec<&i64> spare; }
+
+trait Link { void link_all(&mut self); }
+
+impl Pair { void link(&mut self) { self.a = self.b; } }
+impl Link for Pair {
+    void link_all(&mut self) {
+        let value = self.b;
+        self.a = value;
+    }
+}
+impl Holder { void give(&self, &mut Holder to) { to.r = self.r; } }
+impl Setter { void set(&mut self) { self.h.r = self.value; } }
+impl Bag {
+    void keep(&mut self) {
+        self.kept.push(self.spare[0]);
+    }
+}
+
+void link(&mut Pair p) { p.a = p.b; }
+void link_nested(&mut Pair p) { p.link(); }
+void link_recursive(&mut Pair p, i64 depth) {
+    if (depth > 0) { link_recursive(p, depth - 1); return; }
+    p.a = p.b;
+}
+void link_generic<T>(&mut Both<T> p) {
+    T value = move p.b;
+    p.b = move p.a;
+    p.a = move value;
+}
+void link_bound<T{Link}>(&mut T p) { p.link_all(); }
+void link_raw(Pair* p) { p.a = p.b; }
+void link_with<F{void(&mut Pair)}>(&mut Pair p, F f) { f(p); }
+void set_inner(&mut Setter s, &i64 value) { s.h.r = value; }
+
+i64 method() {
+    i64 n = 1;
+    i64 by_method = 2;
+    Pair p = { .a = &n, .b = &by_method };
+    p.link();
+    p.b = &n;
+    by_method = 3;
+    return *p.a;
+}
+
+i64 function() {
+    i64 n = 1;
+    i64 by_function = 2;
+    Pair p = { .a = &n, .b = &by_function };
+    link(&mut p);
+    p.b = &n;
+    by_function = 3;
+    return *p.a;
+}
+
+i64 nested_call() {
+    i64 n = 1;
+    i64 by_nested_call = 2;
+    Pair p = { .a = &n, .b = &by_nested_call };
+    link_nested(&mut p);
+    p.b = &n;
+    by_nested_call = 3;
+    return *p.a;
+}
+
+i64 recursion() {
+    i64 n = 1;
+    i64 by_recursion = 2;
+    Pair p = { .a = &n, .b = &by_recursion };
+    link_recursive(&mut p, 2);
+    p.b = &n;
+    by_recursion = 3;
+    return *p.a;
+}
+
+i64 generic() {
+    i64 n = 1;
+    i64 by_generic = 2;
+    Both<&i64> p = { .a = &n, .b = &by_generic };
+    link_generic(&mut p);
+    p.b = &n;
+    by_generic = 3;
+    return *p.a;
+}
+
+i64 trait_impl() {
+    i64 n = 1;
+    i64 by_trait_impl = 2;
+    Pair p = { .a = &n, .b = &by_trait_impl };
+    p.link_all();
+    p.b = &n;
+    by_trait_impl = 3;
+    return *p.a;
+}
+
+i64 trait_bound() {
+    i64 n = 1;
+    i64 by_trait_bound = 2;
+    Pair p = { .a = &n, .b = &by_trait_bound };
+    link_bound(&mut p);
+    p.b = &n;
+    by_trait_bound = 3;
+    return *p.a;
+}
+
+i64 function_pointer() {
+    i64 n = 1;
+    i64 by_function_pointer = 2;
+    void(&mut Pair) f = link;
+    Pair p = { .a = &n, .b = &by_function_pointer };
+    f(&mut p);
+    p.b = &n;
+    by_function_pointer = 3;
+    return *p.a;
+}
+
+i64 raw_pointer() {
+    i64 n = 1;
+    i64 by_raw_pointer = 2;
+    Pair p = { .a = &n, .b = &by_raw_pointer };
+    link_raw(&p);
+    p.b = &n;
+    by_raw_pointer = 3;
+    return *p.a;
+}
+
+i64 lambda() {
+    i64 n = 1;
+    i64 by_lambda = 2;
+    Pair p = { .a = &n, .b = &by_lambda };
+    let f = (&mut Pair q) => { q.a = q.b; };
+    f(&mut p);
+    p.b = &n;
+    by_lambda = 3;
+    return *p.a;
+}
+
+i64 passed_lambda() {
+    i64 n = 1;
+    i64 by_passed_lambda = 2;
+    Pair p = { .a = &n, .b = &by_passed_lambda };
+    link_with(&mut p, (&mut Pair q) => { q.a = q.b; });
+    p.b = &n;
+    by_passed_lambda = 3;
+    return *p.a;
+}
+
+i64 inner_reference() {
+    i64 n = 1;
+    i64 by_inner_reference = 2;
+    Holder h = { .r = &n };
+    { Setter s = { .h = &mut h, .value = &by_inner_reference }; s.set(); }
+    by_inner_reference = 3;
+    return *h.r;
+}
+
+i64 argument() {
+    i64 n = 1;
+    i64 by_argument = 2;
+    Holder h = { .r = &n };
+    { Setter s = { .h = &mut h, .value = &n }; set_inner(&mut s, &by_argument); }
+    by_argument = 3;
+    return *h.r;
+}
+
+i64 receiver() {
+    i64 n = 1;
+    i64 by_receiver = 2;
+    Holder to = { .r = &n };
+    { Holder from = { .r = &by_receiver }; from.give(&mut to); }
+    by_receiver = 3;
+    return *to.r;
+}
+
+i64 items() {
+    i64 by_items = 2;
+    Bag bag;
+    bag.spare.push(&by_items);
+    bag.keep();
+    bag.spare = Vec<&i64>.new();
+    by_items = 3;
+    return *bag.kept[0];
+}
+
+i64 destructor() {
+    i64 n = 1;
+    i64 by_destructor = 2;
+    Holder h = { .r = &n };
+    { Parting parting = { .h = &mut h, .value = &by_destructor }; }
+    by_destructor = 3;
+    return *h.r;
+}
+
+i32 main() {
+    return (i32)(method() + function() + nested_call() + recursion() + generic() + trait_impl()
+        + trait_bound() + function_pointer() + raw_pointer() + lambda() + passed_lambda()
+        + inner_reference() + argument() + receiver() + items() + destructor());
+}

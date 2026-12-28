@@ -660,7 +660,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expression,
             } => {
                 let inner_ty = self.resolve_argument_type(expression)?;
-                Some(reference_to(inner_ty, *is_mutable, expr.span))
+                Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
             ast::ExpressionKind::Literal(ast::Literal::Null) => expr.ty.get(),
             ast::ExpressionKind::Literal(lit) => literal_type(lit, expr.span),
@@ -1870,7 +1870,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expression,
             } => {
                 let inner_ty = self.resolve_receiver_type(expression)?;
-                Some(reference_to(inner_ty, *is_mutable, expr.span))
+                Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
             ast::ExpressionKind::Literal(ast::Literal::Null) => expr.ty.get(),
             ast::ExpressionKind::Literal(lit) => literal_type(lit, expr.span),
@@ -2205,8 +2205,25 @@ fn slice_of(element: ast::Type, span: Span) -> ast::Type {
 }
 
 /// The type of `&inner`; referencing a reference adds no level.
-fn reference_to(inner: ast::Type, is_mutable: bool, span: Span) -> ast::Type {
-    if matches!(inner.kind.as_ref(), ast::TypeKind::Reference(_)) {
+/// Whether `&place` refers to a place that holds a reference. The checker gives
+/// it that type only where a generic body borrows a `T` that is a reference in
+/// this instance; `&r` of a written reference reborrows what `r` refers to.
+pub(crate) fn refers_to_reference(expr: &ast::Expression) -> bool {
+    matches!(expr.kind.as_ref(), ast::ExpressionKind::Reference { .. })
+        && expr.ty.get().is_some_and(|ty| {
+            let (ast::TypeKind::Pointer(ast::PointerType { inner, .. })
+            | ast::TypeKind::Reference(ast::ReferenceType { inner, .. })) = ty.kind.as_ref()
+            else {
+                return false;
+            };
+            matches!(inner.kind.as_ref(), ast::TypeKind::Reference(_))
+        })
+}
+
+/// The type of a borrow of an `inner`. Unless it refers to a `slot` that holds a
+/// reference, that is the reference itself.
+fn reference_to(inner: ast::Type, is_mutable: bool, slot: bool, span: Span) -> ast::Type {
+    if !slot && matches!(inner.kind.as_ref(), ast::TypeKind::Reference(_)) {
         return inner;
     }
     type_of(

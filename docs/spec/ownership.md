@@ -274,7 +274,7 @@ i32 main() {
 **`borrow.place`** Borrows of different fields of one variable do not conflict.
 
 **`borrow.shared-read`** Nothing can be written through a `&T`, or through a view made
-from one.
+from one. A call that moves such a view to another place does not change that.
 
 ```silver error="cannot write through a shared reference"
 i32 a = 5;
@@ -285,6 +285,52 @@ i32 a = 5;
 **`borrow.result`** A reference that a function returns is taken to borrow from any of
 its reference parameters, and from any parameter of a type `T` that can hold a
 reference. The caller keeps all of those borrowed while it uses the result.
+
+**`borrow.stored`** A call can store what one argument holds, or the argument itself, in a
+place that a `&mut` or raw pointer argument leads to. That place then holds the borrow, as
+if the caller had stored it. The compiler follows this through the bodies of the functions
+that the call runs, and of the destructors that run there. If it cannot see a body, as for a
+function pointer or a method of a trait bound, the call is taken to store anything it could.
+
+```silver error="reference to a block-local value escapes its scope"
+struct Pair { &i64 a; &i64 b; }
+impl Pair { void link(&mut self) { self.a = self.b; } }
+i32 main() {
+    i64 n = 1;
+    Pair p = { .a = &n, .b = &n };
+    {
+        i64 m = 2;
+        p.b = &m;
+        p.link();
+        p.b = &n;
+    }
+    return (i32)*p.a;
+}
+```
+
+A copy of a `&T`, or of a slice, that is read from a field behind a reference parameter
+borrows what it refers to. It does not borrow the parameter, unless it could refer to an
+element or a payload that the parameter owns:
+
+```silver run
+struct Holder { &i64 r; }
+void swap_refs(&mut Holder a, &mut Holder b) {
+    &i64 t = a.r;
+    a.r = b.r;
+    b.r = t;
+}
+i32 main() {
+    i64 n = 1;
+    i64 m = 0;
+    Holder a = { .r = &n };
+    Holder b = { .r = &m };
+    swap_refs(&mut a, &mut b);
+    b.r = &m;
+    return (i32)*a.r;
+}
+```
+
+Tests: `call_stores_view*`
 
 **`borrow.lifetime`** A lifetime such as `'a` can be written in a parameter list
 (`<'a, T>`) and in a reference (`&'a T`). It documents intent and is not checked:
