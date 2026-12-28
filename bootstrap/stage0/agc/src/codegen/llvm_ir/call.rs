@@ -829,6 +829,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// arity alone decides. Parameters before `skip` (a method receiver) take no
     /// argument.
     fn overload_rank(
+        &self,
         signature: Option<&FunctionSig>,
         arguments: &[ast::Expression],
         argument_types: &[Option<Type>],
@@ -868,7 +869,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             rank.misfit |= matches!(
                 (&param, found),
                 (Type::Array { .. }, Some(Type::Primitive(_)))
-            ) || TypeChecker::initializer_misfit(&param, argument);
+            ) || TypeChecker::initializer_misfit(&param, argument)
+                || found.as_ref().is_some_and(|found| self.only_one_is_a_number(found, &param));
             if let Type::Primitive(to) = &param {
                 rank.misfit |= match found {
                     Some(Type::Primitive(from)) => {
@@ -888,6 +890,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             rank.conversions += usize::from(!exact);
         }
         rank
+    }
+
+    /// Whether a number would have to become a struct, or a struct a number,
+    /// without a cast for it.
+    fn only_one_is_a_number(&self, found: &Type, param: &Type) -> bool {
+        let (found, param) = (found.referent(), param.referent());
+        match (found, param) {
+            (Type::Primitive(_), Type::Named { .. }) | (Type::Named { .. }, Type::Primitive(_)) => {
+                let (found, param) = (found.to_ast(), param.to_ast());
+                self.defines_operators(if matches!(found.kind.as_ref(), ast::TypeKind::Primitive(_)) { &param } else { &found })
+                    && self.user_cast_between(&found, &param).is_none()
+            }
+            _ => false,
+        }
     }
 
     /// Argument types come from a side-effect-free resolver, so casts
@@ -955,7 +971,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if slice_variadic && arguments.len() < declared.saturating_sub(1) {
                 continue;
             }
-            let rank = Self::overload_rank(signature.as_ref(), arguments, &argument_types, 0);
+            let rank = self.overload_rank(signature.as_ref(), arguments, &argument_types, 0);
             if best.as_ref().is_none_or(|(known, _)| rank < *known) {
                 best = Some((rank, candidate));
             }
@@ -1108,7 +1124,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let offset = if receiver_is_type || ignores_receiver { 0 } else { 1 };
                 let rank = OverloadRank {
                     ignores_receiver,
-                    ..Self::overload_rank(signature.as_ref(), arguments, &argument_types, offset)
+                    ..self.overload_rank(signature.as_ref(), arguments, &argument_types, offset)
                 };
                 if best.as_ref().is_none_or(|(known, _)| rank < *known) {
                     best = Some((rank, (name.clone(), function)));
@@ -1224,6 +1240,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The method that a call means, by the checker's record or by its name.
+    pub(crate) fn called_method(
+        &mut self,
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        callee: CalledMethod,
+    ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
+        let recorded = match callee {
+            CalledMethod::Checked(methods) => methods.get(&method.name).map(|callee| callee.choice),
+            CalledMethod::Named(_) => None,
+        };
+        match recorded {
+            Some(ast::MethodChoice::Declared(chosen)) => self.chosen_method(&chosen).map(Some),
+            _ => self.select_method_overload(receiver, method, arguments, callee),
+        }
+    }
+
     /// Lowers a method call to a regular function call.
     ///
     /// Resolution strategy:
@@ -1298,15 +1332,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             _ => callee,
         };
-        let recorded = match callee {
-            CalledMethod::Checked(methods) => methods.get(&method.name).map(|callee| callee.choice),
-            CalledMethod::Named(_) => None,
-        };
-        let selected = match recorded {
-            Some(ast::MethodChoice::Declared(chosen)) => Some(self.chosen_method(&chosen)?),
-            _ => self.select_method_overload(receiver, method, arguments, callee)?,
-        };
-        let (call_name, function) = selected
+        let (call_name, function) = self
+            .called_method(receiver, method, arguments, callee)?
             .ok_or_else(|| CodegenError::with_span(format!("unknown method `{}`", method.name), method.span))?;
         let signature = self.signature_for_name(&call_name);
         let shape = CalleeShape::new(signature.as_ref(), Some(function));

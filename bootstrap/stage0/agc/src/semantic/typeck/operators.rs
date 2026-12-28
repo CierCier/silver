@@ -74,6 +74,7 @@ impl TypeChecker {
         // `+` has no overload.
         if let Some(method) = unary_operator_method_name(operator)
             && !self.enum_backing_type(&ty).is_some()
+            && !matches!(ty, Type::Pointer { .. })
             && let Some(overloaded) =
                 self.resolve_method_overload_types(&ty, method, &[], None, MethodCallStyle::Instance, None, MethodSite::of(expr, span))
         {
@@ -184,8 +185,9 @@ impl TypeChecker {
                 Type::Unknown
             });
         }
+        // `check_instance_operator` holds each instance to this type.
         if self.defer_operator_if_generic(&left_ty, &right_ty, operator, MethodSite::of(expr, expr.span)) {
-            return left_ty;
+            return left_ty.referent().clone();
         }
         if let Some(ty) = self.resolve_operator_overload(&left_ty, &right_ty, operator, expr) {
             return ty;
@@ -215,7 +217,7 @@ impl TypeChecker {
             });
         }
         if self.defer_operator_if_generic(&left_ty, &right_ty, operator, MethodSite::of(expr, expr.span)) {
-            return left_ty;
+            return left_ty.referent().clone();
         }
         if !self.enum_backing_type(&left_ty).is_some()
             && let Some(ty) = self.resolve_operator_overload(&left_ty, &right_ty, operator, expr)
@@ -263,7 +265,9 @@ impl TypeChecker {
             }
             return BOOL;
         }
-        if left_ty == right_ty && is_address(&left_ty) {
+        // An order that the referred type defines goes by the values.
+        let ordered = !identity && matches!(left_ty, Type::Reference { .. }) && self.defines_operator(&left_ty, operator);
+        if left_ty == right_ty && is_address(&left_ty) && !ordered {
             return BOOL;
         }
         // Matching generic type params: the comparison is checked at
@@ -357,7 +361,7 @@ impl TypeChecker {
             Some(ast::MethodChoice::Bound(method))
         } else {
             match self.method_of_instance(target, "__index_set", &method) {
-                Ok(found) => found.map(ast::MethodChoice::Declared),
+                Ok(found) => found.declared.map(ast::MethodChoice::Declared),
                 Err(errors) => return self.errors.extend(errors),
             }
         };
@@ -402,11 +406,14 @@ impl TypeChecker {
                 .then(|| self.pointer_arith_result(&left_ty, &right_ty, &base))
                 .flatten();
             let result = stepped.or_else(|| self.resolve_operator_overload(&left_ty, &right_ty, &base, expr));
+            // `a += b` on an `&mut M` stores an `M` in what `a` refers to.
+            let stored = left_ty.referent();
             if let Some(result) = result
                 && result != left_ty
-                && !self.is_implicitly_castable(&result, &left_ty)
+                && result != *stored
+                && !self.is_implicitly_castable(&result, stored)
             {
-                self.error(msg::assignment_type_mismatch(&left_ty, &result), expr.span);
+                self.error(msg::assignment_type_mismatch(stored, &result), expr.span);
             }
         }
         left_ty
@@ -580,9 +587,7 @@ impl TypeChecker {
         let is_ptr = |ty: &Type| {
             matches!(
                 ty,
-                Type::Pointer { .. }
-                    | Type::Reference { .. }
-                    | Type::Primitive(ast::PrimitiveType::Str)
+                Type::Pointer { .. } | Type::Primitive(ast::PrimitiveType::Str)
             )
         };
         match operator {
@@ -594,6 +599,12 @@ impl TypeChecker {
             ast::BinaryOperator::Add if is_ptr(right) && self.is_integer_type(left) => Some(right.clone()),
             _ => None,
         }
+    }
+
+    /// Whether the type that `ty` is or refers to has a method for `operator`.
+    fn defines_operator(&self, ty: &Type, operator: &ast::BinaryOperator) -> bool {
+        operator_method_name(operator)
+            .is_some_and(|name| self.methods.contains_key(&(self.method_key(ty), name.to_string())))
     }
 
     pub(super) fn is_incdec_type(&self, ty: &Type) -> bool {
@@ -830,7 +841,7 @@ impl TypeChecker {
         true
     }
 
-    pub(super) fn binary_operator_symbol(op: &ast::BinaryOperator) -> &'static str {
+    pub(crate) fn binary_operator_symbol(op: &ast::BinaryOperator) -> &'static str {
         use ast::BinaryOperator::*;
         match op {
             Add | AddAssign => "+",
@@ -898,6 +909,10 @@ impl TypeChecker {
         site: MethodSite,
     ) -> Option<Type> {
         use ast::BinaryOperator::*;
+        let is_address = |ty: &Type| matches!(ty, Type::Reference { .. } | Type::Pointer { .. });
+        let identity = matches!(op, Equal | NotEqual) && is_address(left) && is_address(right);
+        let read = |ty: &Type| if identity { ty.clone() } else { self.deref_primitive_operand(ty.clone()) };
+        let (left, right) = (&read(left), &read(right));
         match op {
             Add | Subtract | Multiply | Divide | Modulo => {
                 if let Some(ptr_ty) = self.pointer_arith_result(left, right, op) {
@@ -915,7 +930,10 @@ impl TypeChecker {
                 if self.is_numeric_type(left) && self.is_numeric_type(right) {
                     return self.common_numeric_type(left, right).map(|_| BOOL);
                 }
-                if left == right && matches!(left, Type::Pointer { .. } | Type::Reference { .. }) {
+                let ordered = !matches!(op, Equal | NotEqual)
+                    && matches!(left, Type::Reference { .. })
+                    && self.defines_operator(left, op);
+                if left == right && matches!(left, Type::Pointer { .. } | Type::Reference { .. }) && !ordered {
                     return Some(BOOL);
                 }
                 // str equality/inequality lowers to strcmp.
@@ -947,7 +965,8 @@ impl TypeChecker {
         op: &ast::BinaryOperator,
         site: MethodSite,
     ) -> Option<Type> {
-        if self.enum_backing_type(left).is_some() {
+        // A raw pointer is never read as what it points to.
+        if self.enum_backing_type(left).is_some() || matches!(left, Type::Pointer { .. }) {
             return None;
         }
         let name = operator_method_name(op)?;

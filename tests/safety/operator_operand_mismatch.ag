@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: missing operator overload '__mul' for M*
+// error: missing operator overload '__add' for &Plain
+// A raw pointer is not read as what it points to, and `+` on a reference is not
+// pointer arithmetic.
+struct M { i64 v; }
+impl M {
+    M __mul(&self, M o) { return { .v = self.v * o.v }; }
+}
+struct Plain { i64 v; }
+
+i32 main() {
+    M a = { .v = 4 };
+    M* p = &a;
+    M product = p * a;
+    Plain plain = { .v = 1 };
+    &Plain r = &plain;
+    let next = r + 1;
+    return (i32)product.v;
+}

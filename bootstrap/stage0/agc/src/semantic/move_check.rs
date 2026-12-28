@@ -8,7 +8,7 @@ use crate::parser::ast;
 use crate::parser::visit::{VisitMut, walk_type_mut};
 use crate::semantic::move_path::InitState;
 use crate::semantic::place::{Place, Projection};
-use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
+use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable, operator_method_name, unary_operator_method_name};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// One move-check diagnostic; same shape as `typeck::TypeError` with optional
@@ -1216,6 +1216,29 @@ impl MoveChecker {
                     argument_count == fewest || (more && argument_count > fewest)
                 })
             })
+    }
+
+    /// Whether `expr`, an operator, calls a `method` that takes its first operand
+    /// by value.
+    fn consumes_operand(&self, expr: &ast::Expression, method: Option<&str>) -> bool {
+        let span = expr.span;
+        method.is_some_and(|method| {
+            let key = ((span.file, span.start, span.end, span.expansion), method.to_string());
+            self.facts.consuming_calls.get(&key).copied().unwrap_or(false)
+        })
+    }
+
+    /// Moves an operand that the method of an operator takes by value.
+    fn consume_operand(
+        &mut self,
+        operand: &ast::Expression,
+        state: &mut State,
+        scopes: &mut Vec<Vec<ScopeEntry>>,
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) {
+        self.reject_reference_move(operand, false);
+        self.reject_global_move(operand, state, var_types);
+        self.move_value_argument(operand, msg::NOTE_VALUE_CONSUMED_BY_METHOD, state, scopes, var_types);
     }
 
     fn is_value_call_argument(
@@ -3297,12 +3320,28 @@ impl MoveChecker {
                     let unmet = self.check_condition(expr, state, scopes, var_types);
                     join_changed(state, &unmet);
                 } else {
-                    self.check_expr(left, state, scopes, var_types);
-                    self.check_expr(right, state, scopes, var_types);
+                    // A compound assignment gives its target a value back.
+                    if operator.is_compound_assignment() || !self.consumes_operand(expr, operator_method_name(operator)) {
+                        self.check_expr(left, state, scopes, var_types);
+                    } else {
+                        self.consume_operand(left, state, scopes, var_types);
+                    }
+                    // The method can take the right operand too.
+                    let target = self.parameter_type(expr.span, 1, right, None);
+                    if target.is_some_and(|target| !Facts::is_view_type(&target) && !self.is_converted(right, Some(&target))) {
+                        self.consume_operand(right, state, scopes, var_types);
+                    } else {
+                        self.check_expr(right, state, scopes, var_types);
+                    }
                     if operator.is_compound_assignment() {
                         self.store_into_moved(left, state, var_types);
                     }
                 }
+            }
+            ast::ExpressionKind::Unary { operand, operator }
+                if self.consumes_operand(expr, unary_operator_method_name(operator)) =>
+            {
+                self.consume_operand(operand, state, scopes, var_types);
             }
             ast::ExpressionKind::Unary { operand, .. }
             | ast::ExpressionKind::Postfix { operand, .. }

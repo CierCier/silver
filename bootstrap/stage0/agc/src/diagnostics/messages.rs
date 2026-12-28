@@ -722,6 +722,17 @@ pub fn implicit_guard_missing(symbol: &str, left: &impl Display, right: &impl Di
         "generic call requires '{left} {symbol} {right}', but no overload exists for that operator"
     )
 }
+pub fn instance_operator_result(
+    symbol: &str,
+    left: &impl Display,
+    result: &impl Display,
+    checked: &impl Display,
+) -> String {
+    format!(
+        "generic call uses '{symbol}' on '{left}', which returns '{result}', but the generic body takes the result \
+         as '{checked}'"
+    )
+}
 pub fn implicit_guard_origin(symbol: &str) -> String {
     format!("operator requirement for '{symbol}' originates here")
 }

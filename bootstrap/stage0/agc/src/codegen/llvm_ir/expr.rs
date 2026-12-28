@@ -1469,7 +1469,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return Ok(value);
                 }
                 // For pointer types, use resolve_lvalue_ptr (load the pointer, GEP)
-                let object_ty = self.resolve_receiver_type(object);
+                let object_ty = self.indexed_type(object);
                 if let Some(ty) = &object_ty
                     && Self::has_builtin_place_index(ty)
                 {
@@ -3223,6 +3223,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The type of `object` as an index sees it: type checking has `&x` as a raw
+    /// pointer.
+    pub(crate) fn indexed_type(&mut self, object: &ast::Expression) -> Option<ast::Type> {
+        match object.kind.as_ref() {
+            ast::ExpressionKind::Reference { .. } => object.ty.get(),
+            _ => self.resolve_receiver_type(object),
+        }
+    }
+
+    /// Stores the pointer or reference that `object` computes, as in `(p + 1)[2]`,
+    /// where an index finds it. `None` for a place, which holds one already.
+    fn computed_pointer(
+        &mut self,
+        object: &ast::Expression,
+    ) -> CodegenResult<Option<super::reference::ResolvedPlace<'ctx>>> {
+        use ast::ExpressionKind as E;
+        let dereference = ast::UnaryOperator::Dereference;
+        if matches!(object.kind.as_ref(), E::Identifier(_) | E::FieldAccess { .. } | E::Index { .. })
+            || matches!(object.kind.as_ref(), E::Unary { operator, .. } if *operator == dereference)
+        {
+            return Ok(None);
+        }
+        let Some(ty) = self.indexed_type(object) else { return Ok(None) };
+        if !super::call::is_address_type(&ty) || !Self::has_builtin_place_index(&ty) {
+            return Ok(None);
+        }
+        let mut value = self.emit_expression_value(object)?;
+        if value.is_struct_value() && matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)) {
+            value = self.reference_data(value, object.span)?.into();
+        }
+        let function = self.current_fn.ok_or_else(|| CodegenError::new("no active function for pointer index"))?;
+        let ptr = self.create_entry_alloca(function, "ptr.idx.base", value.get_type())?;
+        self.store_value(ptr, value)?;
+        Ok(Some(super::reference::ResolvedPlace { ptr, ty, state: None, raw: true }))
+    }
+
     pub(crate) fn resolve_lvalue_place(
         &mut self,
         expr: &ast::Expression,
@@ -3532,7 +3568,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 })
             }
             ast::ExpressionKind::Index { object, index } => {
-                let object_place = self.resolve_lvalue_place(object)?;
+                let object_place = match self.computed_pointer(object)? {
+                    Some(place) => place,
+                    None => self.resolve_lvalue_place(object)?,
+                };
                 let object_place = self.dereference_reference_place(object_place, object.span)?;
                 let (object_ptr, object_ty, object_state) =
                     (object_place.ptr, object_place.ty, object_place.state);

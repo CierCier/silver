@@ -12,7 +12,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::semantic::methods::ImplTemplate;
-use crate::semantic::typeck::TypeChecker;
+use crate::semantic::typeck::{TypeChecker, operator_method_name, unary_operator_method_name};
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
 use crate::semantic::monomorph::{declaration_key, impl_arguments, instance_declaration, mangle_function_instance, signature, template_type_params};
 use crate::types::Type;
@@ -797,18 +797,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     _ => None,
                 }
             }
-            ast::ExpressionKind::Binary { left, operator, .. } => {
+            ast::ExpressionKind::Binary { left, operator, right } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
+                    if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
+                        return self.overloaded_operator_type(expr).or(left_ty);
+                    }
                     numeric_binary_result(expr, left, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
-                ast::UnaryOperator::Not => {
-                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
-                }
                 ast::UnaryOperator::Dereference => {
                     // `*p` — the pointee type, not the pointer itself.
                     let pointee = self.resolve_argument_type(operand)?;
@@ -818,7 +818,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         _ => None,
                     }
                 }
-                _ => self.resolve_argument_type(operand),
+                _ => {
+                    let operand_ty = self.resolve_argument_type(operand);
+                    self.unary_result(expr, operator, operand_ty)
+                }
             },
             ast::ExpressionKind::Move(inner) | ast::ExpressionKind::Comptime(inner) => {
                 self.resolve_argument_type(inner)
@@ -1725,6 +1728,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Some(ty)
     }
 
+    /// The type of `expr`, an operator that is a method of its first operand:
+    /// what the method returns, which need not be the operand's type. A compound
+    /// assignment has the type that the checker gave it.
+    fn overloaded_operator_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+        let name = match expr.kind.as_ref() {
+            ast::ExpressionKind::Binary { operator, .. } => operator_method_name(operator),
+            ast::ExpressionKind::Unary { operator, .. } => unary_operator_method_name(operator),
+            _ => None,
+        };
+        name.and_then(|name| Self::chosen_return_type(expr, name)).or_else(|| self.recorded_expr_type(expr))
+    }
+
+    /// The type of a unary operator other than `*`.
+    fn unary_result(
+        &mut self,
+        expr: &ast::Expression,
+        operator: &ast::UnaryOperator,
+        operand: Option<ast::Type>,
+    ) -> Option<ast::Type> {
+        if operand.as_ref().is_some_and(|ty| self.defines_operators(ty)) {
+            return self.overloaded_operator_type(expr).or(operand);
+        }
+        match operator {
+            ast::UnaryOperator::Not => Some(primitive_type(ast::PrimitiveType::Bool, expr.span)),
+            _ => operand,
+        }
+    }
+
     /// The checker's integer type for `expr`, ignoring the shape walk.
     /// That walk reports `i32` for every integer literal, which is narrower
     /// than a value such as `4294967296` (#179).
@@ -1890,20 +1921,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 arguments,
             } => Self::chosen_return_type(expr, &method.name)
                 .or_else(|| self.method_call_return_type(receiver, method, arguments)),
-            ast::ExpressionKind::Binary { left, operator, .. } => {
+            ast::ExpressionKind::Binary { left, operator, right } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
+                    if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
+                        return self.overloaded_operator_type(expr).or(left_ty);
+                    }
                     numeric_binary_result(expr, left, left_ty)
                 }
             }
-            ast::ExpressionKind::Unary { operand, operator } => match operator {
-                ast::UnaryOperator::Not => {
-                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
-                }
-                _ => self.resolve_receiver_type(operand),
-            },
+            ast::ExpressionKind::Unary { operand, operator } => {
+                let operand_ty = self.resolve_receiver_type(operand);
+                self.unary_result(expr, operator, operand_ty)
+            }
             ast::ExpressionKind::UnwrapOr { value, fallback } => {
                 if let Some(val_ty) = self.resolve_receiver_type(value) {
                     match val_ty.kind.as_ref() {
@@ -2242,8 +2274,8 @@ fn ternary_typed_branches<'a>(
 
 /// The type of numeric arithmetic is the checker's recorded result (#214):
 /// the left operand alone names the narrower type of `int op float`,
-/// `f32 op f64` and `u8 op i16`, and nothing when it is unresolved. Other
-/// operands (pointers, user types) keep their existing resolution.
+/// `f32 op f64` and `u8 op i16`, and nothing when it is unresolved. A pointer
+/// keeps its existing resolution.
 fn numeric_binary_result(
     expr: &ast::Expression,
     left: &ast::Expression,

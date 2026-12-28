@@ -131,7 +131,11 @@ struct Instance {
 
 /// Which instance asked for each instance first.
 #[derive(Default)]
-pub(crate) struct Lineage(HashMap<String, Instance>);
+pub(crate) struct Lineage {
+    instances: HashMap<String, Instance>,
+    /// The first call of each instance, and the instance whose body holds it.
+    calls: HashMap<String, (Option<String>, Span)>,
+}
 
 impl Lineage {
     /// Adds the instance that `caller` requests, unless its chain has reached a
@@ -144,15 +148,36 @@ impl Lineage {
                 let name = Type::Named { path: vec![source.name.name.clone()], generics }.to_string();
                 let template = declaration_key(source.name.span);
                 self.insert(caller, &key, template, name, mapping.values()).map_err(|growth| growth.message())?;
+                self.called(caller, &key, request.call_span());
                 Ok(key)
             }
-            MonomorphRequest::ImplMethod { impl_item, method, mapping, .. } => {
-                self.add_method(caller, &MethodInstance::new(impl_item, method, mapping.clone()))
+            MonomorphRequest::ImplMethod { impl_item, method, mapping, call_span } => {
+                self.add_method(caller, &MethodInstance::new(impl_item, method, mapping.clone()), *call_span)
             }
         }
     }
 
-    fn add_method(&mut self, caller: Option<&str>, instance: &MethodInstance) -> Result<String, String> {
+    /// Records the call at `span` in the body of `caller`, unless `instance` has
+    /// one. A caller without a call of its own is not followed, so the calls have
+    /// no cycle.
+    fn called(&mut self, caller: Option<&str>, instance: &str, span: Span) {
+        if !self.calls.contains_key(instance) {
+            let caller = caller.filter(|caller| self.calls.contains_key(*caller)).map(str::to_string);
+            self.calls.insert(instance.to_string(), (caller, span));
+        }
+    }
+
+    /// The call outside of any instance that led to `instance`.
+    fn origin(&self, instance: &str) -> Option<Span> {
+        let (caller, span) = self.calls.get(instance)?;
+        let (mut caller, mut span) = (caller, *span);
+        while let Some((next, call)) = caller.as_ref().and_then(|caller| self.calls.get(caller)) {
+            (caller, span) = (next, *call);
+        }
+        Some(span)
+    }
+
+    fn add_method(&mut self, caller: Option<&str>, instance: &MethodInstance, call: Span) -> Result<String, String> {
         let owner = instance.owner();
         let declared = &instance.method.name;
         let key = method_instance(&owner, &instance.name(), declared.span);
@@ -161,6 +186,7 @@ impl Lineage {
         let template = declaration_key(declared.span);
         self.insert(caller, &key, template, format!("{owner}.{method}"), instance.mapping.values())
             .map_err(|growth| growth.message())?;
+        self.called(caller, &key, call);
         Ok(key)
     }
 
@@ -174,17 +200,17 @@ impl Lineage {
         name: String,
         arguments: impl Iterator<Item = &'t Type>,
     ) -> Result<(), Growth> {
-        if self.0.contains_key(key) {
+        if self.instances.contains_key(key) {
             return Ok(());
         }
         // A caller that is not recorded starts a chain. Callers always come
         // before what they ask for, so the chains have no cycle.
-        let caller = caller.filter(|caller| self.0.contains_key(*caller)).map(str::to_string);
+        let caller = caller.filter(|caller| self.instances.contains_key(*caller)).map(str::to_string);
         let size = arguments.map(type_size).sum();
         let mut smaller = Vec::new();
         let mut origin = None;
         let mut next = caller.as_ref();
-        while let Some((key, ancestor)) = next.and_then(|key| self.0.get_key_value(key)) {
+        while let Some((key, ancestor)) = next.and_then(|key| self.instances.get_key_value(key)) {
             if ancestor.template == template && ancestor.size < size {
                 smaller.push(ancestor);
                 origin = Some(key.clone());
@@ -202,10 +228,10 @@ impl Lineage {
             let chain = smaller.iter().rev().map(|instance| instance.name.clone()).chain([name]);
             return Err(Growth { first: chain.take(3).collect(), limit });
         }
-        if let Some(origin) = origin.and_then(|key| self.0.get_mut(&key)) {
+        if let Some(origin) = origin.and_then(|key| self.instances.get_mut(&key)) {
             origin.grown += 1;
         }
-        self.0.insert(key.to_string(), Instance { template, name, size, caller, grown: 0 });
+        self.instances.insert(key.to_string(), Instance { template, name, size, caller, grown: 0 });
         Ok(())
     }
 }
@@ -437,6 +463,12 @@ pub fn append_monomorphs(
     // the calls in the program, which say which one they mean.
     let is_function = |request: &&MonomorphRequest| matches!(request, MonomorphRequest::Function { .. });
     let mut current_requests: Vec<MonomorphRequest> = requests.iter().filter(is_function).cloned().collect();
+    for request in &current_requests {
+        if let MonomorphRequest::Function { source, type_params, mapping, call_span, .. } = request {
+            let instance = mangle_function_instance(source, &ordered_args(type_params, mapping), mapping);
+            lineage.called(None, &instance, *call_span);
+        }
+    }
     current_requests.append(&mut found_requests);
     let mut generation = 0usize;
     loop {
@@ -2216,6 +2248,23 @@ impl<'a> MethodCalls<'a> {
         if self.errors.is_empty() { Ok((self.requests, self.methods)) } else { Err(self.errors) }
     }
 
+    /// Reports `expr`, an operator on `left` in an instance's body, if its `result`
+    /// has another type than the body was checked with. The body is right for
+    /// other types, so the error is at the call that led to this instance.
+    fn operator(&mut self, expr: &ast::Expression, left: &Type, result: &Type) {
+        let ast::ExpressionKind::Binary { left: operand, operator, right } = expr.kind.as_ref() else { return };
+        // A literal takes the type of the operand next to it.
+        if [operand, right].into_iter().any(|operand| TypeChecker::is_context_typed_literal(operand)) && matches!(result, Type::Primitive(_)) {
+            return;
+        }
+        let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
+        let Some(message) = self.checker.check_instance_operator(&operator, left, result) else { return };
+        let call = self.caller.as_deref().and_then(|caller| self.lineage.origin(caller));
+        let error = Diagnostic::error(call.unwrap_or(expr.span), message);
+        let origin = call.map(|_| msg::implicit_guard_origin(TypeChecker::binary_operator_symbol(&operator)));
+        self.errors.push(error.with_note(Some(expr.span), origin));
+    }
+
     /// Settles which methods `expr` calls. The target of an assignment is not
     /// read, so its index does not become a call.
     fn call(&mut self, expr: &mut ast::Expression, is_target: bool) {
@@ -2224,8 +2273,13 @@ impl<'a> MethodCalls<'a> {
                 ast::MethodChoice::Declared(method) => method,
                 ast::MethodChoice::Bound(method) => {
                     match self.checker.method_of_instance(expr, &callee.name, &method) {
-                        Ok(Some(method)) => method,
-                        Ok(None) => continue,
+                        Ok(found) => {
+                            if let Some(result) = &found.result {
+                                self.operator(expr, &method.receiver, result);
+                            }
+                            let Some(method) = found.declared else { continue };
+                            method
+                        }
                         Err(errors) => {
                             let errors = errors.into_iter().map(|error| Diagnostic::error(error.span, error.message));
                             self.errors.extend(errors);
@@ -2241,7 +2295,7 @@ impl<'a> MethodCalls<'a> {
             let name = point_at_instance(expr, &callee.name, &instance, is_target).unwrap_or(callee.name);
             let symbol = instance.symbol();
             if self.seen.insert(symbol.clone()) {
-                match self.lineage.add_method(self.caller.as_deref(), &instance) {
+                match self.lineage.add_method(self.caller.as_deref(), &instance, expr.span) {
                     Ok(_) => self.methods.push(MethodRequest { method: method.clone(), symbol, call_span: expr.span }),
                     Err(message) => self.errors.push(Diagnostic::error(expr.span, message)),
                 }

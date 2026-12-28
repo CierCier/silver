@@ -137,6 +137,15 @@ pub struct CallableIdentity {
     pub is_method: bool,
 }
 
+/// The method that a call on a type parameter means in one instance.
+#[derive(Debug, Default)]
+pub(crate) struct InstanceMethod {
+    /// Set if the method has type parameters.
+    pub declared: Option<ast::DeclaredMethod>,
+    /// What it returns, or the result of an operator that is built in.
+    pub result: Option<Type>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedCallable {
     pub identity: CallableIdentity,
@@ -5277,14 +5286,13 @@ impl TypeChecker {
     }
 
     /// The method that `expr`, in an instance's body, calls as `name` on what was
-    /// a type parameter there. `None` if that method has no type parameters or
-    /// there is none, as for an operator on numbers.
+    /// a type parameter there. There is none for an operator on numbers.
     pub(crate) fn method_of_instance(
         &mut self,
         expr: &ast::Expression,
         name: &str,
         method: &ast::BoundMethod,
-    ) -> Result<Option<ast::DeclaredMethod>, Vec<TypeError>> {
+    ) -> Result<InstanceMethod, Vec<TypeError>> {
         let chosen = ast::MethodSlot::default();
         let site = MethodSite { methods: Some(&chosen), ..MethodSite::probe(expr.span) };
         let known = (self.errors.len(), self.monomorph_requests.len());
@@ -5303,12 +5311,34 @@ impl TypeChecker {
                 let message = msg::implicit_method_guard_missing(name, &method.receiver, &argument_texts(method));
                 errors.push(TypeError { message, span: expr.span });
             }
-            return if errors.is_empty() { Ok(None) } else { Err(errors) };
+            return if errors.is_empty() { Ok(InstanceMethod::default()) } else { Err(errors) };
         }
-        Ok(chosen.get(name).and_then(|callee| match callee.choice {
+        let declared = chosen.get(name).and_then(|callee| match callee.choice {
             ast::MethodChoice::Declared(method) => Some(method),
             ast::MethodChoice::Bound(_) => None,
-        }))
+        });
+        Ok(InstanceMethod { declared, result: found })
+    }
+
+    /// The error of an operator in an instance whose result has another type than
+    /// its generic body was checked with: the left operand's, or `bool` for a
+    /// comparison. Following `result` instead would change what the body means.
+    pub(crate) fn check_instance_operator(
+        &self,
+        operator: &ast::BinaryOperator,
+        left: &Type,
+        result: &Type,
+    ) -> Option<String> {
+        const BOOL: Type = Type::Primitive(ast::PrimitiveType::Bool);
+        let left = left.referent();
+        let is_comparison = crate::const_fold::is_comparison(operator);
+        let checked = if is_comparison { &BOOL } else { left };
+        let read_back = |ty: &Type| Type::from_ast(&ty.to_ast()).canonical_key();
+        let fits = read_back(result) == read_back(checked)
+            || is_comparison && self.is_implicitly_castable(result, checked);
+        (!fits).then(|| {
+            msg::instance_operator_result(Self::binary_operator_symbol(operator), left, result, checked)
+        })
     }
 
     fn method_call_style(&self, receiver: &ast::Expression) -> MethodCallStyle {

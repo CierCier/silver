@@ -550,6 +550,14 @@ impl Type {
         }
     }
 
+    /// The type behind any references, but not behind a raw pointer.
+    pub fn referent(&self) -> &Type {
+        match self {
+            Type::Reference { inner, .. } => inner.referent(),
+            _ => self,
+        }
+    }
+
     pub fn canonical_key(&self) -> String {
         let list = |items: &[Type]| items.iter().map(Type::canonical_key).collect::<Vec<_>>().join(",");
         match self {
