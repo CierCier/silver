@@ -1256,9 +1256,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let llvm_name = self.effective_function_symbol(name);
                 let func = self.module.get_function(llvm_name);
                 if let Some(f) = func {
-                    let signature = self
-                        .signature_for_name(name)
-                        .or_else(|| self.signature_for_name(llvm_name));
+                    let signature = self.signature_for_function(name, llvm_name);
                     if let Some(signature) = signature {
                         return self.named_callable_value(f, name, &signature);
                     }

@@ -957,6 +957,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         unsafe { FunctionValue::new(value) }.expect("intrinsic declaration is a FunctionValue")
     }
 
+    /// True when this module targets macOS.
+    pub(super) fn is_macos_target(&self) -> bool {
+        crate::codegen::abi::target_is_macos(Some(
+            self.module.get_triple().as_str().to_str().unwrap_or(""),
+        ))
+    }
+
     /// True when this module targets a WebAssembly triple.
     pub(super) fn is_wasm_target(&self) -> bool {
         crate::codegen::abi::target_is_wasm(Some(

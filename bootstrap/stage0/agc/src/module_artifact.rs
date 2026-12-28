@@ -387,7 +387,8 @@ impl ModuleArtifact {
         // to what the library actually declares (generated/synthetic items
         // with file id 0 are excluded too).
         let lib_file = lexer::register_source(&source_path, source_text);
-        let exports = collect_exports(program, lib_file);
+        let is_macos = crate::codegen::abi::target_is_macos(Some(&target_triple));
+        let exports = collect_exports(program, lib_file, is_macos);
         let active_cfg = Self::default_cfg_for_target(&target_triple);
         Self {
             module_name,
@@ -825,7 +826,7 @@ fn overloaded_names<'a>(items: &[&'a ast::Item]) -> Vec<&'a str> {
     overloaded
 }
 
-fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
+fn collect_exports(program: &ast::Program, lib_file: u32, is_macos: bool) -> Vec<ModuleExport> {
     let items: Vec<&ast::Item> = program
         .items
         .iter()
@@ -841,7 +842,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 let name = &func.name.name;
                 let link_name = pinned.unwrap_or_else(|| {
                     if !overloaded.contains(&name.as_str()) {
-                        return name.clone();
+                        return crate::mangling::plain_free_function_symbol(name, is_macos);
                     }
                     let ret = return_key(func.return_type.as_ref());
                     let params = param_keys(&func.parameters);

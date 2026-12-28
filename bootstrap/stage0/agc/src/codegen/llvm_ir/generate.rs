@@ -513,7 +513,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 || ("unknown.ag".to_string(), 0),
                 |info| (info.file.clone(), info.line),
             );
-            let name_global = self.emit_bt_string(i, &name);
+            let name_global =
+                self.emit_bt_string(i, crate::mangling::plain_free_function_name(&name));
             let file_global = self.emit_bt_string(i + functions.len(), &file);
             records.push(self.bt_const_struct(&mut [
                 self.function_address(*function),
@@ -882,6 +883,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             func.is_variadic,
         );
         self.register_function_signature(llvm_name, signature.clone());
+
+        if link_name.is_none() && crate::mangling::plain_free_function_name(llvm_name) != llvm_name
+        {
+            // A function value of this name must not mean the C function.
+            self.imported_function_links
+                .insert(func.name.name.clone(), llvm_name.to_string());
+        }
 
         if link_name.is_some() {
             self.root_symbols.insert(llvm_name.to_string());

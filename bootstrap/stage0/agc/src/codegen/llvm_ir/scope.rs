@@ -647,6 +647,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.function_sigs.insert(symbol_id, sig);
     }
 
+    /// The signature of the free function that source calls `name` and that has
+    /// the symbol `llvm_name`. It is usually known by its source name, but on
+    /// macOS `read` is also the symbol of the C function that std binds, whose
+    /// signature must not stand in for a program's own `read`.
+    pub(crate) fn signature_for_function(
+        &self,
+        name: &str,
+        llvm_name: &str,
+    ) -> Option<FunctionSig> {
+        let clashes = self.is_macos_target() && crate::mangling::is_libsystem_name(name);
+        let by_name = if clashes {
+            None
+        } else {
+            self.signature_for_name(name)
+        };
+        by_name.or_else(|| self.signature_for_name(llvm_name))
+    }
+
     pub(crate) fn signature_for_name(&self, llvm_name: &str) -> Option<FunctionSig> {
         self.function_name_to_symbol
             .get(llvm_name)

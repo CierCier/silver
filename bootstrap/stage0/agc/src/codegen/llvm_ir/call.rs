@@ -392,9 +392,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 function_expr.span,
             )
         })?;
-        let signature = self
-            .signature_for_name(&fn_name)
-            .or_else(|| self.signature_for_name(&llvm_name));
+        let signature = self.signature_for_function(&fn_name, &llvm_name);
         let shape = CalleeShape::new(signature.as_ref(), Some(function));
         let fixed_count = if shape.slice_variadic {
             shape.declared.saturating_sub(1)

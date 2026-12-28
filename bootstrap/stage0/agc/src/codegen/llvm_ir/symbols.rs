@@ -447,7 +447,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 sig.is_variadic,
             )
         } else {
-            name.to_string()
+            crate::mangling::plain_free_function_symbol(name, self.is_macos_target())
         }
     }
 
@@ -686,7 +686,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Call { function, .. } => {
                 if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
-                    && let Some(sig) = self.signature_for_name(&ident.name)
+                    && let Some(sig) = self.signature_for_function(
+                        &ident.name,
+                        self.effective_function_symbol(&ident.name),
+                    )
                 {
                     return sig.return_type.clone();
                 }
@@ -1876,7 +1879,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Literal(lit) => literal_type(lit, expr.span),
             ast::ExpressionKind::Call { function, .. } => {
                 if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
-                    && let Some(sig) = self.signature_for_name(&ident.name)
+                    && let Some(sig) = self.signature_for_function(
+                        &ident.name,
+                        self.effective_function_symbol(&ident.name),
+                    )
                 {
                     return sig.return_type.clone();
                 }
