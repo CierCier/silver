@@ -1074,11 +1074,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_statement(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         arms: &[ast::MatchArm],
     ) -> CodegenResult<()> {
         let mut all_arms_terminated = !arms.is_empty();
         let (end_bb, unmatched_bb) =
-            self.emit_match_arms(expression, arms, "match", |generator, arm, end_bb| {
+            self.emit_match_arms(expression, comparison, arms, "match", |generator, arm, end_bb| {
                 generator.emit_expression_statement(&arm.body)?;
                 if generator.insertion_block()?.get_terminator().is_none() {
                     all_arms_terminated = false;

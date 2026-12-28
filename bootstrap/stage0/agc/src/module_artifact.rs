@@ -9,6 +9,7 @@ use crate::lexer::{self, Span};
 use crate::mangling::fnv1a64;
 use crate::parser;
 use crate::parser::ast;
+use crate::semantic::monomorph::instance_declaration;
 use crate::semantic::unsafety::UnsafeReason;
 use crate::template_facts::{self, ChosenCalls, TemplateFacts};
 use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_attributes, struct_layout};
@@ -461,7 +462,8 @@ impl ModuleArtifact {
         own(&self.const_templates)?;
         let foreign = self.trait_defaults.foreign.iter().map(|declared| read(&declared.text, &declared.type_names));
         let foreign = foreign.collect::<Result<Vec<_>, _>>()?;
-        self.trait_defaults.copy_into(&mut templates, &foreign).map_err(msg::invalid_copied_default)
+        self.trait_defaults.copy_into(&mut templates, &foreign).map_err(msg::invalid_copied_default)?;
+        self.template_facts.check()
     }
 
     /// The target the module was built for, if it records one.
@@ -1037,8 +1039,9 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
         let params = param_keys(parameters);
         let ret = return_key(return_type);
         let ret = (ret != "()").then_some(ret.as_str());
+        let declaration = func.and_then(|func| instance_declaration(&func.attributes));
         let link_name = func.and_then(|func| function_link_name(&func.attributes)).map_or_else(
-            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, None),
+            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, declaration),
             str::to_string,
         );
         exports.push(ModuleExport {

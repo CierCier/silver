@@ -34,7 +34,7 @@ Result<i64, Error> fail_write(void* _ctx, u8* _buf, i64 _len) {
 
 void check_failed_response() {
     StreamIo io;
-    io.ctx = (void*)0;
+    io.ctx = null;
     io.write = fail_write;
     ResponseWriter writer = ResponseWriter.new(io, HttpVersion.Http11, false);
     let first = writer.write_str("body");

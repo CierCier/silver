@@ -392,10 +392,11 @@ fn instantiate(
                 Some(name) => own.contains_key(name),
                 None => return true,
             };
-            if let ast::WherePredicate::Type { bounded_type, .. } = predicate
+            if let ast::WherePredicate::Type { bounded_type, bounds } = predicate
                 && is_own
             {
                 *bounded_type = substitute_ast_type(bounded_type, mapping);
+                bounds.iter_mut().for_each(|bound| substitute_trait_ref(&mut bound.trait_ref, mapping));
                 return true;
             }
             if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
@@ -404,10 +405,8 @@ fn instantiate(
                     if path.len() == 1 && generics.is_empty()
                         && impl_params.contains(&path[0]))
                 {
-                    body_bounds.push(ast::WherePredicate::Type {
-                        bounded_type: substituted,
-                        bounds: bounds.clone(),
-                    });
+                    bounds.iter_mut().for_each(|bound| substitute_trait_ref(&mut bound.trait_ref, mapping));
+                    body_bounds.push(ast::WherePredicate::Type { bounded_type: substituted, bounds: bounds.clone() });
                 }
             }
             false

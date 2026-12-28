@@ -115,6 +115,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_str_eq(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         scrutinee: BasicValueEnum<'ctx>,
         scrutinee_addr: &Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
         text: &str,
@@ -141,7 +142,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             span,
         };
         match self.emit_method_call_with_values(
-            CalledMethod::Checked(&expression.methods),
+            CalledMethod::Checked(comparison),
             expression,
             &method,
             std::slice::from_ref(&literal),
@@ -1496,12 +1497,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         arm(success, moved, unwrapped, value.span),
                         arm(failure, ignored, (**fallback).clone(), fallback.span),
                     ];
-                    self.emit_match_expression_value(value, &arms, result.as_ref(), &expr.span)
+                    self.emit_match_expression_value(value, &value.methods, &arms, result.as_ref(), &expr.span)
                 }
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 let result = self.recorded_expr_type(expr);
-                self.emit_match_expression_value(expression, arms, result.as_ref(), &expr.span)
+                self.emit_match_expression_value(expression, &expr.methods, arms, result.as_ref(), &expr.span)
             }
             ast::ExpressionKind::StructLiteral { path, fields } => {
                 self.emit_struct_literal_value(path, fields, &expr.span)
@@ -3190,13 +3191,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_match_expression_value(
         &mut self,
         expression: &ast::Expression,
+        comparison: &ast::MethodSlot,
         arms: &[ast::MatchArm],
         result: Option<&ast::Type>,
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let mut incoming: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> = Vec::new();
         let (end_bb, unmatched_bb) =
-            self.emit_match_arms(expression, arms, "match.expr", |generator, arm, end_bb| {
+            self.emit_match_arms(expression, comparison, arms, "match.expr", |generator, arm, end_bb| {
                 let mut value = generator.emit_expression_value(&arm.body)?;
                 if generator.insertion_block()?.get_terminator().is_some() {
                     return Ok(());
