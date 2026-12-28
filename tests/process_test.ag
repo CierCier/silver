@@ -79,7 +79,7 @@ u32 trace_fault_site(bool fault, i64 _offset) {
 
 i32* compound_fail_target() {
     exit(23);
-    return (i32*)0;
+    return null;
 }
 
 i64 compound_fail_index() {

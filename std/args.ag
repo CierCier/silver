@@ -15,11 +15,11 @@ Vec<String> args() {
     Vec<String> res = Vec<String>.new();
     i32 count = silver_argc();
     i8** v = silver_argv();
-    if (v == (i8**)0 || count <= 0) {
+    if (v == null || count <= 0) {
         return res;
     }
     for (i32 i = 0; i < count; i += 1) {
-        if (v[i] != (i8*)0) {
+        if (v[i] != null) {
             String s = String.from_str((str)v[i]);
             res.push(move s);
         }
@@ -31,7 +31,7 @@ Vec<String> args() {
 String arg(i64 index) {
     i32 count = silver_argc();
     i8** v = silver_argv();
-    if (index < 0 || index >= (i64)count || v == (i8**)0 || v[index] == (i8*)0) {
+    if (index < 0 || index >= (i64)count || v == null || v[index] == null) {
         return String.new();
     }
     return String.from_str((str)v[index]);
@@ -81,7 +81,7 @@ impl Args {
 
     /// Returns a copy of argument `index`, or an empty string when out of range.
     String get(&self, i64 index) {
-        if (index < 0 || index >= (i64)self.argc || self.argv == (i8**)0 || self.argv[index] == (i8*)0) {
+        if (index < 0 || index >= (i64)self.argc || self.argv == null || self.argv[index] == null) {
             return String.new();
         }
         return String.from_str((str)self.argv[index]);

@@ -90,15 +90,23 @@ fn item(kind: ast::ItemKind, span: Span) -> ast::Item {
 }
 
 /// The type a lambda returns `value` as when nothing else says: `&place` is
-/// a reference, although it has the type of a raw pointer on its own.
+/// a reference, although it has the type of a raw pointer on its own. With a
+/// raw pointer or `null` in another arm, it stays a raw pointer.
 pub(super) fn as_reference(value: &ast::Expression, ty: Type) -> Type {
-    match (value.kind.as_ref(), ty) {
+    let joined = |arms: &[&ast::Expression]| {
+        let mut found = arms.iter().map(|arm| as_reference(arm, ty.clone()));
+        let first = found.next().unwrap_or_else(|| ty.clone());
+        if found.all(|other| other == first) { first } else { ty.clone() }
+    };
+    match (value.kind.as_ref(), &ty) {
         (ast::ExpressionKind::Reference { is_mutable, .. }, Type::Pointer { inner, .. }) => {
-            Type::Reference { is_mutable: *is_mutable, inner }
+            Type::Reference { is_mutable: *is_mutable, inner: inner.clone() }
         }
-        (ast::ExpressionKind::Ternary { then_expr, .. }, ty) => as_reference(then_expr, ty),
-        (ast::ExpressionKind::Match { arms, .. }, ty) if !arms.is_empty() => as_reference(&arms[0].body, ty),
-        (_, ty) => ty,
+        (ast::ExpressionKind::Ternary { then_expr, else_expr, .. }, _) => joined(&[then_expr, else_expr]),
+        (ast::ExpressionKind::Match { arms, .. }, _) => {
+            joined(&arms.iter().map(|arm| &arm.body).collect::<Vec<_>>())
+        }
+        _ => ty,
     }
 }
 

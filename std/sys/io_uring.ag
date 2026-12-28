@@ -263,8 +263,8 @@ impl IoUring {
         i64 cring_sz = (i64)(p.cq_off.cqes + p.cq_entries * 16);
         bool single_mmap = (p.features & IORING_FEAT_SINGLE_MMAP) != 0;
 
-        void* sq_ring = (void*)0;
-        void* cq_ring = (void*)0;
+        void* sq_ring = null;
+        void* cq_ring = null;
         i64 ring_sz = sring_sz;
 
         if (single_mmap) {
@@ -276,7 +276,7 @@ impl IoUring {
         }
 
         // Map SQ ring (MAP_SHARED | MAP_POPULATE)
-        Result<i64, Error> m_sq = try_mmap((void*)0, sring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQ_RING);
+        Result<i64, Error> m_sq = try_mmap(null, sring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQ_RING);
         if (m_sq.is_err()) {
             let _ = try_close(fd);
             return Err(m_sq.errno(), "mmap sq_ring failed");
@@ -286,7 +286,7 @@ impl IoUring {
         if (single_mmap) {
             cq_ring = sq_ring;
         } else {
-            Result<i64, Error> m_cq = try_mmap((void*)0, cring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_CQ_RING);
+            Result<i64, Error> m_cq = try_mmap(null, cring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_CQ_RING);
             if (m_cq.is_err()) {
                 let _ = try_munmap(sq_ring, sring_sz);
                 let _ = try_close(fd);
@@ -297,7 +297,7 @@ impl IoUring {
 
         // Map SQEs
         i64 sqes_sz = (i64)(p.sq_entries * 64);
-        Result<i64, Error> m_sqes = try_mmap((void*)0, sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
+        Result<i64, Error> m_sqes = try_mmap(null, sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
         if (m_sqes.is_err()) {
             if (!single_mmap) {
                 let _ = try_munmap(cq_ring, cring_sz);
@@ -362,12 +362,12 @@ impl IoUring {
     /// or closed. Fill it with a `prep_*` call before `submit`.
     IoUringSqe* get_sqe(*self) {
         if (!self.is_valid()) {
-            return (IoUringSqe*)0;
+            return null;
         }
         u32 head = *self.sq_khead;
         u32 tail = self.sq_sqe_tail;
         if (tail - head >= *self.sq_kring_entries) {
-            return (IoUringSqe*)0; // Ring is full
+            return null; // Ring is full
         }
         u32 index = tail & *self.sq_kring_mask;
         IoUringSqe* sqe = &self.sqes[index];
@@ -521,17 +521,17 @@ impl IoUring {
         if (self.ring_fd < 0) {
             return;
         }
-        if (self.sqes_ptr != (void*)0) {
+        if (self.sqes_ptr != null) {
             let _ = try_munmap(self.sqes_ptr, self.sqes_sz);
-            self.sqes_ptr = (void*)0;
+            self.sqes_ptr = null;
         }
-        if (!self.single_mmap && self.cq_ring_ptr != (void*)0) {
+        if (!self.single_mmap && self.cq_ring_ptr != null) {
             let _ = try_munmap(self.cq_ring_ptr, self.cq_ring_sz);
-            self.cq_ring_ptr = (void*)0;
+            self.cq_ring_ptr = null;
         }
-        if (self.sq_ring_ptr != (void*)0) {
+        if (self.sq_ring_ptr != null) {
             let _ = try_munmap(self.sq_ring_ptr, self.sq_ring_sz);
-            self.sq_ring_ptr = (void*)0;
+            self.sq_ring_ptr = null;
         }
         let _ = try_close(self.ring_fd);
         self.ring_fd = -1;

@@ -39,11 +39,34 @@ and a length that view elements stored elsewhere.
 always refer to a live value ([`borrow.live`](ownership.md)). A reference to a
 reference cannot be written.
 
-**`type.pointer`** `T*` is a raw pointer. It may be null, the compiler does not
-check what it points to, and it owns nothing. `const T*` is a pointer that
-cannot be used to write. The `const` applies to the value pointed to, so the
-pointer variable can still change. Making a `const T*` from a `T*` needs a cast.
-The null pointer is written `(T*)0`.
+**`type.pointer`** `T*` is a raw pointer, and `Ptr<T>` is another name for the
+same type (`Ptr<const T>` is `const T*`, and `Ptr<volatile T>` is `volatile T*`).
+A raw pointer may be null, the compiler does not check what it points to, and it
+owns nothing. `const T*` is a pointer that cannot be used to write. The `const`
+applies to the value pointed to, so the pointer variable can still change. Making
+a `const T*` from a `T*` needs a cast.
+
+**`type.null`** `null` is the null-pointer literal. It takes its type from its
+context and fits a raw pointer, a function pointer, or a `str`, and never a
+reference. Without a type context (such as `let p = null;` or `null == null`), it
+is an error.
+
+```silver prints="true true true"
+Ptr<i32> p = null;
+str s = null;
+i32(i32) cb = null;
+@println("{} {} {}", p == null, s == null, cb == null);
+```
+
+```silver error="cannot infer type for"
+let p = null;
+```
+
+```silver error="references are never null"
+&i32 r = null;
+```
+
+Tests: `ptr_*`, `null_*`
 
 **`type.function`** `R(A, B)` is a pointer to a function that takes an `A` and a
 `B` and returns an `R`.
@@ -134,7 +157,10 @@ f64 total = count * scale;
 
 Tests: `cast_mixed_*`
 
-**`conv.cast`** `(T)value` converts explicitly. There is no other cast syntax.
+**`conv.cast`** `(T)value` converts explicitly. A pointer cast may also be
+written `Ptr<T>(value)` (including `Ptr<const T>(value)`), which never fails and
+carries the same safety rules as `(T*)value`. `Node*(value)` is not a cast: `*`
+is multiplication.
 
 | Cast | Result |
 | --- | --- |
@@ -146,9 +172,12 @@ Tests: `cast_mixed_*`
 | Unit enum to integer | The discriminant |
 | Between pointers, and between pointers and integers | The same address. Mostly unsafe, see `safe.ops` |
 
-```silver prints="44 -3 1"
+```silver prints="44 -3 1 7"
 i32 big = 300;
-@println("{} {} {}", (u8)big, (i32)(-3.99), (i32)true);
+i32 value = 7;
+Ptr<void> raw = Ptr<void>(&value);
+Ptr<i32> back = Ptr<i32>(raw);
+@println("{} {} {} {}", (u8)big, (i32)(-3.99), (i32)true, *back);
 ```
 
 **`conv.user`** A `cast Target(Self self)` block in an `impl` defines a

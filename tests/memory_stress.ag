@@ -65,9 +65,9 @@ impl RawNode {
         n.payload_words = payload_words;
         n.payload = alloc<i32>(payload_words);
         n.owns_payload = true;
-        n.next = (RawNode*)0;
-        n.prev = (RawNode*)0;
-        n.alias = (RawNode*)0;
+        n.next = null;
+        n.prev = null;
+        n.alias = null;
         for (i64 i = 0; i < payload_words; i = i + 1) {
             n.payload[i] = id * 1000 + (i32)i;
         }
@@ -76,20 +76,20 @@ impl RawNode {
 
     i32 checksum_edges(RawNode* self) {
         i32 sum = self.id;
-        if (self.next != (RawNode*)0) {
+        if (self.next != null) {
             sum = sum + self.next.id;
         }
-        if (self.prev != (RawNode*)0) {
+        if (self.prev != null) {
             sum = sum + self.prev.id;
         }
-        if (self.alias != (RawNode*)0) {
+        if (self.alias != null) {
             sum = sum + self.alias.id;
         }
         return sum;
     }
 
     bool payload_ok(RawNode* self) {
-        if (self.payload == (i32*)0) {
+        if (self.payload == null) {
             return false;
         }
         if (self.payload[0] != self.id * 1000) {
@@ -105,16 +105,16 @@ impl RawNode {
 impl Drop for RawNode {
     void drop(RawNode* self) {
         node_drop_count = node_drop_count + 1;
-        if (self.owns_payload && self.payload != (i32*)0) {
+        if (self.owns_payload && self.payload != null) {
             node_payload_free_count = node_payload_free_count + 1;
             node_payload_words_freed = node_payload_words_freed + self.payload_words;
             free(self.payload);
-            self.payload = (i32*)0;
+            self.payload = null;
             self.owns_payload = false;
         }
-        self.next = (RawNode*)0;
-        self.prev = (RawNode*)0;
-        self.alias = (RawNode*)0;
+        self.next = null;
+        self.prev = null;
+        self.alias = null;
         self.id = -(self.id);
     }
 }
@@ -149,7 +149,7 @@ impl OwnedLeaf {
     }
 
     bool valid(OwnedLeaf* self) {
-        return self.owns && self.bytes != (i8*)0 && self.len > 0;
+        return self.owns && self.bytes != null && self.len > 0;
     }
 
     i64 size(&self) {
@@ -169,10 +169,10 @@ impl OwnedLeaf {
 impl Drop for OwnedLeaf {
     void drop(OwnedLeaf* self) {
         leaf_drop_count = leaf_drop_count + 1;
-        if (self.owns && self.bytes != (i8*)0) {
+        if (self.owns && self.bytes != null) {
             leaf_bytes_freed = leaf_bytes_freed + self.len;
             free(self.bytes);
-            self.bytes = (i8*)0;
+            self.bytes = null;
             self.owns = false;
         }
         self.id = -(self.id);
@@ -192,7 +192,7 @@ impl PairOwner {
         p.id = id;
         p.left = OwnedLeaf.new(id * 10 + 1, left_len);
         p.right = OwnedLeaf.new(id * 10 + 2, right_len);
-        p.peer = (PairOwner*)0;
+        p.peer = null;
         return move p;
     }
 
@@ -205,7 +205,7 @@ impl Drop for PairOwner {
     void drop(PairOwner* self) {
         pair_drop_count = pair_drop_count + 1;
         // left and right are dropped automatically via cascading.
-        self.peer = (PairOwner*)0;
+        self.peer = null;
         self.id = -(self.id);
     }
 }
@@ -361,7 +361,7 @@ void stress_owner_moves_and_params() {
     {
         OwnedLeaf l = OwnedLeaf.new(4, 2);
         OwnedLeaf r = OwnedLeaf.new(5, 3);
-        PairOwner p = { .id = 6, .left = move l, .right = move r, .peer = (PairOwner*)0 };
+        PairOwner p = { .id = 6, .left = move l, .right = move r, .peer = null };
         assert_eq_i32(p.sum(), 15, "initializer took both leaves");
     }
     assert_eq_i32(pair_drop_count, 1, "initializer-built pair dropped once");
@@ -1189,7 +1189,7 @@ void stress_large_raw_memory() {
     assert_eq_i32((i32)big[large_size - 1], 99, "last byte of 4MB allocation writable");
 
     big = realloc<i8>(big, 8000000);
-    assert_true(big != (i8*)0, "realloc to 8MB returned non-null");
+    assert_true(big != null, "realloc to 8MB returned non-null");
     assert_eq_i32((i32)big[large_size - 1], 99, "realloc preserved tail byte");
     big[7999999] = 77;
     assert_eq_i32((i32)big[7999999], 77, "new realloc tail byte writable");

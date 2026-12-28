@@ -237,15 +237,39 @@ impl TypeChecker {
         operator: &ast::BinaryOperator,
         right: &ast::Expression,
     ) -> Type {
-        let (left_ty, right_ty) = self.check_binary_operands(left, right, None);
+        let is_null = |e: &ast::Expression| {
+            matches!(e.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null))
+        };
+        let is_equality = matches!(operator, ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual);
+        let (left_ty, right_ty) = if is_equality && (is_null(left) || is_null(right)) {
+            if is_null(left) && is_null(right) {
+                self.error(msg::AMBIGUOUS_NULL, expr.span);
+                return BOOL;
+            }
+            if is_null(right) {
+                let left_ty = self.check_expr(left, None);
+                if left_ty == Type::Unknown {
+                    return BOOL;
+                }
+                let right_ty = self.check_expr(right, Some(&left_ty));
+                (left_ty, right_ty)
+            } else {
+                let right_ty = self.check_expr(right, None);
+                if right_ty == Type::Unknown {
+                    return BOOL;
+                }
+                let left_ty = self.check_expr(left, Some(&right_ty));
+                (left_ty, right_ty)
+            }
+        } else {
+            self.check_binary_operands(left, right, None)
+        };
         if left_ty == Type::Unknown || right_ty == Type::Unknown {
             return BOOL;
         }
         let is_address = |ty: &Type| matches!(ty, Type::Reference { .. } | Type::Pointer { .. });
         // `==` and `!=` on two references compare addresses.
-        let identity = matches!(operator, ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual)
-            && is_address(&left_ty)
-            && is_address(&right_ty);
+        let identity = is_equality && is_address(&left_ty) && is_address(&right_ty);
         let (left_ty, right_ty) = if identity {
             (left_ty, right_ty)
         } else {
@@ -266,7 +290,8 @@ impl TypeChecker {
             return BOOL;
         }
         // References are ordered by what they refer to, raw pointers by address.
-        if left_ty == right_ty && (identity || matches!(left_ty, Type::Pointer { .. })) {
+        let is_function = is_equality && matches!(left_ty, Type::Function { .. });
+        if left_ty == right_ty && (identity || is_function || matches!(left_ty, Type::Pointer { .. })) {
             return BOOL;
         }
         // Matching generic type params: the comparison is checked at
@@ -433,9 +458,27 @@ impl TypeChecker {
             let literal_ty = this.check_expr(literal, hint.as_ref());
             (typed_ty, literal_ty)
         };
+        let is_null = |e: &ast::Expression| {
+            matches!(e.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null))
+        };
+        let then_null = is_null(then_expr);
+        let else_null = is_null(else_expr);
         let then_literal = Self::is_context_typed_literal(then_expr);
         let else_literal = Self::is_context_typed_literal(else_expr);
-        let (then_ty, else_ty) = if expected.is_none() && else_literal && !then_literal {
+        let (then_ty, else_ty) = if expected.is_none() && else_null && !then_null {
+            let then_ty = self.check_expr(then_expr, None);
+            let hint = (then_ty != Type::Unknown).then_some(&then_ty);
+            let else_ty = self.check_expr(else_expr, hint);
+            (then_ty, else_ty)
+        } else if expected.is_none() && then_null && !else_null {
+            let else_ty = self.check_expr(else_expr, None);
+            let hint = (else_ty != Type::Unknown).then_some(&else_ty);
+            let then_ty = self.check_expr(then_expr, hint);
+            (then_ty, else_ty)
+        } else if expected.is_none() && then_null && else_null {
+            self.error(msg::AMBIGUOUS_NULL, expr.span);
+            return Type::Unknown;
+        } else if expected.is_none() && else_literal && !then_literal {
             adopts(self, then_expr, else_expr)
         } else if expected.is_none() && then_literal && !else_literal {
             let (else_ty, then_ty) = adopts(self, else_expr, then_expr);
@@ -450,8 +493,8 @@ impl TypeChecker {
             };
             (check(then_expr), check(else_expr))
         };
-        if then_ty == else_ty {
-            return then_ty;
+        if then_ty == else_ty || then_ty == Type::Unknown || else_ty == Type::Unknown {
+            return if then_ty == Type::Unknown { else_ty } else { then_ty };
         }
         if let Some(expected) = expected
             && self.is_assignable(expected, &then_ty)
@@ -922,7 +965,8 @@ impl TypeChecker {
                 if self.is_numeric_type(left) && self.is_numeric_type(right) {
                     return self.common_numeric_type(left, right).map(|_| BOOL);
                 }
-                if left == right && (identity || matches!(left, Type::Pointer { .. })) {
+                let is_function = matches!(op, Equal | NotEqual) && matches!(left, Type::Function { .. });
+                if left == right && (identity || is_function || matches!(left, Type::Pointer { .. })) {
                     return Some(BOOL);
                 }
                 // str equality/inequality lowers to strcmp.

@@ -587,7 +587,7 @@ impl<T{Copy, Accumulate}, const i64 D> Accum<T, D> {
             return view;
         }
         T* copy = (T*)silver_rt_alloc(n * @size(T), KERNEL_ACCUM_ALIGN);
-        if (copy == (T*)0) {
+        if (copy == null) {
             return view;
         }
         T identity = T.accumulate_identity(op);
@@ -695,9 +695,9 @@ struct KernelBackend {
 KernelBuf* kernel_buf_new(i64 bytes, i64 align) {
     KernelBuf* buf = alloc_n<KernelBuf>(1);
     buf.lock = AtomicI64.new((i64)0);
-    buf.host = (void*)0;
+    buf.host = null;
     buf.dev_ptr = 0;
-    buf.backend = (KernelBackend*)0;
+    buf.backend = null;
     buf.state = KernelBufState.Zero;
     buf.bytes = bytes;
     buf.align = align;
@@ -718,9 +718,9 @@ private void kernel_buf_unlock(KernelBuf* buf) {
 }
 
 private void* kernel_buf_ensure_host_locked(KernelBuf* buf) {
-    if (buf.host == (void*)0) {
+    if (buf.host == null) {
         void* ptr = (void*)silver_rt_alloc_zeroed(buf.bytes, buf.align);
-        if (ptr == (void*)0) {
+        if (ptr == null) {
             abort();
         }
         buf.host = ptr;
@@ -730,8 +730,8 @@ private void* kernel_buf_ensure_host_locked(KernelBuf* buf) {
 
 /// Ensures `buf.host` is allocated (zeroed) when `buf.bytes > 0`.
 void* kernel_buf_ensure_host(KernelBuf* buf) {
-    if (buf == (KernelBuf*)0 || buf.bytes <= 0) {
-        return (void*)0;
+    if (buf == null || buf.bytes <= 0) {
+        return null;
     }
     kernel_buf_lock(buf);
     defer kernel_buf_unlock(buf);
@@ -752,7 +752,7 @@ private Result<void*, KernelError> kernel_buf_sync_host_locked(KernelBuf* buf) {
     if (mode == 0) {
         return Result<void*, KernelError>.Ok(kernel_buf_ensure_host_locked(buf));
     }
-    if (buf.backend == (KernelBackend*)0 || buf.dev_ptr == 0) {
+    if (buf.backend == null || buf.dev_ptr == 0) {
         return Result<void*, KernelError>.Err(KernelError.Device("missing device allocation for dirty buffer"));
     }
     void* host = kernel_buf_ensure_host_locked(buf);
@@ -767,8 +767,8 @@ private Result<void*, KernelError> kernel_buf_sync_host_locked(KernelBuf* buf) {
 }
 
 private Result<void*, KernelError> kernel_buf_sync_host_ptr(KernelBuf* buf) {
-    if (buf == (KernelBuf*)0 || buf.bytes <= 0) {
-        return Result<void*, KernelError>.Ok((void*)0);
+    if (buf == null || buf.bytes <= 0) {
+        return Result<void*, KernelError>.Ok(null);
     }
     kernel_buf_lock(buf);
     defer kernel_buf_unlock(buf);
@@ -786,8 +786,8 @@ Result<i64, KernelError> kernel_buf_sync_host(KernelBuf* buf) {
 }
 
 private Result<void*, KernelError> kernel_buf_host_write_prep_ptr(KernelBuf* buf, bool full_overwrite) {
-    if (buf == (KernelBuf*)0 || buf.bytes <= 0) {
-        return Result<void*, KernelError>.Ok((void*)0);
+    if (buf == null || buf.bytes <= 0) {
+        return Result<void*, KernelError>.Ok(null);
     }
     kernel_buf_lock(buf);
     defer kernel_buf_unlock(buf);
@@ -898,7 +898,7 @@ private Result<i64, KernelError> kernel_buf_prepare_device_locked(
         bool is_zero = match buf.state {
             Zero : true,
             HostDirty : false,
-            Synced : buf.host == (void*)0,
+            Synced : buf.host == null,
             DeviceDirty : false,
             Poisoned : false,
         };
@@ -962,7 +962,7 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
     KernelBuf* buf,
     KernelBackend* target
 ) {
-    if (buf == (KernelBuf*)0) {
+    if (buf == null) {
         return Result<i64, KernelError>.Err(KernelError.Device("null tensor buffer"));
     }
     if (buf.bytes <= 0) {
@@ -977,7 +977,7 @@ private Result<i64, KernelError> kernel_buf_pin_device_preserving(
     KernelBuf* buf,
     KernelBackend* target
 ) {
-    if (buf == (KernelBuf*)0) {
+    if (buf == null) {
         return Result<i64, KernelError>.Err(KernelError.Device("null tensor buffer"));
     }
     if (buf.bytes <= 0) {
@@ -993,7 +993,7 @@ private Result<i64, KernelError> kernel_buf_pin_device_preserving(
 }
 
 private void kernel_buf_unpin_device(KernelBuf* buf) {
-    if (buf == (KernelBuf*)0 || buf.bytes <= 0) {
+    if (buf == null || buf.bytes <= 0) {
         return;
     }
     kernel_buf_lock(buf);
@@ -1010,14 +1010,14 @@ private void kernel_unpin_all(Vec<KernelBuf*>* pinned) {
 
 /// Releases device memory (without downloading), host memory, and the control block.
 void kernel_buf_drop(KernelBuf* buf) {
-    if (buf == (KernelBuf*)0) {
+    if (buf == null) {
         return;
     }
-    if (buf.dev_ptr != 0 && buf.backend != (KernelBackend*)0) {
+    if (buf.dev_ptr != 0 && buf.backend != null) {
         void(void*, i64) free_buf = buf.backend.free_buf;
         free_buf(buf.backend.ctx, buf.dev_ptr);
     }
-    if (buf.host != (void*)0) {
+    if (buf.host != null) {
         free(buf.host);
     }
     free((void*)buf);
@@ -1027,7 +1027,7 @@ void kernel_buf_drop(KernelBuf* buf) {
 /// is an output. Duplicate read-only inputs are permitted.
 Result<i64, KernelError> kernel_check_aliasing(KernelBuffer* bufs, i64 n) {
     for (i64 i = 0; i < n; i += 1) {
-        if (bufs[i].buf == (KernelBuf*)0) {
+        if (bufs[i].buf == null) {
             return Result<i64, KernelError>.Err(KernelError.Device("null tensor buffer"));
         }
         for (i64 j = i + 1; j < n; j += 1) {
@@ -1214,7 +1214,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
 
     /// Number of host-to-device uploads performed for this tensor.
     i64 uploads(&self) {
-        if (self.buf == (KernelBuf*)0) { return 0; }
+        if (self.buf == null) { return 0; }
         kernel_buf_lock(self.buf);
         i64 v = self.buf.uploads;
         kernel_buf_unlock(self.buf);
@@ -1223,7 +1223,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
 
     /// Number of device-to-host downloads performed for this tensor.
     i64 downloads(&self) {
-        if (self.buf == (KernelBuf*)0) { return 0; }
+        if (self.buf == null) { return 0; }
         kernel_buf_lock(self.buf);
         i64 v = self.buf.downloads;
         kernel_buf_unlock(self.buf);
@@ -1232,7 +1232,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
 
     /// Number of zero-PCIe device memsets performed for this tensor.
     i64 dev_zeros(&self) {
-        if (self.buf == (KernelBuf*)0) { return 0; }
+        if (self.buf == null) { return 0; }
         kernel_buf_lock(self.buf);
         i64 v = self.buf.dev_zeros;
         kernel_buf_unlock(self.buf);
@@ -1241,7 +1241,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
 
     /// Current coherence residency state.
     KernelBufState residency(&self) {
-        if (self.buf == (KernelBuf*)0) { return KernelBufState.Zero; }
+        if (self.buf == null) { return KernelBufState.Zero; }
         kernel_buf_lock(self.buf);
         KernelBufState s = self.buf.state;
         kernel_buf_unlock(self.buf);
@@ -1305,12 +1305,12 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
 
     /// Device-side input placeholder for GPU launches (0 host allocation/sync).
     Input<T, D> device_input(&self) {
-        return self.input_at((void*)0);
+        return self.input_at(null);
     }
 
     /// Device-side output placeholder for GPU launches (0 host allocation/sync).
     Output<T, D> device_output(&mut self) {
-        return self.output_at((void*)0);
+        return self.output_at(null);
     }
 }
 
@@ -1335,7 +1335,7 @@ impl<T{Copy, Accumulate}, const i64 D> Tensor<T, D> {
 
     /// Device-side accumulator placeholder for GPU launches.
     Accum<T, D> device_accum(&mut self) {
-        return self.accum_at((void*)0);
+        return self.accum_at(null);
     }
 }
 
@@ -1360,7 +1360,7 @@ Tensor<T, R> reshape<T{Copy}, const i64 D, const i64 R>(Tensor<T, D> src, i64[R]
     Tensor<T, R> result;
     result.dims = shape;
     result.buf = src.buf;
-    src.buf = (KernelBuf*)0;
+    src.buf = null;
     return move result;
 }
 
@@ -1382,7 +1382,7 @@ impl<T{Copy}, const i64 D> Drop for Tensor<T, D> {
 impl<T{Copy}, const i64 D> Display for Tensor<T, D> {
     void fmt(*self, BufWriter* out) {
         i64 count = self.len();
-        T* data = (T*)0;
+        T* data = null;
         if (count > 0) {
             data = self.input().data;
         }
@@ -1694,7 +1694,7 @@ impl Device {
     /// Parallel CPU execution using available logical cores for large grids.
     Device cpu() {
         Device device;
-        device.backend = (KernelBackend*)0;
+        device.backend = null;
         device.cpu_threads = 0;
         device.owns_backend = false;
         return device;
@@ -1703,7 +1703,7 @@ impl Device {
     /// Single-threaded CPU execution on the calling thread.
     Device cpu_serial() {
         Device device;
-        device.backend = (KernelBackend*)0;
+        device.backend = null;
         device.cpu_threads = 1;
         device.owns_backend = false;
         return device;
@@ -1712,7 +1712,7 @@ impl Device {
     /// Parallel CPU execution with an explicit worker count (clamped to >= 1).
     Device cpu_threads(i64 threads) {
         Device device;
-        device.backend = (KernelBackend*)0;
+        device.backend = null;
         device.cpu_threads = threads > 0 ? threads : 1;
         device.owns_backend = false;
         return device;
@@ -1733,7 +1733,7 @@ impl Device {
         Device device;
         device.backend = backend;
         device.cpu_threads = 0;
-        if (backend != (KernelBackend*)0) {
+        if (backend != null) {
             void(void*) ret = backend.retain;
             ret(backend.ctx);
             device.owns_backend = true;
@@ -1750,7 +1750,7 @@ impl Device {
 
     /// Whether invocations run on the CPU rather than a GPU backend.
     bool is_cpu(&self) {
-        return self.backend == (KernelBackend*)0;
+        return self.backend == null;
     }
 
     /// Execution device category.
@@ -1761,7 +1761,7 @@ impl Device {
     /// Prepares all `KernelBuffer` residency states via MinCopy and sends
     /// `job` synchronously to the backend. Returns the number of invocations.
     Result<i64, KernelError> run(&self, KernelLaunch* job) {
-        if (job != (KernelLaunch*)0) {
+        if (job != null) {
             job.static_module = false;
         }
         return self.dispatch(job);
@@ -1771,7 +1771,7 @@ impl Device {
     /// which lets the backend skip comparing its text. `#[kernel]` functions
     /// launch through this with `@kernel_module()`.
     Result<i64, KernelError> run_static(&self, KernelLaunch* job) {
-        if (job != (KernelLaunch*)0) {
+        if (job != null) {
             job.static_module = true;
         }
         return self.dispatch(job);
@@ -1781,20 +1781,20 @@ impl Device {
         if (self.is_cpu()) {
             return Result<i64, KernelError>.Err(KernelError.Device("cpu device has no backend"));
         }
-        if (job == (KernelLaunch*)0) {
+        if (job == null) {
             return Result<i64, KernelError>.Err(KernelError.Device("null kernel launch"));
         }
         if (job.count < 0 || job.args_bytes < 0 || job.buffer_count < 0) {
             return Result<i64, KernelError>.Err(KernelError.InvalidSize("negative kernel launch size"));
         }
-        if (job.buffer_count > 0 && job.buffers == (KernelBuffer*)0) {
+        if (job.buffer_count > 0 && job.buffers == null) {
             return Result<i64, KernelError>.Err(KernelError.Device("null kernel buffer table"));
         }
-        if (job.args_bytes > 0 && job.args == (void*)0) {
+        if (job.args_bytes > 0 && job.args == null) {
             return Result<i64, KernelError>.Err(KernelError.Device("null kernel argument block"));
         }
         for (i64 i = 0; i < job.buffer_count; i += 1) {
-            if (job.buffers[i].slot == (void**)0) {
+            if (job.buffers[i].slot == null) {
                 return Result<i64, KernelError>.Err(KernelError.Device("null kernel buffer slot"));
             }
         }
@@ -1805,10 +1805,10 @@ impl Device {
         if (job.count == 0) {
             return Result<i64, KernelError>.Ok((i64)0);
         }
-        if (job.module == (str)0 || job.module[0] == (u8)0) {
+        if (job.module == null || job.module[0] == (u8)0) {
             return Result<i64, KernelError>.Err(KernelError.NoDeviceCode);
         }
-        if (job.entry == (str)0 || job.entry[0] == (u8)0) {
+        if (job.entry == null || job.entry[0] == (u8)0) {
             return Result<i64, KernelError>.Err(KernelError.Device("empty kernel entry name"));
         }
         // Pass 1: prepare and pin every input and non-full-overwrite output in
@@ -1836,7 +1836,7 @@ impl Device {
         }
         Vec<KernelBuf*> pinned = Vec<KernelBuf*>.with_capacity(to_pin_len);
         defer kernel_unpin_all(&pinned);
-        KernelBuf* prev_pin = (KernelBuf*)0;
+        KernelBuf* prev_pin = null;
         for (i64 i = 0; i < to_pin_len; i += 1) {
             KernelBuf* buf = to_pin.get(i);
             if (buf == prev_pin) {
@@ -1904,7 +1904,7 @@ impl Device {
                 kernel_buf_unlock(b.buf);
                 *b.slot = (void*)cur_ptr;
             } else {
-                *b.slot = (void*)0;
+                *b.slot = null;
             }
         }
         job.launched = false;
@@ -1915,11 +1915,11 @@ impl Device {
                 KernelBuffer* b = &job.buffers[i];
                 i64 new_ptr = staged.get(i);
                 if (new_ptr != 0 || (b.output && b.buf.bytes > 0)) {
-                    KernelBackend* old_backend = (KernelBackend*)0;
+                    KernelBackend* old_backend = null;
                     i64 old_ptr = 0;
                     kernel_buf_lock(b.buf);
                     if (new_ptr != 0) {
-                        if (b.buf.dev_ptr != 0 && b.buf.backend != (KernelBackend*)0) {
+                        if (b.buf.dev_ptr != 0 && b.buf.backend != null) {
                             old_backend = b.buf.backend;
                             old_ptr = b.buf.dev_ptr;
                         }
@@ -1930,7 +1930,7 @@ impl Device {
                         b.buf.state = KernelBufState.DeviceDirty;
                     }
                     kernel_buf_unlock(b.buf);
-                    if (old_ptr != 0 && old_backend != (KernelBackend*)0) {
+                    if (old_ptr != 0 && old_backend != null) {
                         void(void*, i64) free_old = old_backend.free_buf;
                         free_old(old_backend.ctx, old_ptr);
                     }
@@ -1946,7 +1946,7 @@ impl Device {
                 i64 new_ptr = staged.get(i);
                 if (new_ptr != 0) {
                     free_staged(self.backend.ctx, new_ptr);
-                    *b.slot = (void*)0;
+                    *b.slot = null;
                 } else if (job.launched) {
                     // Execution was attempted in-place on `b.buf.dev_ptr` and
                     // failed, so device outputs may hold partial writes:
@@ -1965,7 +1965,7 @@ impl Device {
                             Poisoned : 4,
                         };
                         if (prev == 2) {
-                            b.buf.state = b.buf.host == (void*)0 ? KernelBufState.Zero : KernelBufState.HostDirty;
+                            b.buf.state = b.buf.host == null ? KernelBufState.Zero : KernelBufState.HostDirty;
                         } else if (prev == 3) {
                             b.buf.state = KernelBufState.Poisoned;
                         }
@@ -1980,7 +1980,7 @@ impl Device {
 
 impl Drop for Device {
     void drop(*self) {
-        if (self.owns_backend && self.backend != (KernelBackend*)0) {
+        if (self.owns_backend && self.backend != null) {
             void(void*) rel = self.backend.release;
             rel(self.backend.ctx);
         }

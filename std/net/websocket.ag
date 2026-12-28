@@ -176,7 +176,7 @@ bool ws_ci_eq(str a, str b) {
 /// True when `value` contains a comma-separated token equal (case-insensitive)
 /// to `token` (used for Connection: Upgrade).
 bool ws_header_has_token(str value, str token) {
-    if (value == (str)0) { return false; }
+    if (value == null) { return false; }
     u8* v = value;
     u8* t = token;
     i64 vlen = strlen(value);
@@ -267,7 +267,7 @@ impl WebSocket {
     /// timeouts (`timeout_secs` <= 0 = wait indefinitely), verifying the
     /// handshake (101 + Sec-WebSocket-Accept).
     Result<WebSocket, Error> connect(str url, i64 timeout_secs) {
-        return WebSocket.connect_ca(url, timeout_secs, (str)0);
+        return WebSocket.connect_ca(url, timeout_secs, null);
     }
 
     /// Like connect, with an explicit CA bundle for wss:// (empty = system
@@ -411,7 +411,7 @@ impl WebSocket {
             return Err(WS_ERR_IO, "close already sent");
         }
         self.close_sent = true;
-        i64 rlen = reason == (str)0 ? 0 : strlen(reason);
+        i64 rlen = reason == null ? 0 : strlen(reason);
         i64 plen = 2 + rlen;
         u8 payload[128];
         payload[0] = (u8)((code >> 8) & 0xff);

@@ -511,10 +511,10 @@ void silver_print_backtrace(i64 skip) {
                 bt_write_cstr(fd, (u8*)"  ");
                 BtEntry e = __silver_bt_entries[idx];
                 bt_write_cstr(fd, e.name);
-                u8* line_file = (u8*)0;
+                u8* line_file = null;
                 i64 line_num = 0;
                 bt_line_lookup(e.addr, ret_addr, &line_file, &line_num);
-                if (line_num > 0 && line_file != (u8*)0) {
+                if (line_num > 0 && line_file != null) {
                     bt_write_cstr(fd, (u8*)" at ");
                     bt_write_cstr(fd, line_file);
                     bt_write_cstr(fd, (u8*)":");
@@ -602,9 +602,9 @@ void silver_print_backtrace(i64 skip) {
         // frame-pointer=all — is exactly the rebased rbp the args table's
         // fbreg offsets are relative to.
         u64 imgbase = 0;
-        void* fn_entry = win_RtlLookupFunctionEntry((u64)rip, &imgbase, (void*)0);
+        void* fn_entry = win_RtlLookupFunctionEntry((u64)rip, &imgbase, null);
         i64 establisher = 0;
-        if (fn_entry == (void*)0) {
+        if (fn_entry == null) {
             // Leaf frame without unwind info: the return address into its
             // caller sits at [rsp]. Print the leaf's own address, advance
             // Rsp past the return-address slot, and continue with the
@@ -638,9 +638,9 @@ void silver_print_backtrace(i64 skip) {
             frame = frame + 1;
             continue;
         }
-        void* handler_data = (void*)0;
+        void* handler_data = null;
         u64 establisher_frame = 0;
-        win_RtlVirtualUnwind(0, imgbase, (u64)rip, fn_entry, ctx, &handler_data, &establisher_frame, (void*)0);
+        win_RtlVirtualUnwind(0, imgbase, (u64)rip, fn_entry, ctx, &handler_data, &establisher_frame, null);
         // The Windows DWARF emits fbreg relative to the CFA, which equals
         // the caller's rsp restored by the unwind (post-unwind Rsp).
         i64* rsp_q = (i64*)ctx;
@@ -654,10 +654,10 @@ void silver_print_backtrace(i64 skip) {
                 bt_write_cstr(fd, (u8*)"  ");
                 BtEntry e = __silver_bt_entries[idx];
                 bt_write_cstr(fd, e.name);
-                u8* line_file = (u8*)0;
+                u8* line_file = null;
                 i64 line_num = 0;
                 bt_line_lookup(e.addr, rip, &line_file, &line_num);
-                if (line_num > 0 && line_file != (u8*)0) {
+                if (line_num > 0 && line_file != null) {
                     bt_write_cstr(fd, (u8*)" at ");
                     bt_write_cstr(fd, line_file);
                     bt_write_cstr(fd, (u8*)":");

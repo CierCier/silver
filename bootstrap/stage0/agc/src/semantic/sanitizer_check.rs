@@ -837,9 +837,10 @@ fn is_zero(expression: &Expression) -> bool {
     matches!(uncast(expression).kind.as_ref(), E::Literal(ast::Literal::Integer(0)))
 }
 
-/// `(T*)0`.
+/// `null` or `(T*)0`.
 fn is_null(expression: &Expression) -> bool {
-    matches!(expression.kind.as_ref(), E::Cast { .. }) && is_pointer(expression) && is_zero(expression)
+    matches!(expression.kind.as_ref(), E::Literal(ast::Literal::Null))
+        || (matches!(expression.kind.as_ref(), E::Cast { .. }) && is_pointer(expression) && is_zero(expression))
 }
 
 #[cfg(test)]
@@ -887,6 +888,12 @@ mod tests {
         assert_clean("void f(bool c) { i32* p = malloc(4); if (c) { free(p); } else { free(p); } }");
         assert_clean("i32 f(bool c, i32* p) { if (c) { free(p); } return *p; }");
         assert_finds("use-after-free", "i32 f(bool c, i32* p) { if (c) { free(p); } else { free(p); } return *p; }");
+    }
+
+    #[test]
+    fn null_literal_tracked_by_static_sanitizer() {
+        assert_finds("null-deref", "i32 f() { Ptr<i32> p = null; return *p; }");
+        assert_clean("i32 f(Ptr<i32> p) { if (p == null) { return 0; } return *p; }");
     }
 
     #[test]

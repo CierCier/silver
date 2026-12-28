@@ -136,11 +136,11 @@ bool fake_handshake(void* state, i32 fd, str _host, bool _verify, str _ca_file, 
 Result<i64, Error> fake_read(void* state, u8* buf, i64 len) {
     g_reads += 1;
     if (g_reads == 2) { return Ok(0); }
-    return try_recvfrom(*(i32*)state, (void*)buf, len, 0, (void*)0, (u32*)0);
+    return try_recvfrom(*(i32*)state, (void*)buf, len, 0, null, null);
 }
 
 Result<i64, Error> fake_write(void* state, u8* buf, i64 len) {
-    return try_sendto(*(i32*)state, (void*)buf, len, 0, (void*)0, 0);
+    return try_sendto(*(i32*)state, (void*)buf, len, 0, null, 0);
 }
 
 void fake_close(void* _state) {}
@@ -304,7 +304,7 @@ i32 main() {
 
         HttpClient client = HttpClient.new();
         String url = build_url(port_a, "/start");
-        HttpRequest req = HttpRequest.new("GET", (str)url.data, (str)0);
+        HttpRequest req = HttpRequest.new("GET", (str)url.data, null);
         req.header("Authorization", "Bearer secret");
         Result<HttpResponse, Error> r = client.do(&req);
         url.drop();
@@ -424,7 +424,7 @@ i32 main() {
         assert_eq_i64(client.pool.entries.len, 2, "two idle connections");
         while (client.pool.entries.data[0].conn.stream.pending() != 0
             || client.pool.entries.data[1].conn.stream.pending() != 0) { sleep_ms(1); }
-        Result<HttpResponse, Error> r = client.post((str)url.data, (str)0, "x=1");
+        Result<HttpResponse, Error> r = client.post((str)url.data, null, "x=1");
         assert_true(!r.failed(), "POST goes over a new connection");
         url.drop();
         wait server;
@@ -451,7 +451,7 @@ i32 main() {
             assert_true(!first.failed(), "first request");
             Result<HttpResponse, Error> second = get
                 ? client.get((str)url.data)
-                : client.post((str)url.data, (str)0, "x=1");
+                : client.post((str)url.data, null, "x=1");
             assert_eq_i64(second.failed() ? 1 : 0, again ? 0 : 1, "second request");
             if (silent != 0) { assert_eq_i64(second.get_error().code, HTTP_ERR_TIMEOUT, "timeout"); }
         }

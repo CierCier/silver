@@ -1159,7 +1159,7 @@ fn infer_type_from_expr(expr: &Expression) -> Option<ast::Type> {
                 Literal::String(_) => ast::PrimitiveType::Str,
                 Literal::Char(_) => ast::PrimitiveType::Char,
                 Literal::Bool(_) => ast::PrimitiveType::Bool,
-                Literal::Complex(..) => return None,
+                Literal::Complex(..) | Literal::Null => return None,
             };
             let kind = Box::new(ast::TypeKind::Primitive(primitive));
             Some(ast::Type { kind, span: expr.span })

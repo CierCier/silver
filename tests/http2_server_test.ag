@@ -81,7 +81,7 @@ void send_padded_headers(H2Connection* c, i64 sid, str method, str path, bool en
     u8 block[1024];
     block[0] = (u8)3; // padding length
     for (i64 i = 1; i < 6; i = i + 1) { block[i] = (u8)0; }
-    i64 len = h2_build_headers(method, "http", "127.0.0.1", path, (HpackField*)0, 0, &block[6], 1000);
+    i64 len = h2_build_headers(method, "http", "127.0.0.1", path, null, 0, &block[6], 1000);
     for (i64 i = 0; i < 3; i = i + 1) { block[6 + len + i] = (u8)0; }
     i64 flags = H2_FLAG_END_HEADERS | H2_FLAG_PADDED | H2_FLAG_PRIORITY | (end_stream ? H2_FLAG_END_STREAM : 0);
     assert_eq_i64(0, h2_send_frame(c, H2_HEADERS, flags, sid, &block[0], len + 9), "padded headers sent");
@@ -166,7 +166,7 @@ void check_flow_control(SocketAddr* addr) {
 /// already read.
 void check_queue_reuse() {
     StreamIo io;
-    io.ctx = (void*)0;
+    io.ctx = null;
     H2Connection c;
     h2_init(&c, &io);
     u8 payload[16384];
@@ -223,22 +223,22 @@ i32 main() {
     H2Response resp1;
     // Headers that cannot be encoded fail their own stream, not the connection.
     H2Response huge;
-    assert_eq_i64(0, h2_request(&c1, "GET", "http", "127.0.0.1", "/huge-header", (HpackField*)0, 0, &huge), "connection survives oversized headers");
+    assert_eq_i64(0, h2_request(&c1, "GET", "http", "127.0.0.1", "/huge-header", null, 0, &huge), "connection survives oversized headers");
     assert_eq_i64(2, huge.rst_error, "stream reset with INTERNAL_ERROR");
     h2_free_response(&huge);
 
     // Longer than the peer's largest frame, so sent with CONTINUATION frames.
     H2Response large;
-    assert_eq_i64(0, h2_request(&c1, "GET", "http", "127.0.0.1", "/large-header", (HpackField*)0, 0, &large), "large headers received");
+    assert_eq_i64(0, h2_request(&c1, "GET", "http", "127.0.0.1", "/large-header", null, 0, &large), "large headers received");
     assert_eq_i64(200, large.status, "large headers status");
     assert_eq_i64(40000, large.headers[1].value_len, "large header arrives whole");
     assert_eq_i64(5, large.body_len, "body follows large headers");
     h2_free_response(&large);
 
-    i64 rc1 = h2_request(&c1, "GET", "http", "127.0.0.1", "/hello", (HpackField*)0, 0, &resp1);
+    i64 rc1 = h2_request(&c1, "GET", "http", "127.0.0.1", "/hello", null, 0, &resp1);
     assert_eq_i64(0, rc1, "h2 request succeeded");
     assert_eq_i64(200, resp1.status, "status is 200");
-    assert_true(resp1.body != (u8*)0, "body non-null");
+    assert_true(resp1.body != null, "body non-null");
     assert_true(memcmp((const void*)resp1.body, (const void*)"hello h2 world", 14) == 0, "body content");
     h2_free_response(&resp1);
     c1.drop();
@@ -260,10 +260,10 @@ i32 main() {
 
     H2Response resp2;
     str echo_body = "fast silver";
-    i64 rc2 = h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", (HpackField*)0, 0, (u8*)echo_body, strlen(echo_body), &resp2);
+    i64 rc2 = h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", null, 0, (u8*)echo_body, strlen(echo_body), &resp2);
     assert_eq_i64(0, rc2, "h2 POST request succeeded");
     assert_eq_i64(200, resp2.status, "status is 200");
-    assert_true(resp2.body != (u8*)0, "echo body non-null");
+    assert_true(resp2.body != null, "echo body non-null");
     assert_true(memcmp((const void*)resp2.body, (const void*)echo_body, strlen(echo_body)) == 0, "echo body matches");
     h2_free_response(&resp2);
 
@@ -271,7 +271,7 @@ i32 main() {
     String big = String.new();
     for (i64 i = 0; i < 300000; i = i + 1) { big.push((u8)('a' + i % 26)); }
     H2Response echoed;
-    assert_eq_i64(0, h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", (HpackField*)0, 0, big.data, big.len, &echoed), "large body echoed");
+    assert_eq_i64(0, h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", null, 0, big.data, big.len, &echoed), "large body echoed");
     assert_eq_i64(big.len, echoed.body_len, "large echo length");
     assert_true(memcmp((const void*)echoed.body, (const void*)big.data, big.len) == 0, "large echo content");
     h2_free_response(&echoed);

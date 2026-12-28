@@ -97,7 +97,7 @@ private TaskRecord* thread_start(i64 fn, i64 arg, i64 pack, i64 scoped) {
     }
     if (slot < 0) {
         thread_lock_release();
-        return (TaskRecord*)0;
+        return null;
     }
     TaskRecord* rec = &g_threads[slot];
     rec.tid = -1; // claimed, child not yet running
@@ -111,7 +111,7 @@ private TaskRecord* thread_start(i64 fn, i64 arg, i64 pack, i64 scoped) {
     i64 tid = thread_spawn_claimed(rec, (i64)thread_entry);
     if (tid <= 0) {
         thread_spawn_cleanup(rec);
-        return (TaskRecord*)0;
+        return null;
     }
     rec.tid = tid;
     return rec;
@@ -129,7 +129,7 @@ i64 __silver_launch(void(i64) tramp, u8* pack) {
         return 0;
     }
     TaskRecord* rec = thread_start((i64)tramp, (i64)pack, (i64)pack, 0);
-    if (rec == (TaskRecord*)0) {
+    if (rec == null) {
         return 0;
     }
     return task_handle(rec);
@@ -143,7 +143,7 @@ i64 __silver_launch_scoped(void(i64) tramp, u8* pack) {
         return 0;
     }
     TaskRecord* rec = thread_start((i64)tramp, (i64)pack, (i64)pack, 1);
-    if (rec == (TaskRecord*)0) {
+    if (rec == null) {
         return 0;
     }
     return task_handle(rec);
@@ -161,20 +161,20 @@ private i64 thread_spawn_claimed(TaskRecord* rec, i64 fn) {
             rec.ctid = 0;
             mem_mark_multithreaded();
             i64 handle = 0;
-            i32 err = __san_pthread_create(&handle, (i8*)0, fn, (i64)rec);
+            i32 err = __san_pthread_create(&handle, null, fn, (i64)rec);
             if (err != 0) { return 0; }
             __san_pthread_detach(handle);
             return handle > 0 ? handle : 1;
         }
     }
-    u8* stack = (u8*)0;
-    u8* top = (u8*)0;
+    u8* stack = null;
+    u8* top = null;
     if (@cfg(os.linux)) {
         // 16-byte aligned top; base is page-aligned and THREAD_STACK_SIZE is
         // a multiple of 16.
-        if (rec.stack == (u8*)0) {
+        if (rec.stack == null) {
             stack = mem_sys_alloc(THREAD_STACK_SIZE);
-            if (stack == (u8*)0) {
+            if (stack == null) {
                 return 0;
             }
             rec.stack = stack;
@@ -187,18 +187,18 @@ private i64 thread_spawn_claimed(TaskRecord* rec, i64 fn) {
     // Any spawn ends single-threaded allocator mode (see mem_mark_multithreaded).
     mem_mark_multithreaded();
     i64 tid = thread_spawn_raw(THREAD_CLONE_FLAGS, top, fn, (i64)rec, &rec.ctid);
-    if (tid <= 0 && stack != (u8*)0) {
+    if (tid <= 0 && stack != null) {
         mem_sys_free(stack, THREAD_STACK_SIZE);
-        rec.stack = (u8*)0;
+        rec.stack = null;
     }
     return tid;
 }
 
 /// Rolls a failed spawn back without freeing the caller-owned launch pack.
 private void thread_spawn_cleanup(TaskRecord* rec) {
-    if (rec.stack != (u8*)0) {
+    if (rec.stack != null) {
         mem_sys_free(rec.stack, THREAD_STACK_SIZE);
-        rec.stack = (u8*)0;
+        rec.stack = null;
     }
     thread_lock_acquire();
     rec.tid = 0;

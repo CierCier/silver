@@ -62,14 +62,14 @@ u8* mem_sys_alloc(i64 len) {
     // PROT_READ|PROT_WRITE = 3, MAP_PRIVATE|MAP_ANONYMOUS = 34, fd = -1
     i64 r = sys_mmap(0, len, 3, 34, -1, 0);
     if (r < 0) {
-        return (u8*)0;
+        return null;
     }
     return (u8*)r;
 }
 
 /// Return a mapping to the OS.
 void mem_sys_free(u8* base, i64 len) {
-    if (base != (u8*)0) {
+    if (base != null) {
         sys_munmap((i64)base, len);
     }
 }
@@ -138,7 +138,7 @@ void mem_refill(i64* heads, i64 idx) {
     i64 csize = mem_class_size(idx);
     i64 stride = csize + MEM_HEADER_SIZE;
     u8* chunk = mem_sys_alloc(MEM_CHUNK_SIZE);
-    if (chunk == (u8*)0) {
+    if (chunk == null) {
         return;
     }
     i64 count = MEM_CHUNK_SIZE / stride;
@@ -344,9 +344,9 @@ void mem_mark_multithreaded() {
 /// Core allocation: `size` bytes with at least `align` alignment.
 /// Returns dangling non-null for size <= 0, null on OOM.
 u8* mem_alloc_raw_impl(i64 size, i64 align) {
-    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
-        return (u8*)0;
+        return null;
     }
     if (size <= 0) {
         return mem_dangling(align);
@@ -373,7 +373,7 @@ u8* mem_alloc_raw_impl(i64 size, i64 align) {
             h = heads[idx];
             if (h == 0) {
                 mem_lock_release();
-                return (u8*)0;
+                return null;
             }
             i64* link = (i64*)(h + MEM_HEADER_SIZE);
             heads[idx] = link[0];
@@ -396,7 +396,7 @@ u8* mem_alloc_raw_impl(i64 size, i64 align) {
         i64 h = heads[idx];
         if (h == 0) {
             mem_lock_release();
-            return (u8*)0;
+            return null;
         }
         i64* link = (i64*)(h + MEM_HEADER_SIZE);
         heads[idx] = link[0];
@@ -410,8 +410,8 @@ u8* mem_alloc_raw_impl(i64 size, i64 align) {
     }
     i64 total = mem_page_round(size + MEM_HEADER_SIZE + extra);
     u8* base = mem_sys_alloc(total);
-    if (base == (u8*)0) {
-        return (u8*)0;
+    if (base == null) {
+        return null;
     }
     i64 user = (i64)base + MEM_HEADER_SIZE;
     if (align > MEM_HEADER_SIZE) {
@@ -529,7 +529,7 @@ void __silver_leak_loader_scope(bool active) {
 
 /// Internal: writes `msg` to stderr without allocating.
 void __silver_leak_write_str(str msg) {
-    if (msg == (str)0) { return; }
+    if (msg == null) { return; }
     u8* p = (u8*)msg;
     i64 len = 0;
     while (p[len] != (u8)0) { len = len + 1; }
@@ -678,15 +678,15 @@ void __silver_leak_ignore(u8* ptr) {
 /// process when the record table is full.
 u8* __silver_leak_alloc(i64 size, i64 align) {
     if (align <= 0 || (align & (align - 1)) != 0
-        || size > 9223372036854775807 - align - 16) { return (u8*)0; }
+        || size > 9223372036854775807 - align - 16) { return null; }
     if (size <= 0) {
         return mem_alloc_raw_impl(size, align);
     }
     // Allocate extra for canaries + alignment slop
     i64 raw_size = size + align + 16;
     u8* raw = mem_alloc_raw_impl(raw_size, align);
-    if (raw == (u8*)0) {
-        return (u8*)0;
+    if (raw == null) {
+        return null;
     }
     i64 user = __leak_align_up((i64)raw + 8, align);
     // Live canary before user data
@@ -720,7 +720,7 @@ u8* __silver_leak_alloc(i64 size, i64 align) {
     // chain is simply not consulted.
     if (@cfg(os.windows)) {
         void* addrs[8];
-        i32 n = (i32)win_RtlCaptureStackBackTrace(0, 8, &addrs[0], (u32*)0);
+        i32 n = (i32)win_RtlCaptureStackBackTrace(0, 8, &addrs[0], null);
         if (n > 8) { n = 8; }
         i32 ai = 0;
         while (ai < n) {
@@ -729,7 +729,7 @@ u8* __silver_leak_alloc(i64 size, i64 align) {
                 i64 idx = bt_resolve(ret_addr);
                 if (idx >= 0) {
                     BtEntry e = __silver_bt_entries[idx];
-                    if (e.file != (u8*)0
+                    if (e.file != null
                         && strcmp(e.file, "alloc.ag") != 0
                         && strcmp(e.name, "mem_alloc_impl") != 0
                         && strcmp(e.name, "__silver_leak_alloc") != 0) {
@@ -757,7 +757,7 @@ u8* __silver_leak_alloc(i64 size, i64 align) {
                 i64 idx = bt_resolve(ret_addr);
                 if (idx >= 0) {
                     BtEntry e = __silver_bt_entries[idx];
-                    if (e.file != (u8*)0
+                    if (e.file != null
                         && strcmp(e.file, "alloc.ag") != 0
                         && strcmp(e.name, "mem_alloc_impl") != 0
                         && strcmp(e.name, "__silver_leak_alloc") != 0) {
@@ -818,7 +818,7 @@ u8* __silver_leak_realloc(u8* ptr, i64 new_size, i64 align) {
     i64 old_size = __leak_sizes[slot];
     u8* fresh = __silver_leak_alloc(new_size, align);
     if ((i64)fresh < MEM_MIN_VALID_ADDR) {
-        return (u8*)0;
+        return null;
     }
     i64 copy_n = old_size;
     if (new_size < old_size) {
@@ -849,16 +849,16 @@ i32 __silver_leak_check_report() {
                     BtEntry e = __silver_bt_entries[idx];
                     __silver_leak_write_str(" allocated at ");
                     __silver_leak_write_str((str)e.name);
-                    u8* file = (u8*)0;
+                    u8* file = null;
                     i64 line = 0;
                     bt_line_lookup(e.addr, caller, &file, &line);
-                    if (line > 0 && file != (u8*)0) {
+                    if (line > 0 && file != null) {
                         __silver_leak_write_str(" (");
                         __silver_leak_write_str((str)file);
                         __silver_leak_write_str(":");
                         __silver_leak_write_i64(line);
                         __silver_leak_write_str(")");
-                    } else if (e.line > 0 && e.file != (u8*)0) {
+                    } else if (e.line > 0 && e.file != null) {
                         __silver_leak_write_str(" (");
                         __silver_leak_write_str((str)e.file);
                         __silver_leak_write_str(":");
@@ -896,9 +896,9 @@ extern "C" {
 /// Sanitizer-backed allocation: routes heap allocations through `libasan`'s
 /// intercepted `malloc`/`posix_memalign` for redzones, quarantine, and LSan.
 u8* mem_alloc_impl(i64 size, i64 align) {
-    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
-        return (u8*)0;
+        return null;
     }
     if (size <= 0) {
         return mem_dangling(align);
@@ -908,9 +908,9 @@ u8* mem_alloc_impl(i64 size, i64 align) {
     }
     i64 req_align = align;
     if (req_align < 8) { req_align = 8; }
-    void* out = (void*)0;
+    void* out = null;
     if (__asan_libc_posix_memalign(&out, req_align, size) != 0) {
-        return (u8*)0;
+        return null;
     }
     return (u8*)out;
 }
@@ -927,7 +927,7 @@ void mem_free_impl(u8* ptr) {
 
 /// Sanitizer-backed realloc.
 u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
-    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     i64 a = (i64)ptr;
     if (a < MEM_MIN_VALID_ADDR) {
         return mem_alloc_impl(new_size, align);
@@ -937,14 +937,14 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
         return mem_dangling(align);
     }
     if (new_size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
-        return (u8*)0;
+        return null;
     }
     if (align <= 16) {
         return (u8*)__asan_libc_realloc((void*)ptr, new_size);
     }
     i64 old_size = __asan_libc_usable_size((void*)ptr);
     u8* fresh = mem_alloc_impl(new_size, align);
-    if (fresh == (u8*)0) { return (u8*)0; }
+    if (fresh == null) { return null; }
     i64 copy_n = old_size < new_size ? old_size : new_size;
     if (copy_n > 0) {
         silver_rt_memcpy(fresh, ptr, copy_n);
@@ -960,10 +960,10 @@ u8* silver_rt_alloc(i64 size, i64 align) {
 
 /// Allocate zeroed memory under ASAN/LSan without touching any Silver header.
 u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
-    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     if (size <= 0) { return mem_dangling(align); }
     if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
-        return (u8*)0;
+        return null;
     }
     if (align <= 16) {
         return (u8*)__asan_libc_calloc(1, size);
@@ -1001,10 +1001,10 @@ void* malloc(i64 size) {
 
 #[link_name("silver_calloc")]
 void* calloc(i64 count, i64 size) {
-    if (count < 0 || size < 0) { return (void*)0; }
+    if (count < 0 || size < 0) { return null; }
     if (count > 0) {
         if (size > 9223372036854775807 / count) {
-            return (void*)0;
+            return null;
         }
     }
     return (void*)silver_rt_alloc_zeroed(count * size, 16);
@@ -1046,7 +1046,7 @@ void mem_free_impl(u8* ptr) {
 /// Core realloc. Null/dangling input behaves like a fresh allocation;
 /// new_size <= 0 frees and returns a dangling pointer.
 u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
-    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     if (__silver_leak_check_enabled) {
         return __silver_leak_realloc(ptr, new_size, align);
     }
@@ -1064,8 +1064,8 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
         return ptr;
     }
     u8* fresh = mem_alloc_raw_impl(new_size, align);
-    if (fresh == (u8*)0) {
-        return (u8*)0;
+    if (fresh == null) {
+        return null;
     }
     i64 copy_size = cap;
     if (new_size < copy_size) { copy_size = new_size; }
@@ -1126,10 +1126,10 @@ void* malloc(i64 size) {
 
 /// C-style `calloc`: zeroed `count * size` bytes, null on overflow or failure.
 void* calloc(i64 count, i64 size) {
-    if (count < 0 || size < 0) { return (void*)0; }
+    if (count < 0 || size < 0) { return null; }
     if (count > 0) {
         if (size > 9223372036854775807 / count) {
-            return (void*)0;
+            return null;
         }
     }
     i64 total = count * size;
@@ -1173,7 +1173,7 @@ T* try_alloc<T>() {
 /// Allocates `count` zeroed `T`s, or returns null on failure or overflow.
 T* try_alloc_n<T>(i64 count) {
     if (count < 0 || (count > 0 && @size(T) > 9223372036854775807 / count)) {
-        return (T*)0;
+        return null;
     }
     return (T*)silver_rt_alloc_zeroed(@size(T) * count, @align(T));
 }
@@ -1188,7 +1188,7 @@ T* try_alloc<T>(i64 count) {
 /// Does not run destructors for elements dropped by shrinking.
 T* try_realloc<T>(T* ptr, i64 count) {
     if (count < 0 || (count > 0 && @size(T) > 9223372036854775807 / count)) {
-        return (T*)0;
+        return null;
     }
     return (T*)mem_realloc_impl((u8*)ptr, @size(T) * count, @align(T));
 }
@@ -1199,7 +1199,7 @@ T* try_realloc<T>(T* ptr, i64 count) {
 /// Allocates one uninitialized `T`. Aborts the process on failure.
 T* alloc<T>() {
     T* ptr = try_alloc<T>();
-    if (ptr == (T*)0) {
+    if (ptr == null) {
         abort();
     }
     return ptr;
@@ -1208,7 +1208,7 @@ T* alloc<T>() {
 /// Allocates `count` zeroed `T`s. Aborts on failure or overflow.
 T* alloc_n<T>(i64 count) {
     T* ptr = try_alloc_n<T>(count);
-    if (ptr == (T*)0) {
+    if (ptr == null) {
         abort();
     }
     return ptr;
@@ -1222,7 +1222,7 @@ T* alloc_uninit_n<T>(i64 count) {
         abort();
     }
     T* ptr = (T*)silver_rt_alloc(@size(T) * count, @align(T));
-    if (ptr == (T*)0) {
+    if (ptr == null) {
         abort();
     }
     return ptr;
@@ -1241,7 +1241,7 @@ T* alloc<T>(i64 count) {
 /// Resizes like `try_realloc`, but aborts the process on failure.
 T* realloc<T>(T* ptr, i64 count) {
     T* result = try_realloc<T>(ptr, count);
-    if (result == (T*)0) {
+    if (result == null) {
         abort();
     }
     return result;

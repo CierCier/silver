@@ -82,6 +82,7 @@ impl Constant {
                 Self::new(Literal::Integer(i128::from(u32::from(*value))), Some(Kind::Char))
             }
             Literal::String(_) => Self::new(literal.clone(), Some(Kind::String)),
+            Literal::Null => return None,
             _ => Self::new(literal.clone(), None),
         })
     }

@@ -156,7 +156,7 @@ Optional<i64> mod_inv_i64(i64 a, i64 m) {
 /// x = rems[i] (mod mods[i]) for i in 0..count.
 /// Moduli must be pairwise coprime. Returns x in [0, prod(mods)).
 Optional<i64> chinese_remainder_i64(i64* rems, i64* mods, i64 count) {
-    if (count <= 0 || rems == (i64*)0 || mods == (i64*)0) {
+    if (count <= 0 || rems == null || mods == null) {
         return None;
     }
     i64 prod = 1;

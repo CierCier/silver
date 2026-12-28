@@ -85,7 +85,7 @@ i32 main() {
         methods.install_builtin_methods();
 
         RtValue recv = RtValue.from_bool(true);
-        MethodResult res = methods.call_method(&reg, &heap, recv, "type_name", (RtValue*)0, 0);
+        MethodResult res = methods.call_method(&reg, &heap, recv, "type_name", null, 0);
         assert_true(res.is_ok(), "type_name() call ok");
         u32 res_ty = res.value.type_id();
         assert_eq_i64((i64)res_ty, (i64)RT_TYPE_STRING, "type_name returns string object");
@@ -113,7 +113,7 @@ i32 main() {
         Handle h = heap.alloc(Object.new_string(move text));
         RtValue recv = RtValue.obj(RT_TYPE_STRING, h);
 
-        MethodResult res = methods.call_method(&reg, &heap, recv, "len", (RtValue*)0, 0);
+        MethodResult res = methods.call_method(&reg, &heap, recv, "len", null, 0);
         assert_true(res.is_ok(), "string.len() call ok");
         assert_eq_i64((i64)res.value.int_val, 15, "string.len() is 15");
         res.drop();
@@ -142,7 +142,7 @@ i32 main() {
         RtValue recv = RtValue.obj(vec_type, h);
 
         // len initially 0
-        MethodResult res1 = methods.call_method(&reg, &heap, recv, "len", (RtValue*)0, 0);
+        MethodResult res1 = methods.call_method(&reg, &heap, recv, "len", null, 0);
         assert_true(res1.is_ok(), "empty vec.len() ok");
         assert_eq_i64((i64)res1.value.int_val, 0, "vec.len() is 0");
         res1.drop();
@@ -155,7 +155,7 @@ i32 main() {
         res2.drop();
 
         // len now 1
-        MethodResult res3 = methods.call_method(&reg, &heap, recv, "len", (RtValue*)0, 0);
+        MethodResult res3 = methods.call_method(&reg, &heap, recv, "len", null, 0);
         assert_true(res3.is_ok(), "vec.len() ok after push");
         assert_eq_i64((i64)res3.value.int_val, 1, "vec.len() is 1");
         res3.drop();
@@ -183,7 +183,7 @@ i32 main() {
         RtValue recv = RtValue.from_bool(true);
 
         // Unknown method
-        MethodResult res_notfound = methods.call_method(&reg, &heap, recv, "nonexistent", (RtValue*)0, 0);
+        MethodResult res_notfound = methods.call_method(&reg, &heap, recv, "nonexistent", null, 0);
         assert_true(res_notfound.is_err(), "nonexistent method fails");
         assert_eq_i64((i64)res_notfound.err, (i64)RT_ERR.METHOD_NOT_FOUND, "error is METHOD_NOT_FOUND");
         res_notfound.drop();

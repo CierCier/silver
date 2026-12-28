@@ -43,7 +43,7 @@ void check_vectored_file_io() {
     assert_eq_i64(2, try_lseek(src, 0, SEEK_CUR).value(), "explicit offset leaves the position");
 
     @assert(try_lseek(src, 0, SEEK_SET).unwrap() == 0);
-    assert_eq_i64(11, try_sendfile(dst, src, (i64*)0, 64).value(), "sendfile stops at EOF");
+    assert_eq_i64(11, try_sendfile(dst, src, null, 64).value(), "sendfile stops at EOF");
     assert_eq_i64(11, try_lseek(src, 0, SEEK_CUR).value(), "null offset advances the position");
 
     @assert(try_lseek(dst, 0, SEEK_SET).unwrap() == 0);
@@ -62,7 +62,7 @@ void check_float_writer_growth() {
     u8 scratch[64];
     BufWriter writer = {
         .data = (i64)&scratch[0], .len = 0, .cap = -64, .fd = -1,
-        .list_next = (BufWriter*)0, .list_prev = (BufWriter*)0,
+        .list_next = null, .list_prev = null,
         .mode = IOMODE_MEMORY
     };
     u64 bits = (u64)6103021453049119613;

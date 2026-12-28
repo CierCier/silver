@@ -67,6 +67,7 @@ fn is_type_like(token: &Token) -> bool {
                 | Token::Identifier(_)
                 | Token::IntLiteral(_)
                 | Token::Const
+                | Token::Volatile
                 | Token::Mut
                 | Token::Lifetime(_)
                 | Token::BitwiseAnd
@@ -135,6 +136,17 @@ impl<'t> Parser<'t> {
     }
 
     fn type_parts(&mut self, grammar: Grammar) -> Option<Type> {
+        let (ty, _unused_const, unused_volatile) = self.type_parts_raw(grammar)?;
+        // Only a pointee can be volatile as a type; elsewhere it qualifies the
+        // declaration, so dropping it here would lose it.
+        let dropped = unused_volatile && !grammar.in_expression();
+        (!dropped).then_some(ty)
+    }
+
+    /// Parses a type with optional leading `const`/`volatile` qualifiers and
+    /// reports whether any leading qualifier was not consumed by a trailing `*`
+    /// (needed for `Ptr<const T>` and `Ptr<volatile T>`).
+    fn type_parts_raw(&mut self, grammar: Grammar) -> Option<(Type, bool, bool)> {
         let start = self.pos;
         let (mut is_const, mut is_volatile) = (false, false);
         loop {
@@ -146,17 +158,22 @@ impl<'t> Parser<'t> {
             self.pos += 1;
         }
         if self.eat(&Token::BitwiseAnd) {
-            return self.reference(start, grammar);
+            if is_const || is_volatile {
+                return None;
+            }
+            return self.reference(start, grammar).map(|ty| (ty, false, false));
         }
         let mut ty = self.base_type(grammar)?;
         if self.at(&Token::LeftParen) {
             ty = self.function_type(start, ty, grammar)?;
         }
+        let mut consumed_star = false;
         // `*` and `[N]` apply in source order: `T[3]*` points to an array,
-        // `T*[3]` is an array of pointers.
+        // `T*[3]` is an array of pointers. In `ExpressionHead`, `*` stays
+        // multiplication (`Node*(p)` is never a pointer cast).
         loop {
             match self.peek() {
-                Some(Token::Star) => {
+                Some(Token::Star) if grammar != Grammar::ExpressionHead => {
                     self.wrap(1).ok()?;
                     self.pos += 1;
                     let pointer = ast::PointerType {
@@ -165,7 +182,9 @@ impl<'t> Parser<'t> {
                         inner: Box::new(ty),
                     };
                     ty = ty_of(TypeKind::Pointer(pointer), self.span_from(start));
-                    is_const &= grammar.in_expression();
+                    consumed_star = true;
+                    is_const = false;
+                    is_volatile = false;
                 }
                 Some(Token::LeftBracket) if grammar != Grammar::ExpressionHead => {
                     let bounds = self.array_bounds().ok()?;
@@ -175,10 +194,38 @@ impl<'t> Parser<'t> {
                 _ => break,
             }
         }
-        // Only a pointee can be volatile as a type; elsewhere it qualifies the
-        // declaration, so dropping it here would lose it.
-        let dropped = is_volatile && !grammar.in_expression() && !matches!(*ty.kind, TypeKind::Pointer(_));
-        (!dropped).then_some(ty)
+        Some((ty, is_const && !consumed_star, is_volatile && !consumed_star))
+    }
+
+    /// Built-in `Ptr<T>` (and `Ptr<const T>`, `Ptr<volatile T>`): another
+    /// spelling for `T*` / `const T*` / `volatile T*`. Returns `None` when
+    /// malformed (empty or multi-argument) so the caller falls through to
+    /// generic argument parsing and produces a clear diagnostic.
+    fn ptr_type(&mut self, start: usize, grammar: Grammar) -> Option<Type> {
+        let open = self.pos;
+        let close = self.angle_close(open)?;
+        if close == open + 1 {
+            return None;
+        }
+        let inner_grammar = if grammar == Grammar::Declaration {
+            Grammar::Declaration
+        } else {
+            Grammar::Cast
+        };
+        self.pos = open + 1;
+        let parsed = self.within(close, |p| p.type_parts_raw(inner_grammar).filter(|_| p.eof()));
+        let Some((inner, is_const, is_volatile)) = parsed else {
+            self.pos = open;
+            return None;
+        };
+        self.pos = close + 1;
+        self.wrap(1).ok()?;
+        let pointer = ast::PointerType {
+            is_mutable: !is_const,
+            is_volatile,
+            inner: Box::new(inner),
+        };
+        Some(ty_of(TypeKind::Pointer(pointer), self.span_from(start)))
     }
 
     /// `&T`, `&mut T`, `&'a T`, after the `&`.
@@ -257,6 +304,11 @@ impl<'t> Parser<'t> {
                 break;
             }
             self.pos += 1;
+        }
+        if path.len() == 1 && path[0].name == "Ptr" && self.at(&Token::Less)
+            && let Some(pointer) = self.ptr_type(start, grammar)
+        {
+            return Some(pointer);
         }
         let generics = if self.at(&Token::Less) {
             match self.generic_args(grammar) {
@@ -809,7 +861,13 @@ impl<'t> Parser<'t> {
             && let Token::Identifier(name) = &token.kind
             && matches!(
                 operand,
-                Some(Token::IntLiteral(_) | Token::FloatLiteral(_) | Token::Identifier(_) | Token::Move)
+                Some(
+                    Token::IntLiteral(_)
+                        | Token::FloatLiteral(_)
+                        | Token::Identifier(_)
+                        | Token::Move
+                        | Token::Null,
+                )
             )
         {
             return Some(named(vec![ident(name.clone(), token.span)], None, token.span));
@@ -845,7 +903,12 @@ impl<'t> Parser<'t> {
             return Some(expr(ast::ExpressionKind::TypeName(ty.clone()), ty.span));
         }
         self.speculate(|p| {
+            let is_ptr = matches!(p.peek(), Some(Token::Identifier(name)) if name == "Ptr")
+                && p.nth(1) == Some(&Token::Less);
             let ty = p.ty(Grammar::ExpressionHead)?;
+            if is_ptr && matches!(*ty.kind, TypeKind::Pointer(_)) {
+                return Some(expr(ast::ExpressionKind::TypeName(ty.clone()), ty.span));
+            }
             let TypeKind::Named(named) = ty.kind.as_ref() else {
                 return None;
             };

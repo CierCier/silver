@@ -15,8 +15,8 @@ void Capture_init(Capture* c) {
     c.w.len = 0;
     c.w.cap = -512;
     c.w.fd = -1;
-    c.w.list_next = (BufWriter*)0;
-    c.w.list_prev = (BufWriter*)0;
+    c.w.list_next = null;
+    c.w.list_prev = null;
     c.w.mode = IOMODE_MEMORY;
 }
 

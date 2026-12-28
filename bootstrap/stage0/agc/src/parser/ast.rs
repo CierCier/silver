@@ -1103,6 +1103,7 @@ pub enum Literal {
     String(String),
     Char(char),
     Bool(bool),
+    Null,
 }
 
 /// Binary operators
