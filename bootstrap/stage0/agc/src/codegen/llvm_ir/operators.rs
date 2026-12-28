@@ -692,6 +692,52 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     operator,
                     ast::BinaryOperator::LeftShift | ast::BinaryOperator::RightShift
                 );
+                // An integer literal takes the width the checker gave it, so
+                // narrow arithmetic (`u8 x + 1`) stays in `u8` instead of
+                // silently widening to `i64` in codegen, and `u128` literals
+                // stored as negative `i128` bits keep all 128 bits.
+                if !is_ptr_arith && !is_shift {
+                    let coerce_int_literal = |this: &mut Self,
+                                              operand: &ast::Expression,
+                                              val: BasicValueEnum<'ctx>|
+                     -> CodegenResult<BasicValueEnum<'ctx>> {
+                        if !val.is_int_value() || !TypeChecker::is_context_typed_literal(operand)
+                        {
+                            return Ok(val);
+                        }
+                        let Some(ast_ty) = this.recorded_expr_type(operand) else {
+                            return Ok(val);
+                        };
+                        let Ok(BasicTypeEnum::IntType(target_ty)) = this.lower_basic_type(&ast_ty)
+                        else {
+                            return Ok(val);
+                        };
+                        if let ast::ExpressionKind::Literal(ast::Literal::Integer(raw)) =
+                            operand.kind.as_ref()
+                            && target_ty.get_bit_width() == 128
+                            && *raw < 0
+                        {
+                            return Ok(target_ty
+                                .const_int_arbitrary_precision(&[*raw as u64, (*raw >> 64) as u64])
+                                .as_basic_value_enum());
+                        }
+                        if val.get_type() == target_ty.as_basic_type_enum() {
+                            return Ok(val);
+                        }
+                        let signed = !this.expression_is_unsigned(operand);
+                        Ok(this
+                            .builder
+                            .build_int_cast_sign_flag(
+                                val.into_int_value(),
+                                target_ty,
+                                signed,
+                                "lit.width",
+                            )?
+                            .as_basic_value_enum())
+                    };
+                    lhs = coerce_int_literal(self, left, lhs)?;
+                    rhs = coerce_int_literal(self, right, rhs)?;
+                }
                 if is_shift
                     && lhs.get_type().is_int_type()
                     && rhs.get_type().is_int_type()

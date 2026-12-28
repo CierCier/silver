@@ -186,5 +186,27 @@ i32 main() {
         assert_eq_i64(23, crt.unwrap(), "crt(2%3, 3%5, 2%7) = 23");
     }
 
+    // --- checked integer arithmetic and narrow width consistency ---
+    STDOUT.write_str("\n--- checked arithmetic ---\n");
+    {
+        u8 b = 255;
+        assert_true(b + 1 == 0 && !(b + 1 > 255), "u8 arithmetic wraps in u8");
+        assert_true(b.checked_add(1).unwrap_err() == MathError.Overflow, "u8 checked_add overflow");
+        assert_true(u8(0).checked_sub(1).unwrap_err() == MathError.Underflow, "u8 checked_sub underflow");
+        assert_true(i8(-120).checked_add(-20).unwrap_err() == MathError.Underflow, "i8 checked_add underflow");
+        assert_true(i8(-128).checked_abs().unwrap_err() == MathError.Overflow, "i8 checked_abs overflow");
+        assert_true(i64(10).checked_div(0).unwrap_err() == MathError.DivisionByZero, "i64 checked_div zero");
+        assert_true(u64(1).checked_shl(64).unwrap_err() == MathError.Overflow, "u64 checked_shl overflow");
+        assert_true(u64(1).checked_shr(-1).unwrap_err() == MathError.Underflow, "u64 checked_shr underflow");
+
+        u128 u128max = 340282366920938463463374607431768211455;
+        assert_true(u128max.checked_add(1).unwrap_err() == MathError.Overflow, "u128 checked_add overflow");
+        assert_true(((u128)1 << 64).checked_mul((u128)1 << 64).unwrap_err() == MathError.Overflow, "u128 checked_mul overflow");
+        i128 i128min = (i128)(-170141183460469231731687303715884105727) - (i128)1;
+        assert_true(i128min.checked_mul(-1).unwrap_err() == MathError.Overflow, "i128 checked_mul overflow");
+        assert_true(i128min.checked_mul(2).unwrap_err() == MathError.Underflow, "i128 checked_mul underflow");
+        assert_true(i128min.checked_div(-1).unwrap_err() == MathError.Overflow, "i128 checked_div overflow");
+    }
+
     return done();
 }

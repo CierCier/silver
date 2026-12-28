@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: `checked_add` expects `u8`, found `u16`
+i32 main() {
+    u8 x = 1;
+    u16 y = 2;
+    let _ = x.checked_add(y);
+    return 0;
+}

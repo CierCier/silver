@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: ignored Result
+i32 main() {
+    u8 x = 1;
+    x.checked_add(1);
+    return 0;
+}

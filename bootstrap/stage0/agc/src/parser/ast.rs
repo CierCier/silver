@@ -828,6 +828,44 @@ pub struct Expression {
 pub struct TypeSlot {
     resolved: std::cell::RefCell<Option<Type>>,
     pub(crate) numeric_cast: std::cell::RefCell<Option<Box<NumericCast>>>,
+    pub(crate) checked_math: std::cell::RefCell<Option<CheckedMathOp>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum CheckedMathOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Neg,
+    Abs,
+    Shl,
+    Shr,
+}
+
+impl CheckedMathOp {
+    pub(crate) fn from_method_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "checked_add" => Self::Add,
+            "checked_sub" => Self::Sub,
+            "checked_mul" => Self::Mul,
+            "checked_div" => Self::Div,
+            "checked_rem" => Self::Rem,
+            "checked_neg" => Self::Neg,
+            "checked_abs" => Self::Abs,
+            "checked_shl" => Self::Shl,
+            "checked_shr" => Self::Shr,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn arity(self) -> usize {
+        match self {
+            Self::Neg | Self::Abs => 0,
+            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Rem | Self::Shl | Self::Shr => 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

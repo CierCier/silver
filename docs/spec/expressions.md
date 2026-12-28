@@ -49,14 +49,50 @@ bool clear = flags & 1 == 0;
 ```
 
 **`expr.arith`** `+ - * / %` work on two numbers of one type, after
-`conv.operands`. Integer division rounds toward zero, and `a % b` has the sign of
-`a`. Overflow is `Q1` and division by zero is `Q2` in
+`conv.operands`. Integer arithmetic stays in the operands' width and wraps on
+overflow in every build. Integer division rounds toward zero, and `a % b` has
+the sign of `a`. Division by zero is `Q2` in
 [Open questions](open-questions.md).
 
-```silver prints="-3 -1"
+```silver prints="-3 -1 0 false"
 i32 a = -7;
-@println("{} {}", a / 2, a % 2);
+u8 x = 255;
+@println("{} {} {} {}", a / 2, a % 2, x + 1, x + 1 > 255);
 ```
+
+**`expr.checked-arith`** Every integer type (`i8`..`i128`, `u8`..`u128`) provides
+checked methods that return `Result<T, MathError>` instead of wrapping or
+trapping:
+
+- `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)`,
+  `a.checked_div(b)`, `a.checked_rem(b)` take an operand of the same integer
+  type `T`.
+- `a.checked_neg()` takes no arguments; on signed types it fails on `MIN` with
+  `MathError.Overflow`, and on unsigned types it fails for any nonzero value
+  with `MathError.Underflow`.
+- `a.checked_abs()` is defined on signed integers (`i8`..`i128`) and fails on
+  `MIN` with `MathError.Overflow`.
+- `a.checked_shl(n)` and `a.checked_shr(n)` take any integer shift count `n`,
+  failing with `MathError.Underflow` if `n < 0` and `MathError.Overflow` if
+  `n >= bit_width`.
+
+Results above `MAX` return `Err(MathError.Overflow)`, results below `MIN` (or
+below `0` for unsigned types) return `Err(MathError.Underflow)`, and division
+or remainder by zero returns `Err(MathError.DivisionByZero)`. Calling any
+`checked_*` method automatically imports `Result` and `MathError`.
+
+```silver prints="true true true true"
+u8 x = 255;
+u8 z = 0;
+i8 s = -120;
+@println("{} {} {} {}",
+    x.checked_add(1).unwrap_err() == MathError.Overflow,
+    z.checked_sub(1).unwrap_err() == MathError.Underflow,
+    s.checked_add(-20).unwrap_err() == MathError.Underflow,
+    s.checked_div(0).unwrap_err() == MathError.DivisionByZero);
+```
+
+Tests: `checked_math_*`
 
 **`expr.bits`** `& | ^ ~ << >>` work on integers only. `>>` copies the sign bit for a
 signed left operand and shifts in zeros for an unsigned one.

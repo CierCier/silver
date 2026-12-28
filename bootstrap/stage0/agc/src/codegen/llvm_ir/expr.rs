@@ -1151,6 +1151,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(cast) = expr.ty.numeric_cast.borrow().as_deref() {
             return self.emit_numeric_cast(expr, cast);
         }
+        if let Some(op) = *expr.ty.checked_math.borrow() {
+            return self.emit_checked_math(expr, op);
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
                 if *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {

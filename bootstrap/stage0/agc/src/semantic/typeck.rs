@@ -26,6 +26,7 @@ mod callback_abi;
 mod calls;
 mod lambda;
 mod matching;
+mod checked_math;
 mod numeric_cast;
 mod operators;
 mod overload;

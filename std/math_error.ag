@@ -1,0 +1,6 @@
+/// A checked arithmetic operation failed.
+enum MathError {
+    Overflow "display:arithmetic overflow";
+    Underflow "display:arithmetic underflow";
+    DivisionByZero "display:division by zero";
+}

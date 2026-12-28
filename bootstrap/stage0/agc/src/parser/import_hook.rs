@@ -16,8 +16,9 @@ use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
 pub type FileItemCache = HashMap<PathBuf, (u128, ast::Program)>;
 
 /// The std module to import when the source names an enum or one of its constructors.
-const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 4] = [
+const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
     ("CastError", &["CastError"], &["std", "cast_error"]),
+    ("MathError", &["MathError"], &["std", "math_error"]),
     ("Optional", &["Some", "None", "Optional"], &["std", "optional"]),
     ("Result", &["Ok", "Err", "Result"], &["std", "result"]),
     ("Error", &["Err"], &["std", "error"]),
@@ -206,6 +207,7 @@ impl<'a> FileImportResolverHook<'a> {
         let casts = !primitives.is_empty()
             || program.items.iter().any(|item| matches!(&item.kind, ast::ItemKind::Enum(e) if calls.0.contains(&e.name.name)))
             || self.module_imports.iter().any(|(_,m)| m.exports.iter().any(|e| e.kind == ExportKind::Enum && calls.0.contains(&e.name)));
+        let checked_math = calls.1;
         let mut post_auto_modules: Vec<&[&str]> = Vec::new();
         for ((enum_name, _, module), used) in CONSTRUCTOR_MODULES.iter().zip(used_types) {
             let imports_define_it = self.module_imports.iter().any(|(_, artifact)| {
@@ -220,7 +222,10 @@ impl<'a> FileImportResolverHook<'a> {
                         || export.fields.iter().any(|f| f.type_key.contains(enum_name))
                 })
             });
-            if (used || imports_use_it || (casts && matches!(*enum_name, "Result" | "CastError")))
+            if (used
+                || imports_use_it
+                || (casts && matches!(*enum_name, "Result" | "CastError"))
+                || (checked_math && matches!(*enum_name, "Result" | "MathError")))
                 && !imports_define_it
                 && !defines_type(&program.items, enum_name)
                 && !self.seen_modules.contains(&module.join("."))
@@ -801,14 +806,22 @@ fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
 }
 
 #[derive(Default)]
-struct CastCalls(HashSet<String>);
+struct CastCalls(HashSet<String>, bool);
 
 impl<'a> Visit<'a> for CastCalls {
     fn expression(&mut self, expr: &'a ast::Expression) {
-        if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref()
-            && let ast::ExpressionKind::Identifier(id) = function.kind.as_ref()
-        {
-            self.0.insert(id.name.clone());
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { function, .. } => {
+                if let ast::ExpressionKind::Identifier(id) = function.kind.as_ref() {
+                    self.0.insert(id.name.clone());
+                }
+            }
+            ast::ExpressionKind::MethodCall { method, .. } => {
+                if ast::CheckedMathOp::from_method_name(&method.name).is_some() {
+                    self.1 = true;
+                }
+            }
+            _ => {}
         }
         walk_expression(self, expr);
     }

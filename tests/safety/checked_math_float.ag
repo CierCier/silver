@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: `checked_add` is only defined on integer types, not `f64`
+i32 main() {
+    f64 x = 1.0;
+    let _ = x.checked_add(2.0);
+    return 0;
+}

@@ -1,0 +1,3 @@
+Result<u8, MathError> bump_byte<T>(T _tag, u8 x) {
+    return x.checked_add(1);
+}
