@@ -468,6 +468,9 @@ pub fn owned_value_needs_move(name: &str) -> String {
     format!("'{name}' owns its value, which is not copied implicitly; write `move {name}` to hand it over")
 }
 
+pub const ASSIGNED_VALUE_USED: &str =
+    "the value of this assignment belongs to the place on its left, so it cannot be used as well; assign in a statement of its own";
+
 pub fn global_cannot_be_moved(name: &str) -> String {
     format!(
         "'{name}' owns its value, which is not copied implicitly, and a global keeps its value; \
