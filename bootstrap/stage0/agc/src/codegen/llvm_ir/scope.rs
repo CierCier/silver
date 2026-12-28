@@ -151,8 +151,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Named(named) => {
                 let named_key = Self::named_type_key(named);
                 let Some(fields) = self.struct_fields.get(&named_key).cloned() else {
-                    // Enums and unknown named types stay opaque (no DWARF map).
-                    return None;
+                    // A unit enum is its number. Other enums and unknown named
+                    // types stay opaque (no DWARF map).
+                    let backing = self.enum_backing_type_for_named(named)?;
+                    if !self.lower_basic_type(ty).ok()?.is_int_type() {
+                        return None;
+                    }
+                    let kind = Box::new(ast::TypeKind::Primitive(backing));
+                    return self.debug_type_for(&ast::Type { kind, span: ty.span });
                 };
                 if self.debug.as_ref()?.building.contains(&named_key) {
                     // Recursive struct (self-referential via pointer): break the
@@ -165,11 +171,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let mut member_types = Vec::with_capacity(fields.len());
                 let mut offset_bits = 0u64;
                 for (field_name, field_ty) in &fields {
-                    let Some(fdi) = self.debug_type_for(field_ty) else {
-                        continue;
-                    };
                     let (size, align) = self.debug_type_layout(field_ty).unwrap_or((0, 8));
                     offset_bits = offset_bits.div_ceil(align) * align;
+                    let Some(fdi) = self.debug_type_for(field_ty) else {
+                        offset_bits += size;
+                        continue;
+                    };
                     let member = self.debug.as_ref()?.dibuilder.create_member_type(
                         scope,
                         field_name,

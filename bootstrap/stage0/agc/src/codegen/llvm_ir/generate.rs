@@ -8,7 +8,7 @@ use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::context::AsContextRef;
 use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
-use inkwell::targets::{TargetData, TargetMachine};
+use inkwell::targets::TargetMachine;
 use inkwell::types::{AnyType, AsTypeRef};
 use inkwell::values::{
     ArrayValue, AsValueRef, BasicValue, BasicValueEnum, FunctionValue, GlobalValue,
@@ -226,22 +226,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    /// Resolves parsed DWARF against this module: functions it defines and
-    /// the ABI size of each source-level parameter.
+    /// Resolves parsed DWARF against this module: functions it defines and how
+    /// to print each source-level parameter.
     pub(crate) fn resolve_bt_tables(&self, fn_debug: Vec<BtFnDebug>) -> BtTables {
-        let target_data =
-            TargetData::create(self.module.get_data_layout().as_str().to_str().unwrap());
-        BtTables::resolve(fn_debug, |name| {
-            if let Some(info) = self.fn_source_info.get(name) {
-                return Some(info.param_sizes.clone());
-            }
-            let function = self.module.get_function(name)?;
-            Some(
-                function
-                    .get_param_iter()
-                    .map(|param| target_data.get_abi_size(&param.get_type().as_any_type_enum()))
-                    .collect(),
-            )
+        BtTables::resolve(fn_debug, |name| match self.fn_source_info.get(name) {
+            Some(info) => Some(info.param_sizes.clone()),
+            None => self.module.get_function(name).map(|_| Vec::new()),
         })
     }
 
@@ -342,7 +332,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 params.push(self.bt_const_struct(&mut [
                     name.as_pointer_value().as_value_ref(),
                     i64_ty.const_int(arg.fbreg as u64, false).as_value_ref(),
-                    i64_ty.const_int(arg.size, false).as_value_ref(),
+                    i64_ty.const_int(arg.size as u64, false).as_value_ref(),
                 ]));
             }
             let params_data = self.emit_bt_array(

@@ -97,9 +97,9 @@ pub(crate) struct FnSourceInfo {
     pub(crate) trap_source: Option<&'static str>,
     /// Declaration line.
     pub(crate) line: u32,
-    /// ABI size of each source-level parameter; the internal ABI may pass one
-    /// parameter as several LLVM arguments or as a pointer.
-    pub(crate) param_sizes: Vec<u64>,
+    /// The name and `BtArg::size` of each source-level parameter; the internal
+    /// ABI may pass one parameter as several LLVM arguments or as a pointer.
+    pub(crate) param_sizes: Vec<(String, i64)>,
 }
 
 #[derive(Clone)]
