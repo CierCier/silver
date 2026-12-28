@@ -374,8 +374,9 @@ impl TcpListener {
         if (sock.invalid()) { return TcpListener.closed(); }
 
         i32 optval = 1;
-        try_setsockopt(sock.fd, SocketOptionLevel.SOCKET, SocketOption.REUSEADDR, (void*)&optval, 4);
-        try_setsockopt(sock.fd, SocketOptionLevel.SOCKET, SocketOption.REUSEPORT, (void*)&optval, 4);
+        // Best effort: a system without one of them can still listen.
+        sock.set_opt(SocketOptionLevel.SOCKET, SocketOption.REUSEADDR, (void*)&optval, 4);
+        sock.set_opt(SocketOptionLevel.SOCKET, SocketOption.REUSEPORT, (void*)&optval, 4);
 
         return tcp_listen_on(move sock, addr, backlog);
     }

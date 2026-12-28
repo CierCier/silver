@@ -2306,6 +2306,8 @@ struct ResponseWriter {
     i32 status_code;
     String headers;
     String wire_buf;
+    private bool write_failed;
+    private bool stream_reset; // the HTTP/2 stream failed, its connection did not
     bool header_written;
     bool chunked;
     bool close_connection;
@@ -2333,6 +2335,8 @@ impl ResponseWriter {
         self.status_code = 200;
         self.headers.clear();
         self.wire_buf.clear();
+        self.write_failed = false;
+        self.stream_reset = false;
         self.header_written = false;
         self.chunked = false;
         self.close_connection = close_conn;
@@ -2366,7 +2370,12 @@ impl ResponseWriter {
         self.header_written = true;
 
         if (self.is_h2) {
-            h2_send_response_headers((H2Connection*)self.h2_conn_ptr, self.h2_stream_id, self.status_code, (str)self.headers.data, content_len == 0);
+            H2Connection* conn = (H2Connection*)self.h2_conn_ptr;
+            i64 sent = h2_send_response_headers(conn, self.h2_stream_id, self.status_code, (str)self.headers.data, content_len == 0);
+            self.write_failed = sent != 0;
+            if (sent == H2_ERR_HEADERS_TOO_LARGE) {
+                self.stream_reset = h2_send_rst_stream(conn, self.h2_stream_id, 0x2) == 0; // INTERNAL_ERROR
+            }
             return;
         }
         self.wire_buf.clear();
@@ -2399,31 +2408,48 @@ impl ResponseWriter {
         self.wire_buf.push_str("\r\n");
     }
 
+    // A partial response cannot share the connection with another request.
+    private Result<i64, Error> write_bytes(&mut self, u8* buf, i64 len) {
+        if (self.write_failed) { return Err(HTTP_ERR_IO, "response write already failed"); }
+        let written = transport_write(&self.io, buf, len);
+        if (written.is_err()) {
+            self.write_failed = true;
+            return written;
+        }
+        if (written.value() != len) {
+            self.write_failed = true;
+            return Err(HTTP_ERR_IO, "short response write");
+        }
+        return written;
+    }
+
     /// Write response payload. Mirrors Go's w.Write(p).
     Result<i64, Error> write(&mut self, u8* buf, i64 len) {
         if (!self.header_written) {
             self.flush_header(-1);
             if (!self.is_h2 && !self.chunked && len > 0) {
                 self.wire_buf.push_bytes(buf, len);
-                Result<i64, Error> wr = transport_write(&self.io, (u8*)self.wire_buf.data, self.wire_buf.len);
+                Result<i64, Error> wr = self.write_bytes((u8*)self.wire_buf.data, self.wire_buf.len);
                 self.wire_buf.clear();
                 if (wr.is_err()) { return wr; }
                 return Ok(len);
             }
             if (!self.is_h2) {
-                transport_write(&self.io, (u8*)self.wire_buf.data, self.wire_buf.len);
+                let header = self.write_bytes((u8*)self.wire_buf.data, self.wire_buf.len);
                 self.wire_buf.clear();
+                if (header.is_err()) { return header; }
             }
         }
         if (self.is_h2) {
+            if (self.write_failed) { return Err(HTTP_ERR_IO, "HTTP/2 response write failed"); }
             i64 r = h2_send_response_data((H2Connection*)self.h2_conn_ptr, self.h2_stream_id, buf, len, false);
-            if (r != 0) { return Err(HTTP_ERR_IO, "HTTP/2 data write failed"); }
+            if (r != 0) { self.write_failed = true; return Err(HTTP_ERR_IO, "HTTP/2 data write failed"); }
             return Ok(len);
         }
         if (self.chunked) {
             return self.write_chunk(buf, len);
         }
-        return transport_write(&self.io, buf, len);
+        return self.write_bytes(buf, len);
     }
 
     /// Write string response payload.
@@ -2438,12 +2464,12 @@ impl ResponseWriter {
         String ch = String.new();
         http_append_hex(&mut ch, len);
         ch.push_str("\r\n");
-        Result<i64, Error> r1 = transport_write(&self.io, (u8*)ch.data, ch.len);
+        Result<i64, Error> r1 = self.write_bytes((u8*)ch.data, ch.len);
         ch.drop();
         if (r1.is_err()) { return r1; }
-        Result<i64, Error> r2 = transport_write(&self.io, buf, len);
+        Result<i64, Error> r2 = self.write_bytes(buf, len);
         if (r2.is_err()) { return r2; }
-        Result<i64, Error> r3 = transport_write(&self.io, (u8*)"\r\n", 2);
+        Result<i64, Error> r3 = self.write_bytes((u8*)"\r\n", 2);
         if (r3.is_err()) { return r3; }
         return Ok(len);
     }
@@ -2451,19 +2477,22 @@ impl ResponseWriter {
     /// Completes the response: sends headers if none were sent, then the final
     /// chunk or HTTP/2 END_STREAM. Call once per request.
     void finish(&mut self) {
+        if (self.write_failed) { return; }
         if (!self.header_written) {
             self.flush_header(0);
             if (!self.is_h2) {
-                transport_write(&self.io, (u8*)self.wire_buf.data, self.wire_buf.len);
+                let header = self.write_bytes((u8*)self.wire_buf.data, self.wire_buf.len);
                 self.wire_buf.clear();
+                if (header.is_err()) { return; }
             }
         }
         if (self.is_h2) {
-            h2_send_response_data((H2Connection*)self.h2_conn_ptr, self.h2_stream_id, (u8*)0, 0, true);
+            if (self.write_failed) { return; }
+            self.write_failed = h2_send_response_data((H2Connection*)self.h2_conn_ptr, self.h2_stream_id, (u8*)0, 0, true) != 0;
             return;
         }
         if (self.chunked) {
-            transport_write(&self.io, (u8*)"0\r\n\r\n", 5);
+            let _ = self.write_bytes((u8*)"0\r\n\r\n", 5);
         }
     }
 }
@@ -2600,7 +2629,7 @@ impl ServeMux {
         w.set_header("Allow", (str)allow.data);
         w.set_header("Content-Type", "text/plain; charset=utf-8");
         w.write_header(405);
-        w.write_str("405 Method Not Allowed\n");
+        let _ = w.write_str("405 Method Not Allowed\n");
         return true;
     }
 
@@ -2630,7 +2659,7 @@ impl ServeMux {
         // 3. Fallback: 404 page not found
         w.set_header("Content-Type", "text/plain; charset=utf-8");
         w.write_header(404);
-        w.write_str("404 page not found\n");
+        let _ = w.write_str("404 page not found\n");
     }
 }
 
@@ -2829,9 +2858,10 @@ void h2_serve_conn(StreamIo* io, ServeMux* mux, i64 max_body, bool is_tls, str t
 
                 mux.serve_http(&mut w, &mut req);
                 w.finish();
-
+                bool failed = w.write_failed && !w.stream_reset;
                 w.drop();
                 req.drop();
+                if (failed) { break; }
             }
         }
     }
@@ -3025,8 +3055,8 @@ impl HttpServer {
                 bad_w.set_header("Content-Type", "text/plain; charset=utf-8");
                 bad_w.set_header("Connection", "close");
                 bad_w.write_header(400);
-                bad_w.write_str("400 Bad Request: missing required Host header\n");
-                bad_w.finish();
+                let bad_request = bad_w.write_str("400 Bad Request: missing required Host header\n");
+                if (bad_request.is_ok()) { bad_w.finish(); }
                 bad_w.drop();
                 break;
             }
@@ -3034,7 +3064,8 @@ impl HttpServer {
             // Expect: 100-continue handling (RFC 9110 §10.1.1)
             Slice<u8> expect = req.header_slice("expect");
             if (expect.len > 0 && expect.equals_str("100-continue")) {
-                transport_write(&io, (u8*)"HTTP/1.1 100 Continue\r\n\r\n", 25);
+                let interim = transport_write(&io, (u8*)"HTTP/1.1 100 Continue\r\n\r\n", 25);
+                if (interim.is_err() || interim.value() != 25) { break; }
             }
 
             Result<i64, Error> br = req.read_body(&io, self.max_body_bytes);
@@ -3047,7 +3078,7 @@ impl HttpServer {
             self.active_mux().serve_http(&mut w, &mut req);
             w.finish();
 
-            if (close_conn) {
+            if (close_conn || w.write_failed) {
                 break;
             }
         }

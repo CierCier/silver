@@ -741,7 +741,12 @@ i64 h2_send_rst_stream(H2Connection* c, i64 stream_id, i64 error_code) {
     return h2_send_frame(c, H2_RST_STREAM, 0, stream_id, &payload[0], 4);
 }
 
+/// `h2_send_response_headers`: the headers do not fit a header block. Nothing
+/// was sent, so the connection is still usable.
+const i64 H2_ERR_HEADERS_TOO_LARGE = -2;
+
 /// Send server response HEADERS frame encoded with HPACK (RFC 9113 §6.2).
+/// Returns 0, `H2_ERR_HEADERS_TOO_LARGE`, or -1 when the write failed.
 i64 h2_send_response_headers(H2Connection* c, i64 stream_id, i32 status, str headers_wire, bool end_stream) {
     HpackField fields[36];
     i64 nfields = 1;
@@ -790,7 +795,7 @@ i64 h2_send_response_headers(H2Connection* c, i64 stream_id, i32 status, str hea
     i64 hlen = hpack_encode(&fields[0], nfields, hpack_buf, H2_MAX_HEADER_BLOCK);
     if (hlen < 0) {
         free((void*)hpack_buf);
-        return -1;
+        return H2_ERR_HEADERS_TOO_LARGE;
     }
 
     i64 flags = H2_FLAG_END_HEADERS;

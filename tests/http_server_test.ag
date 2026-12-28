@@ -18,11 +18,35 @@ void handle_hello(ResponseWriter* w, HttpRequest* _r) {
     w.set_header("Content-Type", "text/plain; charset=utf-8");
     w.set_header("X-Silver-Server", "true");
     w.write_header(200);
-    w.write_str("hello from silver server");
+    @assert(w.write_str("hello from silver server").is_ok());
 }
 
 Result<i64, Error> discard_write(void* _ctx, u8* _buf, i64 len) {
     return Ok(len);
+}
+
+i64 write_attempts = 0;
+
+Result<i64, Error> fail_write(void* _ctx, u8* _buf, i64 _len) {
+    write_attempts += 1;
+    return Err(99, "injected write failure");
+}
+
+void check_failed_response() {
+    StreamIo io;
+    io.ctx = (void*)0;
+    io.write = fail_write;
+    ResponseWriter writer = ResponseWriter.new(io, HttpVersion.Http11, false);
+    let first = writer.write_str("body");
+    assert_true(first.is_err(), "failed header reaches handler");
+    assert_eq_i64(1, write_attempts, "no body after failed header");
+    writer.finish();
+    assert_eq_i64(1, write_attempts, "no final chunk after failed header");
+    writer.reset(HttpVersion.Http11, false);
+    writer.finish();
+    assert_eq_i64(2, write_attempts, "reset allows a fresh response");
+    assert_true(writer.write_str("late").is_err(), "finish remembers header failure");
+    assert_eq_i64(2, write_attempts, "failed writer never retries");
 }
 
 void check_route(ServeMux* mux, str method, str path, i32 status, str allow) {
@@ -66,12 +90,12 @@ void server_worker(i32 fd) {
     s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
         w.set_header("Content-Type", "text/plain");
         w.write_header(200);
-        w.write_str(r.body_str());
+        @assert(w.write_str(r.body_str()).is_ok());
     });
     s.get("/search", (ResponseWriter* w, HttpRequest* r) => {
         w.set_header("Content-Type", "text/plain");
         w.write_header(200);
-        w.write_str(r.query());
+        @assert(w.write_str(r.query()).is_ok());
     });
 
     // Serve 6 test requests (4 successful/not found, 2 method not allowed)
@@ -92,6 +116,7 @@ void server_worker(i32 fd) {
 
 i32 main() {
     test_start("http server: Go-like API");
+    check_failed_response();
     check_route_methods();
 
     Result<SocketAddr, AddrError> bind_result = SocketAddr.v4("127.0.0.1", (u16)0);
@@ -103,7 +128,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i32 lfd = listener.take_fd();

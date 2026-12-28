@@ -1414,7 +1414,17 @@ impl TypeChecker {
             expr.kind.as_ref(),
             ast::ExpressionKind::Match { .. } | ast::ExpressionKind::Block(_)
         );
-        self.check_expr(expr, branches.then_some(&Type::Unit))
+        let ty = self.check_expr(expr, branches.then_some(&Type::Unit));
+        // Blocks check their own tail. An assignment stores the value even
+        // though its expression has the type of the destination.
+        if !branches
+            && matches!(&ty, Type::Named { path, .. } if path == &["Result"])
+            && !self.is_current_type_param(&ty)
+            && !matches!(expr.kind.as_ref(), ast::ExpressionKind::Binary { operator, .. } if operator.is_assignment())
+        {
+            self.error(msg::IGNORED_RESULT, expr.span);
+        }
+        ty
     }
 
     fn unify_match_arms(
@@ -1960,7 +1970,7 @@ impl TypeChecker {
                 self.push_scope();
                 self.check_let(init, init.pattern.span);
                 self.check_condition("for", condition);
-                self.check_expr(increment, None);
+                self.check_discarded(increment);
                 self.check_loop_body(body);
                 self.pop_scope();
                 Type::Unit

@@ -278,7 +278,7 @@ impl IoUring {
         // Map SQ ring (MAP_SHARED | MAP_POPULATE)
         Result<i64, Error> m_sq = try_mmap((void*)0, sring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQ_RING);
         if (m_sq.is_err()) {
-            try_close(fd);
+            let _ = try_close(fd);
             return Err(m_sq.errno(), "mmap sq_ring failed");
         }
         sq_ring = (void*)m_sq.value();
@@ -288,8 +288,8 @@ impl IoUring {
         } else {
             Result<i64, Error> m_cq = try_mmap((void*)0, cring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_CQ_RING);
             if (m_cq.is_err()) {
-                try_munmap(sq_ring, sring_sz);
-                try_close(fd);
+                let _ = try_munmap(sq_ring, sring_sz);
+                let _ = try_close(fd);
                 return Err(m_cq.errno(), "mmap cq_ring failed");
             }
             cq_ring = (void*)m_cq.value();
@@ -300,10 +300,10 @@ impl IoUring {
         Result<i64, Error> m_sqes = try_mmap((void*)0, sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
         if (m_sqes.is_err()) {
             if (!single_mmap) {
-                try_munmap(cq_ring, cring_sz);
+                let _ = try_munmap(cq_ring, cring_sz);
             }
-            try_munmap(sq_ring, sring_sz);
-            try_close(fd);
+            let _ = try_munmap(sq_ring, sring_sz);
+            let _ = try_close(fd);
             return Err(m_sqes.errno(), "mmap sqes failed");
         }
         void* sqes_ptr = (void*)m_sqes.value();
@@ -522,18 +522,18 @@ impl IoUring {
             return;
         }
         if (self.sqes_ptr != (void*)0) {
-            try_munmap(self.sqes_ptr, self.sqes_sz);
+            let _ = try_munmap(self.sqes_ptr, self.sqes_sz);
             self.sqes_ptr = (void*)0;
         }
         if (!self.single_mmap && self.cq_ring_ptr != (void*)0) {
-            try_munmap(self.cq_ring_ptr, self.cq_ring_sz);
+            let _ = try_munmap(self.cq_ring_ptr, self.cq_ring_sz);
             self.cq_ring_ptr = (void*)0;
         }
         if (self.sq_ring_ptr != (void*)0) {
-            try_munmap(self.sq_ring_ptr, self.sq_ring_sz);
+            let _ = try_munmap(self.sq_ring_ptr, self.sq_ring_sz);
             self.sq_ring_ptr = (void*)0;
         }
-        try_close(self.ring_fd);
+        let _ = try_close(self.ring_fd);
         self.ring_fd = -1;
     }
 }
