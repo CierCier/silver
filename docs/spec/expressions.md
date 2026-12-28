@@ -106,7 +106,16 @@ i32 main() { Money m = { .cents = 5 }; return (i32)twice(m); }
 Tests: `generic_operator_result`, `generic_operator_result_nested`, `generic_operator_result_method`, `operator_result_type_ok`, `operator_operands_ok`
 
 **`expr.assign`** An assignment is an expression and its value is the value
-assigned.
+assigned. If that value owns something ([`own.move`](ownership.md)), it belongs to
+the place on the left, and using the value of the assignment is an error.
+
+```silver error="the value of this assignment belongs to the place on its left"
+import std.string;
+String a = String.from_str("one");
+String b = (a = String.from_str("two"));
+```
+
+Tests: `assigned_value_*`
 
 **`expr.index`** `a[i]` reads or writes an element and `i` is any integer. For an
 array, `Vec` or `Slice`, an index outside the bounds traps, in every build. For a
@@ -206,7 +215,8 @@ i32 main() {
 ```
 
 **`call.lambda-result`** Without a type to return, a lambda that returns `&place` returns
-a reference, not a raw pointer. As for any function, it cannot refer to something the
+a reference, not a raw pointer. If it chooses between that and `null` or another raw
+pointer, the result is a raw pointer. As for any function, it cannot refer to something the
 lambda owns (`borrow.live`).
 
 ```silver error="returned reference does not outlive the function"

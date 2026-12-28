@@ -60,7 +60,7 @@ pub fn member_owner(ty: &Type) -> String {
         Type::Optional { .. } => "Optional".to_string(),
         Type::Task(_) => "Task".to_string(),
         Type::Primitive(_) => ty.to_string(),
-        Type::Unit | Type::Never | Type::Function { .. } | Type::Unknown => String::new(),
+        Type::Unit | Type::Never | Type::Function { .. } | Type::Null | Type::Unknown => String::new(),
     }
 }
 
@@ -342,7 +342,7 @@ impl<'a> Resolver<'a> {
 }
 
 pub fn known(ty: &Type) -> bool {
-    !matches!(ty, Type::Unknown | Type::Never)
+    !matches!(ty, Type::Unknown | Type::Never | Type::Null)
 }
 
 pub fn display(ty: &Type) -> String {

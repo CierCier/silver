@@ -52,7 +52,7 @@ i32 main() {
     assert_eq_i64(echoed, 5, "server echoed 5 bytes");
 
     // Client receives the echo.
-    i64 back = client.recv_from(&buf[0], 16, (SocketAddr*)0);
+    i64 back = client.recv_from(&buf[0], 16, null);
     assert_eq_i64(back, 5, "client received echo");
     if (back == 5) {
         assert_true(memcmp(&buf[0], (const void*)"ping!", 5) == 0, "echo matches");

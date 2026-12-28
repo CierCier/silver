@@ -15,7 +15,7 @@
 //   - Does not call per-element destructors on drop (same as Vec).
 //     Use with POD types or types that manage their own resources.
 //   - No per-object free — individual allocations cannot be recycled.
-//   - Returns null (T*)0 on OOM.
+//   - Returns null on OOM.
 import std.mem.alloc;
 import std.mem.drop;
 
@@ -47,9 +47,9 @@ impl Arena {
 impl Drop for Arena {
     /// Free the entire arena memory.
     void drop(*self) {
-        if (self.base != (u8*)0) {
+        if (self.base != null) {
             free(self.base);
-            self.base = (u8*)0;
+            self.base = null;
         }
         self.capacity = 0;
         self.offset = 0;
@@ -70,14 +70,14 @@ i64 align_up(i64 value, i64 alignment) {
 }
 
 /// Allocate space for one `T` from arena `a`.
-/// Returns `(T*)0` if out of memory.
+/// Returns `null` if out of memory.
 T* arena_alloc<T>(Arena* a) {
     i64 alignment = 16;
     i64 aligned_offset = align_up(a.offset, alignment);
     i64 needed = @size(T);
     i64 new_offset = aligned_offset + needed;
     if (new_offset > a.capacity) {
-        return (T*)0;
+        return null;
     }
     i64 addr = (i64)a.base + aligned_offset;
     a.offset = new_offset;
@@ -91,7 +91,7 @@ T* arena_alloc_n<T>(Arena* a, i64 count) {
     i64 needed = @size(T) * count;
     i64 new_offset = aligned_offset + needed;
     if (new_offset > a.capacity) {
-        return (T*)0;
+        return null;
     }
     i64 addr = (i64)a.base + aligned_offset;
     a.offset = new_offset;

@@ -98,11 +98,11 @@ impl<T> Slice<T> {
         if (start < 0 || n < 0 || start + n > self.len) { abort(); }
         Slice<T> s;
         if (n == 0) {
-            s.data = (T*)0;
+            s.data = null;
             s.len = 0;
             return s;
         }
-        if (self.data == (T*)0) { abort(); }
+        if (self.data == null) { abort(); }
         s.data = &self.data[start];
         s.len = n;
         return s;
@@ -132,13 +132,13 @@ impl<T> Slice<T> {
 
     /// Returns a pointer to the first element, or null if empty.
     T* first(&self) {
-        if (self.len == 0) { return (T*)0; }
+        if (self.len == 0) { return null; }
         return &self.data[0];
     }
 
     /// Returns a pointer to the last element, or null if empty.
     T* last(&self) {
-        if (self.len == 0) { return (T*)0; }
+        if (self.len == 0) { return null; }
         return &self.data[self.len - 1];
     }
 
@@ -150,7 +150,7 @@ impl<T> Slice<T> {
 
     /// Reverse slice in-place.
     void reverse(&mut self) {
-        if (self.data == (T*)0 || self.len <= 1) { return; }
+        if (self.data == null || self.len <= 1) { return; }
         i64 i = 0;
         i64 j = self.len - 1;
         while (i < j) {
@@ -298,7 +298,7 @@ private bool is_ascii_space(u8 b) {
 impl Iterator for SplitWhitespaceIter {
     type Item = Slice<u8>;
     Optional<Slice<u8>> next(*self) {
-        if (self.data == (u8*)0) {
+        if (self.data == null) {
             return None;
         }
         while (self.pos < self.len && is_ascii_space(self.data[self.pos])) {
@@ -329,7 +329,7 @@ impl IntoIterator for SplitWhitespaceIter {
 impl Slice<u8> {
     /// Returns true if this byte slice equals a null-terminated C-string `text`.
     bool equals_str(&self, str text) {
-        if (text == (str)0) { return self.len == 0; }
+        if (text == null) { return self.len == 0; }
         i64 tlen = strlen(text);
         if (self.len != tlen) { return false; }
         if (self.len == 0) { return true; }
@@ -348,7 +348,7 @@ impl Slice<u8> {
 
     /// Returns true if this slice starts with the C-string `prefix`.
     bool starts_with(&self, str prefix) {
-        if (prefix == (str)0) { return false; }
+        if (prefix == null) { return false; }
         i64 plen = strlen(prefix);
         if (plen == 0) { return true; }
         if (self.len < plen) { return false; }
@@ -364,7 +364,7 @@ impl Slice<u8> {
 
     /// Returns true if this slice ends with the C-string `suffix`.
     bool ends_with(&self, str suffix) {
-        if (suffix == (str)0) { return false; }
+        if (suffix == null) { return false; }
         i64 slen = strlen(suffix);
         if (slen == 0) { return true; }
         if (self.len < slen) { return false; }
@@ -390,7 +390,7 @@ impl Slice<u8> {
 
     /// Returns the first index of the substring `needle`, or -1 if not found.
     i64 find(&self, str needle) {
-        if (needle == (str)0) { return -1; }
+        if (needle == null) { return -1; }
         i64 nlen = strlen(needle);
         if (nlen == 0) { return 0; }
         if (self.len < nlen) { return -1; }
@@ -464,7 +464,7 @@ impl Slice<u8> {
     /// Returns the bytes after `prefix`, or None if it does not start with it.
     /// A null prefix never matches; an empty prefix matches every slice.
     Optional<Slice<u8>> strip_prefix(&self, str prefix) {
-        if (prefix == (str)0) { return None; }
+        if (prefix == null) { return None; }
         i64 plen = strlen(prefix);
         if (plen == 0) { return Some(*self); }
         if (self.len < plen) { return None; }
@@ -475,7 +475,7 @@ impl Slice<u8> {
     /// Returns the bytes before `suffix`, or None if it does not end with it.
     /// A null suffix never matches; an empty suffix matches every slice.
     Optional<Slice<u8>> strip_suffix(&self, str suffix) {
-        if (suffix == (str)0) { return None; }
+        if (suffix == null) { return None; }
         i64 slen = strlen(suffix);
         if (slen == 0) { return Some(*self); }
         if (self.len < slen) { return None; }

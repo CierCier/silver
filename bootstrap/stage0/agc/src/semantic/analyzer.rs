@@ -125,6 +125,11 @@ impl Analyzer {
     }
 
     fn insert_symbol(&mut self, ident: &ast::Identifier, kind: SymbolKind) {
+        // `Ptr<T>` always means `T*`, so a declaration would never be used.
+        if ident.name == "Ptr" {
+            self.errors.push(SemanticError { message: msg::PTR_IS_BUILT_IN.to_string(), span: ident.span });
+            return;
+        }
         if let Some(existing) = self.symbols.get(&ident.name) {
             if matches!(existing, SymbolKind::Function) && matches!(kind, SymbolKind::Function) {
                 return;
@@ -538,6 +543,25 @@ impl<'ast> Visit<'ast> for Analyzer {
             ast::TypeKind::Named(named) => match named.path.last() {
                 Some(name) if named.path.len() == 1 => {
                     if self.is_type_param(&name.name) {
+                        return;
+                    }
+                    if name.name == "Ptr" {
+                        match named.generics.as_deref() {
+                            None => self.errors.push(SemanticError {
+                                message: msg::PTR_NEEDS_TYPE_ARG.to_string(),
+                                span: ty.span,
+                            }),
+                            Some([arg]) if matches!(*arg.kind, ast::TypeKind::Value(_)) => {
+                                self.errors.push(SemanticError {
+                                    message: msg::const_generics::TYPE.to_string(),
+                                    span: arg.span,
+                                });
+                            }
+                            Some(args) => self.errors.push(SemanticError {
+                                message: msg::ptr_arity(args.len()),
+                                span: ty.span,
+                            }),
+                        }
                         return;
                     }
                     // `Task<T>` is the builtin handle type of `launch`.

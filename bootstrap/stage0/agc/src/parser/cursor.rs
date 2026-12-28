@@ -355,6 +355,7 @@ impl<'t> Parser<'t> {
             Token::CharLiteral(value) => ast::Literal::Char(*value),
             Token::True => ast::Literal::Bool(true),
             Token::False => ast::Literal::Bool(false),
+            Token::Null => ast::Literal::Null,
             _ => return None,
         })
     }

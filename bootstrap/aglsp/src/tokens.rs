@@ -133,6 +133,7 @@ fn lexical_type(token: &Token) -> Option<SemanticTokenType> {
         | Token::In
         | Token::True
         | Token::False
+        | Token::Null
         | Token::Launch
         | Token::Wait
         | Token::Macro => SemanticTokenType::KEYWORD,

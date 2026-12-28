@@ -390,7 +390,7 @@ impl Heap {
     ObjectRef get(*self, Handle handle) {
         ObjectRef r;
         r.ok = false;
-        r.object = (Object*)0;
+        r.object = null;
         if (!self.handle_is_valid(handle)) {
             return r;
         }
@@ -441,7 +441,7 @@ impl Heap {
         }
 
         // Clear marks in bulk with SIMD memset.
-        if (self.marked.data != (bool*)0) {
+        if (self.marked.data != null) {
             silver_rt_memset((u8*)self.marked.data, (u8)0, slot_count);
         }
 

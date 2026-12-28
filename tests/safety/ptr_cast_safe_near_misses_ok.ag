@@ -1,0 +1,21 @@
+// safety: compile-pass
+// no-warning: unsafe operation
+//
+// Safe pointer casts with `Ptr<T>(...)` and `null` produce no unsafe warnings.
+i32 main() {
+    i64 value = 1;
+    Ptr<i64> p = &value;
+    Ptr<i64> n1 = null;
+    let n2 = Ptr<i64>(null);
+    Ptr<i64> n3 = Ptr<i64>(0);
+    Ptr<void> erased = Ptr<void>(p);
+    Ptr<const i64> c = Ptr<const i64>(p);
+    Ptr<i64> m = Ptr<i64>(c);
+    u8 b = 0;
+    Ptr<i8> sb = Ptr<i8>(&b);
+    Ptr<u8> ub = Ptr<u8>(sb);
+    str s = null;
+    i32(i32) cb = null;
+    bool ok = n1 == null && n2 == n3 && erased != null && m == p && ub != null && s == null && cb == null;
+    return ok ? 0 : 1;
+}

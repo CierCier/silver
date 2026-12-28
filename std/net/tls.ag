@@ -176,11 +176,11 @@ i64 g_server_ctx = 0;
 i64 ssl_make_client_ctx(bool verify, str ca_file) {
     i64 ctx = ssl_ctx_new(ssl_tls_client_method());
     if (ctx == 0) { return 0; }
-    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, (i64)TLS1_2_VERSION, (void*)0);
+    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, (i64)TLS1_2_VERSION, null);
     if (verify) {
-        ssl_ctx_set_verify(ctx, SSL_VERIFY_PEER, (void*)0);
-        if (ca_file != (str)0 && strlen(ca_file) > 0) {
-            ssl_ctx_load_verify_locations(ctx, ca_file, (str)0);
+        ssl_ctx_set_verify(ctx, SSL_VERIFY_PEER, null);
+        if (ca_file != null && strlen(ca_file) > 0) {
+            ssl_ctx_load_verify_locations(ctx, ca_file, null);
         } else {
             ssl_ctx_set_default_verify_paths(ctx);
         }
@@ -191,9 +191,9 @@ i64 ssl_make_client_ctx(bool verify, str ca_file) {
 /// Returns the shared default client context when `verify` is set and no
 /// CA file is given; otherwise a new context the caller must free.
 i64 ssl_client_ctx(bool verify, str ca_file) {
-    if (verify && (ca_file == (str)0 || strlen(ca_file) == 0)) {
+    if (verify && (ca_file == null || strlen(ca_file) == 0)) {
         if (g_client_ctx == 0) {
-            i64 ctx = ssl_make_client_ctx(true, (str)0);
+            i64 ctx = ssl_make_client_ctx(true, null);
             if (!__atomic_cmpxchg_i64(&g_client_ctx, 0, ctx, ATOMIC_SEQ_CST, ATOMIC_SEQ_CST)) {
                 ssl_ctx_free(ctx);
             }
@@ -220,8 +220,8 @@ i32 ssl_server_alpn_select_cb(i64 _ssl, void* out, void* outlen, u8* in_protos, 
 i64 ssl_make_server_ctx(str cert_file, str key_file) {
     i64 ctx = ssl_ctx_new(ssl_tls_server_method());
     if (ctx == 0) { return 0; }
-    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, (i64)TLS1_2_VERSION, (void*)0);
-    ssl_ctx_set_alpn_select_cb(ctx, (void*)ssl_server_alpn_select_cb, (void*)0);
+    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, (i64)TLS1_2_VERSION, null);
+    ssl_ctx_set_alpn_select_cb(ctx, (void*)ssl_server_alpn_select_cb, null);
     if (ssl_ctx_use_certificate_file(ctx, cert_file, SSL_FILETYPE_PEM) != 1
         || ssl_ctx_use_private_key_file(ctx, key_file, SSL_FILETYPE_PEM) != 1) {
         ssl_ctx_free(ctx);
@@ -260,7 +260,7 @@ impl TlsStream {
     /// verification is on, hostname checking. On failure `err` is filled and
     /// the stream stays inactive.
     bool connect(*self, i32 fd, str host, bool verify, str ca_file, Error* err) {
-        bool default_config = verify && (ca_file == (str)0 || strlen(ca_file) == 0);
+        bool default_config = verify && (ca_file == null || strlen(ca_file) == 0);
         i64 ctx = ssl_client_ctx(verify, ca_file);
         if (ctx == 0) {
             *err = Error.new(TLS_ERR, "TLS context creation failed");
@@ -299,10 +299,10 @@ impl TlsStream {
     /// True when ALPN negotiated the "h2" protocol (HTTP/2 over TLS).
     bool is_h2(*self) {
         if (!self.active || self.ssl == 0) { return false; }
-        u8* proto = (u8*)0;
+        u8* proto = null;
         u32 plen = 0;
         ssl_get0_alpn_selected(self.ssl, (void*)&proto, (void*)&plen);
-        if (proto == (u8*)0 || plen != 2) { return false; }
+        if (proto == null || plen != 2) { return false; }
         return proto[0] == (u8)'h' && proto[1] == (u8)'2';
     }
 

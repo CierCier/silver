@@ -487,6 +487,9 @@ impl TypeChecker {
     }
 
     fn type_from_ast(&mut self, source: &ast::Type) -> Type {
+        if self.report_malformed_ptr(source) {
+            return Type::Unknown;
+        }
         let mut normalized = source.clone();
         let defaults = self
             .generic_defaults
@@ -498,6 +501,53 @@ impl TypeChecker {
             self.error(message, source.span);
         }
         Self::expand_imported_type_aliases(Type::from_ast(&normalized), &self.type_aliases)
+    }
+
+    /// Reports malformed `Ptr` spellings (bare `Ptr`, wrong arity, value arg)
+    /// that survive parsing in local annotations (which `Analyzer` leaves to
+    /// `TypeChecker`).
+    fn report_malformed_ptr(&mut self, ty: &ast::Type) -> bool {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => {
+                if named.path.len() == 1
+                    && named.path[0].name == "Ptr"
+                    && !self.current_type_params.contains("Ptr")
+                {
+                    let (message, span) = match named.generics.as_deref() {
+                        None => (msg::PTR_NEEDS_TYPE_ARG.to_string(), ty.span),
+                        Some([arg]) if matches!(*arg.kind, ast::TypeKind::Value(_)) => {
+                            (msg::const_generics::TYPE.to_string(), arg.span)
+                        }
+                        Some(args) => (msg::ptr_arity(args.len()), ty.span),
+                    };
+                    if !self.errors.iter().any(|e| e.span == span && e.message == message) {
+                        self.error(message, span);
+                    }
+                    return true;
+                }
+                named
+                    .generics
+                    .iter()
+                    .flatten()
+                    .fold(false, |bad, arg| self.report_malformed_ptr(arg) || bad)
+            }
+            ast::TypeKind::Pointer(ptr) => self.report_malformed_ptr(&ptr.inner),
+            ast::TypeKind::Reference(r) => self.report_malformed_ptr(&r.inner),
+            ast::TypeKind::Slice(s) => self.report_malformed_ptr(&s.element_type),
+            ast::TypeKind::Array(a) => self.report_malformed_ptr(&a.element_type),
+            ast::TypeKind::Optional(inner) => self.report_malformed_ptr(inner),
+            ast::TypeKind::Tuple(items) => {
+                items.iter().fold(false, |bad, item| self.report_malformed_ptr(item) || bad)
+            }
+            ast::TypeKind::Function(f) => {
+                let bad_params = f
+                    .parameters
+                    .iter()
+                    .fold(false, |bad, p| self.report_malformed_ptr(p) || bad);
+                self.report_malformed_ptr(&f.return_type) || bad_params
+            }
+            _ => false,
+        }
     }
 
     pub fn with_imported_modules(mut self, modules: &[ModuleArtifact]) -> Self {
@@ -1852,7 +1902,7 @@ impl TypeChecker {
         let ty = self.check_expr_inner(expr, expected);
         self.expression_depth -= 1;
         self.check_const_expression_fits(expr, &ty);
-        if ty != Type::Unknown {
+        if ty != Type::Unknown && ty != Type::Null {
             expr.ty.set(ty.to_ast());
         }
         ty
@@ -2029,9 +2079,15 @@ impl TypeChecker {
                 expression,
                 target_type,
             } => {
-                let from = self.check_expr(expression, None);
                 let to = Type::from_ast(target_type);
                 self.reject_wasm_extended_float(&to, target_type.span);
+                // `Ptr<Node>(null)`, `(Node*)null`, `(str)null` type `null` from the target.
+                let expected_operand = matches!(
+                    expression.kind.as_ref(),
+                    ast::ExpressionKind::Literal(ast::Literal::Null)
+                )
+                .then_some(&to);
+                let from = self.check_expr(expression, expected_operand);
                 if !self.is_castable(&from, &to) {
                     self.error(msg::invalid_cast(&from, &to), expr.span);
                 }
@@ -2554,6 +2610,24 @@ impl TypeChecker {
             let magnitude = *value as u128;
             return self.type_integer_literal_value(magnitude, false, expected, span);
         }
+        if matches!(literal, ast::Literal::Null) {
+            return match expected {
+                Some(ty) if ty.is_nullable() => ty.clone(),
+                Some(ty @ Type::Reference { .. }) => {
+                    self.error(msg::null_for_reference(ty), *span);
+                    Type::Unknown
+                }
+                Some(Type::Unknown) => Type::Unknown,
+                Some(other) => {
+                    self.error(msg::null_for_non_pointer(other), *span);
+                    Type::Unknown
+                }
+                None => {
+                    self.error(msg::AMBIGUOUS_NULL, *span);
+                    Type::Unknown
+                }
+            };
+        }
         if let Some(expected_ty) = expected
             && self.literal_matches_expected(literal, expected_ty)
         {
@@ -2561,7 +2635,7 @@ impl TypeChecker {
         }
 
         match literal {
-            ast::Literal::Integer(_) => unreachable!("handled above"),
+            ast::Literal::Integer(_) | ast::Literal::Null => unreachable!("handled above"),
             ast::Literal::Float(_) => Type::Primitive(ast::PrimitiveType::F64),
             ast::Literal::Complex(_, _) => Type::Primitive(ast::PrimitiveType::C64),
             ast::Literal::String(_) => Type::Primitive(ast::PrimitiveType::Str),
@@ -3040,6 +3114,9 @@ impl TypeChecker {
     /// literals on them, so overload and generic-parameter resolution sees the
     /// literal's intrinsic type.
     fn check_expr_with_literal_naturals(&mut self, expr: &ast::Expression) -> Type {
+        if matches!(expr.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null)) {
+            return Type::Null;
+        }
         if let Some(natural) = Self::integer_literal_type(expr) {
             let natural = Type::Primitive(natural);
             // Recorded now so a literal with no parameter to type it (a C
@@ -3100,6 +3177,7 @@ impl TypeChecker {
                 false
             }
             ast::Literal::Bool(_) => is_bool(expected),
+            ast::Literal::Null => expected.is_nullable(),
         }
     }
 
@@ -3618,6 +3696,18 @@ impl TypeChecker {
         type_params: &[String],
         mapping: &mut HashMap<String, Type>,
     ) -> bool {
+        if *found == Type::Null {
+            // `null` fits a nullable target or an open type parameter without
+            // binding any type parameter itself; references are never nullable.
+            if let Type::Named { path, generics } = expected
+                && path.len() == 1
+                && type_params.contains(&path[0])
+                && generics.is_empty()
+            {
+                return mapping.get(&path[0]).is_none_or(Type::is_nullable);
+            }
+            return expected.is_nullable();
+        }
         if let Type::Named { path, generics } = expected
             && path.len() == 1
             && type_params.contains(&path[0])
@@ -4003,7 +4093,7 @@ impl TypeChecker {
             Type::Task(_) => {
                 Err("Task handles cannot be passed as kernel elements or uniforms".to_string())
             }
-            Type::Never | Type::Unknown => Ok(()),
+            Type::Never | Type::Null | Type::Unknown => Ok(()),
             Type::Named { path, generics } => {
                 let Some(name) = path.last() else {
                     return Err("unnamed type is not valid kernel data".to_string());
@@ -4812,6 +4902,9 @@ impl TypeChecker {
     /// literal (`f(1)`, `f('a')`) fills any numeric parameter it fits, as in
     /// a `let`. Integer range checks happen before this (#214).
     fn is_argument_castable(&self, arg: Option<&ast::Expression>, from: &Type, to: &Type) -> bool {
+        if *from == Type::Null {
+            return to.is_nullable();
+        }
         if let (Type::Primitive(from), Type::Primitive(to)) = (from, to)
             && let Some(fits) = Self::scalar_argument_fits(arg, from, to)
         {
@@ -4824,7 +4917,11 @@ impl TypeChecker {
             return from.len() == to.len()
                 && items.iter().zip(from.iter().zip(to)).all(|(item, (from, to))| {
                     let adapts = Self::is_context_typed_literal(item)
-                        || matches!(item.kind.as_ref(), ast::ExpressionKind::Tuple(_));
+                        || matches!(
+                            item.kind.as_ref(),
+                            ast::ExpressionKind::Literal(ast::Literal::Null)
+                                | ast::ExpressionKind::Tuple(_)
+                        );
                     from == to || (adapts && self.is_argument_castable(Some(item), from, to))
                 });
         }
@@ -4894,6 +4991,13 @@ impl TypeChecker {
                 || self.is_argument_castable(Some(argument), arg_ty, param)
             {
                 continue;
+            }
+            if *arg_ty == Type::Null {
+                return if matches!(param, Type::Reference { .. }) {
+                    format!("; {}", msg::null_for_reference(param))
+                } else {
+                    format!("; {}", msg::null_for_non_pointer(param))
+                };
             }
             if Self::is_context_typed_literal(argument)
                 && let Type::Primitive(param_prim) = param
@@ -7074,6 +7178,40 @@ mod tests {
         assert!(type_errors_in(accepted).is_empty(), "{:?}", type_errors_in(accepted));
         let rejected = "void sink(u8* p) {}\nvoid f(u8* m) { const u8* p = m; sink(p); }\n";
         assert!(!type_errors_in(rejected).is_empty(), "sink(p) should be rejected");
+    }
+
+    #[test]
+    fn ptr_type_equals_star_and_null_is_context_typed() {
+        let ok = "struct Node { i64 x; }\n\
+            void take_mut(Node* p) {}\n\
+            void take_const(Ptr<const u8> p) {}\n\
+            void take_fn(i32(i32) f) {}\n\
+            void take_str(str s) {}\n\
+            void f(Ptr<Node> p, const u8* c) {\n\
+                Node* a = p;\n\
+                Ptr<Node> b = a;\n\
+                Ptr<const u8> d = c;\n\
+                take_mut(b);\n\
+                take_const(d);\n\
+                take_mut(null);\n\
+                take_const(null);\n\
+                take_fn(null);\n\
+                take_str(null);\n\
+                let typed = Ptr<Node>(null);\n\
+                bool checks = typed == null && null == typed && d != null;\n\
+            }\n";
+        assert!(type_errors_in(ok).is_empty(), "{:?}", type_errors_in(ok));
+
+        let const_leak = "void sink(Ptr<u8> p) {}\nvoid f(Ptr<u8> m) { Ptr<const u8> p = m; sink(p); }\n";
+        assert!(!type_errors_in(const_leak).is_empty(), "Ptr<const u8> must not pass to Ptr<u8>");
+
+        let ambig = "void f() { let p = null; }\n";
+        let errs = type_errors_in(ambig);
+        assert!(errs.iter().any(|e| e.contains("cannot infer type for `null`")), "{errs:?}");
+
+        let ref_null = "void f() { &i32 r = null; }\n";
+        let errs = type_errors_in(ref_null);
+        assert!(errs.iter().any(|e| e.contains("cannot use `null` for reference type")), "{errs:?}");
     }
 }
 

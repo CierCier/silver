@@ -93,7 +93,7 @@ i32 main() {
         assert_true(go.ok, "outer object survives as root");
 
         // Now drop the root set entirely: the whole chain must be swept.
-        i64 freed2 = heap.collect_garbage((RtValue*)0, 0);
+        i64 freed2 = heap.collect_garbage(null, 0);
         assert_eq_i64(freed2, 2, "unrooted chain is fully swept");
         assert_eq_i64(heap.allocated_count(), 0, "allocated_count=0 after full sweep");
         ObjectRef gi2 = heap.get(inner);

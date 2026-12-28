@@ -197,7 +197,7 @@ impl Finding {
         } else if is("heap-use-after-free") {
             (
                 "Dangling heap pointer access: this memory was already released by `free()` or a `Drop` destructor.",
-                "Own heap buffers through `Box<T>`, `Vec<T>`, or `Arc<T>` instead of keeping raw pointers across frees/reallocations, or clear `ptr = (T*)0;` after `free()`.",
+                "Own heap buffers through `Box<T>`, `Vec<T>`, or `Arc<T>` instead of keeping raw pointers across frees/reallocations, or clear `ptr = null;` after `free()`.",
             )
         } else if is("stack-use-after-return") || is("stack-use-after-scope") {
             (
@@ -207,7 +207,7 @@ impl Finding {
         } else if is("double-free") {
             (
                 "The same heap allocation was freed more than once.",
-                "Set `ptr = (T*)0;` right after `free(ptr);`, or let a single `defer free(ptr);` / `Box<T>` own cleanup. Struct fields drop automatically after `Drop.drop`.",
+                "Set `ptr = null;` right after `free(ptr);`, or let a single `defer free(ptr);` / `Box<T>` own cleanup. Struct fields drop automatically after `Drop.drop`.",
             )
         } else if is("not malloc") {
             (
@@ -225,8 +225,8 @@ impl Finding {
             )
         } else if is("SEGV") {
             (
-                "Invalid memory access (most often dereferencing a null `(T*)0` or uninitialized raw pointer).",
-                "Check `if (ptr != (T*)0)` before dereferencing, or represent nullable values with `Optional<T>`.",
+                "Invalid memory access (most often dereferencing a null or uninitialized raw pointer).",
+                "Check `if (ptr != null)` before dereferencing, or represent nullable values with `Optional<T>`.",
             )
         } else {
             (

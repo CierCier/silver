@@ -41,7 +41,7 @@ bool write_file(str path, str content) {
 
 /// Check whether a file or directory exists at `path`.
 bool exists(str path) {
-    if (path == (str)0) {
+    if (path == null) {
         return false;
     }
     i64 r = sys_access((i64)path, 0); // F_OK = 0
@@ -102,7 +102,7 @@ bool is_file(str path) {
 
 /// Read entries of directory at `path`. Excludes "." and "..".
 Result<Vec<String>, Error> read_dir(str path) {
-    if (path == (str)0) {
+    if (path == null) {
         Error e = Error.new(22, "invalid path"); // EINVAL
         return Result<Vec<String>, Error>.Err(move e);
     }
@@ -130,7 +130,7 @@ Result<Vec<String>, Error> read_dir(str path) {
 
 /// Create a new directory at `path` with mode 0755. Returns true on success.
 bool create_dir(str path) {
-    if (path == (str)0) {
+    if (path == null) {
         return false;
     }
     i64 r = sys_mkdir((i64)path, 493); // 0755 octal = 493 decimal
@@ -139,7 +139,7 @@ bool create_dir(str path) {
 
 /// Remove a file at `path`. Returns true on success.
 bool remove_file(str path) {
-    if (path == (str)0) {
+    if (path == null) {
         return false;
     }
     i64 r = sys_unlink((i64)path);
@@ -148,7 +148,7 @@ bool remove_file(str path) {
 
 /// Remove an empty directory at `path`. Returns true on success.
 bool remove_dir(str path) {
-    if (path == (str)0) {
+    if (path == null) {
         return false;
     }
     i64 r = sys_rmdir((i64)path);
@@ -157,7 +157,7 @@ bool remove_dir(str path) {
 
 /// Recursively remove directory at `path` and all its contents. Returns true on success.
 bool remove_dir_all(str path) {
-    if (path == (str)0) {
+    if (path == null) {
         return false;
     }
     Result<Vec<String>, Error> r = read_dir(path);
@@ -195,7 +195,7 @@ bool remove_dir_all(str path) {
 
 /// Rename file or directory from `from` to `to`. Returns true on success.
 bool rename(str from, str to) {
-    if (from == (str)0 || to == (str)0) {
+    if (from == null || to == null) {
         return false;
     }
     i64 r = sys_rename((i64)from, (i64)to);

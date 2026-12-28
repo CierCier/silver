@@ -91,7 +91,7 @@ the analysis, leaks included, on every file without a flag.
 | Diagnostic | What it catches |
 | --- | --- |
 | `sanitizer[bounds]` | Constant out-of-bounds index on a fixed-size array (`arr[5]` on `i32 arr[3]`). |
-| `sanitizer[null-deref]` | Dereference, field access, or index on `(T*)0` or a local known to be null. |
+| `sanitizer[null-deref]` | Dereference, field access, or index on `null` or a local known to be null. |
 | `sanitizer[use-after-free]` | Dereference, field access, or index on a raw pointer after `free(p)`. |
 | `sanitizer[double-free]` | Second `free(p)` on a raw pointer that was not reassigned. |
 | `sanitizer[stack-escape]` | Returning a raw pointer holding the address of a stack local. |
@@ -147,7 +147,7 @@ note: allocated at uaf.ag:6
       |     ^~~~~~~~~~~~~~~~~~~~~~~ memory allocated here
     7 |     *p = 123;
 review: Dangling heap pointer access: this memory was already released by `free()` or a `Drop` destructor.
-fix:    Own heap buffers through `Box<T>`, `Vec<T>`, or `Arc<T>` instead of keeping raw pointers across frees/reallocations, or clear `ptr = (T*)0;` after `free()`.
+fix:    Own heap buffers through `Box<T>`, `Vec<T>`, or `Arc<T>` instead of keeping raw pointers across frees/reallocations, or clear `ptr = null;` after `free()`.
 ```
 
 - `agc run -fsanitize=...` prints raw LeakSanitizer output and formats

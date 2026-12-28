@@ -89,13 +89,13 @@ impl<T> Drop for Rc<T> {
         if ((i64)self.count != 0) {
             *(self.count) = *(self.count) - 1;
             if (*(self.count) == 0) {
-                if (self.ptr != (T*)0) {
+                if (self.ptr != null) {
                     @drop_in_place(self.ptr, 1);
                 }
                 free(self.count);
             }
         }
-        self.ptr = (T*)0;
-        self.count = (i32*)0;
+        self.ptr = null;
+        self.count = null;
     }
 }

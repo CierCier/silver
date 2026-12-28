@@ -101,7 +101,7 @@ i32 main() {
         }
 
         // Info Summary Card inside Controls
-        Panel(make_rect(40.0, 415.0, 350.0, 95.0), (const i8*)0);
+        Panel(make_rect(40.0, 415.0, 350.0, 95.0), null);
         Label(make_rect(50.0, 422.0, 330.0, 20.0), (const i8*)"• Compiled statically via LLVM & AGSM");
         Label(make_rect(50.0, 444.0, 330.0, 20.0), (const i8*)"• Zero-cost C wrapper ABI interop");
         Label(make_rect(50.0, 466.0, 330.0, 20.0), (const i8*)"• Deterministic drop flags and RAII safety");
@@ -140,7 +140,7 @@ i32 main() {
         }
 
         // Live Metric Badges
-        Panel(make_rect(450.0, 435.0, 370.0, 75.0), (const i8*)0);
+        Panel(make_rect(450.0, 435.0, 370.0, 75.0), null);
 
         Label(make_rect(465.0, 445.0, 170.0, 24.0), (const i8*)"Total Button Clicks:");
         DrawRectangle(620, 445, 60, 24, make_color(52, 152, 219, 40));

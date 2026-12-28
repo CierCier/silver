@@ -445,6 +445,7 @@ impl<'ast> Visit<'ast> for NameCollector {
                 Literal::String(_) => "str",
                 Literal::Char(_) => "char",
                 Literal::Bool(_) => "bool",
+                Literal::Null => "null",
             }),
             ExpressionKind::Binary { operator, .. } => self.add_all(binary_operator_methods(operator)),
             ExpressionKind::Unary { operator, .. } | ExpressionKind::Postfix { operator, .. } => {

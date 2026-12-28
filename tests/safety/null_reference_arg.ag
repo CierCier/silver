@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: cannot use `null` for reference type `&i32`
+void take(&i32 r) {}
+
+i32 main() {
+    take(null);
+    return 0;
+}

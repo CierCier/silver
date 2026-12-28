@@ -68,7 +68,7 @@ impl<T> Arc<T> {
     /// Number of live handles to the value (0 for an empty handle). Other
     /// threads may change it at any time, so treat it as a snapshot.
     i64 strong_count(&self) {
-        if (self.strong == (i64*)0) {
+        if (self.strong == null) {
             return 0;
         }
         return __atomic_load_i64(self.strong, ATOMIC_RELAXED);
@@ -79,7 +79,7 @@ impl<T> Clone for Arc<T> {
     /// Clone the handle — atomically increments the strong count. Thread-safe:
     /// several threads may clone from the same handle at once.
     Arc<T> clone(&self) {
-        if (self.strong != (i64*)0) {
+        if (self.strong != null) {
             __atomic_fetch_add_i64(self.strong, 1, ATOMIC_RELAXED);
         }
         Arc<T> c;
@@ -95,9 +95,9 @@ impl<T> Drop for Arc<T> {
     void drop(*self) {
         T* value = self.ptr;
         i64* strong = self.strong;
-        self.ptr = (T*)0;
-        self.strong = (i64*)0;
-        if (strong == (i64*)0) {
+        self.ptr = null;
+        self.strong = null;
+        if (strong == null) {
             return;
         }
         if (__atomic_fetch_sub_i64(strong, 1, ATOMIC_RELEASE) == 1) {

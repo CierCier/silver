@@ -154,7 +154,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_wire0 = "HTTP/1.1 200 OK\r\nSet-Cookie: session=abc123; Path=/; HttpOnly\r\nContent-Length: 2\r\n\r\nok";
         g_wire1 = OK_WIRE;
-        g_wire2 = (str)0;
+        g_wire2 = null;
         assert_eq_i64(0, run_jar_case(port, 2), "jar round trip");
         assert_true(head_contains(&g_head1[0], "Cookie: session=abc123"),
             "second request carries the cookie");
@@ -212,7 +212,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_wire0 = "HTTP/1.1 200 OK\r\nSet-Cookie: bad=1; Domain=example.com\r\nSet-Cookie: good=2\r\nContent-Length: 2\r\n\r\nok";
         g_wire1 = OK_WIRE;
-        g_wire2 = (str)0;
+        g_wire2 = null;
         assert_eq_i64(0, run_jar_case(port, 2), "jar domain case");
         assert_true(head_contains(&g_head1[0], "Cookie: good=2"), "host-only cookie sent");
         assert_true(!head_contains(&g_head1[0], "bad=1"), "foreign-domain cookie rejected");
@@ -226,7 +226,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_wire0 = "HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Max-Age=3600; SameSite=Lax\r\nSet-Cookie: b=2\r\nContent-Length: 2\r\n\r\nok";
         g_wire1 = OK_WIRE;
-        g_wire2 = (str)0;
+        g_wire2 = null;
         assert_eq_i64(0, run_jar_case(port, 2), "jar multi-cookie case");
         assert_true(head_contains(&g_head1[0], "Cookie: a=1; b=2"), "cookie header in creation order");
     }
@@ -239,7 +239,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_wire0 = "HTTP/1.1 200 OK\r\nSet-Cookie: gone=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\nContent-Length: 2\r\n\r\nok";
         g_wire1 = OK_WIRE;
-        g_wire2 = (str)0;
+        g_wire2 = null;
         assert_eq_i64(0, run_jar_case(port, 2), "jar expired case");
         assert_true(!head_contains(&g_head1[0], "Cookie:"), "expired cookie not sent");
     }
@@ -251,7 +251,7 @@ i32 main() {
         i32 r = bind_loopback(&g_listener, &port);
         assert_eq_i64(0, r, "bind");
         g_wire0 = "HTTP/1.1 200 OK\r\nSet-Cookie: one=1; Path=/p; HttpOnly\r\nSet-Cookie: two=\"quoted value\"\r\nContent-Length: 2\r\n\r\nok";
-        g_wire1 = (str)0;
+        g_wire1 = null;
         g_connections = 1;
         g_status = -1;
         Task<void> server_handle = launch cookie_server_main(0);
@@ -286,7 +286,7 @@ i32 main() {
         i32 r = bind_loopback(&g_listener, &port);
         assert_eq_i64(0, r, "bind");
         g_wire0 = OK_WIRE;
-        g_wire1 = (str)0;
+        g_wire1 = null;
         g_connections = 1;
         g_status = -1;
         Task<void> server_handle = launch cookie_server_main(0);
@@ -294,7 +294,7 @@ i32 main() {
         else {
             HttpClient client = HttpClient.new();
             String url = build_url(port, "/p");
-            HttpRequest req = HttpRequest.new("GET", (str)url.data, (str)0);
+            HttpRequest req = HttpRequest.new("GET", (str)url.data, null);
             req.add_cookie("a", "1");
             req.add_cookie("b", "2");
             Result<HttpResponse, Error> r1 = client.do(&req);

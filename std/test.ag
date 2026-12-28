@@ -79,7 +79,7 @@ u8 g_assert_scratch[256];
 str assert_values(str msg, i64 expected, i64 actual) {
     u8* out = &g_assert_scratch[0];
     i64 n = 0;
-    if (msg != (str)0) {
+    if (msg != null) {
         u8* m = (u8*)msg;
         i64 i = 0;
         while (m[i] != (u8)0 && n < 200) { out[n] = m[i]; n = n + 1; i = i + 1; }
@@ -179,14 +179,14 @@ void assert_eq_bool(bool expected, bool actual, str msg) {
 
 /// Check pointer is null. Fail-fast via @assert.
 void assert_null(void* ptr, str msg) {
-    @assert(ptr == (void*)0, msg);
+    @assert(ptr == null, msg);
     @println("  [PASS] {}", msg);
     tests_passed += 1;
 }
 
 /// Check pointer is not null. Fail-fast via @assert.
 void assert_not_null(void* ptr, str msg) {
-    @assert(ptr != (void*)0, msg);
+    @assert(ptr != null, msg);
     @println("  [PASS] {}", msg);
     tests_passed += 1;
 }

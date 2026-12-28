@@ -167,7 +167,7 @@ impl Value {
         v.float_val = 0.0;
         v.text = String.with_capacity(0);
         v.items = Vec<Value>.new();
-        v.inner = (Value*)0;
+        v.inner = null;
         v.has_inner = false;
         v.variant = 0;
         return v;
@@ -296,7 +296,7 @@ impl Value {
         if (self.kind == VALUE_KIND_STRING) {
             return (str)self.text.to_str();
         }
-        return (str)0;
+        return null;
     }
 }
 
@@ -341,10 +341,10 @@ impl Drop for Value {
     /// (String/Vec drops null-check internally; inner is re-nulled).
     void drop(*self) {
         self.text.drop();
-        if (self.inner != (Value*)0) {
+        if (self.inner != null) {
             self.inner.drop();
             free_value(self.inner);
-            self.inner = (Value*)0;
+            self.inner = null;
             self.has_inner = false;
         }
         i64 i = 0;
@@ -416,7 +416,7 @@ impl Drop for ValueResult {
 /// Returns the registry name of `id`, or "<unknown>", as an owned string.
 String value_err_type_name(TypeRegistry* reg, TypeId id) {
     str name = reg.name_of(id);
-    if (name == (str)0) {
+    if (name == null) {
         return rt_type_str_owned("<unknown>");
     }
     return rt_type_str_owned(name);
@@ -524,7 +524,7 @@ ValueResult value_new_optional(TypeRegistry* reg, TypeId inner, bool has_value, 
 /// the registered struct definition.  Consumes `fields`.
 ValueResult value_new_struct(TypeRegistry* reg, TypeId ty, Vec<Value> fields) {
     Type* info = reg.get(ty);
-    if (info == (Type*)0) {
+    if (info == null) {
         String m = rt_type_str_owned("type mismatch: expected known struct type, found unknown type id: ");
         rt_type_append_u32(&m, ty.raw);
         // Free the unconsumed fields.
@@ -603,7 +603,7 @@ ValueResult value_new_struct(TypeRegistry* reg, TypeId ty, Vec<Value> fields) {
 /// each payload field's type.  Consumes `fields`.
 ValueResult value_new_enum_by_index(TypeRegistry* reg, TypeId ty, i64 variant, Vec<Value> fields) {
     Type* info = reg.get(ty);
-    if (info == (Type*)0) {
+    if (info == null) {
         String m = rt_type_str_owned("type mismatch: expected known enum type, found unknown type id: ");
         rt_type_append_u32(&m, ty.raw);
         i64 i = 0;
@@ -750,7 +750,7 @@ ValueResult value_new_enum_by_discriminant(TypeRegistry* reg, TypeId ty, i64 dis
 /// Appends the display name of type `id` to `out`.
 void value_display_type_into(TypeId id, TypeRegistry* reg, String* out) {
     str name = reg.name_of(id);
-    if (name == (str)0) {
+    if (name == null) {
         out.push_str("<unknown:");
         rt_type_append_u32(out, id.raw);
         out.push_str(">");
@@ -814,7 +814,7 @@ void value_display_into(Value* v, TypeRegistry* reg, String* out) {
     if (v.kind == VALUE_KIND_OPTIONAL) {
         value_display_type_into(v.ty, reg, out);
         out.push_str("(");
-        if (v.has_inner && v.inner != (Value*)0) {
+        if (v.has_inner && v.inner != null) {
             value_display_into(v.inner, reg, out);
         } else {
             out.push_str("none");
@@ -833,7 +833,7 @@ void value_display_into(Value* v, TypeRegistry* reg, String* out) {
         value_display_type_into(v.ty, reg, out);
         out.push_str("::");
         EnumVariant* variant_def = reg.enum_variant(v.ty, v.variant);
-        if (variant_def != (EnumVariant*)0) {
+        if (variant_def != null) {
             out.push_str((str)variant_def.name.to_str());
         } else {
             out.push_str("#");

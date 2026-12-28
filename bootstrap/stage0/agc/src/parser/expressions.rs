@@ -221,11 +221,23 @@ impl<'t> Parser<'t> {
                         "expected ',' or ')' in call arguments",
                         "unterminated call expression",
                     )?;
-                    let kind = E::Call {
-                        function: Box::new(value),
-                        arguments,
-                    };
-                    expr(kind, start.extend_to(&self.prev()))
+                    let span = start.extend_to(&self.prev());
+                    if let E::TypeName(target_type) = value.kind.as_ref()
+                        && matches!(target_type.kind.as_ref(), ast::TypeKind::Pointer(_))
+                    {
+                        if arguments.len() != 1 {
+                            return self.error_at(span, msg::pointer_cast_arity(arguments.len()));
+                        }
+                        let expression = Box::new(arguments.into_iter().next().unwrap());
+                        let target_type = Box::new(target_type.clone());
+                        expr(E::Cast { expression, target_type }, span)
+                    } else {
+                        let kind = E::Call {
+                            function: Box::new(value),
+                            arguments,
+                        };
+                        expr(kind, span)
+                    }
                 }
                 Some(Token::Dot) => {
                     self.pos += 1;

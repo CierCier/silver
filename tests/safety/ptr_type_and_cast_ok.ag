@@ -1,0 +1,85 @@
+// safety: run-pass
+//
+// `Ptr<T>` is another name for `T*` (and `Ptr<const T>` for `const T*`).
+// `Ptr<T>(expr)` performs a pointer cast without failing.
+import std.optional;
+import std.mem.vec;
+
+struct Node {
+    i64 value;
+    Ptr<Node> next;
+}
+
+i64 read_star(Node* p) {
+    return p.value;
+}
+
+i64 read_const(Ptr<const Node> p) {
+    return p.value;
+}
+
+Ptr<T> cast_generic<T>(Ptr<void> raw) {
+    return Ptr<T>(raw);
+}
+
+i32 main() {
+    Node b = { .value = 20, .next = null };
+    Node a = { .value = 10, .next = &b };
+
+    // Ptr<T> and T* are the same type everywhere.
+    Node* star_a = &a;
+    Ptr<Node> ptr_a = star_a;
+    Node* back_a = ptr_a;
+    if (read_star(ptr_a) != 10) { return 1; }
+    if (read_star(back_a) != 10) { return 2; }
+    if (ptr_a.next == null || ptr_a.next.value != 20) { return 3; }
+
+    // Ptr<const T> and const T* are the same type.
+    const Node* cstar = Ptr<const Node>(&a);
+    Ptr<const Node> cptr = cstar;
+    const Node* cback = cptr;
+    if (read_const(cstar) != 10 || read_const(cptr) != 10 || read_const(cback) != 10) {
+        return 4;
+    }
+
+    // Ptr<T>(expr) casts to void*, back to Node*, to const, and between byte pointers.
+    Ptr<void> erased = Ptr<void>(ptr_a);
+    Ptr<Node> restored = Ptr<Node>(erased);
+    if (restored.value != 10) { return 5; }
+    if (Ptr<Node>(erased).value != 10) { return 6; }
+
+    Ptr<Node> gen = cast_generic<Node>(erased);
+    if (gen != ptr_a) { return 7; }
+
+    Ptr<const Node> as_const = Ptr<const Node>(ptr_a);
+    Ptr<Node> as_mut = Ptr<Node>(as_const);
+    if (as_mut != ptr_a) { return 8; }
+
+    u8 bytes[2] = { 65, 66 };
+    Ptr<i8> signed_bytes = Ptr<i8>(&bytes[0]);
+    Ptr<u8> unsigned_bytes = Ptr<u8>(signed_bytes);
+    if (unsigned_bytes[0] != 65 || unsigned_bytes[1] != 66) { return 9; }
+
+    // Nested Ptr<Ptr<T>> and generics.
+    Ptr<Ptr<Node>> pp = &ptr_a;
+    if ((*pp).value != 10) { return 10; }
+
+    Vec<Ptr<Node>> list = Vec<Ptr<Node>>.new();
+    list.push(ptr_a);
+    list.push(null);
+    if (list.len() != 2 || list[0] != ptr_a || list[1] != null) { return 11; }
+
+    Optional<Ptr<Node>> opt = Optional<Ptr<Node>>.some(ptr_a);
+    if (opt.unwrap() != ptr_a) { return 12; }
+
+    // Layout queries on Ptr<T>.
+    if (@size(Ptr<Node>) != @size(star_a) || @align(Ptr<Node>) != @align(star_a)) {
+        return 13;
+    }
+
+    // Typed null via pointer cast.
+    let typed_null = Ptr<Node>(null);
+    if (typed_null != null) { return 14; }
+
+    return 0;
+}

@@ -122,7 +122,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_listener_a = move listener;
         g_wire0 = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n0123456789abcdefghij";
-        g_wire1 = (str)0;
+        g_wire1 = null;
         g_connections = 1;
         g_per_conn = 1;
         g_accepts = 0;
@@ -161,7 +161,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_listener_a = move listener;
         g_wire0 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n5\r\nworld\r\n0\r\n\r\n";
-        g_wire1 = (str)0;
+        g_wire1 = null;
         g_connections = 1;
         g_per_conn = 1;
         g_accepts = 0;
@@ -195,7 +195,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_listener_a = move listener;
         g_wire0 = "HTTP/1.1 200 OK\r\n\r\nstream-body-data";
-        g_wire1 = (str)0;
+        g_wire1 = null;
         g_connections = 1;
         g_per_conn = 1;
         g_accepts = 0;
@@ -237,7 +237,7 @@ i32 main() {
         }
         g_listener_a = move listener;
         g_wire0 = (str)wire.data;
-        g_wire1 = (str)0;
+        g_wire1 = null;
         g_connections = 1;
         g_per_conn = 1;
         g_accepts = 0;
@@ -281,7 +281,7 @@ i32 main() {
         assert_eq_i64(0, r, "bind");
         g_listener_a = move listener;
         g_wire0 = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nstream-ok";
-        g_wire1 = (str)0;
+        g_wire1 = null;
         g_connections = 1;
         g_per_conn = 2;
         g_accepts = 0;

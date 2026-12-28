@@ -15,7 +15,7 @@ import std.mem.memory;
 /// FNV-1a 64-bit over `len` bytes at `data`. Null data hashes as empty.
 i64 hash_bytes(u8* data, i64 len) {
     u64 h = (u64)0xcbf29ce484222325;
-    if (data == (u8*)0) {
+    if (data == null) {
         return (i64)h;
     }
     u64* words = (u64*)data;
@@ -34,7 +34,7 @@ i64 hash_bytes(u8* data, i64 len) {
 
 /// Hash a NUL-terminated string's content (null string hashes as empty).
 i64 hash_str(str s) {
-    if (s == (str)0) {
+    if (s == null) {
         return (i64)(u64)0xcbf29ce484222325;
     }
     return hash_bytes((u8*)s, strlen(s));
@@ -56,7 +56,7 @@ const i64 SHA1_OUT = 20;
 /// SHA-1 is not collision resistant; use it only for protocol needs such as
 /// the WebSocket handshake.
 bool sha1(u8* data, i64 len, u8* out) {
-    if (data == (u8*)0 && len != 0) {
+    if (data == null && len != 0) {
         return false;
     }
     // State is kept in i64 with explicit 32-bit masks: u32 arithmetic has a

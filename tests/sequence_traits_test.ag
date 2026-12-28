@@ -64,7 +64,7 @@ void test_slices() {
     Slice<i64> same = b[:];
     Slice<i64> later = c[:];
     Slice<i64> prefix = a[:2];
-    Slice<i64> empty = Slice<i64>.from_raw((i64*)0, 0);
+    Slice<i64> empty = Slice<i64>.from_raw(null, 0);
     assert_true(equal<Slice<i64>>(&left, &same), "slice equality compares contents");
     assert_false(left != same, "equal slices are not unequal");
     assert_true(left != later, "different contents are unequal");

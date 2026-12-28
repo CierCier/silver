@@ -662,7 +662,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let inner_ty = self.resolve_argument_type(expression)?;
                 Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
-            ast::ExpressionKind::Literal(lit) => Some(literal_type(lit, expr.span)),
+            ast::ExpressionKind::Literal(ast::Literal::Null) => expr.ty.get(),
+            ast::ExpressionKind::Literal(lit) => literal_type(lit, expr.span),
             ast::ExpressionKind::Match { expression, arms } => {
                 let scrutinee_ty = self.resolve_argument_type(expression);
                 let mut result = None;
@@ -1871,7 +1872,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let inner_ty = self.resolve_receiver_type(expression)?;
                 Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
-            ast::ExpressionKind::Literal(lit) => Some(literal_type(lit, expr.span)),
+            ast::ExpressionKind::Literal(ast::Literal::Null) => expr.ty.get(),
+            ast::ExpressionKind::Literal(lit) => literal_type(lit, expr.span),
             ast::ExpressionKind::Call { function, .. } => {
                 if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
                     && let Some(sig) = self.signature_for_name(&ident.name)
@@ -2234,7 +2236,7 @@ fn reference_to(inner: ast::Type, is_mutable: bool, slot: bool, span: Span) -> a
     )
 }
 
-fn literal_type(literal: &ast::Literal, span: Span) -> ast::Type {
+fn literal_type(literal: &ast::Literal, span: Span) -> Option<ast::Type> {
     let primitive = match literal {
         ast::Literal::Integer(_) => ast::PrimitiveType::I32,
         ast::Literal::Float(_) => ast::PrimitiveType::F64,
@@ -2242,8 +2244,9 @@ fn literal_type(literal: &ast::Literal, span: Span) -> ast::Type {
         ast::Literal::String(_) => ast::PrimitiveType::Str,
         ast::Literal::Char(_) => ast::PrimitiveType::Char,
         ast::Literal::Bool(_) => ast::PrimitiveType::Bool,
+        ast::Literal::Null => return None,
     };
-    primitive_type(primitive, span)
+    Some(primitive_type(primitive, span))
 }
 
 /// True for the comparison and logical operators.
@@ -2285,7 +2288,10 @@ fn ternary_typed_branches<'a>(
     else_expr: &'a ast::Expression,
 ) -> Vec<&'a ast::Expression> {
     let mut branches = vec![then_expr, else_expr];
-    branches.retain(|branch| !TypeChecker::is_context_typed_literal(branch));
+    branches.retain(|branch| {
+        !TypeChecker::is_context_typed_literal(branch)
+            && !matches!(branch.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Null))
+    });
     branches
 }
 

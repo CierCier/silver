@@ -23,7 +23,7 @@ impl BinaryHeap<T> {
     /// Empty heap — no allocation.
     BinaryHeap<T> new() {
         BinaryHeap<T> h;
-        h.data = (T*)0;
+        h.data = null;
         h.len = 0;
         h.cap = 0;
         return h;
@@ -35,7 +35,7 @@ impl BinaryHeap<T> {
         if (capacity != 0) {
             h.data = (T*)(malloc(@size(T) * capacity));
         } else {
-            h.data = (T*)0;
+            h.data = null;
         }
         h.len = 0;
         h.cap = capacity;
@@ -47,7 +47,7 @@ impl BinaryHeap<T> {
         h.data = v.data;
         h.len = v.len;
         h.cap = v.cap;
-        v.data = (T*)0;
+        v.data = null;
         v.len = 0;
         v.cap = 0;
         if (h.len > 1) {
@@ -66,7 +66,7 @@ impl BinaryHeap<T> {
         v.data = self.data;
         v.len = self.len;
         v.cap = self.cap;
-        self.data = (T*)0;
+        self.data = null;
         self.len = 0;
         self.cap = 0;
         return v;
@@ -170,7 +170,7 @@ impl BinaryHeap<T> {
     /// Remove all elements without freeing the backing buffer.
     /// Drops active elements in place before resetting length.
     void clear(&mut self) {
-        if (self.data != (T*)0 && self.len > 0) {
+        if (self.data != null && self.len > 0) {
             @drop_in_place(self.data, self.len);
         }
         self.len = 0;
@@ -200,10 +200,10 @@ impl<T{Copy}> BinaryHeap<T> {
 impl<T> Drop for BinaryHeap<T> {
     /// Frees the backing buffer after dropping contained elements.
     void drop(*self) {
-        if (self.data != (T*)0) {
+        if (self.data != null) {
             @drop_in_place(self.data, self.len);
             free(self.data);
-            self.data = (T*)0;
+            self.data = null;
         }
         self.len = 0;
         self.cap = 0;
