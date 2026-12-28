@@ -1,0 +1,218 @@
+// A binary80 midpoint is an integer of at most 65 bits times a power
+// of two no smaller than 2^-16446. Its terminating decimal has fewer
+// than 11600 significant digits (65 log10(2) + 16446 log10(5)).
+// Beyond that prefix only a nonzero tail can affect rounding.
+private struct DecimalInteger {
+    i64 words[1900];
+    i64 len;
+}
+
+// Base 2^30. Even 10^(11600+5000) fits, with room for normalization.
+private void scale_add(DecimalInteger* a, i64 factor, i64 carry) {
+    for (i64 i = 0; i < a.len; i += 1) {
+        i64 v = a.words[i] * factor + carry;
+        a.words[i] = v & 1073741823;
+        carry = v >> 30;
+    }
+    if (carry != 0) {
+        a.words[a.len] = carry;
+        a.len += 1;
+    }
+}
+
+private void scale_power(DecimalInteger* a, i64 n, i64 radix, i64 chunk, i64 power) {
+    while (n >= chunk) {
+        scale_add(a, power, 0);
+        n -= chunk;
+    }
+    i64 rest = 1;
+    while (n > 0) { rest *= radix; n -= 1; }
+    if (rest > 1) { scale_add(a, rest, 0); }
+}
+
+private i64 bit_length_decimal(DecimalInteger* a) {
+    i64 bits = (a.len - 1) * 30;
+    i64 top = a.words[a.len - 1];
+    while (top > 0) { bits += 1; top = top >> 1; }
+    return bits;
+}
+
+private i64 compare_decimal(DecimalInteger* a, DecimalInteger* b) {
+    if (a.len != b.len) { return a.len - b.len; }
+    for (i64 i = a.len - 1; i >= 0; i -= 1) {
+        if (a.words[i] != b.words[i]) { return a.words[i] - b.words[i]; }
+    }
+    return 0;
+}
+
+private void subtract_decimal(DecimalInteger* a, DecimalInteger* b) {
+    i64 borrow = 0;
+    for (i64 i = 0; i < a.len; i += 1) {
+        i64 diff = a.words[i] - borrow;
+        if (i < b.len) { diff -= b.words[i]; }
+        borrow = diff < 0 ? 1 : 0;
+        a.words[i] = diff & 1073741823;
+    }
+    while (a.len > 1 && a.words[a.len - 1] == 0) { a.len -= 1; }
+}
+
+/// IEEE bits for the requested format. Overflow carries signed infinity.
+/// Invalid input has valid=false and no numeric value.
+struct DecimalResult {
+    u128 bits;
+    bool valid;
+    bool overflow;
+}
+
+private DecimalResult round_decimal(u8* p, i64 digits, i64 exp10, bool tail, i64 precision,
+                                    i64 bias, u128 sign, u128 infinity) {
+    // Only the exact path needs multiword storage. Read the bounded
+    // significant prefix in chunks of nine digits.
+    DecimalInteger numerator;
+    DecimalInteger* a = &numerator;
+    a.len = 1;
+    a.words[0] = 0;
+    i64 factor = 1;
+    i64 chunk = 0;
+    for (i64 i = 0; digits > 0; i += 1) {
+        if (p[i] == 46) { continue; }
+        chunk = chunk * 10 + (i64)p[i] - 48;
+        factor *= 10;
+        digits -= 1;
+        if (factor == 1000000000 || digits == 0) {
+            scale_add(a, factor, chunk);
+            factor = 1;
+            chunk = 0;
+        }
+    }
+    DecimalInteger b;
+    b.len = 1;
+    b.words[0] = 1;
+    if (exp10 > 0) { scale_power(a, exp10, 10, 9, 1000000000); }
+    if (exp10 < 0) { scale_power(&b, -exp10, 10, 9, 1000000000); }
+    i64 exponent = bit_length_decimal(a) - bit_length_decimal(&b);
+    if (exponent > 0) { scale_power(&b, exponent, 2, 30, 1073741824); }
+    if (exponent < 0) { scale_power(a, -exponent, 2, 30, 1073741824); }
+    if (compare_decimal(a, &b) < 0) {
+        scale_add(a, 2, 0);
+        exponent -= 1;
+    }
+
+    // Now 1 <= a/b < 2. Subnormals have fewer significant bits.
+    i64 count = precision;
+    if (exponent < 1 - bias) {
+        count -= 1 - bias - exponent;
+        exponent = 1 - bias;
+    }
+    DecimalResult result = { .bits = sign, .valid = true, .overflow = false };
+    if (count < 0) { return result; }
+    u128 mantissa = 0;
+    for (i64 k = 0; k < count; k += 1) {
+        mantissa = mantissa << 1;
+        if (compare_decimal(a, &b) >= 0) {
+            subtract_decimal(a, &b);
+            mantissa += 1;
+        }
+        scale_add(a, 2, 0);
+    }
+    // a is twice the remainder. A discarded tail breaks an exact tie.
+    i64 cmp = compare_decimal(a, &b);
+    if (cmp > 0 || (cmp == 0 && (tail || (mantissa & 1) != 0))) { mantissa += 1; }
+    u128 leading = (u128)1 << (precision - 1);
+    if (mantissa == leading * 2) {
+        mantissa = leading;
+        exponent += 1;
+    }
+    if (exponent > bias) {
+        result.overflow = true;
+        result.bits = sign | infinity;
+    } else if (mantissa < leading) {
+        result.bits = sign | mantissa;
+    } else if (precision == 64) {
+        result.bits = sign | ((u128)(exponent + bias) << 64) | mantissa;
+    } else {
+        result.bits = sign | ((u128)(exponent + bias) << (precision - 1)) | (mantissa - leading);
+    }
+    return result;
+}
+
+/// Reads exactly len bytes of decimal text, with optional sign, point and
+/// exponent. Precision is 24, 53 or 64. Borrows the input for this call.
+DecimalResult parse_decimal_bits(u8* p, i64 len, i64 precision) {
+    DecimalResult invalid = { .bits = 0, .valid = false, .overflow = false };
+    if (len <= 0 || p == null) { return invalid; }
+    i64 bias = 1023;
+    i64 width = 64;
+    u128 infinity = (u128)2047 << 52;
+    if (precision == 24) {
+        bias = 127;
+        width = 32;
+        infinity = (u128)255 << 23;
+    } else if (precision == 64) {
+        bias = 16383;
+        width = 80;
+        infinity = ((u128)32767 << 64) | ((u128)1 << 63);
+    } else if (precision != 53) { return invalid; }
+    i64 i = 0;
+    u128 sign = 0;
+    if (p[0] == 45) { sign = (u128)1 << (width - 1); }
+    if (p[0] == 45 || p[0] == 43) { i += 1; }
+    i64 first = 0;
+    bool point = false;
+    bool any = false;
+    bool tail = false;
+    i64 digits = 0;
+    i64 exp10 = 0;
+    i64 small = 0;
+    while (i < len) {
+        u8 c = p[i];
+        if (c == 46 && !point) { point = true; i += 1; continue; }
+        if (c < 48 || c > 57) { break; }
+        any = true;
+        i += 1;
+        if (point) { exp10 -= 1; }
+        if (digits == 0 && c == 48) { continue; }
+        if (digits < 11600) {
+            i64 digit = (i64)c - 48;
+            if (digits == 0) { first = i - 1; }
+            digits += 1;
+            if (digits <= 16) { small = small * 10 + digit; }
+        } else {
+            exp10 += 1;
+            if (c != 48) { tail = true; }
+        }
+    }
+    if (!any) { return invalid; }
+    if (i < len && (p[i] == 101 || p[i] == 69)) {
+        i += 1;
+        bool negative = i < len && p[i] == 45;
+        if (i < len && (negative || p[i] == 43)) { i += 1; }
+        if (i == len) { return invalid; }
+        i64 e = 0;
+        while (i < len) {
+            if (p[i] < 48 || p[i] > 57) { return invalid; }
+            // No decimal point in this input can cancel a larger exponent.
+            if (e <= len + 20000) { e = e * 10 + (i64)p[i] - 48; }
+            i += 1;
+        }
+        exp10 += negative ? -e : e;
+    }
+    if (i != len) { return invalid; }
+    DecimalResult result = { .bits = sign, .valid = true, .overflow = false };
+    if (digits == 0 || digits + exp10 < -5000) { return result; }
+    if (digits + exp10 > 5000) {
+        result.bits = sign | infinity;
+        result.overflow = true;
+        return result;
+    }
+    // Both operands are exact, so only the final IEEE operation rounds.
+    if (precision == 53 && digits <= 16 && small <= 9007199254740992 && exp10 >= -22 && exp10 <= 22) {
+        f64 scale = 1.0;
+        i64 n = exp10 < 0 ? -exp10 : exp10;
+        while (n > 0) { scale *= 10.0; n -= 1; }
+        f64 v = exp10 < 0 ? (f64)small / scale : (f64)small * scale;
+        result.bits = sign | (u128)(*(u64*)&v);
+        return result;
+    }
+    return round_decimal(p + first, digits, exp10, tail, precision, bias, sign, infinity);
+}

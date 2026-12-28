@@ -11,7 +11,7 @@ import std.fmt;
 import std.mem.memory;
 import std.mem.vec;
 import std.optional;
-import std.atomic;
+import std.decimal;
 
 /// A JSON decoding failure, optionally with the byte offset where it happened.
 enum JsonError {
@@ -74,31 +74,6 @@ trait JsonDecode {
 trait JsonDispose {
     /// Frees resources this decoded value owns. Scalars do nothing.
     void dispose(*self);
-}
-
-/// Powers of 10 for float parsing. Built at runtime by the identical
-/// recurrence the old loops used (repeated *10.0 / /10.0 from 1.0), so a
-/// table lookup reproduces the loop value bit-for-bit: parse results are
-/// unchanged, only the per-digit division and the O(exponent) multiply chain
-/// disappear. Filled once on first use; concurrent fills compute identical
-/// IEEE-754 values, and the ready flag is release/acquire published.
-/// Filled by `json_pow10_init`; read only after it returns.
-f64 JSON_POW10_POS[324];
-/// 10^-k for k in [0, 323], filled by `json_pow10_init`.
-f64 JSON_POW10_NEG[324];
-/// Internal: nonzero once the power tables are filled (release/acquire).
-i64 g_json_pow10_ready;
-
-/// Fills the power-of-ten tables on first use. Thread-safe and idempotent.
-void json_pow10_init() {
-    if (__atomic_load_i64(&g_json_pow10_ready, ATOMIC_ACQUIRE) != 0) { return; }
-    JSON_POW10_POS[0] = 1.0;
-    JSON_POW10_NEG[0] = 1.0;
-    for (i64 k = 1; k < 324; k = k + 1) {
-        JSON_POW10_POS[k] = JSON_POW10_POS[k - 1] * 10.0;
-        JSON_POW10_NEG[k] = JSON_POW10_NEG[k - 1] / 10.0;
-    }
-    __atomic_store_i64(&g_json_pow10_ready, 1, ATOMIC_RELEASE);
 }
 
 /// A streaming JSON text builder with an in-memory buffer. It inserts commas
@@ -659,36 +634,38 @@ impl JsonReader {
     /// Reads a JSON number (sign, fraction, exponent) into `*out`. One beyond
     /// the f64 range fails.
     bool read_f64(*self, f64* out) {
-        if (!self.scan_number(out)) { return false; }
-        return self.check_finite(*out);
+        DecimalResult result;
+        if (!self.read_decimal(53, &result)) { return false; }
+        u64 bits = (u64)result.bits;
+        *out = *(f64*)&bits;
+        return true;
     }
 
-    /// Reads a number like `read_f64`; one beyond the f32 range fails.
+    /// Reads a number like read_f64, rounded once to f32.
     bool read_f32(*self, f32* out) {
-        f64 value = 0.0;
-        if (!self.scan_number(&value)) { return false; }
-        *out = (f32)value;
-        return self.check_finite((f64)*out);
+        DecimalResult result;
+        if (!self.read_decimal(24, &result)) { return false; }
+        u32 bits = (u32)result.bits;
+        *out = *(f32*)&bits;
+        return true;
     }
 
-    /// Internal: fails when `value` is infinite or not a number.
-    private bool check_finite(*self, f64 value) {
-        if (value - value == 0.0) { return true; }
-        self.failed = true;
-        return false;
+    private bool read_decimal(*self, i64 precision, DecimalResult* out) {
+        self.skip_whitespace();
+        i64 start = self.index;
+        if (!self.scan_number()) { return false; }
+        *out = parse_decimal_bits((u8*)self.input + start, self.index - start, precision);
+        if (!out.valid || out.overflow) { self.failed = true; return false; }
+        return true;
     }
 
-    /// Internal: a JSON number, infinite when it is beyond the f64 range.
-    private bool scan_number(*self, f64* out) {
+    // Validate JSON syntax separately so skipped numbers need no conversion.
+    private bool scan_number(*self) {
         u8* bytes = (u8*)self.input;
         self.skip_whitespace();
-        json_pow10_init();
-        bool negative = false;
         if (self.index < self.length && bytes[self.index] == (u8)45) {
-            negative = true;
             self.index = self.index + 1;
         }
-        f64 value = 0.0;
         i64 digits = 0;
         if (self.index < self.length && bytes[self.index] == (u8)48) {
             digits = 1;
@@ -701,7 +678,6 @@ impl JsonReader {
             while (self.index < self.length) {
                 u8 ch = bytes[self.index];
                 if (ch < (u8)48 || ch > (u8)57) { break; }
-                value = value * 10.0 + (f64)(ch - (u8)48);
                 self.index = self.index + 1;
                 digits = digits + 1;
             }
@@ -710,20 +686,12 @@ impl JsonReader {
             self.failed = true;
             return false;
         }
-        // Fraction scale comes from the table (bit-identical to the old
-        // repeated /10.0 sequence); past the table end, keep dividing.
-        i64 frac_step = 1;
-        f64 fraction = JSON_POW10_NEG[1];
         if (self.index < self.length && bytes[self.index] == (u8)46) {
             self.index = self.index + 1;
             i64 fraction_digits = 0;
             while (self.index < self.length) {
                 u8 ch = bytes[self.index];
                 if (ch < (u8)48 || ch > (u8)57) { break; }
-                value = value + (f64)(ch - (u8)48) * fraction;
-                frac_step = frac_step + 1;
-                if (frac_step < 324) { fraction = JSON_POW10_NEG[frac_step]; }
-                else { fraction = fraction / 10.0; }
                 self.index = self.index + 1;
                 fraction_digits = fraction_digits + 1;
             }
@@ -735,20 +703,15 @@ impl JsonReader {
         if (self.index < self.length
             && (bytes[self.index] == (u8)101 || bytes[self.index] == (u8)69)) {
             self.index = self.index + 1;
-            bool exponent_negative = false;
             if (self.index < self.length && bytes[self.index] == (u8)45) {
-                exponent_negative = true;
                 self.index = self.index + 1;
             } else if (self.index < self.length && bytes[self.index] == (u8)43) {
                 self.index = self.index + 1;
             }
-            i64 exponent = 0;
             i64 exponent_digits = 0;
             while (self.index < self.length) {
                 u8 ch = bytes[self.index];
                 if (ch < (u8)48 || ch > (u8)57) { break; }
-                // Any larger exponent gives zero or infinity too.
-                if (exponent < 10000) { exponent = exponent * 10 + (i64)(ch - (u8)48); }
                 self.index = self.index + 1;
                 exponent_digits = exponent_digits + 1;
             }
@@ -756,17 +719,7 @@ impl JsonReader {
                 self.failed = true;
                 return false;
             }
-            // Stepwise, so that `0.001e310` does not pass through infinity.
-            while (exponent > 308 && value != 0.0) {
-                value = value * (exponent_negative ? JSON_POW10_NEG[308] : JSON_POW10_POS[308]);
-                exponent = exponent - 308;
-            }
-            if (value != 0.0) {
-                value = value * (exponent_negative ? JSON_POW10_NEG[exponent] : JSON_POW10_POS[exponent]);
-            }
         }
-        if (negative) { value = -value; }
-        *out = value;
         return true;
     }
 
@@ -1005,8 +958,7 @@ impl JsonReader {
         } else if (ch == (u8)110) {
             return self.literal("null");
         } else {
-            f64 number = 0.0;
-            return self.scan_number(&number);
+            return self.scan_number();
         }
     }
 
