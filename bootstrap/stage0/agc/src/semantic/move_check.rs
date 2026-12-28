@@ -4449,7 +4449,7 @@ mod tests {
         struct Mutex<T> { T value; }\n\
         impl<T> Mutex<T> {\n\
           Mutex<T> new(T value) { Mutex<T> m; m.value = move value; return m; }\n\
-          Guard<T> lock(&self) { Mutex<T>* owner = self; Guard<T> g; g.owner = owner; return g; }\n\
+          Guard<T> lock(&self) { Mutex<T>* owner = Ptr<Mutex<T>>(self); Guard<T> g; g.owner = owner; return g; }\n\
         }\n\
         struct Guard<T> { Mutex<T>* owner; }\n\
         impl<T> Guard<T> { T* get_ptr(&self) { return &self.owner.value; } }\n\

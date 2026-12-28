@@ -2107,7 +2107,11 @@ impl TypeChecker {
                 if !self.is_castable(&from, &to) {
                     self.error(msg::invalid_cast(&from, &to), expr.span);
                 }
-                self.reject_raw_pointer(expression, &to);
+                // Explicit `Ptr<T>(r)` / `(T*)r` is allowed to convert a
+                // reference to a raw pointer, but `(&T)p` is not.
+                if matches!(to, Type::Reference { .. }) {
+                    self.reject_raw_pointer(expression, &to);
+                }
                 to
             }
             ast::ExpressionKind::Reference { expression, .. } => self.check_address_of(expr, expression),
@@ -3656,6 +3660,18 @@ impl TypeChecker {
                     inner: f_inner,
                 },
             ) => (!*is_mutable || *f_mut) && e_inner == f_inner,
+            (
+                Type::Pointer {
+                    is_mutable: false,
+                    is_volatile: to_vol,
+                    inner: to_inner,
+                },
+                Type::Pointer {
+                    is_mutable: true,
+                    is_volatile: from_vol,
+                    inner: from_inner,
+                },
+            ) if to_inner == from_inner => !*to_vol && !*from_vol,
             // Byte pointers (u8*/i8*) convert implicitly; a mutable source
             // may become a const target, never the reverse. Volatile pointees
             // must not silently become plain pointers. `char*` is excluded:
@@ -3909,7 +3925,47 @@ impl TypeChecker {
             let message =
                 msg::raw_pointer_as_reference(to, *is_mutable, &found, place.as_deref(), is_argument);
             self.error(message, pointer.span);
+        } else if let Type::Pointer { is_mutable, inner, .. } = to
+            && !matches!(inner.as_ref(), Type::Unknown)
+            && let Some(reference) = self.held_reference(value)
+        {
+            let found = reference.ty.get().map_or(Type::Unknown, |ty| Type::from_ast(&ty));
+            let place = place_text(reference);
+            let message = msg::reference_as_raw_pointer(
+                to,
+                inner,
+                !*is_mutable,
+                &found,
+                place.as_deref(),
+                is_argument,
+            );
+            self.error(message, reference.span);
         }
+    }
+
+    /// The part of `value` that gives it a held reference (`&T` / `&mut T`),
+    /// if it has one. `&place` takes an address (`i64* p = &x`) and is allowed.
+    fn held_reference<'e>(&self, value: &'e ast::Expression) -> Option<&'e ast::Expression> {
+        use ast::ExpressionKind as E;
+        let tail = |block: &'e ast::Block| match block.statements.last().map(|last| &last.kind) {
+            Some(ast::StatementKind::Expression(value)) => self.held_reference(value),
+            _ => None,
+        };
+        match value.kind.as_ref() {
+            E::Reference { .. } => return None,
+            E::Ternary { then_expr, else_expr, .. } => {
+                return self.held_reference(then_expr).or_else(|| self.held_reference(else_expr));
+            }
+            E::If { then_branch, else_branch, .. } => {
+                return tail(then_branch).or_else(|| else_branch.as_ref().and_then(tail));
+            }
+            E::Block(block) => return tail(block),
+            E::Match { arms, .. } => return arms.iter().find_map(|arm| self.held_reference(&arm.body)),
+            E::Move(inner) | E::Comptime(inner) => return self.held_reference(inner),
+            _ => {}
+        }
+        let ty = value.ty.get()?;
+        matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)).then_some(value)
     }
 
     /// The part of `value` that gives it a raw pointer, if it has one.
@@ -4721,6 +4777,18 @@ impl TypeChecker {
             (Type::Pointer { inner, .. }, Type::Primitive(ast::PrimitiveType::Str)) => {
                 Self::is_byte_element(inner.as_ref())
             }
+            (
+                Type::Pointer {
+                    is_mutable: true,
+                    is_volatile: from_vol,
+                    inner: from_inner,
+                },
+                Type::Pointer {
+                    is_mutable: false,
+                    is_volatile: to_vol,
+                    inner: to_inner,
+                },
+            ) if to_inner == from_inner => !*to_vol && !*from_vol,
             // Byte pointers (u8*/i8*) convert implicitly; a mutable source
             // may become a const target, never the reverse. `char*` is
             // excluded: a char is four bytes wide, so the pointers do not

@@ -1,0 +1,21 @@
+// safety: run-pass
+//
+// Taking an address with `&x`, converting explicitly with `Ptr<T>(r)`, and
+// widening `T*` to `const T*` all work.
+i64 read_ptr(const i64* p) { return *p; }
+i64 read_mut(i64* p) { return *p; }
+
+i32 main() {
+    i64 n = 42;
+    i64* p = &n;
+    const i64* c = p;
+    if (read_ptr(&n) != 42 || read_ptr(p) != 42 || read_ptr(c) != 42) { return 1; }
+    if (read_mut(&n) != 42) { return 2; }
+
+    &i64 r = &n;
+    i64* from_ref = Ptr<i64>(r);
+    const i64* const_from_ref = Ptr<const i64>(r);
+    if (*from_ref != 42 || *const_from_ref != 42) { return 3; }
+    if (read_mut(Ptr<i64>(r)) != 42 || read_ptr(Ptr<const i64>(r)) != 42) { return 4; }
+    return 0;
+}

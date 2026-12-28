@@ -80,7 +80,7 @@ impl<T> Channel<T> {
     /// If bounded and full, blocks until capacity is available or channel is closed.
     /// Returns true on success, false if the channel was closed. Thread-safe.
     bool send(&self, T value) {
-        Channel<T>* state = self;
+        Channel<T>* state = Ptr<Channel<T>>(self);
         while (true) {
             self.mu.lock();
             if (state.closed) {
@@ -106,7 +106,7 @@ impl<T> Channel<T> {
     /// Try to send `value` without blocking.
     /// Returns true if queued, false if channel is full or closed. Thread-safe.
     bool try_send(&self, T value) {
-        Channel<T>* state = self;
+        Channel<T>* state = Ptr<Channel<T>>(self);
         self.mu.lock();
         if (state.closed) {
             self.mu.unlock();
@@ -128,7 +128,7 @@ impl<T> Channel<T> {
     /// Returns Some(value) if received, None if the channel is closed and empty.
     /// Ownership of the value moves to the caller. Thread-safe.
     Optional<T> recv(&self) {
-        Channel<T>* state = self;
+        Channel<T>* state = Ptr<Channel<T>>(self);
         while (true) {
             self.mu.lock();
             if (state.head < state.queue.len()) {
@@ -156,7 +156,7 @@ impl<T> Channel<T> {
     /// Try to receive a value without blocking.
     /// Returns Some(value) if available, None if empty or closed. Thread-safe.
     Optional<T> try_recv(&self) {
-        Channel<T>* state = self;
+        Channel<T>* state = Ptr<Channel<T>>(self);
         self.mu.lock();
         if (state.head < state.queue.len()) {
             T value = move state.queue.data[state.head];
@@ -199,7 +199,7 @@ impl<T> Channel<T> {
     /// Mark the channel as closed and wake all blocked senders & receivers.
     /// Thread-safe and idempotent.
     void close(&self) {
-        Channel<T>* state = self;
+        Channel<T>* state = Ptr<Channel<T>>(self);
         self.mu.lock();
         state.closed = true;
         self.mu.unlock();

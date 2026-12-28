@@ -726,7 +726,7 @@ impl<K, V> HashMap<K, V> {
     /// access to the map until the handle is dropped.
     HashMapEntryRef<K, V> entry(&mut self, K key) {
         HashMapEntryRef<K, V> e;
-        e.map = self;
+        e.map = Ptr<HashMap<K, V>>(self);
         e.key = move key;
         e.inserted = false;
         if (self.capacity > 0 && self.len > 0) {
