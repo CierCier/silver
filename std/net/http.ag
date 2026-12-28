@@ -2307,6 +2307,7 @@ struct ResponseWriter {
     String headers;
     String wire_buf;
     private bool write_failed;
+    private bool stream_reset; // the HTTP/2 stream failed, its connection did not
     bool header_written;
     bool chunked;
     bool close_connection;
@@ -2335,6 +2336,7 @@ impl ResponseWriter {
         self.headers.clear();
         self.wire_buf.clear();
         self.write_failed = false;
+        self.stream_reset = false;
         self.header_written = false;
         self.chunked = false;
         self.close_connection = close_conn;
@@ -2368,7 +2370,12 @@ impl ResponseWriter {
         self.header_written = true;
 
         if (self.is_h2) {
-            self.write_failed = h2_send_response_headers((H2Connection*)self.h2_conn_ptr, self.h2_stream_id, self.status_code, (str)self.headers.data, content_len == 0) != 0;
+            H2Connection* conn = (H2Connection*)self.h2_conn_ptr;
+            i64 sent = h2_send_response_headers(conn, self.h2_stream_id, self.status_code, (str)self.headers.data, content_len == 0);
+            self.write_failed = sent != 0;
+            if (sent == H2_ERR_HEADERS_TOO_LARGE) {
+                self.stream_reset = h2_send_rst_stream(conn, self.h2_stream_id, 0x2) == 0; // INTERNAL_ERROR
+            }
             return;
         }
         self.wire_buf.clear();
@@ -2851,7 +2858,7 @@ void h2_serve_conn(StreamIo* io, ServeMux* mux, i64 max_body, bool is_tls, str t
 
                 mux.serve_http(&mut w, &mut req);
                 w.finish();
-                bool failed = w.write_failed;
+                bool failed = w.write_failed && !w.stream_reset;
                 w.drop();
                 req.drop();
                 if (failed) { break; }

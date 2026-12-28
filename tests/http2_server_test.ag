@@ -27,6 +27,12 @@ void server_h2_worker(i32 fd) {
         w.write_header(200);
         @assert(w.write_str("hello h2 world").is_ok());
     });
+    s.get("/huge-header", (ResponseWriter* w, HttpRequest* r) => {
+        String value = String.new();
+        for (i64 i = 0; i < 70000; i = i + 1) { value.push((u8)'a'); }
+        w.set_header("X-Huge", (str)value.data);
+        assert_true(w.write_str("lost").is_err(), "oversized headers reach the handler");
+    });
     s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
         w.set_header("Content-Type", "text/plain");
         w.write_header(200);
@@ -95,6 +101,12 @@ i32 main() {
     assert_eq_i64(0, h2_send_preface(&c1), "h2 preface sent");
 
     H2Response resp1;
+    // Headers that cannot be encoded fail their own stream, not the connection.
+    H2Response huge;
+    assert_eq_i64(0, h2_request(&c1, "GET", "http", "127.0.0.1", "/huge-header", (HpackField*)0, 0, &huge), "connection survives oversized headers");
+    assert_eq_i64(2, huge.rst_error, "stream reset with INTERNAL_ERROR");
+    h2_free_response(&huge);
+
     i64 rc1 = h2_request(&c1, "GET", "http", "127.0.0.1", "/hello", (HpackField*)0, 0, &resp1);
     assert_eq_i64(0, rc1, "h2 request succeeded");
     assert_eq_i64(200, resp1.status, "status is 200");
