@@ -1132,6 +1132,11 @@ pub fn quotient_overflows(value: i128, ty: impl Display) -> String {
     format!("integer overflow: the result of dividing {value} by -1 does not fit in type {ty}")
 }
 
+/// A shift by a negative count or by the width of the type or more.
+pub fn shift_count_out_of_range(count: impl Display, ty: impl Display, bits: u32) -> String {
+    format!("shift count {count} is out of range for type {ty} (expected 0..{bits})")
+}
+
 pub fn constant_too_many_branches(ty: impl Display) -> String {
     format!(
         "constant expression has too many `?:` branches to range-check against type {ty}; split it into parts stored in separate variables"

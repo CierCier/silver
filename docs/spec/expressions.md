@@ -120,7 +120,21 @@ also `checked_abs`. Both traits are in `std.integer`. Any type can implement the
 Tests: `checked_math_*`, `operand_width_ok`, `integer_trait_ok`
 
 **`expr.bits`** `& | ^ ~ << >>` work on integers only. `>>` copies the sign bit for a
-signed left operand and shifts in zeros for an unsigned one.
+signed left operand and shifts in zeros for an unsigned one. A shift count that is
+negative or at least the bit width of the left operand stops the program in every
+build, with the file, the line, the count and the width on stderr, a backtrace, and
+the status of `abort`. WebAssembly has no backtrace, and code on a GPU stops
+without a message. It is a compile error if the compiler knows the count, with the
+same const-parameter and dead-branch rules as `expr.divide`.
+
+```silver error="shift count 32 is out of range for type i32"
+i32 main() {
+    i32 x = 1;
+    return x << 32;
+}
+```
+
+Tests: `shift_*`
 
 **`expr.logic`** `!`, `&&` and `||` work on `bool` only.
 

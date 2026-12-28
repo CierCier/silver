@@ -1125,7 +1125,9 @@ integer division by zero at main.ag:4: 10 / 0
 ```
 
 It is a compile error when the compiler knows the operands, as in `n / 0`.
-Dividing a float by zero gives `inf` or `NaN`.
+Dividing a float by zero gives `inf` or `NaN`. An integer `<<` or `>>` by a
+negative count or by the type's width or more stops the same way (and is a
+compile error when the count is known).
 
 When overflow, underflow, division by zero, or an out-of-range shift must be
 handled as an error, use the `checked_*` methods on any integer type

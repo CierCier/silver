@@ -1,0 +1,25 @@
+// safety: compile-fail
+// error: shift_out_of_range_constant.ag:17:18: shift count 32 is out of range for type i32 (expected 0..32)
+// error: shift_out_of_range_constant.ag:18:18: shift count -1 is out of range for type i32 (expected 0..32)
+// error: shift_out_of_range_constant.ag:19:18: shift count 40 is out of range for type i32 (expected 0..32)
+// error: shift_out_of_range_constant.ag:20:11: shift count 32 is out of range for type i32 (expected 0..32)
+// error: shift_out_of_range_constant.ag:21:11: shift count -2 is out of range for type i32 (expected 0..32)
+// error: shift_out_of_range_constant.ag:22:17: shift count 8 is out of range for type u8 (expected 0..8)
+// error: shift_out_of_range_constant.ag:23:17: shift count 256 is out of range for type u8 (expected 0..8)
+//
+// A shift whose constant count is negative or >= width is a compile error.
+const i32 TOO_BIG = 40;
+
+i32 main() {
+    i32 x = 1;
+    u8 b = 1;
+    const i32 WIDE = 256;
+    i32 a = x << 32;
+    i32 c = x >> -1;
+    i32 d = x << TOO_BIG;
+    x <<= 32;
+    x >>= -2;
+    u8 e = b << 8;
+    u8 f = b << WIDE;
+    return a + c + d + x + i32(e) + i32(f);
+}

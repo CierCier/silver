@@ -1,0 +1,16 @@
+// safety: run-trap
+// exit: 134
+// stderr: shift count out of range at shift_wide_count.ag:8: << 256 (width 8)
+//
+// Checking the shift count before narrowing catches u8(1) << i32(256).
+u8 shift_byte(u8 x, i32 count) {
+    u8 result = 0;
+    result = x << count;
+    return result;
+}
+
+i32 main() {
+    i32 count = 200;
+    count += 56;
+    return i32(shift_byte(1, count));
+}

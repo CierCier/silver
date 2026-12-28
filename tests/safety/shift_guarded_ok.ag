@@ -1,0 +1,21 @@
+// safety: run-pass
+//
+// Valid shifts and shifts guarded by a constant condition pass.
+const i32 BAD = 32;
+
+i32 main() {
+    i32 x = 1;
+    i32 a = BAD < 32 ? (x << BAD) : 0;
+    if (a != 0) { return 1; }
+    if ((x << 31) != -2147483648) { return 2; }
+    u8 b = 1;
+    if ((b << 7) != 128) { return 3; }
+    u128 big = 1;
+    if ((big << 127) >> 127 != 1) { return 4; }
+    i32 n = 3;
+    x <<= n;
+    if (x != 8) { return 5; }
+    x >>= n;
+    if (x != 1) { return 6; }
+    return 0;
+}
