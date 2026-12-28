@@ -6155,7 +6155,7 @@ pub(crate) use rewrite::write_type_arguments;
 pub use rewrite::{Rewrites, populate_inferred_let_types, remove_same_type_casts};
 
 /// The pieces of the signature-only items that stand for imported functions.
-fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
+pub(crate) fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
     types
         .iter()
         .enumerate()

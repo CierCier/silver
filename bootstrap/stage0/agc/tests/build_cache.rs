@@ -1668,6 +1668,49 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// An importer of a compiled module sees no bodies, so the module says which of
+/// its functions leave one argument's view in another place.
+#[test]
+fn a_cached_function_keeps_the_borrow_that_it_stores() {
+    let p = Project::new("view-flows");
+    p.write(
+        "helper.ag",
+        "struct Pair { &i64 a; &i64 b; i64 uses; }\n\
+         impl Pair {\n\
+             void link(&mut self) { self.a = self.b; }\n\
+             void use(&mut self) { self.uses += 1; }\n\
+         }\n\
+         void link_pair(&mut Pair p) { p.link(); }\n\
+         void use_pair(&mut Pair p) { p.use(); }\n",
+    );
+    let main = |call: &str| {
+        format!(
+            "import helper;\n\n\
+             i32 main() {{\n\
+                 i64 n = 1;\n\
+                 Pair p = {{ .a = &n, .b = &n, .uses = 0 }};\n\
+                 {{ i64 m = 2; p.b = &m; {call}; p.b = &n; }}\n\
+                 return (i32)*p.a - 1;\n\
+             }}\n"
+        )
+    };
+    for mode in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        for call in ["p.link()", "link_pair(&mut p)"] {
+            p.write("main.ag", &main(call));
+            let (build, _) = p.link(mode, "stores");
+            let errors = text(&build.stderr);
+            assert!(!build.status.success(), "{mode:?} {call} builds");
+            assert!(errors.contains("reference to a block-local value escapes its scope"), "{mode:?} {call}: {errors}");
+        }
+        for call in ["p.use()", "use_pair(&mut p)"] {
+            p.write("main.ag", &main(call));
+            let (build, bin) = p.link(mode, "uses");
+            assert_success(&build, call);
+            assert_exit(&bin, 0, call);
+        }
+    }
+}
+
 #[test]
 fn an_imported_enum_prints_its_display_tags() {
     let project = Project::new("imported-display-tags");

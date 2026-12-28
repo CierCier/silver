@@ -1,0 +1,71 @@
+// safety: run-pass
+//
+// A call leaves a borrow only where its body may store one. Other fields, and
+// what a lambda only reads, stay as they were.
+import std.mem.vec;
+import std.iter;
+
+struct Pair { &i64 a; &i64 b; i64 uses; }
+struct Holder { &i64 r; }
+struct Setter { &mut Holder h; &i64 value; i64 uses; }
+
+impl Pair {
+    void link(&mut self) { self.a = self.b; }
+    void set_b(&mut self, &i64 value) { self.b = value; }
+    void use(&mut self) { self.uses += 1; }
+    i64 sum(&self) { return *self.a + *self.b; }
+}
+impl Setter {
+    void set(&mut self) { self.h.r = self.value; }
+    void use(&mut self) { self.uses += 1; }
+}
+
+void use_nested(&mut Pair p) { p.use(); }
+
+i32 main() {
+    i64 n = 1;
+    Pair p = { .a = &n, .b = &n, .uses = 0 };
+    {
+        // `link` stores it in `a`, which is assigned again before `m` ends.
+        i64 m = 2;
+        p.b = &m;
+        p.link();
+        if (p.sum() != 4) { return 1; }
+        p.a = &n;
+        p.b = &n;
+    }
+    p = { .a = &n, .b = &n, .uses = 0 };
+    p.link();
+    {
+        i64 m = 2;
+        p.b = &m;
+        p.use();
+        use_nested(&mut p);
+        p.b = &n;
+    }
+    if (*p.a != 1 || p.uses != 2) { return 2; }
+
+    Holder h = { .r = &n };
+    {
+        i64 m = 5;
+        Setter s = { .h = &mut h, .value = &m, .uses = 0 };
+        s.use();
+    }
+    if (*h.r != 1) { return 3; }
+    Setter s = { .h = &mut h, .value = &n, .uses = 0 };
+    s.set();
+    if (*h.r != 1) { return 4; }
+
+    Vec<i64> numbers;
+    numbers.push(3);
+    numbers.push(9);
+    Vec<&i64> all;
+    all.push(numbers.get_ref(0));
+    all.push(numbers.get_ref(1));
+    Vec<&i64> kept = Vec<&i64>.new();
+    for (i64 i = 0; i < 2; i++) {
+        i64 limit = 5;
+        all.iter().for_each((x) => { if (*x > limit) { kept.push(x); } });
+    }
+    return kept.len() == 2 && *kept[0] == 9 ? 0 : 5;
+}

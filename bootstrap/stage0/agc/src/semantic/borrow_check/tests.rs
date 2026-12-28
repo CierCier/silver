@@ -21,7 +21,9 @@ fn check(source: &str, expected: &[(u32, &str)]) {
         &[],
         checker.resolved_callables(),
         checker.consuming_method_calls(),
-    );
+        None,
+    )
+    .errors;
     errors.sort_by_key(|error| error.span.start);
     let matches = errors.len() == expected.len()
         && errors.iter().zip(expected).all(|(error, (line, part))| {

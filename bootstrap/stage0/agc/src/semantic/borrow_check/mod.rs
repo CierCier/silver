@@ -31,6 +31,7 @@
 //! list of the views it stores in its captures (`Kept`). The function applies
 //! that where it makes, calls or passes on the lambda.
 
+mod flows;
 mod index;
 mod state;
 #[cfg(test)]
@@ -48,7 +49,9 @@ use crate::semantic::LAMBDA_TYPE_PREFIX;
 use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
 use crate::types::Type;
 
-use index::{Callable, Field, Index, Kept, Source, closure_name, holds_task, owns_storage};
+pub use flows::Flow;
+use flows::{Path, Step, writes_argument};
+use index::{Callable, Field, Imported, Index, Kept, Source, closure_name, holds_task, owns_storage};
 use state::{
     CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, Root, Roots, SlotId, State, add_root, add_roots,
     is_marker,
@@ -63,16 +66,27 @@ pub struct BorrowError {
     pub note_message: Option<String>,
 }
 
+/// What checking a program found.
+pub struct Checked {
+    pub errors: Vec<BorrowError>,
+    /// What calls of the published functions store, each function by name and
+    /// signature.
+    pub flows: Vec<(String, String, Vec<Flow>)>,
+}
+
 /// Checks the bodies of `items`. A generic body is checked once, as it is
-/// written, so the monomorphs appended after it are not among them.
+/// written, so the monomorphs appended after it are not among them. For a
+/// module, `published` is the file whose functions it exports.
 pub fn check_program(
     program: &ast::Program,
     items: usize,
     imported_modules: &[ModuleArtifact],
     resolved: &FxHashMap<CallSiteKey, ResolvedCallable>,
     consuming: &FxHashMap<MethodCallKey, bool>,
-) -> Vec<BorrowError> {
-    let index = Index::new(program, imported_modules, resolved, consuming);
+    published: Option<u32>,
+) -> Checked {
+    let imported = Imported::collect(imported_modules);
+    let index = Index::new(program, imported_modules, &imported, resolved, consuming);
     let mut errors = Vec::new();
     type Generics<'a> = [Option<&'a ast::Generics>];
     // A lambda's caller needs to know what its body keeps. An inner lambda
@@ -108,7 +122,8 @@ pub fn check_program(
             _ => {}
         }
     }
-    errors
+    let flows = published.map(|file| index.own_flows(&program.items[..items], file)).unwrap_or_default();
+    Checked { errors, flows }
 }
 
 /// A local, a parameter or a temporary, or a field path of one (`w.r`). A
@@ -267,6 +282,88 @@ struct Walker<'a> {
     /// In a lambda's body, what each capture and parameter views.
     sources: Vec<(SlotId, Source)>,
     kept: Vec<Kept>,
+}
+
+/// Where a flow's path leads.
+struct Found {
+    /// None while it is still a value that the callee was passed.
+    places: Option<Vec<SlotId>>,
+    /// It passed through storage whose parts are not told apart.
+    is_coarse: bool,
+}
+
+impl Found {
+    /// The places that a store there may write, `roots` being the operand's.
+    fn places(self, walker: &Walker, state: &State, roots: &[Root], path: &Path, raw: bool) -> Vec<SlotId> {
+        if !path.deep {
+            return self.places.unwrap_or_default();
+        }
+        let mut targets = Vec::new();
+        let mut reached = Roots::new();
+        let is_mutable = |root: &Root| !root.is_marker() && walker.loans[root.loan as usize].is_mutable;
+        match self.places {
+            Some(places) => {
+                for place in places {
+                    targets.push(place);
+                    walker.read_roots(state, place, &mut reached);
+                }
+            }
+            None if raw => {
+                for root in roots.iter().filter(|root| !root.is_marker()) {
+                    targets.push(root.slot);
+                    walker.read_roots(state, root.slot, &mut reached);
+                }
+            }
+            None => reached = roots.to_vec(),
+        }
+        let mut all = Roots::new();
+        walker.led_to(state, &reached, &mut all);
+        targets.extend(all.iter().filter(|root| is_mutable(root)).map(|root| root.slot));
+        targets.sort_unstable();
+        targets.dedup();
+        targets
+    }
+
+    /// The views read there, or those of its address if a borrow at `address`
+    /// took that. A `raw` operand is no view itself, only what it points to may
+    /// hold some.
+    fn values(
+        self,
+        walker: &mut Walker,
+        state: &State,
+        roots: &[Root],
+        path: &Path,
+        raw: bool,
+        address: Option<Span>,
+    ) -> Roots {
+        let address = address.filter(|_| !raw);
+        let mut values = Roots::new();
+        match self.places {
+            None if raw => {
+                for root in roots.iter().filter(|root| !root.is_marker()) {
+                    walker.read_roots(state, root.slot, &mut values);
+                }
+            }
+            None => values = roots.to_vec(),
+            Some(places) => {
+                for place in places {
+                    if let Some(span) = address {
+                        let loan = walker.loan(Loan { span, is_mutable: false, is_partial: true });
+                        add_root(&mut values, Root { slot: place, loan });
+                    }
+                    if address.is_none() || path.deep {
+                        // What `x` leads to, also where only `&x` is kept.
+                        walker.read_roots(state, place, &mut values);
+                    }
+                }
+            }
+        }
+        if path.deep || self.is_coarse {
+            let direct = std::mem::take(&mut values);
+            walker.led_to(state, &direct, &mut values);
+        }
+        values
+    }
 }
 
 /// The value each named field of an initializer takes, when every entry
@@ -429,7 +526,7 @@ impl<'a> Walker<'a> {
                 Some(is_mutable)
             }
             ast::ExpressionKind::Call { arguments, .. } => {
-                let returns = self.index.function(value.span)?.return_type?;
+                let returns = self.index.function(value)?.return_type?;
                 let is_raw = matches!(returns.kind.as_ref(), ast::TypeKind::Pointer(_));
                 arguments.iter().filter(|_| !is_raw).find_map(|argument| self.borrows(argument))
             }
@@ -522,6 +619,8 @@ impl<'a> Walker<'a> {
             .find(|child| matches!(&self.slot(*child).parent, Some((_, name)) if name == field));
         existing.unwrap_or_else(|| {
             let parent_slot = self.slot(parent);
+            // The declared type: `&x` stored in it has a pointer's.
+            let ty = self.index.member(parent_slot.ty.strip_refs(), field).map_or(ty, Rc::new);
             let field = Slot {
                 parent: Some((parent, field.to_string())),
                 lent: parent_slot.lent,
@@ -642,6 +741,8 @@ impl<'a> Walker<'a> {
             && self.index.is_owned(&self.slot(slot).ty)
         {
             self.access(state, expr, expr.span, how);
+            // A move can lead to where it is destroyed.
+            self.run_destructor(state, slot);
             if how == Access::Drop {
                 self.check_destructor(state, slot);
             }
@@ -866,6 +967,23 @@ impl<'a> Walker<'a> {
         self.report_loan(span, message, loan, msg::NOTE_BORROWED_HERE.to_string());
     }
 
+    /// Applies what the destructor of `slot` stores in the places that the value
+    /// leads to: anything it holds, if it stores any.
+    fn run_destructor(&mut self, state: &mut State, slot: SlotId) {
+        let ty = self.slot(slot).ty.clone();
+        if state.dead.contains(&slot) || !self.index.holds_mutable(&ty) || !self.index.destructor_stores(&ty) {
+            return;
+        }
+        let mut held = Roots::new();
+        self.read_roots(state, slot, &mut held);
+        // Leaving a scope has no place of its own to report.
+        let borrowed = held.iter().map(|root| self.loans[root.loan as usize].span);
+        let span = borrowed.filter(|span| *span != Span::default()).last().unwrap_or_default();
+        let any = Path { parameter: 0, steps: Vec::new(), deep: true };
+        let flow = Flow { target: any.clone(), source: any, is_address: false, is_called: false };
+        self.run_flows(state, &[flow], &[held], &[(*ty).clone()], span);
+    }
+
     /// Reports destroying `slot` when its destructor may read a view whose
     /// owner is gone, at the borrow that gave the view.
     fn check_destructor(&mut self, state: &State, slot: SlotId) {
@@ -908,7 +1026,7 @@ impl<'a> Walker<'a> {
                 self.is_local_address(state, then_expr) || self.is_local_address(state, else_expr)
             }
             ast::ExpressionKind::Call { arguments, .. } => {
-                let Some(callable) = self.index.function(value.span) else { return false };
+                let Some(callable) = self.index.function(value) else { return false };
                 let returned = callable.return_type.map(Type::from_ast);
                 let is_untyped = matches!(&returned, Some(Type::Pointer { inner, .. }) if crate::types::is_void(inner));
                 let sources = self.returned_parameters(callable, 0);
@@ -1303,7 +1421,7 @@ impl<'a> Walker<'a> {
                 if !carries {
                     result.clear();
                 }
-                let callable = self.index.function(expr.span);
+                let callable = self.index.function(expr);
                 let sources = match function.kind.as_ref() {
                     E::Identifier(name) if self.lookup(&name.name).is_none() => {
                         callable.and_then(|callable| self.returned_parameters(callable, 0))
@@ -1313,6 +1431,19 @@ impl<'a> Walker<'a> {
                 let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
                 let roots = self.arguments(state, arguments, parameters);
                 self.keep_operands(state, callable, arguments, &roots);
+                match function.kind.as_ref() {
+                    E::Identifier(name) if self.lookup(&name.name).is_none() => {
+                        self.apply_flows(state, callable, arguments.iter(), &roots, false, expr.span);
+                    }
+                    // A function value also has what it captured.
+                    _ => {
+                        let operands = arguments.iter().chain([function.as_ref()]);
+                        let mut held = Roots::new();
+                        self.value_roots(state, function, &mut held);
+                        let roots: Vec<Roots> = roots.iter().cloned().chain([held]).collect();
+                        self.apply_flows(state, None, operands, &roots, true, expr.span);
+                    }
+                }
                 if carries {
                     for (position, roots) in roots.iter().enumerate() {
                         if sources.as_ref().is_none_or(|sources| sources.contains(&position)) {
@@ -1397,11 +1528,11 @@ impl<'a> Walker<'a> {
             }
             E::Launch(call) => match call.kind.as_ref() {
                 E::Call { arguments, .. } => {
-                    let callable = self.index.function(call.span);
+                    let callable = self.index.function(call);
                     let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
-                    for roots in self.arguments(state, arguments, parameters) {
-                        add_roots(out, &roots);
-                    }
+                    let roots = self.arguments(state, arguments, parameters);
+                    self.apply_flows(state, callable, arguments.iter(), &roots, false, call.span);
+                    roots.iter().for_each(|roots| add_roots(out, roots));
                 }
                 _ => self.eval(state, call, out),
             },
@@ -1538,10 +1669,11 @@ impl<'a> Walker<'a> {
         };
         if is_static {
             // `Vec.new()`, or a variant that holds what it is given.
-            let callable = self.index.function(expr.span).filter(|callable| callable.name == method);
+            let callable = self.index.function(expr).filter(|callable| callable.name == method);
             let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
             let roots = self.arguments(state, arguments, parameters);
             self.keep_operands(state, callable, arguments, &roots);
+            self.apply_flows(state, callable, arguments.iter(), &roots, false, expr.span);
             if carries {
                 roots.iter().for_each(|roots| add_roots(out, roots));
             }
@@ -1592,7 +1724,7 @@ impl<'a> Walker<'a> {
             let operands = std::iter::once(receiver).chain(arguments);
             let roots: Vec<Roots> = std::iter::once(&receiver_roots).chain(&roots).cloned().collect();
             // `callable` can be an instance, which has no bounds left.
-            let declared = self.index.function(expr.span).or(callable);
+            let declared = self.index.function(expr).or(callable);
             self.keep_operands(state, declared, operands, &roots);
         }
         // A mutable receiver that can hold a view may keep an argument's, as
@@ -1600,6 +1732,19 @@ impl<'a> Walker<'a> {
         if mutates && roots.iter().any(|roots| !roots.is_empty()) {
             self.store_into_pointee(state, receiver, &roots.concat(), expr.span, true);
         }
+        // An unknown method may take `&mut self`.
+        let lent = callable.map_or(Some(true), |callable| match callable.parameters[0].param_type.kind.as_ref() {
+            ast::TypeKind::Reference(reference) => Some(reference.is_mutable),
+            ast::TypeKind::Pointer(_) => Some(true),
+            _ => None,
+        });
+        let mut passed = receiver_roots.clone();
+        if let Some(is_mutable) = lent.filter(|_| is_place(receiver) && owns_storage(&receiver_ty)) {
+            passed.clear();
+            self.view_of_place(state, receiver, !is_mutable, is_mutable, &mut passed);
+        }
+        let operands: Vec<Roots> = std::iter::once(&passed).chain(&roots).cloned().collect();
+        self.apply_flows(state, callable, std::iter::once(receiver).chain(arguments), &operands, false, expr.span);
         if carries {
             let sources = callable.and_then(|callable| self.returned_parameters(callable, 0));
             let returns = |position: usize| sources.as_ref().is_none_or(|sources| sources.contains(&position));
@@ -1892,6 +2037,179 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// Applies what a call stores of its operands' views in the places that the
+    /// operands lead to. `roots` are those of each operand as it is passed. For
+    /// a call of a function value, `is_value`, that value is the last operand.
+    fn apply_flows(
+        &mut self,
+        state: &mut State,
+        callable: Option<Callable<'a>>,
+        operands: impl IntoIterator<Item = &'a ast::Expression>,
+        roots: &[Roots],
+        is_value: bool,
+        span: Span,
+    ) {
+        // Nothing to store, or nowhere to store it.
+        let mut reached = Roots::new();
+        roots.iter().for_each(|roots| self.led_to(state, roots, &mut reached));
+        let is_target = |root: &Root| !root.is_marker() && self.index.carries(&self.slot(root.slot).ty);
+        if !reached.iter().any(is_target) {
+            return;
+        }
+        let types: Vec<Type> = operands
+            .into_iter()
+            .map(|operand| {
+                let ty = (*self.ty(operand)).clone();
+                self.as_borrow(ty, operand)
+            })
+            .collect();
+        let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
+        // A function value comes last, after its arguments.
+        let called = types.last().filter(|_| is_value).and_then(|ty| self.index.called_as(ty));
+        let bound = match &called {
+            Some(Type::Function { params, .. }) => params.as_slice(),
+            _ => &[],
+        };
+        let passed = |position: usize| {
+            let declared = parameters.get(position).map(|parameter| Type::from_ast(&parameter.param_type));
+            declared.or_else(|| bound.get(position).cloned()).unwrap_or_else(|| types[position].clone())
+        };
+        let flows = callable.and_then(|callable| self.index.flows(callable)).unwrap_or_else(|| {
+            let writable: Vec<bool> = (0..types.len())
+                .map(|position| {
+                    let ty = passed(position);
+                    matches!(ty, Type::Pointer { .. } | Type::Reference { is_mutable: true, .. })
+                        // `x.f()` lends `x`, for writing if `f` is unknown.
+                        || (callable.is_none() && position == 0 && owns_storage(&ty))
+                        || self.index.may_hold_mutable(&ty)
+                })
+                .collect();
+            flows::unknown(&writable, callable.is_none()).into()
+        });
+        let lambdas: Vec<Callable> = types.iter().flat_map(|ty| self.index.lambdas(ty)).collect();
+        let only_captures = !lambdas.is_empty()
+            && lambdas.iter().all(|lambda| self.index.flows(*lambda).is_some_and(|flows| !writes_argument(&flows)));
+        let flows: Vec<Flow> = flows.iter().filter(|flow| !flow.is_called || !only_captures).cloned().collect();
+        let passed: Vec<Type> = (0..types.len()).map(passed).collect();
+        self.run_flows(state, &flows, roots, &passed, span);
+    }
+
+    /// Applies `flows` to operands with `roots`, passed as values of `types`.
+    fn run_flows(&mut self, state: &mut State, flows: &[Flow], roots: &[Roots], types: &[Type], span: Span) {
+        let is_raw = |parameter: usize| matches!(types.get(parameter), Some(Type::Pointer { .. }));
+        // One flow can feed another.
+        loop {
+            let before = state.edges.len();
+            for flow in flows {
+                let (Some(target), Some(source)) = (roots.get(flow.target.parameter), roots.get(flow.source.parameter))
+                else {
+                    continue;
+                };
+                let (raw, raw_source) = (is_raw(flow.target.parameter), is_raw(flow.source.parameter));
+                let targets = self.follow(state, target, &flow.target).places(self, state, target, &flow.target, raw);
+                let found = self.follow(state, source, &flow.source);
+                let address = flow.is_address.then_some(span);
+                let values = found.values(self, state, source, &flow.source, raw_source, address);
+                self.store_flow(state, &targets, &values, flow.is_address, span);
+            }
+            if state.edges.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// Stores `values` in the places a call leads to. A place does not come to
+    /// hold itself unless the call stores its address.
+    fn store_flow(&mut self, state: &mut State, targets: &[SlotId], values: &[Root], is_address: bool, span: Span) {
+        for target in targets {
+            let ty = self.slot(*target).ty.clone();
+            if !self.index.carries(&ty) {
+                continue;
+            }
+            let overlaps = |root: &Root| {
+                !root.is_marker()
+                    && (self.enclosing(root.slot).any(|slot| slot == *target)
+                        || self.enclosing(*target).any(|slot| slot == root.slot))
+            };
+            // Whether it may be written through goes with the field it came
+            // from, which is not known here.
+            let known: Vec<Root> = self.enclosing(*target).flat_map(|slot| state.roots_of(slot)).collect();
+            let values: Vec<Root> = values
+                .iter()
+                .filter(|root| root.slot != READONLY && (is_address || !overlaps(root)) && !known.contains(root))
+                .copied()
+                .collect();
+            if !values.is_empty() {
+                let place = Place { roots: vec![*target], ..Place::default() };
+                self.store(state, &place, self.slot(*target).lent, &values, &ty, span);
+            }
+        }
+    }
+
+    /// `roots`, and those of all they lead to.
+    fn led_to(&self, state: &State, roots: &[Root], out: &mut Roots) {
+        let mut next = out.len();
+        add_roots(out, roots);
+        while let Some(root) = out.get(next).copied() {
+            next += 1;
+            if !root.is_marker() {
+                self.read_roots(state, root.slot, out);
+            }
+        }
+    }
+
+    /// Walks `path` from an operand that has `roots`.
+    fn follow(&mut self, state: &State, roots: &[Root], path: &Path) -> Found {
+        let slots = |roots: &[Root]| -> Vec<SlotId> {
+            roots.iter().map(|root| root.slot).filter(|slot| !is_marker(*slot)).collect()
+        };
+        let mut found = Found { places: None, is_coarse: false };
+        for step in &path.steps {
+            let mut next: Vec<SlotId> = Vec::new();
+            match (step, found.places.take()) {
+                (Step::Field(_), None) => continue,
+                (Step::Deref, None) => next = slots(roots),
+                (Step::Field(name), Some(places)) => {
+                    for place in places {
+                        let member = self.index.member(&self.slot(place).ty, name);
+                        match member.filter(|member| self.index.carries(member)) {
+                            Some(member) => next.push(self.field_slot(place, name, Rc::new(member))),
+                            // Memory behind a raw pointer counts as its
+                            // owner's, and so do the elements of an owner.
+                            None => {
+                                found.is_coarse = true;
+                                next.push(place);
+                            }
+                        }
+                    }
+                }
+                (Step::Deref, Some(places)) => {
+                    for place in places {
+                        if matches!(*self.slot(place).ty, Type::Reference { .. }) {
+                            let mut held = Roots::new();
+                            self.read_roots(state, place, &mut held);
+                            next.extend(slots(&held));
+                        } else {
+                            found.is_coarse = true;
+                            next.push(place);
+                        }
+                    }
+                    if found.is_coarse {
+                        for place in next.clone() {
+                            let mut held = Roots::new();
+                            self.read_roots(state, place, &mut held);
+                            next.extend(slots(&held));
+                        }
+                    }
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            found.places = Some(next);
+        }
+        found
+    }
+
     /// The positions of the parameters whose views can reach `callable`'s
     /// result, when each `return` gives back a parameter it never writes, or
     /// calls a function that does with those. None when any may.
@@ -1921,10 +2239,10 @@ impl<'a> Walker<'a> {
                     let ast::ExpressionKind::Identifier(name) = function.kind.as_ref() else { return None };
                     let hidden =
                         callable.parameters.iter().any(|parameter| parameter.name.name == name.name);
-                    (self.index.function(value.span).filter(|_| !hidden)?, arguments.iter().collect())
+                    (self.index.function(value).filter(|_| !hidden)?, arguments.iter().collect())
                 }
                 ast::ExpressionKind::MethodCall { receiver, method, arguments, .. } => {
-                    let callee = self.index.function(value.span).filter(|callee| {
+                    let callee = self.index.function(value).filter(|callee| {
                         callee.takes_receiver && callee.name == method.name
                     })?;
                     (callee, std::iter::once(receiver.as_ref()).chain(arguments).collect())
@@ -2191,6 +2509,7 @@ impl<'a> Walker<'a> {
             for position in (self.scopes[level - 1]..end).rev() {
                 let slot = self.locals[position].1;
                 if !self.slot(slot).is_static {
+                    self.run_destructor(state, slot);
                     self.check_destructor(state, slot);
                     state.dead.insert(slot);
                 }

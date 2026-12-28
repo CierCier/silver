@@ -138,6 +138,8 @@ pub struct Frontend {
     template_facts: TemplateFacts,
     pub init_plan: ProgramInitPlan,
     unsafety: Unsafety,
+    /// What the functions of a module store of their arguments.
+    view_flows: Vec<(String, String, Vec<semantic::borrow_check::Flow>)>,
     pub diagnostics: Vec<Diagnostic>,
     pub facts: Facts,
 }
@@ -208,6 +210,7 @@ impl Frontend {
             .collect();
         artifact.template_facts = std::mem::take(&mut self.template_facts);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
+        artifact.record_view_flows(std::mem::take(&mut self.view_flows));
         artifact
     }
 }
@@ -257,6 +260,7 @@ pub fn analyze(
         template_facts: TemplateFacts::default(),
         init_plan: ProgramInitPlan::default(),
         unsafety: Unsafety::default(),
+        view_flows: Vec::new(),
         diagnostics: Vec::new(),
         facts: Facts::default(),
     };
@@ -391,7 +395,7 @@ impl Frontend {
         }
         self.audit_types()?;
         self.check_sanitizers(&cfg_set, options);
-        self.check_safety(&checker)?;
+        self.check_safety(&checker, options.module)?;
 
         let warnings = semantic::linter::lint_with_const_reads(
             &self.program,
@@ -692,18 +696,22 @@ impl Frontend {
     /// The ownership checks. Typeck's lambda, inferred-let, constructor and
     /// monomorph passes preserve source call spans. A rewrite that changes call
     /// dispatch must refresh the typecheck-owned resolution map.
-    fn check_safety(&mut self, checker: &TypeChecker) -> Phase {
+    fn check_safety(&mut self, checker: &TypeChecker, is_module: bool) -> Phase {
         profiler::begin_phase("safety");
         let program = &self.program;
         let resolved_callables = checker.resolved_callables();
+        let borrows = semantic::borrow_check::check_program(
+            program,
+            self.source_items,
+            &self.imported_modules,
+            resolved_callables,
+            checker.consuming_method_calls(),
+            is_module.then_some(self.file),
+        );
+        self.view_flows = borrows.flows;
         ensure_none(
-            semantic::borrow_check::check_program(
-                program,
-                self.source_items,
-                &self.imported_modules,
-                resolved_callables,
-                checker.consuming_method_calls(),
-            )
+            borrows
+            .errors
             .into_iter()
             .map(|error| {
                 Diagnostic::error(error.span, error.message)

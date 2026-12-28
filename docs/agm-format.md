@@ -28,6 +28,7 @@ Rust name, such as `"Function"`.
 | `template_facts` | What type checking decided about the expressions in `generic_templates` |
 | `type_names` | The names that are types everywhere in the module's source |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
+| `view_flows` | Link name and stores of each function whose arguments can lead to a view: what one argument holds that a call may leave in another place |
 
 Change the version byte with any change to these types or to what their strings mean.
 
