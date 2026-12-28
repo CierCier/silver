@@ -423,8 +423,10 @@ pub fn belongs_to(file: u32, owner: u32) -> bool {
 
 /// The registered source text covered by `span`, if any.
 pub fn slice_span(span: Span) -> Option<String> {
-    let source = source_file(span.file)?;
-    source.text.get(span.start..span.end).map(str::to_string)
+    let index = (span.file as usize).checked_sub(1)?;
+    SOURCE_REGISTRY.with(|registry| {
+        registry.borrow().get(index)?.text.get(span.start..span.end).map(str::to_string)
+    })
 }
 
 #[derive(Debug, Clone)]

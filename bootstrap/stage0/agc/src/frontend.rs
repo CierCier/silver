@@ -402,6 +402,7 @@ impl Frontend {
             return Ok(());
         }
         self.audit_types()?;
+        ensure_none(semantic::constant_division::check_program(&self.program))?;
         self.check_sanitizers(&cfg_set, options);
         self.check_safety(&checker, options.module)?;
 

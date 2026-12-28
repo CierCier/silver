@@ -119,6 +119,11 @@ pub(super) const DEVICE_TRAPS: &[DeviceTrap] = &[
         params: (0, 0),
     },
     DeviceTrap {
+        symbol: super::operators::DIVISION_FAILED,
+        source: "std/mem/memory.ag",
+        params: (1, 4),
+    },
+    DeviceTrap {
         symbol: "kernel_out_of_bounds",
         source: "std/kernel.ag",
         params: (2, 1),

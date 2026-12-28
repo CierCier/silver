@@ -917,6 +917,23 @@ private i64 assert_message_put(u8* buf, i64 n, u8* text) {
     return n;
 }
 
+/// Appends `value` in decimal, which takes up to 39 bytes.
+private i64 assert_message_put_number(u8* buf, i64 n, u128 value) {
+    u8 digits[40];
+    i64 count = 0;
+    while (value > 0 || count == 0) {
+        digits[count] = '0' + u8.low_bits(value % 10);
+        count += 1;
+        value /= 10;
+    }
+    while (count > 0 && n < 480) {
+        count -= 1;
+        buf[n] = digits[count];
+        n += 1;
+    }
+    return n;
+}
+
 /// Called by the compiler's `@assert` expansion when a debug check fails.
 /// Writes `assertion failed at <file>:<line>: <msg>\n` to stderr via raw
 /// write(2) (no stdio dependency), then aborts. In release builds the
@@ -941,4 +958,32 @@ void __silver_assert_failed(str file, i64 line, str msg) {
     if (n < 480) { buf[n] = (u8)'\n'; n = n + 1; }
     sys_write(2, (i64)&buf[0], n);
     abort();
+}
+
+/// Called by compiled code instead of an integer division that has no result.
+/// Writes `integer division by zero at <file>:<line>: 10 / 0` to stderr and a
+/// backtrace, then dies like `abort`. `low` and `high` are the halves of the
+/// dividend. In `kind`, 1 means unsigned, 2 a remainder, and 4 that the divisor
+/// is -1 and the quotient overflows.
+void __silver_division_failed(u8* file, i64 line, i64 low, i64 high, i64 kind) {
+    u8 buf[512];
+    bool overflow = (kind & 4) != 0;
+    i64 n = assert_message_put(&buf[0], 0, overflow ? "integer overflow at " : "integer division by zero at ");
+    n = assert_message_put(&buf[0], n, file);
+    n = assert_message_put(&buf[0], n, ":");
+    n = assert_message_put_number(&buf[0], n, u128(u64.same_bits(line)));
+    n = assert_message_put(&buf[0], n, ": ");
+    u128 left = u128(u64.same_bits(high)) << 64 | u128(u64.same_bits(low));
+    if ((kind & 1) == 0 && high < 0) {
+        left = 0 - left;
+        n = assert_message_put(&buf[0], n, "-");
+    }
+    n = assert_message_put_number(&buf[0], n, left);
+    n = assert_message_put(&buf[0], n, (kind & 2) != 0 ? " % " : " / ");
+    n = assert_message_put(&buf[0], n, overflow ? "-1\n" : "0\n");
+    sys_write(2, (i64)&buf[0], n);
+    // The trace starts at the function that divides.
+    silver_print_backtrace(1);
+    sys_kill(sys_getpid(), 6);
+    sys_exit_group(134);
 }
