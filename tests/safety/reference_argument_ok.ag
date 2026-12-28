@@ -1,0 +1,50 @@
+// safety: run-pass
+//
+// A `&T` parameter lends a value of type `T`: the argument itself, a literal of
+// that type, or what the argument converts to.
+import std.mem.vec;
+import std.slice;
+import std.string;
+
+i64 wide(&i64 x) { return *x; }
+u8 byte(&u8 x) { return *x; }
+u128 widest(&u128 x) { return *x; }
+f64 float(&f64 x) { return *x; }
+f32 single(&f32 x) { return *x; }
+i64 second(&Slice<i64> items) { return items[1]; }
+i64 length(&Slice<u8> bytes) { return bytes.len(); }
+i64 through(&i64* items) { return (*items)[1]; }
+
+struct Id { i64 n; }
+struct Label { i64 tag; i64 n; }
+impl Id {
+    cast Label(Id id) { return { .tag = 9, .n = id.n }; }
+    cast String(Id id) { return String.from_str("id"); }
+}
+i64 number(&Label label) { return label.n; }
+i64 text(&String s) { return s.len(); }
+
+i32 main() {
+    if (wide(5) != 5 || wide(-5) != -5 || wide(1 << 40) >> 40 != 1) { return 1; }
+    if (byte(200) != 200 || byte('a') != 97 || widest(5) != 5) { return 2; }
+    if (float(5) != 5.0 || float(-0.5) != -0.5 || single(1.5) != 1.5) { return 3; }
+    i32 n = -5;
+    if (wide(i64(n)) != -5) { return 4; }
+
+    i64 items[2] = { 1, 2 };
+    Vec<i64> list;
+    list.push(1);
+    list.push(2);
+    if (second(items) != 2 || second(&items) != 2 || second(list) != 2) { return 5; }
+    if (through(items) != 2 || wide(items) != 1) { return 6; }
+    str word = "hello";
+    &str held = &word;
+    if (length(held) != 5 || length(&word) != 5) { return 10; }
+    if (length(word) != 5 || length("hi") != 2 || length(String.from_str("hey")) != 3) { return 7; }
+
+    Id id = { .n = 4 };
+    if (number(id) != 4) { return 8; }
+    i64 total = 0;
+    for (i32 i = 0; i < 3; i += 1) { total += text(id); }
+    return total == 6 ? 0 : 9;
+}

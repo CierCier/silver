@@ -11,6 +11,7 @@ use crate::codegen::abi::AbiSlot;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::types::Type;
 
 pub(crate) struct ResolvedPlace<'ctx> {
     pub(crate) ptr: PointerValue<'ctx>,
@@ -264,6 +265,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.build_reference(slot.ptr, self.initialized_reference_state()).map(Some)
     }
 
+    /// Whether an argument of type `source` lends what it converts to: an array
+    /// or a `str` as a slice, or a literal in the type of the parameter. A `Vec`
+    /// or a `String` starts with the fields of a slice, so it lends itself.
+    fn lends_converted_value(source: &ast::Type, target: &ast::Type) -> bool {
+        let target = Type::from_ast(target);
+        match Type::from_ast(source) {
+            // As a `&T`, an array of `T` lends its first element.
+            Type::Array { .. } => matches!(target, Type::Slice { .. } | Type::Pointer { .. }),
+            source @ Type::Primitive(_) => source != target,
+            Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
+                matches!(target, Type::Slice { .. })
+                    && matches!(inner.as_ref(), Type::Array { .. } | Type::Primitive(ast::PrimitiveType::Str))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a user-defined cast makes the value that `argument` lends.
+    fn lends_cast(&mut self, argument: &ast::Expression, source: &ast::Type, target: &ast::Type) -> bool {
+        !matches!(source.kind.as_ref(), ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_))
+            && self.is_cast_to_parameter(argument, target)
+    }
+
     pub(crate) fn emit_reference_argument(
         &mut self,
         argument: &ast::Expression,
@@ -278,6 +302,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 argument.span,
             )
         })?;
+        if let Some(ast::TypeKind::Reference(target)) = parameter.map(|ty| ty.kind.as_ref())
+            && (Self::lends_converted_value(&ty, &target.inner) || self.lends_cast(argument, &ty, &target.inner))
+        {
+            let value = self.emit_value_with_target(argument, Some(&target.inner))?;
+            let value = self.convert_argument(value, argument, &target.inner, None)?;
+            let (ptr, state) = self.spill_owned_value(value, &target.inner, argument.span)?;
+            let place = ResolvedPlace { ptr, ty: (*target.inner).clone(), state, raw: false };
+            return self.reference_to_place(place, argument.span, false);
+        }
         if matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
             return self.emit_expression_value(argument);
         }

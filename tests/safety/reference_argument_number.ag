@@ -1,0 +1,41 @@
+// safety: compile-fail
+// error: no matching overload for 'read', given i32, expected one of: read(&i64); argument 1: &i64 borrows a value of type i64, and this one has type i32; convert it first, as in `i64(value)`
+// error: reference_argument_number.ag:31:13: no matching overload for 'read', given i32
+// error: reference_argument_number.ag:32:13: no matching overload for 'float', given f32
+// error: reference_argument_number.ag:33:13: no matching overload for 'same', given (i64, i32)
+// error: reference_argument_number.ag:34:13: no matching overload for 'get', given i32
+// error: reference_argument_number.ag:36:21: mismatched argument type for parameter 1: expected &i64, got i32
+// error: reference_argument_number.ag:37:13: no matching overload for 'read', given Array<i32, 2>
+// error: reference_argument_number.ag:38:14: type mismatch: expected &i64, found i32
+// error: reference_argument_number.ag:39:28: type mismatch: expected &i64, found i32
+//
+// A `&T` borrows a value as it is. A number of another type would be read with
+// the wrong width.
+struct Holder { &i64 r; }
+
+i64 read(&i64 x) { return *x; }
+f64 float(&f64 x) { return *x; }
+T same<T>(T a, &T b) { return *b; }
+
+struct Reader { i64 n; }
+impl Reader { i64 get(&self, &i64 x) { return *x; } }
+
+i32 main() {
+    i32 n = -5;
+    i64 wide = 1;
+    f32 ratio = 0.5;
+    i32 items[2] = { 1, 2 };
+    Reader reader = { .n = 1 };
+
+    let a = read(n);
+    let b = read(n + 1);
+    let c = float(ratio);
+    let d = same(wide, n);
+    let e = reader.get(n);
+    i64(&i64) pointer = read;
+    let f = pointer(n);
+    let g = read(items);
+    &i64 h = n;
+    Holder holder = { .r = n };
+    return 0;
+}
