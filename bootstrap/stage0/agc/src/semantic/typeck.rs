@@ -1391,6 +1391,7 @@ impl TypeChecker {
         // though its expression has the type of the destination.
         if !branches
             && matches!(&ty, Type::Named { path, .. } if path == &["Result"])
+            && !self.is_current_type_param(&ty)
             && !matches!(expr.kind.as_ref(), ast::ExpressionKind::Binary { operator, .. } if operator.is_assignment())
         {
             self.error(msg::IGNORED_RESULT, expr.span);
