@@ -419,6 +419,13 @@ private i64 h2_read_transport_frame(H2Connection* c, u8* payload, i64* len, i64*
 /// Internal: keeps a frame until its stream is served. Returns -1 when the peer
 /// sends more than it may.
 private i64 h2_queue_frame(H2Connection* c, i64 kind, i64 flags, i64 sid, u8* payload, i64 len) {
+    if (c.queue_pos > c.queue.len / 2) {
+        // Reuse the space of what was read.
+        i64 left = c.queue.len - c.queue_pos;
+        @memmove(c.queue.data, &c.queue.data[c.queue_pos], left);
+        c.queue.len = left;
+        c.queue_pos = 0;
+    }
     if (c.queue.len + 9 + len > H2_MAX_QUEUE) { return -1; }
     u8 header[9];
     h2_put_header(&header[0], len, kind, flags, sid);

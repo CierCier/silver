@@ -162,6 +162,29 @@ void check_flow_control(SocketAddr* addr) {
     stream.close();
 }
 
+/// A connection that always has a frame waiting reuses the space of the frames
+/// already read.
+void check_queue_reuse() {
+    StreamIo io;
+    io.ctx = (void*)0;
+    H2Connection c;
+    h2_init(&c, &io);
+    u8 payload[16384];
+    silver_rt_memset(&payload[0], 7, 16384);
+    i64 len = 0;
+    i64 kind = 0;
+    i64 flags = 0;
+    i64 sid = 0;
+    bool ok = h2_queue_frame(&c, H2_DATA, 0, 1, &payload[0], 16384) == 0;
+    for (i64 i = 1; ok && i < 3000; i = i + 1) {
+        ok = h2_queue_frame(&c, H2_DATA, 0, i + 1, &payload[0], 16384) == 0
+            && h2_read_frame(&c, &payload[0], &mut len, &mut kind, &mut flags, &mut sid) == 0
+            && sid == i && len == 16384 && payload[16383] == (u8)7;
+    }
+    assert_true(ok, "queue space is reused");
+    c.drop();
+}
+
 i32 main() {
     test_start("http2 server: native Silver implementation");
 
@@ -256,6 +279,7 @@ i32 main() {
     stream2.close();
 
     check_flow_control(&target_addr);
+    check_queue_reuse();
 
     // --- Client 3: HTTP/1.1 client connecting to SAME server port ---
     String url = String.from_str("http://127.0.0.1:");
