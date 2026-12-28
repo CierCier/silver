@@ -1,0 +1,48 @@
+// safety: run-pass
+// Each operator keeps the method that was checked, and its type.
+struct M { i64 v; }
+impl M { M __add(&self, &M other) { return { .v = self.v + other.v }; } }
+struct Holder { &mut M m; }
+
+// The match compares with `B.__eq`; its value is a call of `A.__eq`.
+struct A<T> { T v; }
+struct B<T> { T v; }
+impl<T> A<T> { B<T> __eq(&self, i32 _n) { return { .v = self.v }; } }
+impl<T> B<T> { bool __eq(&self, str text) { return text == "x"; } }
+i32 matched<T>(&A<T> a) {
+    match a.__eq(1) {
+        "y": { return 1; }
+        "x": { return 2; }
+        _: { return 3; }
+    }
+}
+
+// The bound of `show` names its own `U`, not the struct `U`.
+trait Gate<T> { i64 gate(&self, &T other); }
+struct U { i64 z; }
+struct K { i64 v; }
+impl Gate<K> for K { i64 gate(&self, &K other) { return self.v * 10 + other.v; } }
+trait Show<W> { i64 show<U>(&self, &U a) where U{Gate<U>} { return a.gate(a); } }
+impl Show<U> for K { }
+
+i32 main() {
+    M a = { .v = 1 };
+    M b = { .v = 2 };
+    &mut M r = &mut a;
+    // The value of `r += b` is the reference.
+    &mut M next = (r += b);
+    next.v += 10;
+    if (next.v != 13) { return 1; }
+    Holder h = { .m = &mut b };
+    M one = { .v = 1 };
+    M sum = *(h.m += one);
+    if (sum.v != 3) { return 2; }
+
+    A<i64> value = { .v = 5 };
+    if (matched(&value) != 2) { return 3; }
+    i32 plain = match value.__eq(1) { "x": 4, _: 5, };
+    if (plain != 4) { return 4; }
+
+    K k = { .v = 4 };
+    return k.show(&k) == 44 ? 0 : 5;
+}

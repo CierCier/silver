@@ -1157,6 +1157,10 @@ pub fn invalid_copied_default(template: usize) -> String {
     format!("invalid module interface: published declaration {template} copies a default method that its trait does not have")
 }
 
+pub fn invalid_template_fact(fact: &str) -> String {
+    format!("invalid module interface: it records a decision about a published declaration that cannot be read: {fact}")
+}
+
 pub fn untyped_expression(kind: &str) -> String {
     format!("internal compiler error: no resolved type for this {kind}")
 }

@@ -1707,7 +1707,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     body,
                 } => self.emit_for_statement(init, condition, increment, body, &statement.span),
                 ast::ExpressionKind::Match { expression, arms } => {
-                    self.emit_match_statement(expression, arms)
+                    self.emit_match_statement(expression, &expr.methods, arms)
                 }
                 ast::ExpressionKind::Block(block) => self.generate_block(block),
                 ast::ExpressionKind::ForIn {

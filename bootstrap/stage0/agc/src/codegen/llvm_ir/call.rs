@@ -129,7 +129,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Block(block) => self.generate_block(block),
             ast::ExpressionKind::Match { expression, arms } => {
-                self.emit_match_statement(expression, arms)
+                self.emit_match_statement(expression, &expr.methods, arms)
             }
             ast::ExpressionKind::Move(_)
             | ast::ExpressionKind::Ternary { .. }
