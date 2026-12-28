@@ -250,7 +250,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .add_global(self.context.i64_type(), None, "__silver_bt_reserved");
         placeholder.set_initializer(&zero);
         placeholder.set_linkage(Linkage::Internal);
-        placeholder.set_section(Some(BT_SECTION));
+        set_elf_section(placeholder, BT_SECTION);
         let pointer = placeholder.as_pointer_value().into();
         for (name, value) in [
             (BT_LINES, pointer),
@@ -262,7 +262,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // Weak, not linkonce: the optimizer must keep the reservation
             // even when nothing in this module reads it.
             global.set_linkage(Linkage::WeakAny);
-            global.set_section(Some(BT_SECTION));
+            set_elf_section(global, BT_SECTION);
         }
     }
 
@@ -1818,6 +1818,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         result
     }
+}
+
+/// Puts `global` in the ELF section `name`. Not inkwell's `set_section`, which on
+/// a macOS host writes a Mach-O name (`,name`) even when the target is Linux.
+fn set_elf_section(global: inkwell::values::GlobalValue<'_>, name: &str) {
+    let name = std::ffi::CString::new(name).expect("section names have no NUL");
+    // SAFETY: LLVM copies the name, and `global` belongs to a live module.
+    unsafe { llvm_sys::core::LLVMSetSection(global.as_value_ref(), name.as_ptr()) };
 }
 
 /// Insert a `; <doc>` comment block into the printed LLVM IR immediately
