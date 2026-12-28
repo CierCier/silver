@@ -138,7 +138,8 @@ i32 main() { return 0; }
 
 **`conv.literal`** An integer literal takes the type its context expects. The
 value must fit that type. With no expected type it is `i32`, or the first of
-`i64` and `i128` that holds it. A floating-point literal takes the expected
+`i64` and `i128` that holds it. A value that none of them holds needs a `u128` or an
+exact floating-point type from its context. A floating-point literal takes the expected
 floating-point type, and is `f64` without one. It never becomes an integer.
 
 **`conv.literal-expr`** An expression made only of literals, such as `1 << 4`, is
@@ -170,7 +171,7 @@ i64 wide = 1;
 i32 narrow = wide;
 ```
 
-Tests: `cast_implicit_*`, `cast_literal_*`, `cast_ternary_*`, `cast_tuple_elements_ok`
+Tests: `cast_implicit_*`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
 
 **`conv.operands`** When an operator has operands of two number types, both
 convert to the type that holds all values of both. If neither type does, it is

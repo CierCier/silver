@@ -61,7 +61,9 @@ impl TypeChecker {
         let context = bits.is_none()
             && ((integer && is_numeric(&to) && to != Type::Primitive(P::Char))
                 || (float && matches!(to, Type::Primitive(P::F32 | P::F64 | P::F80))));
-        let from = self.check_expr(arg, context.then_some(&to));
+        let wide = Type::Primitive(P::U128);
+        let expected = if context { Some(&to) } else { Self::needs_u128(arg).then_some(&wide) };
+        let from = self.check_expr(arg, expected);
         let kind = if generic && (integer || float) && bits.is_none() {
             Ok(Cast::GenericLiteral)
         } else {

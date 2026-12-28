@@ -759,7 +759,7 @@ impl Engine {
                     return fail(s, msg::ARG_COUNT);
                 };
                 let target = primitive(crate::types::parse_primitive_name(&id.name).unwrap(), s);
-                if let Some(n) = TypeChecker::literal_integer_value(arg)
+                if let Some((negated, magnitude)) = TypeChecker::literal_sign_and_magnitude(arg)
                     && !matches!(
                         *target.kind,
                         K::Primitive(P::Bool | P::Char | P::Str | P::Void)
@@ -768,18 +768,6 @@ impl Engine {
                     if let K::Primitive(p) = target.kind.as_ref()
                         && let Some((mantissa, _)) = TypeChecker::float_layout(p)
                     {
-                        let negated = matches!(
-                            arg.kind.as_ref(),
-                            E::Unary {
-                                operator: U::Minus,
-                                ..
-                            }
-                        );
-                        let magnitude = if negated {
-                            n.unsigned_abs()
-                        } else {
-                            n as u128
-                        };
                         if !TypeChecker::magnitude_fits_mantissa(magnitude, mantissa) {
                             return fail(
                                 arg.span,
@@ -790,7 +778,7 @@ impl Engine {
                                 ),
                             );
                         }
-                        if !negated && n < 0 {
+                        if !negated && i128::try_from(magnitude).is_err() {
                             return literal(&L::Float(magnitude as f64), arg.span, Some(&target));
                         }
                     }

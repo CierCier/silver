@@ -146,7 +146,12 @@ impl TypeChecker {
             }
             return None;
         }
-        if self.infer_type_params(param, found, type_params, &mut inferred)
+        let is_inferred = self.infer_type_params(param, found, type_params, &mut inferred);
+        // A literal that only a `u128` holds has no type to infer `T` from.
+        if inferred.len() > mapping.len() && expression.is_some_and(Self::needs_u128) {
+            return None;
+        }
+        if is_inferred
             && let Some(score) = self.conversion_score(&param.substitute(&inferred), found, expression, arguments.lends)
         {
             *mapping = inferred;
@@ -468,7 +473,7 @@ impl TypeChecker {
                     .iter()
                     .zip(arguments)
                     .filter(|(param, arg)| {
-                        matches!(param, Type::Reference { .. }) && Self::literal_integer_value(arg).is_some()
+                        matches!(param, Type::Reference { .. }) && Self::integer_literal_type(arg).is_some()
                     })
                     .count();
             }

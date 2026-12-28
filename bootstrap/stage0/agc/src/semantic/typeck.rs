@@ -2094,11 +2094,11 @@ impl TypeChecker {
                 let to = Type::from_ast(target_type);
                 self.reject_wasm_extended_float(&to, target_type.span);
                 // `Ptr<Node>(null)`, `(Node*)null`, `(str)null` type `null` from the target.
-                let expected_operand = matches!(
-                    expression.kind.as_ref(),
-                    ast::ExpressionKind::Literal(ast::Literal::Null)
-                )
-                .then_some(&to);
+                let wide = Type::Primitive(ast::PrimitiveType::U128);
+                let expected_operand = match expression.kind.as_ref() {
+                    ast::ExpressionKind::Literal(ast::Literal::Null) => Some(&to),
+                    _ => Self::needs_u128(expression).then_some(&wide),
+                };
                 let from = self.check_expr(expression, expected_operand);
                 if !self.is_castable(&from, &to) {
                     self.error(msg::invalid_cast(&from, &to), expr.span);
@@ -2680,15 +2680,7 @@ impl TypeChecker {
                 // A negated literal never fits an unsigned type
                 // (`u8 x = -5`, `u128 x = -1` both error).
                 if negated || magnitude > max {
-                    let shown = if negated {
-                        format!("-{magnitude}")
-                    } else {
-                        format!("{magnitude}")
-                    };
-                    self.error(
-                        format!("integer literal {shown} does not fit in type {expected_ty}"),
-                        *span,
-                    );
+                    self.error(msg::integer_literal_does_not_fit(negated, magnitude, expected_ty), *span);
                 }
                 return expected_ty.clone();
             }
@@ -2734,22 +2726,18 @@ impl TypeChecker {
                     }
                 };
                 if !fits {
-                    let shown = if negated {
-                        format!("-{magnitude}")
-                    } else {
-                        format!("{magnitude}")
-                    };
-                    self.error(
-                        format!("integer literal {shown} does not fit in type {expected_ty}"),
-                        *span,
-                    );
+                    self.error(msg::integer_literal_does_not_fit(negated, magnitude, expected_ty), *span);
                 }
                 return expected_ty.clone();
             }
             // A mismatch such as `str s = 2` names the literal's own type.
             return Type::Primitive(Self::literal_natural_type(magnitude as i128));
         }
-        Type::Primitive(ast::PrimitiveType::I128)
+        let natural = Type::Primitive(ast::PrimitiveType::I128);
+        if expected.is_none() && ConstInt::new(negated, magnitude).to_i128().is_none() {
+            self.error(msg::integer_literal_does_not_fit(negated, magnitude, &natural), *span);
+        }
+        natural
     }
 
     /// Inclusive maximum for an unsigned integer primitive, or None.
@@ -2791,27 +2779,32 @@ impl TypeChecker {
         Self::signed_prim_range(prim).is_some_and(|(min, max)| value >= min && value <= max)
     }
 
-    /// Extract the effective integer value of a literal expression, honoring
-    /// unary +/- (so `-128` yields -128, not 128).
-    pub(crate) fn literal_integer_value(expr: &ast::Expression) -> Option<i128> {
-        match expr.kind.as_ref() {
-            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => Some(*n),
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Minus,
-                operand,
-            } => match operand.kind.as_ref() {
-                ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => n.checked_neg(),
-                _ => None,
-            },
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Plus,
-                operand,
-            } => match operand.kind.as_ref() {
-                ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => Some(*n),
-                _ => None,
-            },
+    /// Whether an integer literal has a minus sign, and its value without it.
+    pub(crate) fn literal_sign_and_magnitude(expr: &ast::Expression) -> Option<(bool, u128)> {
+        let (negated, literal) = match expr.kind.as_ref() {
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Minus, operand } => (true, operand.as_ref()),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Plus, operand } => (false, operand.as_ref()),
+            _ => (false, expr),
+        };
+        match literal.kind.as_ref() {
+            // A value above i128::MAX is stored as its bits.
+            ast::ExpressionKind::Literal(ast::Literal::Integer(bits)) => Some((negated, *bits as u128)),
             _ => None,
         }
+    }
+
+    /// The value of an integer literal with its sign, if an i128 holds it.
+    pub(crate) fn literal_integer_value(expr: &ast::Expression) -> Option<i128> {
+        let (negated, magnitude) = Self::literal_sign_and_magnitude(expr)?;
+        ConstInt::new(negated, magnitude).to_i128()
+    }
+
+    /// Whether `expr` is made of literals and only a `u128` holds its value.
+    fn needs_u128(expr: &ast::Expression) -> bool {
+        use ast::PrimitiveType as P;
+        Self::is_integer_literal_tree(expr)
+            && Self::const_literal_misfit(expr, &P::I128).is_some()
+            && Self::const_literal_misfit(expr, &P::U128).is_none()
     }
 
     /// True when an integer magnitude is exactly representable with a
@@ -3088,13 +3081,13 @@ impl TypeChecker {
     }
 
     /// The type a literal-only integer expression takes without a context:
-    /// `i32`, or `i64` when a value it computes needs that. `None` when it
-    /// needs more, or is another kind of expression.
+    /// the first of `i32`, `i64` and `i128` that holds the values it computes.
+    /// `None` when none does, or for another kind of expression.
     fn natural_literal_type(expr: &ast::Expression) -> Option<ast::PrimitiveType> {
         if !Self::is_integer_literal_tree(expr) {
             return None;
         }
-        [ast::PrimitiveType::I32, ast::PrimitiveType::I64]
+        [ast::PrimitiveType::I32, ast::PrimitiveType::I64, ast::PrimitiveType::I128]
             .into_iter()
             .find(|prim| Self::const_literal_misfit(expr, prim).is_none())
     }
@@ -3117,9 +3110,15 @@ impl TypeChecker {
         Self::is_context_typed_literal(expr) && has_integer(expr) == Some(true)
     }
 
-    /// Natural type of an integer literal, `None` for any other expression.
+    /// Natural type of an integer literal, `None` for any other expression. It
+    /// is `u128` for a value that no other type holds, which only an argument
+    /// may have: `let x = 1 << 127;` is an error.
     pub(crate) fn integer_literal_type(expr: &ast::Expression) -> Option<ast::PrimitiveType> {
-        Self::literal_integer_value(expr).map(Self::literal_natural_type)
+        let (negated, _) = Self::literal_sign_and_magnitude(expr)?;
+        match Self::literal_integer_value(expr) {
+            Some(value) => Some(Self::literal_natural_type(value)),
+            None => (!negated).then_some(ast::PrimitiveType::U128),
+        }
     }
 
     /// Type-check an expression, and record the natural width of integer
@@ -3143,7 +3142,8 @@ impl TypeChecker {
             set_expression_type(expr, ty.clone());
             return ty;
         }
-        self.check_expr(expr, None)
+        let wide = Type::Primitive(ast::PrimitiveType::U128);
+        self.check_expr(expr, Self::needs_u128(expr).then_some(&wide))
     }
 
     fn literal_matches_expected(&self, literal: &ast::Literal, expected: &Type) -> bool {
@@ -4990,6 +4990,8 @@ impl TypeChecker {
             }
             if (!Self::is_layout_macro(arg) || Self::layout_macro_adopts(to))
                 && ((is_int(from) && (is_int(to) || is_float(to))) || (is_float(from) && is_float(to)))
+                // `1 << 127` is computed as a u128, which no float holds.
+                && (*from != ast::PrimitiveType::U128 || is_int(to) || Self::integer_literal_type(arg).is_some())
             {
                 return Some(true);
             }
@@ -6380,7 +6382,12 @@ fn record_contextual_literal_types(
 }
 
 /// Gives a literal (or a signed literal) the type its context fixed.
+/// Passed as a `&T`, it is a `T`.
 fn record_literal_type(expression: &ast::Expression, ty: &Type) {
+    let ty = match ty {
+        Type::Reference { inner, .. } => inner,
+        _ => ty,
+    };
     match expression.kind.as_ref() {
         ast::ExpressionKind::Literal(_) => set_expression_type(expression, ty.clone()),
         ast::ExpressionKind::Unary {

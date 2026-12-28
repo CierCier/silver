@@ -1,0 +1,26 @@
+// safety: compile-fail
+// error: literal_above_i128.ag:18:13: integer literal 340282366920938463463374607431768211455 does not fit in type i128
+// error: literal_above_i128.ag:19:13: integer literal -340282366920938463463374607431768211455 does not fit in type i128
+// error: literal_above_i128.ag:20:18: integer literal 340282366920938463463374607431768211455 does not fit in type i128
+// error: no matching overload for 'narrow', given u128
+// error: no matching overload for 'float', given u128
+// error: no matching overload for 'identity', given u128
+// error: literal_above_i128.ag:24:20: integer literal 340282366920938463463374607431768211455 does not fit in type i128
+//
+// A literal above the `i128` range has no type of its own, so it needs a place
+// that expects a `u128`.
+i64 narrow(i64 x) { return x; }
+f64 float(f64 x) { return x; }
+T identity<T>(T x) { return x; }
+
+i32 main() {
+    i32 items[2] = { 1, 2 };
+    let a = 340282366920938463463374607431768211455;
+    let b = -340282366920938463463374607431768211455;
+    bool c = 5 < 340282366920938463463374607431768211455;
+    let d = narrow(340282366920938463463374607431768211455);
+    let e = float(1 << 127);
+    let f = identity(340282366920938463463374607431768211455);
+    @println("{}", 340282366920938463463374607431768211455);
+    return items[0];
+}

@@ -713,8 +713,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // An integer literal takes the width the checker gave it, so
                 // narrow arithmetic (`u8 x + 1`) stays in `u8` instead of
                 // silently widening to `i64` in codegen, and `u128` literals
-                // stored as negative `i128` bits keep all 128 bits.
-                if !is_ptr_arith && !is_shift {
+                // stored as negative `i128` bits keep all 128 bits. So does
+                // the value of `1 << 100`; its count takes that width below.
+                if !is_ptr_arith && (!is_shift || TypeChecker::is_context_typed_literal(whole_expr)) {
                     let coerce_int_literal = |this: &mut Self,
                                               operand: &ast::Expression,
                                               val: BasicValueEnum<'ctx>|
@@ -745,7 +746,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .as_basic_value_enum())
                     };
                     lhs = coerce_int_literal(self, left, lhs)?;
-                    rhs = coerce_int_literal(self, right, rhs)?;
+                    if !is_shift {
+                        rhs = coerce_int_literal(self, right, rhs)?;
+                    }
                 }
                 if is_shift
                     && lhs.get_type().is_int_type()
