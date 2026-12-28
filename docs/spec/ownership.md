@@ -289,7 +289,7 @@ reference. The caller keeps all of those borrowed while it uses the result.
 **`borrow.stored`** A call can store what one argument holds, or the argument itself, in a
 place that a `&mut` or raw pointer argument leads to. That place then holds the borrow, as if
 the caller had stored it. The compiler follows this through the bodies of the functions
-that the call runs. If it cannot see a body, as for a function pointer or a method of a trait
+that the call runs, and of the destructors that run there. If it cannot see a body, as for a function pointer or a method of a trait
 bound, the call is taken to store anything it could.
 
 ```silver error="reference to a block-local value escapes its scope"

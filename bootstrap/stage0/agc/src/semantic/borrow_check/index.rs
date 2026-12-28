@@ -533,14 +533,25 @@ impl<'a> Index<'a> {
     /// Whether destroying a value of `ty` can store a view that it holds in a
     /// place that it leads to.
     pub(super) fn destructor_stores(&self, ty: &Type) -> bool {
+        self.destructors_of(ty)
+            .into_iter()
+            .any(|(drop, _)| self.flows(drop).is_none_or(|flows| !flows.is_empty()))
+    }
+
+    /// The destructors that destroying a value of `ty` runs, and whether each is
+    /// that of a part of it.
+    pub(super) fn destructors_of(&self, ty: &Type) -> Vec<(Callable<'a>, bool)> {
         let mut parts = Vec::new();
         self.collect_parts(ty, &mut parts, &mut FxHashSet::default());
-        parts.iter().any(|name| {
-            self.destructors.contains_key(name)
-                && self.methods.get(name).and_then(|methods| methods.get("drop")).into_iter().flatten().any(|drop| {
-                    self.flows(*drop).is_none_or(|flows| !flows.is_empty())
-                })
-        })
+        let whole = ty.bare_name();
+        parts
+            .iter()
+            .filter(|name| self.destructors.contains_key(*name))
+            .flat_map(|name| {
+                let drops = self.methods.get(name).and_then(|methods| methods.get("drop")).into_iter().flatten();
+                drops.map(move |drop| (*drop, whole != Some(name)))
+            })
+            .collect()
     }
 
     /// The names of the types that a value of `ty` is made of.

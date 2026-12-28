@@ -20,6 +20,7 @@ use crate::parser::ast::{self, ExpressionKind as E};
 use crate::types::Type;
 
 use super::index::{Callable, Index, called_as, callable_bounds, owns_storage};
+use super::is_place;
 
 /// One step from a value to a place it leads to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +107,12 @@ impl Place {
     fn deep(mut self) -> Self {
         self.deep = true;
         self
+    }
+
+    /// The memory behind a pointer in this place, if a variable of the body
+    /// holds it: it counts as the variable's own, as in a new `Vec`.
+    fn owned(self) -> Option<Self> {
+        matches!(self.base, Base::Local(_)).then(|| self.then(Step::Deref))
     }
 
     /// Whether this stands for `other` too.
@@ -276,6 +283,23 @@ impl<'a> Analysis<'a, '_> {
         }
         while std::mem::take(&mut self.changed) {
             self.block(body);
+            for parameter in callable.parameters {
+                self.destroy(Place::local(&parameter.name.name), &Type::from_ast(&parameter.param_type));
+            }
+        }
+    }
+
+    /// Notes what destroying the value of `ty` in `place` stores. The body may
+    /// do that to any value that it is given or makes.
+    fn destroy(&mut self, place: Place, ty: &Type) {
+        if is_address(ty) || !self.index.may_hold_mutable(ty) {
+            return;
+        }
+        for (drop, is_part) in self.index.destructors_of(ty) {
+            let place = if is_part { place.clone().deep() } else { place.clone() };
+            let value = vec![Origin { place, is_address: true }];
+            let ty = Type::Reference { is_mutable: true, inner: Box::new(ty.clone()) };
+            self.apply(Some(drop), vec![Operand { value, ty, target: None }], false);
         }
     }
 
@@ -433,7 +457,13 @@ impl<'a> Analysis<'a, '_> {
     }
 
     fn pointees(&mut self, expr: &'a ast::Expression) -> Vec<Place> {
-        self.eval(expr).into_iter().map(Origin::pointee).collect()
+        let mut pointees: Vec<Place> = self.eval(expr).into_iter().map(Origin::pointee).collect();
+        // Memory that a raw pointer or a view of it leads to can be new.
+        if is_place(expr) && matches!(self.ty(expr), Type::Pointer { .. } | Type::Slice { .. }) {
+            let places = self.places(expr).into_iter().filter_map(Place::owned);
+            pointees.extend(places);
+        }
+        pointees
     }
 
     fn address(&mut self, expr: &'a ast::Expression) -> Origins {
@@ -444,7 +474,16 @@ impl<'a> Analysis<'a, '_> {
 
     fn eval(&mut self, expr: &'a ast::Expression) -> Origins {
         let value = self.eval_any(expr);
-        if value.is_empty() || !self.matters(&self.ty(expr)) { Origins::new() } else { value }
+        let ty = self.ty(expr);
+        if value.is_empty() || !self.matters(&ty) {
+            return Origins::new();
+        }
+        if !is_place(expr) && !is_address(&ty) && self.index.may_hold_mutable(&ty) {
+            let name = format!("#{}", std::ptr::from_ref(expr) as usize);
+            self.assign(&name, value.clone());
+            self.destroy(Place::local(&name), &ty);
+        }
+        value
     }
 
     fn all(&mut self, items: impl IntoIterator<Item = &'a ast::Expression>) -> Origins {
@@ -538,6 +577,8 @@ impl<'a> Analysis<'a, '_> {
                     let places = self.places(left);
                     let is_raw = matches!(ty, Type::Pointer { .. });
                     for place in places {
+                        // The value that it replaces is destroyed.
+                        self.destroy(place.clone(), &ty);
                         // A raw pointer does not borrow.
                         if !is_raw || matches!(place.base, Base::Local(_)) {
                             self.store(place, &value, false);
@@ -894,7 +935,12 @@ impl<'a> Analysis<'a, '_> {
                 }
                 (Step::Deref, At::Values(values)) => At::Places(values.into_iter().map(Origin::pointee).collect()),
                 (Step::Deref, At::Places(places)) => {
-                    At::Places(places.into_iter().flat_map(|place| self.read(place)).map(Origin::pointee).collect())
+                    let mut reached = Vec::new();
+                    for place in places {
+                        reached.extend(self.read(place.clone()).into_iter().map(Origin::pointee));
+                        reached.extend(place.owned());
+                    }
+                    At::Places(reached)
                 }
             };
         }

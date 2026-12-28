@@ -2722,6 +2722,11 @@ impl<'a> Walker<'a> {
             self.report(target.span, message);
         }
         self.access(state, target, target.span, Access::Assign);
+        for slot in place.roots.iter().copied().filter(|slot| !compound && !is_marker(*slot)) {
+            if self.slot(slot).ty == ty {
+                self.run_destructor(state, slot);
+            }
+        }
         if let Some(object) = indexed(target)
             && owns_storage(self.ty(object).strip_refs())
         {

@@ -1,0 +1,105 @@
+// safety: compile-fail
+// error: cannot assign to 'by_vec' because it is borrowed
+// error: cannot assign to 'by_loop' because it is borrowed
+// error: cannot assign to 'by_struct_in_vec' because it is borrowed
+// error: cannot assign to 'by_temporary' because it is borrowed
+// error: cannot assign to 'by_local' because it is borrowed
+// error: cannot assign to 'by_parameter' because it is borrowed
+// error: cannot assign to 'by_element' because it is borrowed
+// error: cannot assign to 'by_overwrite' because it is borrowed
+// error: cannot assign to 'by_field_overwrite' because it is borrowed
+//
+// A borrow that a call stores can pass through memory that its body owns, and
+// a destructor that runs there, or when a value is replaced, can store one.
+import std.slice;
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+struct Parting { &mut Holder h; &i64 value; }
+impl Drop for Parting { void drop(&mut self) { self.h.r = self.value; } }
+struct Outer { Parting inner; }
+
+Parting part(&mut Holder h, &i64 value) { return { .h = h, .value = value }; }
+void end(Parting p) {}
+
+void through_vec(&mut Holder a, &Holder b) { Vec<&i64> v; v.push(b.r); a.r = v[0]; }
+void through_loop(&mut Holder a, &Holder b) {
+    Vec<&i64> v;
+    v.push(b.r);
+    for item in v { a.r = item; }
+}
+void through_struct(&mut Holder a, &Holder b) {
+    Vec<Holder> v;
+    v.push({ .r = b.r });
+    Holder copy = v[0];
+    *a = copy;
+}
+void drops_temporary(&mut Holder a, &Holder b) { part(a, b.r); }
+void drops_local(&mut Holder a, &Holder b) { Parting p = { .h = a, .value = b.r }; }
+void drops_parameter(&mut Holder a, &Holder b) { end(part(a, b.r)); }
+void drops_element(&mut Holder a, &Holder b) { Vec<Parting> v; v.push(part(a, b.r)); }
+
+i32 main() {
+    i64 n = 1;
+
+    Holder a1 = { .r = &n };
+    i64 by_vec = 2;
+    { Holder b = { .r = &by_vec }; through_vec(&mut a1, &b); }
+    by_vec = 3;
+    i64 sum = *a1.r;
+
+    Holder a2 = { .r = &n };
+    i64 by_loop = 2;
+    { Holder b = { .r = &by_loop }; through_loop(&mut a2, &b); }
+    by_loop = 3;
+    sum += *a2.r;
+
+    Holder a3 = { .r = &n };
+    i64 by_struct_in_vec = 2;
+    { Holder b = { .r = &by_struct_in_vec }; through_struct(&mut a3, &b); }
+    by_struct_in_vec = 3;
+    sum += *a3.r;
+
+    Holder a4 = { .r = &n };
+    i64 by_temporary = 2;
+    { Holder b = { .r = &by_temporary }; drops_temporary(&mut a4, &b); }
+    by_temporary = 3;
+    sum += *a4.r;
+
+    Holder a5 = { .r = &n };
+    i64 by_local = 2;
+    { Holder b = { .r = &by_local }; drops_local(&mut a5, &b); }
+    by_local = 3;
+    sum += *a5.r;
+
+    Holder a6 = { .r = &n };
+    i64 by_parameter = 2;
+    { Holder b = { .r = &by_parameter }; drops_parameter(&mut a6, &b); }
+    by_parameter = 3;
+    sum += *a6.r;
+
+    Holder a7 = { .r = &n };
+    i64 by_element = 2;
+    { Holder b = { .r = &by_element }; drops_element(&mut a7, &b); }
+    by_element = 3;
+    sum += *a7.r;
+
+    Holder a8 = { .r = &n };
+    Holder c = { .r = &n };
+    i64 by_overwrite = 2;
+    {
+        Parting p = { .h = &mut a8, .value = &by_overwrite };
+        p = part(&mut c, &n);
+    }
+    by_overwrite = 3;
+    sum += *a8.r;
+
+    Holder a9 = { .r = &n };
+    i64 by_field_overwrite = 2;
+    {
+        Outer o = { .inner = { .h = &mut a9, .value = &by_field_overwrite } };
+        o.inner = part(&mut c, &n);
+    }
+    by_field_overwrite = 3;
+    return (i32)(sum + *a9.r);
+}
