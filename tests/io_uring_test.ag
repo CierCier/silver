@@ -338,6 +338,16 @@ void test_io_uring_immediate_completions() {
     assert_true(ring.peek_cqe(&cqe), "zero-length read completed");
     assert_true(cqe.user_data == 0x2e0 && cqe.res == 0, "zero-length read returns 0");
     ring.cqe_seen(&cqe);
+
+    // No files are registered, so a fixed-file index names nothing, even when
+    // an open descriptor has the same number.
+    IoUringSqe* fixed = ring.get_sqe();
+    ring.prep_write(fixed, fds[1], (void*)&buf[0], 1, 0, 0xf1);
+    fixed.flags = (u8)1; // IOSQE_FIXED_FILE
+    assert_true(ring.submit_and_wait(1).is_ok(), "submit a fixed-file write");
+    assert_true(ring.peek_cqe(&cqe), "fixed-file write completed");
+    assert_true(cqe.user_data == 0xf1 && cqe.res == -9, "an unregistered fixed file is EBADF");
+    ring.cqe_seen(&cqe);
     sys_close((i64)fds[0]);
     sys_close((i64)fds[1]);
 

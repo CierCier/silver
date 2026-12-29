@@ -3435,6 +3435,8 @@ const i64 URING_OFF_SQES = 0x10000000;
 const i64 URING_MAX_ENTRIES = 32768;
 /// SQE flags byte (@1): IOSQE_IO_LINK | IOSQE_IO_HARDLINK.
 const u8 URING_SQE_LINK_FLAGS = 12;
+/// IOSQE_FIXED_FILE: the SQE's fd is an index into the registered files.
+const u8 URING_SQE_FIXED_FILE = 1;
 /// Ring layout inside the shared region: SQ header at 0 (head, tail,
 /// mask, entries, flags, dropped), SQ index array at 64; the CQ header
 /// (head, tail, mask, entries, overflow, flags) on the next 64-byte boundary
@@ -3782,6 +3784,11 @@ i64 mac_uring_run(u8* sqe, bool may_wait) {
     i64 addr = *(i64*)(sqe + 16);
     i64 len = (i64)*(u32*)(sqe + 24);
     i64 opflags = (i64)*(u32*)(sqe + 28);
+    if ((sqe[1] & URING_SQE_FIXED_FILE) != (u8)0 && op != URING_NOP) {
+        // No file is ever registered, and the index must not be taken for
+        // the descriptor of the same number.
+        return -9; // EBADF
+    }
     if ((op == URING_READ || op == URING_WRITE || op == URING_READV || op == URING_WRITEV) && opflags != 0) {
         // RWF_* flags (APPEND, NOWAIT, DSYNC, ...) are not emulated; ignoring
         // RWF_APPEND would overwrite at the given offset.
