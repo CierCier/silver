@@ -2905,6 +2905,8 @@ i32 main() {
     assert_success(&run, "run");
 }
 
+// `-fsanitize` builds for Linux only.
+#[cfg(target_os = "linux")]
 #[test]
 fn optimized_sanitized_kernels_keep_their_locals_apart() {
     let project = KernelProject::new("sanitized");
@@ -3681,10 +3683,13 @@ KernelBackend make_backend(MockCtx* ctx) {
     return b;
 }
 
+// The tensors keep pointing at the backend that used them last, so the
+// backends must outlive the workers.
+MockCtx[2] contexts;
+KernelBackend[2] backends;
+
 i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, i64 tag) {
-    MockCtx ctx = { .tag = tag };
-    KernelBackend backend = make_backend(&ctx);
-    Device dev = Device.borrowed_backend(&backend);
+    Device dev = Device.borrowed_backend(&backends[tag]);
     Tensor<i64, 1> out = Tensor<i64, 1>.zeros({ 64 });
     for (i64 iter = 0; iter < 40; iter += 1) {
         void*[3] slots = { (void*)0, (void*)0, (void*)0 };
@@ -3722,11 +3727,15 @@ i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, i64 tag) {
 }
 
 i32 main() {
+    for (i64 i = 0; i < 2; i += 1) {
+        contexts[i].tag = i;
+        backends[i] = make_backend(&contexts[i]);
+    }
     let a = Tensor<i64, 1>.full({ 64 }, 10);
     let b = Tensor<i64, 1>.full({ 64 }, 5);
     // Opposite argument order exercises ascending-address lock ordering.
-    let t1 = launch run_worker(&a, &b, 1);
-    let t2 = launch run_worker(&b, &a, 2);
+    let t1 = launch run_worker(&a, &b, 0);
+    let t2 = launch run_worker(&b, &a, 1);
     if (wait t1 != 0 || wait t2 != 0) {
         return 1;
     }
