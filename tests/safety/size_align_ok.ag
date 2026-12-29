@@ -1,0 +1,65 @@
+// safety: run-pass
+//
+// `@size` and `@align` inspect only the static type of their operand: array
+// variables keep their full array size and alignment, and value expressions
+// (calls, moves, pointer dereferences) are never evaluated.
+import std.string;
+
+struct Holder { i32 cells[5]; }
+struct Big { i64 a; i64 b; }
+type FiveInts = i32[5];
+
+i32 global_cells[5] = { 0, 0, 0, 0, 0 };
+const i64 CONST_ARR_SIZE = @size(Array<i32, 5>);
+const i64 CONST_ALIAS_SIZE = @size(FiveInts);
+const i64 CONST_GLOBAL_SIZE = @size(global_cells);
+
+i32 side_effects = 0;
+i64 bump() {
+    side_effects += 1;
+    return 42;
+}
+
+i64 consume_string(String s) {
+    side_effects += 100;
+    return s.len();
+}
+
+i64 size_of_param<T>(&T x) { return @size(x); }
+i64 size_of_array_of<T, const i64 N>() { return @size(Array<T, N>); }
+
+i32 main() {
+    i32 cells[5] = { 1, 2, 3, 4, 5 };
+    if (@size(cells) != 20 || @align(cells) != 4) { return 1; }
+    if (@size(global_cells) != 20 || @align(global_cells) != 4) { return 2; }
+    if (CONST_ARR_SIZE != 20 || CONST_ALIAS_SIZE != 20 || CONST_GLOBAL_SIZE != 20) { return 3; }
+
+    Holder h = { .cells = { 1, 2, 3, 4, 5 } };
+    if (@size(h.cells) != 20 || @align(h.cells) != 4) { return 4; }
+    if (@size(cells[0]) != 4 || @align(cells[0]) != 4) { return 5; }
+    if (@size(FiveInts) != 20 || @align(FiveInts) != 4) { return 6; }
+
+    // Calls inside `@size` / `@align` are never evaluated.
+    i64 s = @size(bump());
+    i64 a = @align(bump());
+    if (s != 8 || a != 8 || side_effects != 0) { return 7; }
+
+    // Owned values inside unevaluated `@size` are not moved, and raw pointer
+    // dereferences inside `@size` are not executed.
+    String text = String.from_str("hello");
+    i64 consumed_size = @size(consume_string(move text));
+    if (consumed_size != 8 || side_effects != 0 || text.len() != 5) { return 8; }
+    i64* dead = null;
+    if (@size(*dead) != 8 || @align(*dead) != 8) { return 9; }
+
+    // A local variable with the same name as a struct measures the local.
+    u8 Big = 1;
+    if (@size(Big) != 1 || @align(Big) != 1) { return 10; }
+
+    // Generic parameters and array types built from them.
+    if (size_of_array_of<i32, 3>() != 12) { return 11; }
+    i32 sample = 0;
+    &i32 sample_ref = &sample;
+    if (size_of_param<Array<i32, 5>>(&cells) != @size(sample_ref)) { return 12; }
+    return 0;
+}

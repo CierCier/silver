@@ -625,6 +625,9 @@ impl<'a> Analysis<'a, '_> {
                 Origins::new()
             }
             E::MacroCall { name, args } => {
+                if matches!(name.name.as_str(), "size" | "align") {
+                    return Origins::new();
+                }
                 let operands: Vec<Operand> = args
                     .iter()
                     .filter_map(|argument| match argument {

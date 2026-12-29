@@ -3676,11 +3676,9 @@ impl MoveChecker {
                 }
             }
             ast::ExpressionKind::MacroCall { name, args } => {
-                // The type of an operand is all that these need.
-                if matches!(name.name.as_str(), "size" | "align")
-                    && let [ast::MacroArg::Expression(operand)] = args.as_slice()
-                    && place_from_expr(operand).is_some()
-                {
+                // `@size` and `@align` inspect only their operand's static type
+                // and never evaluate it, so nothing inside is read or moved.
+                if matches!(name.name.as_str(), "size" | "align") {
                     return;
                 }
                 if matches!(name.name.as_str(), "memcpy" | "memmove" | "memset")

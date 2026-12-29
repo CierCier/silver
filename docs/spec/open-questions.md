@@ -21,14 +21,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
 ## Deviations
 
-**`D5`** `type.size`: `@size` of an array variable gives the size of a pointer. The size
-in this example is 20. `@size` of a call also makes the call.
-
-```silver wrong="8"
-i32 cells[5];
-@println("{}", @size(cells));
-```
-
 **`D7`** `decl.main`: other signatures are accepted. `void main()` exits with an
 arbitrary status, and parameters hold arbitrary values.
 

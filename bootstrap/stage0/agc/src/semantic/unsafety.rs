@@ -320,6 +320,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             }
             ExpressionKind::Asm { .. } => site(msg::UNSAFE_ASM.to_string(), expression),
             ExpressionKind::MacroCall { name, .. } => match name.name.as_str() {
+                "size" | "align" => return,
                 builtin @ ("memcpy" | "memmove" | "memset") => {
                     site(msg::unsafe_memory_builtin(builtin), expression);
                 }

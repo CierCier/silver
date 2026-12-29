@@ -1616,7 +1616,10 @@ impl<'a> Walker<'a> {
                     self.effects(state, input);
                 }
             }
-            E::MacroCall { args, .. } => {
+            E::MacroCall { name, args } => {
+                if matches!(name.name.as_str(), "size" | "align") {
+                    return;
+                }
                 for argument in args {
                     if let ast::MacroArg::Expression(argument) = argument {
                         self.effects(state, argument);
