@@ -467,7 +467,7 @@ f32 __silver_fmodf(f32 x, f32 y) {
     return *Ptr<f32>(&bits);
 }
 
-if (@cfg(arch.x86_64)) {
+if (@cfg(arch.x86_64) || @cfg(arch.amd64)) {
     private f80 f80_from_parts(u64 sig, u16 se) {
         f80 out = f80(0.0);
         u8* p = Ptr<u8>(&out);

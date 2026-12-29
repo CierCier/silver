@@ -973,6 +973,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         ))
     }
 
+    /// True when this module targets an x86-64 triple.
+    pub(super) fn is_x86_64_target(&self) -> bool {
+        crate::codegen::abi::target_is_x86_64(Some(
+            self.module.get_triple().as_str().to_str().unwrap_or(""),
+        ))
+    }
+
     /// `@wasm_memory_size()` -> u32: current linear memory size in 64 KiB
     /// pages, via the `llvm.wasm.memory.size.i32` intrinsic. The memory index
     /// argument is always 0 (the default linear memory).

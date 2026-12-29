@@ -430,7 +430,7 @@ pub fn get_abi_handler(target_triple: &str) -> Option<Box<dyn AbiHandler>> {
     let arch = triple.split('-').next().unwrap_or_default();
     if target_is_wasm(Some(&triple)) {
         Some(Box::new(WasmAbi))
-    } else if matches!(arch, "x86_64" | "amd64") {
+    } else if target_is_x86_64(Some(&triple)) {
         if target_is_windows(Some(&triple)) {
             Some(Box::new(Win64Abi))
         } else {
@@ -480,5 +480,32 @@ pub fn target_is_windows(target_triple: Option<&str>) -> bool {
             t.contains("windows") || t.contains("win32") || t.contains("mingw")
         }
         None => cfg!(target_os = "windows"),
+    }
+}
+
+/// Returns true when the target triple denotes an x86-64 target.
+pub fn target_is_x86_64(target_triple: Option<&str>) -> bool {
+    match target_triple {
+        Some(triple) if !triple.is_empty() => {
+            let t = triple.to_ascii_lowercase();
+            let arch = t.split('-').next().unwrap_or_default();
+            matches!(arch, "x86_64" | "amd64")
+        }
+        _ => cfg!(target_arch = "x86_64"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::target_is_x86_64;
+
+    #[test]
+    fn target_is_x86_64_matches_arch_prefix() {
+        assert!(target_is_x86_64(Some("x86_64-unknown-linux-gnu")));
+        assert!(target_is_x86_64(Some("x86_64-pc-windows-msvc")));
+        assert!(target_is_x86_64(Some("AMD64-unknown-freebsd")));
+        assert!(!target_is_x86_64(Some("aarch64-unknown-linux-gnu")));
+        assert!(!target_is_x86_64(Some("wasm32-unknown-wasi")));
+        assert!(!target_is_x86_64(Some("nvptx64-nvidia-cuda")));
     }
 }

@@ -1366,6 +1366,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         } else if ty == self.context.f32_type() {
                             Some("__silver_fmodf")
                         } else if ty == self.context.x86_f80_type() {
+                            if !self.is_x86_64_target() {
+                                return Err(CodegenError::with_span(
+                                    "`f80` remainder (`%`) is only supported on x86-64 targets",
+                                    whole_expr.span,
+                                ));
+                            }
                             Some("__silver_fmodl")
                         } else {
                             None
