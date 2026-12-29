@@ -28,12 +28,6 @@ complex numbers, but no program can use them.
 c64 z = 3.5i;
 ```
 
-**`D14`** Expressions cannot nest deeper than 16 levels.
-
-```silver rejected="expression nesting exceeds maximum depth"
-i32 a = (((((((((((((((((1)))))))))))))))));
-```
-
 **`D16`** `type.layout`: `#[align(n)]` on a struct does not change its size or alignment.
 Both numbers in this example should be 16.
 

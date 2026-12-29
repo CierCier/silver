@@ -784,9 +784,11 @@ fn ptr_types_casts_and_null_parse() {
 #[test]
 fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
     let body = |code: String| format!("void f() {{ {code} }}");
-    let shapes: [fn(usize) -> String; 8] = [
+    let shapes: [fn(usize) -> String; 10] = [
         |n| "{".repeat(n) + &"}".repeat(n),
         |n| "if (a) {} else ".repeat(n) + "{}",
+        |n| format!("let a = {}1{};", "(".repeat(n), ")".repeat(n)),
+        |n| format!("let a = {}1{};", "f(".repeat(n), ")".repeat(n)),
         |n| format!("let a = {}1;", "1 + ".repeat(n)),
         |n| format!("let a = {}1;", "- ".repeat(n)),
         |n| format!("let a = b{};", ".c".repeat(n)),
@@ -826,6 +828,12 @@ fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
                 assert!(parse(shallow).is_ok(), "{:.60}: {:?}", shallow, parse(shallow).err());
                 assert_eq!(parse(&deep).expect_err("too deep").message, "nesting exceeds maximum depth (2000)", "{deep:.60}");
             }
+            // Binary operands share the same enclosing depth; their heights merge by max.
+            let chain = ".c".repeat(1100);
+            let bare_sum = body(format!("let a = x{chain} + y{chain};"));
+            let paren_sum = body(format!("let a = x{chain} + (y{chain});"));
+            assert!(parse(&bare_sum).is_ok(), "{:?}", parse(&bare_sum).err());
+            assert!(parse(&paren_sum).is_ok(), "{:?}", parse(&paren_sum).err());
         })
         .unwrap()
         .join()
