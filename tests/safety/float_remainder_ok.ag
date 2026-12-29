@@ -1,0 +1,71 @@
+// safety: run-pass
+//
+// Floating-point `%` and `%=` compute IEEE-754 remainder (`fmod`) without
+// linking libm, across f32, f64, and (on x86-64) f80, including negative
+// operands, signed zeros, infinities, NaN, and subnormals.
+u64 f64_bits(f64 v) { return *Ptr<u64>(&v); }
+f64 f64_from_bits(u64 b) { return *Ptr<f64>(&b); }
+u32 f32_bits(f32 v) { return *Ptr<u32>(&v); }
+f32 f32_from_bits(u32 b) { return *Ptr<f32>(&b); }
+bool is_f64_nan(f64 v) { return (f64_bits(v) & u64(0x7fffffffffffffff)) > u64(0x7ff0000000000000); }
+bool is_f32_nan(f32 v) { return (f32_bits(v) & u32(0x7fffffff)) > u32(0x7f800000); }
+if (@cfg(arch.x86_64)) {
+    bool is_f80_nan(f80 v) { return !(v <= f80(0.0) || v >= f80(0.0)); }
+}
+
+i32 main() {
+    f64 a = 5.5;
+    f64 b = 2.0;
+    if (a % b != 1.5) { return 1; }
+    if ((-a) % b != -1.5) { return 2; }
+    if (a % (-b) != 1.5) { return 3; }
+    if ((-a) % (-b) != -1.5) { return 4; }
+
+    f64 exact = 4.0 % 2.0;
+    if (exact != 0.0 || (f64_bits(exact) >> 63) != u64(0)) { return 5; }
+    f64 neg_exact = (-4.0) % 2.0;
+    if (neg_exact != 0.0 || (f64_bits(neg_exact) >> 63) != u64(1)) { return 6; }
+
+    // Compound assignment %=
+    f64 c = 7.25;
+    c %= 2.5;
+    if (c != 2.25) { return 7; }
+
+    // |x| < |y| and y = inf
+    f64 inf = 1.0 / 0.0;
+    if (1.25 % 2.0 != 1.25) { return 8; }
+    if (1.25 % inf != 1.25) { return 9; }
+
+    // Invalid inputs yield NaN
+    if (!is_f64_nan(a % 0.0) || !is_f64_nan(inf % 2.0)) { return 10; }
+
+    // Subnormal f64 operands
+    f64 min_sub = f64_from_bits(u64(1));
+    f64 five_sub = f64_from_bits(u64(5));
+    f64 two_sub = f64_from_bits(u64(2));
+    if (five_sub % two_sub != min_sub) { return 11; }
+    if (1.0 % two_sub != 0.0) { return 12; }
+
+    // f32 cases
+    f32 fa = f32(5.5);
+    f32 fb = f32(2.0);
+    if (fa % fb != f32(1.5) || (-fa) % fb != f32(-1.5)) { return 13; }
+    f32 fneg_exact = f32(-4.0) % fb;
+    if (fneg_exact != f32(0.0) || (f32_bits(fneg_exact) >> 31) != u32(1)) { return 14; }
+    if (!is_f32_nan(fa % f32(0.0))) { return 15; }
+    f32 fmin_sub = f32_from_bits(u32(1));
+    f32 ffive_sub = f32_from_bits(u32(5));
+    f32 ftwo_sub = f32_from_bits(u32(2));
+    if (ffive_sub % ftwo_sub != fmin_sub) { return 16; }
+    fa %= fb;
+    if (fa != f32(1.5)) { return 17; }
+
+    // f80 cases on x86-64
+    if (@cfg(arch.x86_64)) {
+        f80 la = f80(5.5);
+        f80 lb = f80(2.0);
+        if (la % lb != f80(1.5) || (-la) % lb != f80(-1.5)) { return 18; }
+        if (!is_f80_nan(la % f80(0.0))) { return 19; }
+    }
+    return 0;
+}

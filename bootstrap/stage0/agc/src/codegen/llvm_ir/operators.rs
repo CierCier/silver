@@ -1360,7 +1360,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         self.builder.build_float_div(*lhs, *rhs, "fdiv")?
                     }
                     ast::BinaryOperator::Modulo | ast::BinaryOperator::ModuloAssign => {
-                        self.builder.build_float_rem(*lhs, *rhs, "frem")?
+                        let ty = lhs.get_type();
+                        let helper = if ty == self.context.f64_type() {
+                            Some("__silver_fmod")
+                        } else if ty == self.context.f32_type() {
+                            Some("__silver_fmodf")
+                        } else if ty == self.context.x86_f80_type() {
+                            if !self.is_x86_64_target() {
+                                return Err(CodegenError::with_span(
+                                    "`f80` remainder (`%`) is only supported on x86-64 targets",
+                                    whole_expr.span,
+                                ));
+                            }
+                            Some("__silver_fmodl")
+                        } else {
+                            None
+                        };
+                        if let Some(name) = helper {
+                            let basic = ty.as_basic_type_enum();
+                            let result = self.call_rt_helper(
+                                name,
+                                &[basic, basic],
+                                Some(basic),
+                                &[lhs.as_basic_value_enum(), rhs.as_basic_value_enum()],
+                                &whole_expr.span,
+                            )?;
+                            result
+                                .ok_or_else(|| {
+                                    CodegenError::with_span(
+                                        format!("{name} returned no value"),
+                                        whole_expr.span,
+                                    )
+                                })?
+                                .into_float_value()
+                        } else {
+                            self.builder.build_float_rem(*lhs, *rhs, "frem")?
+                        }
                     }
                     _ => {
                         return Err(CodegenError::with_span(
