@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: unexpected character 'ê'; names use only ASCII letters, digits and `_`
+
+// The first UTF-8 byte of `ê` is a letter in Latin-1, and so is the second.
+i32 main() {
+    i32 fê = 1;
+    return fê - 1;
+}

@@ -81,16 +81,6 @@ pub(super) fn ident(name: impl Into<String>, span: Span) -> Identifier {
     }
 }
 
-/// The name a token spells where a type name is expected.
-pub(super) fn type_name(token: &Token) -> Option<&str> {
-    match token {
-        Token::Identifier(name) => Some(name),
-        Token::Vec => Some("Vec"),
-        Token::Optional => Some("Optional"),
-        _ => None,
-    }
-}
-
 impl<'t> Parser<'t> {
     pub fn new(tokens: &'t [LexToken], names: Names) -> Self {
         let mut closers = vec![usize::MAX; tokens.len()];

@@ -567,10 +567,9 @@ fn declares_member(
 
 /// Whether `text` can name a declaration.
 pub fn is_valid_name(text: &str) -> bool {
-    text.is_ascii()
-        && agc::lexer::lex(text).is_ok_and(|tokens| {
-            matches!(tokens.first().map(|token| &token.kind), Some(agc::lexer::Token::Identifier(name)) if name == text)
-        })
+    agc::lexer::lex(text).is_ok_and(|tokens| {
+        matches!(tokens.first().map(|token| &token.kind), Some(agc::lexer::Token::Identifier(name)) if name == text)
+    })
 }
 
 /// The outline: nested, or a flat list for clients that want one.

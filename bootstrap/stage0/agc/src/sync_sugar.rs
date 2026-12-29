@@ -90,8 +90,6 @@ fn is_type_keyword(kind: &Token) -> bool {
             | Token::Str
             | Token::Char
             | Token::Void
-            | Token::Vec
-            | Token::Optional
             | Token::SelfType
     )
 }

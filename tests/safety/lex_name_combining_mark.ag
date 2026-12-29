@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: unexpected character '\u{301}'; names use only ASCII letters, digits and `_`
+
+// `é` written as `e` and a combining accent, which would not show in the error.
+i32 main() {
+    i32 café = 1;
+    return café - 1;
+}

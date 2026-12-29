@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: unexpected character 'é'; names use only ASCII letters, digits and `_`
+
+i32 main() {
+    i32 état = 1;
+    return état - 1;
+}

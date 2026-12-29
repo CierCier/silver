@@ -431,6 +431,23 @@ fn comparisons_stay_comparisons() {
 }
 
 #[test]
+fn std_type_names_are_ordinary_names() {
+    for name in ["Vec", "Optional"] {
+        let source = "i64 use() {\n\
+                 ok = (NAME) - 1;\n\
+                 ok = (NAME) * (b);\n\
+                 ok = NAME < b && c > (NAME);\n\
+                 ok = NAME<i64>.new();\n\
+                 return NAME;\n\
+             }\n";
+        let ordinary = body(&program(&source.replace("NAME", "Name")), "use");
+        assert_eq!(ordinary[0], "(ok = (Name - 1))");
+        let expected: Vec<_> = ordinary.iter().map(|line| line.replace("Name", name)).collect();
+        assert_eq!(body(&program(&source.replace("NAME", name)), "use"), expected);
+    }
+}
+
+#[test]
 fn bad_generic_syntax_is_reported() {
     for (source, message, at) in [
         (
