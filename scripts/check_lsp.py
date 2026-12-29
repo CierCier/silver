@@ -18,6 +18,8 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parent.parent
+# The server answers with resolved paths, and macOS links /tmp to /private/tmp.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
 SEMANTIC_TYPES = ["namespace", "type", "struct", "enum", "enumMember", "typeParameter", "parameter",
                   "variable", "property", "function", "method", "macro", "keyword", "comment", "string", "number", "operator"]
 SEMANTIC_MODIFIERS = ["declaration", "definition", "readonly"]
@@ -4242,8 +4244,10 @@ class NativeLsp(unittest.TestCase):
         text = "".join(f"i32 edited_{item}(i32 value) {{ return value; }}\n" for item in range(500))
         uri = self.open(text, "edited.ag")
         self.session.query("semanticTokens/full", uri)
-        for version in range(2, 102):
-            if version == 12:
+        # The allocator's pools fill during the first edits, slower on macOS, so
+        # the baseline waits for them.
+        for version in range(2, 152):
+            if version == 62:
                 baseline = rss()
             self.session.change(uri, version, text)
             symbols = self.session.query("documentSymbol", uri)
