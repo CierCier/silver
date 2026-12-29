@@ -1,0 +1,26 @@
+// safety: run-pass
+
+i32 inc(i32 x) { return x + 1; }
+
+i32 main() {
+    // 40 levels of parenthesized nesting (previously rejected at 16).
+    i32 parens = ((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))));
+    if (parens != 1) { return 1; }
+
+    // 40 levels of nested function calls (previously rejected at 16 in parser and 32 in typeck).
+    i32 calls = inc(inc(inc(inc(inc(inc(inc(inc(inc(inc(
+                inc(inc(inc(inc(inc(inc(inc(inc(inc(inc(
+                inc(inc(inc(inc(inc(inc(inc(inc(inc(inc(
+                inc(inc(inc(inc(inc(inc(inc(inc(inc(inc(0))))))))))))))))))))))))))))))))))))))));
+    if (calls != 40) { return 2; }
+
+    // 40-term right-nested binary expression.
+    i32 sum = 1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 +
+             (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 +
+             (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 +
+             (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + 1
+             ))))))))))))))))))))))))))))))))))))));
+    if (sum != 40) { return 3; }
+
+    return 0;
+}

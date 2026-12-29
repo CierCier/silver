@@ -784,9 +784,11 @@ fn ptr_types_casts_and_null_parse() {
 #[test]
 fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
     let body = |code: String| format!("void f() {{ {code} }}");
-    let shapes: [fn(usize) -> String; 8] = [
+    let shapes: [fn(usize) -> String; 10] = [
         |n| "{".repeat(n) + &"}".repeat(n),
         |n| "if (a) {} else ".repeat(n) + "{}",
+        |n| format!("let a = {}1{};", "(".repeat(n), ")".repeat(n)),
+        |n| format!("let a = {}1{};", "f(".repeat(n), ")".repeat(n)),
         |n| format!("let a = {}1;", "1 + ".repeat(n)),
         |n| format!("let a = {}1;", "- ".repeat(n)),
         |n| format!("let a = b{};", ".c".repeat(n)),

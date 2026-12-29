@@ -137,16 +137,13 @@ impl<'t> Parser<'t> {
         let start = self.pos;
         let close = self.bracket(&Token::LeftBrace, missing)?;
         self.pos += 1;
-        let depth = std::mem::take(&mut self.depth);
         let statements = self.within(close, |p| {
             let mut statements = Vec::new();
             while !p.eof() {
                 p.nested(|p| p.block_statement(value_tail, &mut statements))?;
             }
             Ok::<_, ParseError>(statements)
-        });
-        self.depth = depth;
-        let statements = statements?;
+        })?;
         self.pos = close + 1;
         Ok(Block {
             statements,
@@ -186,10 +183,7 @@ impl<'t> Parser<'t> {
             Some(Token::Defer) => self.defer_statement()?,
             // A `match` statement needs no `;`.
             Some(Token::Match) => {
-                self.depth += 1;
-                let value = self.match_expression();
-                self.depth -= 1;
-                let value = value?;
+                let value = self.match_expression()?;
                 statement(StatementKind::Expression(value), self.span_from(start))
             }
             Some(Token::LeftBrace) => {

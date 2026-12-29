@@ -33,7 +33,8 @@ mod overload;
 
 use overload::MethodSite;
 
-const MAX_TYPE_CHECK_DEPTH: usize = 32;
+const MAX_EXPR_TYPE_CHECK_DEPTH: usize = 2000;
+const MAX_TRAIT_CHECK_DEPTH: usize = 32;
 
 /// Check the selected entry point before const specialization can remove a generic `main`.
 pub(crate) fn check_main(program: &ast::Program, modules: &[ModuleArtifact]) -> Vec<Diagnostic> {
@@ -1986,10 +1987,10 @@ impl TypeChecker {
     }
 
     pub(crate) fn check_expr(&mut self, expr: &ast::Expression, expected: Option<&Type>) -> Type {
-        if self.expression_depth >= MAX_TYPE_CHECK_DEPTH {
+        if self.expression_depth >= MAX_EXPR_TYPE_CHECK_DEPTH {
             self.error(
                 format!(
-                    "type-check expression nesting exceeds maximum depth ({MAX_TYPE_CHECK_DEPTH})"
+                    "type-check expression nesting exceeds maximum depth ({MAX_EXPR_TYPE_CHECK_DEPTH})"
                 ),
                 expr.span,
             );
@@ -4715,7 +4716,7 @@ impl TypeChecker {
     /// Whether `ty` implements the trait. With an argument that is not inferred
     /// yet: whether it does for some type in its place.
     fn has_trait_impl(&self, trait_name: &str, ty: &Type, args: &[Type], depth: usize) -> bool {
-        if depth >= MAX_TYPE_CHECK_DEPTH {
+        if depth >= MAX_TRAIT_CHECK_DEPTH {
             return false;
         }
         if self.is_declared_bound(ty, trait_name, args) {
