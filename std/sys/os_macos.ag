@@ -2795,6 +2795,20 @@ i64 sys_epoll_ctl(i64 epfd, i64 op, i64 fd, i64 event) {
     return 0;
 }
 
+/// EPOLLOUT (`write`) or EPOLLIN when `fd` is ready in that direction right
+/// now, else 0.
+u32 mac_epoll_ready_now(i64 fd, bool write) {
+    // struct pollfd: fd @0, events @4, revents @6. POLLIN is 1, POLLOUT 4.
+    i32 pfd[2];
+    i32 wanted = write ? 4 : 1;
+    pfd[0] = (i32)fd;
+    pfd[1] = wanted;
+    if (sys_poll((i64)&pfd[0], 1, 0) <= 0 || ((pfd[1] >> 16) & wanted) == 0) {
+        return (u32)0;
+    }
+    return write ? LINUX_EPOLLOUT : LINUX_EPOLLIN;
+}
+
 /// Seam: epoll_wait(2) on a kqueue-backed epoll fd. Read and write readiness
 /// of one fd merge into one event, as epoll reports it.
 i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
@@ -2826,6 +2840,7 @@ i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
         u16 flags = *(u16*)(kev + 10);
         u32 fflags = *(u32*)(kev + 12);
         u64 udata = *(u64*)(kev + 24);
+        u32 other_ready = (u32)0;
         if ((flags & MAC_EV_DISPATCH) != (u16)0) {
             // One-shot: this filter disabled itself; disable the fd's other
             // filter too (ENOENT when it is not registered is fine).
@@ -2834,7 +2849,13 @@ i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
             i16 other = filter == MAC_EVFILT_READ ? MAC_EVFILT_WRITE : MAC_EVFILT_READ;
             i64 other_ident = other == MAC_EVFILT_WRITE ? mac_epoll_write_ident(fd, false) : fd;
             mac_kevent_set(&change[0], other_ident, other, MAC_EV_DISABLE | MAC_EV_RECEIPT, (u64)0);
-            mac_kevent((i32)epfd, &change[0], 1, &result[0], 1, (i64*)0);
+            i32 changed = mac_kevent((i32)epfd, &change[0], 1, &result[0], 1, (i64*)0);
+            if (changed == 1 && *(i64*)&result[16] == 0) {
+                // The other direction is registered. If it is ready too, its
+                // event may not have fit in this batch and can no longer
+                // fire, so report it here.
+                other_ready = mac_epoll_ready_now(fd, other == MAC_EVFILT_WRITE);
+            }
         }
         u32 mask = (u32)0;
         if ((flags & MAC_EV_ERROR) != (u16)0) {
@@ -2861,6 +2882,7 @@ i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
                 }
             }
         }
+        mask = mask | other_ready;
         i64 slot = 0;
         while (slot < count && fds[slot] != fd) {
             slot += 1;

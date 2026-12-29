@@ -230,6 +230,12 @@ void test_epoll_oneshot_both_directions() {
     @assert(ep.poll(&events[0], 4, 100) == 1);
     @assert(events[0].data == 0x52 && (events[0].events & EPOLLIN) != 0);
     @assert(ep.poll(&events[0], 4, 0) == 0);
+    // Room for one event still reports both ready directions.
+    @assert(ep.modify(pair[0], EPOLLIN | EPOLLOUT | EPOLLONESHOT, 0x53));
+    @assert(ep.poll(&events[0], 1, 100) == 1);
+    @assert(events[0].data == 0x53);
+    @assert((events[0].events & (EPOLLIN | EPOLLOUT)) == (EPOLLIN | EPOLLOUT));
+    @assert(ep.poll(&events[0], 1, 0) == 0);
     @assert(ep.delete(pair[0]));
     sys_close((i64)pair[0]);
     sys_close((i64)pair[1]);
