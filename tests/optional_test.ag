@@ -11,8 +11,19 @@ import std.optional;
 import std.result;
 import std.string;
 import std.mem.alloc;
+import std.mem.vec;
 
 void optional_test_add_ten(&mut i64 value) { *value += 10; }
+i64 take_opt_val(Optional<i64> o) { return o.unwrap_or(-1); }
+i64 take_opt_ref(&Optional<i64> o) {
+    match *o {
+        Some(v): { return v; },
+        None: { return -2; },
+    }
+}
+void push_some_generic<T>(&mut Vec<Optional<T>> items, T value) {
+    items.push(Some(move value));
+}
 
 i32 main() {
     STDOUT.write_str("=== Optional<i32> Tests ===\n\n");
@@ -228,6 +239,51 @@ i32 main() {
         }
         [i64, i64] pair = [seen, 2];
         assert_eq_i64(pair[0], 20, "a call and a tuple declaration after a match run");
+    }
+
+    // Bare enum constructors (`Some`, `None`, `Ok`, `Err`) and unspecialized
+    // `Optional.None` / `Result.Ok` resolve from call parameter types.
+    {
+        Vec<Optional<i64>> opts = Vec<Optional<i64>>.new();
+        opts.push(Some(4));
+        opts.push(None);
+        opts.push(Optional.None);
+        bool flag = true;
+        opts.push(flag ? Some(9) : None);
+        push_some_generic<i64>(&mut opts, 13);
+        assert_eq_i64(opts.len(), 5, "bare Optional constructors pushed into Vec");
+        assert_eq_i64(opts[0].unwrap_or(-1), 4, "v.push(Some(4))");
+        assert_true(opts[1].is_none(), "v.push(None)");
+        assert_true(opts[2].is_none(), "v.push(Optional.None)");
+        assert_eq_i64(opts[3].unwrap_or(-1), 9, "v.push(flag ? Some(9) : None)");
+        assert_eq_i64(opts[4].unwrap_or(-1), 13, "generic push_some_generic");
+
+        Vec<Result<i64, str>> results = Vec<Result<i64, str>>.new();
+        results.push(Ok(7));
+        results.push(Err("bad"));
+        results.push(Result.Ok(8));
+        assert_eq_i64(results[0].unwrap_or(-1), 7, "v.push(Ok(7))");
+        assert_true(results[1].failed(), "v.push(Err(...))");
+        assert_eq_i64(results[2].unwrap_or(-1), 8, "v.push(Result.Ok(8))");
+
+        assert_eq_i64(take_opt_val(Some(11)), 11, "free function f(Some(11))");
+        assert_eq_i64(take_opt_val(None), -1, "free function f(None)");
+        assert_eq_i64(take_opt_ref(Some(12)), 12, "free function f(&Optional) with Some(12)");
+        assert_eq_i64(take_opt_ref(None), -2, "free function f(&Optional) with None");
+
+        i64(Optional<i64>) cb = take_opt_val;
+        assert_eq_i64(cb(Some(14)), 14, "function pointer cb(Some(14))");
+        assert_eq_i64(cb(None), -1, "function pointer cb(None)");
+
+        Vec<Optional<String>> words = Vec<Optional<String>>.new();
+        String hi = String.from_str("hi");
+        words.push(Some(move hi));
+        words.push(None);
+        assert_true(words.pop().is_none(), "Vec<Optional<String>> push None");
+        Optional<String> first_word = words.pop();
+        assert_true(first_word.is_some(), "v.push(Some(move String))");
+        String unwrapped_hi = first_word.unwrap();
+        assert_eq_i64(unwrapped_hi.len(), 2, "Vec<Optional<String>> payload preserved");
     }
 
     // Summary
