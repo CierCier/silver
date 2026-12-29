@@ -4,7 +4,7 @@
 import std.test;
 import std.mem;
 
-// ---------------- Assertions (local helpers for arg order) ----------------
+// ---------------- Assertions (uses std.test helpers) ----------------
 void pass(str msg) {
     tests_passed = tests_passed + 1;
     STDOUT.write_str("  [PASS] ");
@@ -17,29 +17,6 @@ void fail(str msg) {
     STDERR.write_str("  [FAIL] ");
     STDERR.write_str(msg);
     STDERR.write_str("\n");
-}
-
-void assert_true(bool cond, str msg) {
-    if (cond) { pass(msg); } else { fail(msg); }
-}
-
-void assert_eq_i64(i64 got, i64 expected, str msg) {
-    if (got == expected) {
-        pass(msg);
-    } else {
-        tests_failed = tests_failed + 1;
-        STDERR.write_str("  [FAIL] ");
-        STDERR.write_str(msg);
-        STDERR.write_str(" (expected ");
-        STDERR.write_i64(expected);
-        STDERR.write_str(", got ");
-        STDERR.write_i64(got);
-        STDERR.write_str(")\n");
-    }
-}
-
-void assert_eq_i32(i32 got, i32 expected, str msg) {
-    assert_eq_i64((i64)got, (i64)expected, msg);
 }
 
 

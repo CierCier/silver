@@ -419,26 +419,34 @@ impl<'t> Parser<'t> {
         Ok(names)
     }
 
-    fn linkage(&mut self) -> ast::ExternLinkage {
+    fn linkage(&mut self) -> Result<ast::ExternLinkage, ParseError> {
+        let span = self.here();
         let Some(Token::StringLiteral(abi)) = self.peek() else {
-            return ast::ExternLinkage::C;
+            return Ok(ast::ExternLinkage::C);
         };
+        let abi = abi.clone();
         self.pos += 1;
         match abi.as_str() {
-            "Silver" => ast::ExternLinkage::Silver,
-            "system" => ast::ExternLinkage::System,
-            "Rust" => ast::ExternLinkage::Rust,
-            "cdecl" => ast::ExternLinkage::Cdecl,
-            "stdcall" => ast::ExternLinkage::Stdcall,
-            "fastcall" => ast::ExternLinkage::Fastcall,
-            _ => ast::ExternLinkage::C,
+            "C" => Ok(ast::ExternLinkage::C),
+            "Silver" => Ok(ast::ExternLinkage::Silver),
+            "system" => Ok(ast::ExternLinkage::System),
+            "Rust" => Ok(ast::ExternLinkage::Rust),
+            "cdecl" => Ok(ast::ExternLinkage::Cdecl),
+            "stdcall" => Ok(ast::ExternLinkage::Stdcall),
+            "fastcall" => Ok(ast::ExternLinkage::Fastcall),
+            _ => self.error_at(
+                span,
+                format!(
+                    "unknown extern ABI '{abi}'; expected \"C\", \"system\", \"cdecl\", \"stdcall\", \"fastcall\", \"Rust\" or \"Silver\""
+                ),
+            ),
         }
     }
 
     /// One extern declaration or an `extern "ABI" { ... }` block.
     fn extern_item(&mut self) -> Result<ast::ItemKind, ParseError> {
         self.pos += 1;
-        let linkage = self.linkage();
+        let linkage = self.linkage()?;
         if !self.at(&Token::LeftBrace) {
             // The item carries the attributes of a lone declaration.
             return self.extern_member(linkage, Vec::new());

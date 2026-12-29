@@ -103,6 +103,34 @@ pub fn filter_program_attributes(
     (program, item)
 }
 
+/// Every attribute name the compiler understands (including internal markers).
+pub fn is_known_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "align"
+            | "cfg"
+            | "export"
+            | "inline"
+            | "kernel"
+            | "link"
+            | "link_module"
+            | "link_name"
+            | "no_sanitize"
+            | "noreturn"
+            | "packed"
+            | "repr"
+            | "safe"
+            | "serialise"
+            | "serialize"
+            | "target_feature"
+            | "test"
+            | "used"
+            | "volatile"
+            | "silver_monomorph_instance"
+            | "agm_import"
+    )
+}
+
 fn is_program_level_attribute(name: &str) -> bool {
     matches!(name, "link")
 }

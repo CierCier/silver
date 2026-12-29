@@ -557,7 +557,7 @@ impl TypeChecker {
                 body: lowered_body,
             };
             let mut symbols = std::mem::take(&mut self.lambdas.symbols);
-            self.collect_function_item(&function, false, &mut symbols);
+            self.collect_function_item(&function, false, false, &mut symbols);
             self.lambdas.symbols = symbols;
             self.lambdas
                 .items

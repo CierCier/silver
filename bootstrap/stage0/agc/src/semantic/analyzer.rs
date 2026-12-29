@@ -77,11 +77,23 @@ impl Analyzer {
 
     pub fn analyze_program(&mut self, program: &ast::Program) -> Vec<SemanticError> {
         self.scopes.clear();
+        self.check_attributes(&program.attributes);
         self.collect_symbols(program);
         for item in &program.items {
             self.item(item);
         }
         self.errors.clone()
+    }
+
+    fn check_attributes(&mut self, attributes: &[ast::Attribute]) {
+        for attr in attributes {
+            if !crate::attributes::is_known_attribute(&attr.name.name) {
+                self.errors.push(SemanticError {
+                    message: format!("unknown attribute '#[{}]'", attr.name.name),
+                    span: attr.span,
+                });
+            }
+        }
     }
 
     fn collect_symbols(&mut self, program: &ast::Program) {
@@ -217,6 +229,7 @@ impl Analyzer {
         for item in &impl_item.items {
             match item {
                 ast::ImplItemKind::Function(func) => {
+                    self.check_attributes(&func.attributes);
                     self.push_type_params(func.generics.as_ref());
                     self.check_generics_bounds(func.generics.as_ref());
                     self.check_function(&func.parameters, &func.return_type, &func.body);
@@ -496,18 +509,49 @@ impl Analyzer {
 
 impl<'ast> Visit<'ast> for Analyzer {
     fn item(&mut self, item: &'ast ast::Item) {
+        self.check_attributes(&item.attributes);
         match &item.kind {
             ast::ItemKind::Struct(struct_item) => {
+                let mut seen = HashSet::default();
+                for field in &struct_item.fields {
+                    if !seen.insert(field.name.name.as_str()) {
+                        self.errors.push(SemanticError {
+                            message: format!(
+                                "duplicate field '{}' in struct '{}'",
+                                field.name.name, struct_item.name.name
+                            ),
+                            span: field.name.span,
+                        });
+                    }
+                }
                 self.push_type_params(struct_item.generics.as_ref());
                 self.check_generics_bounds(struct_item.generics.as_ref());
                 walk_item(self, item);
                 self.pop_type_params();
             }
             ast::ItemKind::Enum(enum_item) => {
+                let mut seen = HashSet::default();
+                for variant in &enum_item.variants {
+                    if !seen.insert(variant.name.name.as_str()) {
+                        self.errors.push(SemanticError {
+                            message: format!(
+                                "duplicate variant '{}' in enum '{}'",
+                                variant.name.name, enum_item.name.name
+                            ),
+                            span: variant.name.span,
+                        });
+                    }
+                }
                 self.push_type_params(enum_item.generics.as_ref());
                 self.check_generics_bounds(enum_item.generics.as_ref());
                 walk_item(self, item);
                 self.pop_type_params();
+            }
+            ast::ItemKind::ExternBlock(block) => {
+                for func in &block.functions {
+                    self.check_attributes(&func.attributes);
+                }
+                walk_item(self, item);
             }
             ast::ItemKind::Function(func) => {
                 self.push_type_params(func.generics.as_ref());

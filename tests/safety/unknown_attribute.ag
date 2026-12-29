@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: unknown attribute '#[inlinee]'
+// error: unknown attribute '#[bogus]'
+// error: unknown attribute '#[nope]'
+//
+#[bogus]
+struct S { i32 x; }
+
+impl S {
+    #[nope]
+    i32 get(&self) { return self.x; }
+}
+
+#[inlinee(always)]
+i32 main() { return 0; }
