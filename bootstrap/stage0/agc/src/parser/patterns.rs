@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::ParseError;
 use super::ast::{self, Block, ExpressionKind, Pattern, PatternKind, Statement, StatementKind};
-use super::cursor::{Parser, expr, ident, type_name};
+use super::cursor::{Parser, expr, ident};
 use crate::lexer::Token;
 
 /// Starts the name of the local that a `[a, b]` payload pattern is read through.
@@ -227,23 +227,22 @@ impl<'t> Parser<'t> {
                 span: self.span_from(start),
             });
         }
-        let Some(name) = type_name(token) else {
+        let Token::Identifier(name) = token else {
             return self.error_at(span, "unsupported match pattern");
         };
-        let keyword = !matches!(token, Token::Identifier(_));
         if name == "_" {
             return Ok(Pattern {
                 kind: PatternKind::Wildcard,
                 span,
             });
         }
-        if top_level && !keyword && name == "nan" {
+        if top_level && name == "nan" {
             return Ok(Pattern {
                 kind: PatternKind::Nan,
                 span,
             });
         }
-        if top_level && !keyword && name == "inf" {
+        if top_level && name == "inf" {
             return Ok(Pattern {
                 kind: PatternKind::Inf { negative: false },
                 span,
@@ -257,7 +256,7 @@ impl<'t> Parser<'t> {
                 vec![ident(name, span)],
                 self.ident("expected variant name in enum pattern")?,
             )
-        } else if capitalized && !keyword {
+        } else if capitalized {
             (Vec::new(), ident(name, span))
         } else {
             return Ok(Pattern {

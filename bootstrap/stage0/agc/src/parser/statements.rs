@@ -55,8 +55,6 @@ impl<'t> Parser<'t> {
                     | Token::Volatile
                     | Token::LeftBracket
                     | Token::BitwiseAnd
-                    | Token::Vec
-                    | Token::Optional
                     | Token::Identifier(_)
                     | Token::SelfType
             )

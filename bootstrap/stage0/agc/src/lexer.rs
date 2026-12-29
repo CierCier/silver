@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::diagnostics::messages as msg;
+
 /// Kinds of comments captured by the lexer (previously discarded).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommentKind {
@@ -98,8 +100,6 @@ pub enum Token {
     Str,
     Char,
     Void,
-    Vec,
-    Optional,
 
     // Operators
     Plus,
@@ -498,7 +498,7 @@ impl Lexer {
 
     fn next_token(&mut self) -> Result<Token, LexError> {
         let start_pos = self.position;
-        let ch = self.advance();
+        let ch = self.advance_utf8_char();
 
         Ok(match ch {
             // Single character tokens
@@ -751,7 +751,7 @@ impl Lexer {
     fn identifier_or_keyword(&mut self, first_char: char) -> Token {
         let mut identifier = String::from(first_char);
 
-        while !self.is_at_end() && (self.peek().is_alphanumeric() || self.peek() == '_') {
+        while !self.is_at_end() && (self.peek().is_ascii_alphanumeric() || self.peek() == '_') {
             identifier.push(self.advance());
         }
 
@@ -822,8 +822,6 @@ impl Lexer {
             "str" => Token::Str,
             "char" => Token::Char,
             "void" => Token::Void,
-            "Vec" => Token::Vec,
-            "Optional" => Token::Optional,
 
             // Not a keyword, it's an identifier
             _ => Token::Identifier(identifier),
@@ -986,8 +984,6 @@ impl Token {
             Token::Void => Some("void"),
             Token::Static => Some("static"),
             Token::Volatile => Some("volatile"),
-            Token::Vec => Some("Vec"),
-            Token::Optional => Some("Optional"),
             _ => None,
         }
     }
@@ -1013,6 +1009,9 @@ impl fmt::Display for Token {
 impl fmt::Display for LexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            LexError::UnexpectedChar { found, .. } if !found.is_ascii() => {
+                f.write_str(&msg::non_ascii_character(*found))
+            }
             LexError::UnexpectedChar { found, .. } => {
                 write!(f, "unexpected character '{}'", found)
             }
@@ -1030,5 +1029,26 @@ impl fmt::Display for LexError {
             }
             LexError::InvalidSyntax { message, .. } => write!(f, "{message}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_ascii() {
+        // Two-byte characters, whose bytes may look like Latin-1 letters, and longer ones.
+        for found in ('\u{80}'..='\u{24f}').chain(['\u{301}', 'Ω', '変', '𝑥']) {
+            for (source, start) in [(format!("{found}a"), 0), (format!("a{found}b"), 1)] {
+                let errors = lex(&source).expect_err(&source);
+                let span = (start, start + found.len_utf8());
+                assert!(
+                    matches!(&errors[0].kind, LexError::UnexpectedChar { found: c, span: s } if *c == found && *s == span),
+                    "{source}: {errors:?}"
+                );
+            }
+        }
+        assert!(matches!(&lex("_aZ9").unwrap()[0].kind, Token::Identifier(name) if name == "_aZ9"));
     }
 }

@@ -648,7 +648,7 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(prepared["placeholder"], "value")
         renamed = self.session.result("textDocument/rename", {**params, "newName": "result"})
         self.assertEqual(renamed["changes"][uri], [{"range": item["range"], "newText": "result"} for item in references])
-        for invalid in ["return", "i32", "é", "", "9name", "let"]:
+        for invalid in ["return", "i32", "é", "fé", "fê", "", "9name", "let"]:
             self.assertEqual(self.session.request("textDocument/rename", {**params, "newName": invalid})["error"]["code"], -32602)
         highlights = self.session.result("textDocument/documentHighlight", params)
         self.assertEqual([item["range"] for item in highlights], [item["range"] for item in references])

@@ -13,6 +13,12 @@ item directly below it. A blank line in between detaches it. A line
 **`lex.ident`** A name is an ASCII letter or `_`, then ASCII letters, digits or
 `_`. Case matters. `_` alone is not a name: it ignores a value in a pattern.
 
+```silver error="names use only ASCII letters"
+i32 café = 1;
+```
+
+Tests: `lex_name_*`
+
 **`lex.keyword`** These words are reserved and cannot be names:
 
 ```text
@@ -22,6 +28,17 @@ struct trait true type volatile wait while
 bool char str void  i8 i16 i32 i64 i128  u8 u16 u32 u64 u128
 f32 f64 f80  c32 c64 c80
 ```
+
+The names of standard library types, such as `Vec` and `Optional`, are not
+reserved.
+
+```silver prints="3"
+i32 Vec = 1;
+i32 Optional = 2;
+@println("{}", Vec + Optional);
+```
+
+Tests: `lex_std_type_names_ok`
 
 **`lex.contextual`** `shared`, `lock`, `where` and `self` are words with a
 meaning only where the grammar expects them. Elsewhere they are ordinary names.
