@@ -387,7 +387,8 @@ impl ModuleArtifact {
         // to what the library actually declares (generated/synthetic items
         // with file id 0 are excluded too).
         let lib_file = lexer::register_source(&source_path, source_text);
-        let exports = collect_exports(program, lib_file);
+        let is_macos = crate::codegen::abi::target_is_macos(Some(&target_triple));
+        let exports = collect_exports(program, lib_file, is_macos);
         let active_cfg = Self::default_cfg_for_target(&target_triple);
         Self {
             module_name,
@@ -608,19 +609,22 @@ impl ModuleArtifact {
         found.or_else(|| candidates.into_iter().next())
     }
 
-    /// Where a library built next to the interface can be. `extensions` are
-    /// those of Unix and Windows. The target's own comes first, but `agsm`
-    /// writes `.o` for every target.
-    fn library_paths(&self, built: bool, mut extensions: [&str; 2]) -> Vec<PathBuf> {
-        if crate::codegen::abi::target_is_windows(self.target()) {
-            extensions.reverse();
-        }
+    /// Where a library built next to the interface can be. The target's own
+    /// extension comes first; `agsm` writes `.o` for every target.
+    fn library_paths(&self, built: bool, extensions: &[&str]) -> Vec<PathBuf> {
         let interface = self.artifact_path.iter().filter(|_| built);
-        interface.flat_map(|path| extensions.map(|extension| path.with_extension(extension))).collect()
+        interface
+            .flat_map(|path| extensions.iter().map(|extension| path.with_extension(extension)))
+            .collect()
     }
 
     pub fn static_library_path(&self) -> Option<PathBuf> {
-        let mut paths = self.library_paths(self.code_artifacts.has_static_library, ["o", "obj"]);
+        let extensions: &[&str] = if crate::codegen::abi::target_is_windows(self.target()) {
+            &["obj", "o"]
+        } else {
+            &["o", "obj"]
+        };
+        let mut paths = self.library_paths(self.code_artifacts.has_static_library, extensions);
         // A build tree keeps `agm/x.agm` beside `obj/x.o`.
         if let Some(object) = paths.iter().find(|path| path.extension().is_some_and(|extension| extension == "o"))
             && let (Some(dir), Some(file)) = (object.parent(), object.file_name())
@@ -632,7 +636,14 @@ impl ModuleArtifact {
     }
 
     pub fn shared_library_path(&self) -> Option<PathBuf> {
-        Self::existing(self.library_paths(self.code_artifacts.has_shared_library, ["so", "dll"]))
+        let extensions: &[&str] = if crate::codegen::abi::target_is_windows(self.target()) {
+            &["dll", "so"]
+        } else if crate::codegen::abi::target_is_macos(self.target()) {
+            &["dylib", "so"]
+        } else {
+            &["so", "dll"]
+        };
+        Self::existing(self.library_paths(self.code_artifacts.has_shared_library, extensions))
     }
 
     pub fn source_candidate_paths(&self) -> Vec<PathBuf> {
@@ -815,7 +826,7 @@ fn overloaded_names<'a>(items: &[&'a ast::Item]) -> Vec<&'a str> {
     overloaded
 }
 
-fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
+fn collect_exports(program: &ast::Program, lib_file: u32, is_macos: bool) -> Vec<ModuleExport> {
     let items: Vec<&ast::Item> = program
         .items
         .iter()
@@ -831,7 +842,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 let name = &func.name.name;
                 let link_name = pinned.unwrap_or_else(|| {
                     if !overloaded.contains(&name.as_str()) {
-                        return name.clone();
+                        return crate::mangling::plain_free_function_symbol(name, is_macos);
                     }
                     let ret = return_key(func.return_type.as_ref());
                     let params = param_keys(&func.parameters);

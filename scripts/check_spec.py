@@ -20,6 +20,9 @@ fail once it does, so that a fixed deviation is taken off the list:
     ```silver rejected="text"  is rejected, but should build
     ```silver wrong="8"        prints this, but should print something else
 
+`except-macos` after one of these modes skips the block on macOS, for a deviation
+that does not show there.
+
 A block without a `main(` is wrapped in one,
 below its leading imports.
 
@@ -45,13 +48,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "docs" / "spec"
 SAFETY = ROOT / "tests" / "safety"
 IS_WINDOWS = os.name == "nt"
+IS_MACOS = sys.platform == "darwin"
 
 RULE = re.compile(r"^(?:- )?\*\*`([a-z]+(?:\.[a-z0-9-]+)+)`\*\*")
 MENTION = re.compile(r"`([a-z]+(?:\.[a-z0-9-]+)+)`")
 LINK = re.compile(r"\]\((?:<([^>#]*)(?:#[^>]*)?>|([^)#\s]*)(?:#[^)]*)?)\)")
 FENCE = re.compile(r"^ {0,3}(`{3,})([^\s`]*)\s*([^`]*?)\s*$")
 MAIN = re.compile(r"^\s*(?:i32|void)\s+main\s*\(", re.MULTILINE)
-MODE = re.compile(r'^(run|trap|accepted|ignore|prints|error|rejected|wrong)(?:="(.*)")?$')
+MODE = re.compile(r'^(run|trap|accepted|ignore|prints|error|rejected|wrong)(?:="([^"]*)")?( except-macos)?$')
 # What a dotted name starts with when it is a module, a file or an expression.
 NOT_RULES = ("std", "silver", "a")
 TAKES_TEXT = ("prints", "error", "rejected", "wrong")
@@ -134,6 +138,8 @@ def finish(fence, problems):
     mode = MODE.match(mark[3])
     if not mode or (mode[1] in TAKES_TEXT) != (mode[2] is not None):
         problems.append(f"{where}: unknown block mode {mark[3]!r}")
+        return []
+    if mode[3] and IS_MACOS:
         return []
     return [Block(where, rule, mode[1], mode[2] or "", "\n".join(lines) + "\n")]
 

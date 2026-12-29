@@ -62,10 +62,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // every object keeps its own `.weak.<name>.*` copy and the link fails
             // with duplicate symbols. An `any` COMDAT deduplicates on COFF exactly
             // like linkonce_odr does on ELF (this is what Clang emits for C++
-            // inline functions).
-            let comdat = self.module.get_or_insert_comdat(fn_name);
-            comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
-            function.as_global_value().set_comdat(comdat);
+            // inline functions). Mach-O has no COMDATs: there, linkonce_odr
+            // lowers to a weak definition that ld64 coalesces on its own.
+            let triple = self.module.get_triple();
+            let triple = triple.as_str().to_str().unwrap_or("");
+            if !crate::codegen::abi::target_is_darwin(&triple.to_ascii_lowercase()) {
+                let comdat = self.module.get_or_insert_comdat(fn_name);
+                comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
+                function.as_global_value().set_comdat(comdat);
+            }
         } else if Self::is_private(visibility) {
             function.set_linkage(Linkage::Internal);
         } else {
@@ -122,12 +127,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // One resolved triple drives both the ABI handler and the module
         // triple: a windows triple must select Win64 struct passing, and the
         // default must be the host triple (not a hardcoded Linux triple).
-        let triple = options.target.map(str::to_string).unwrap_or_else(|| {
-            TargetMachine::get_default_triple()
-                .as_str()
-                .to_string_lossy()
-                .into_owned()
-        });
+        let triple = options
+            .target
+            .map(str::to_string)
+            .unwrap_or_else(crate::codegen::abi::host_target_triple);
         let debug = options.debug_info.then(|| {
             let (path, text) = input.source;
             let main_file_id = crate::lexer::register_source(&path.to_string_lossy(), text);
@@ -265,7 +268,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (mut generator, machine, triple) = LlvmIrGenerator::begin(&context, input)?;
         let elf = !crate::codegen::abi::target_is_windows(Some(&triple))
             && !crate::codegen::abi::target_is_wasm(Some(&triple))
-            && !triple.contains("apple");
+            && !crate::codegen::abi::target_is_darwin(&triple.to_ascii_lowercase());
         // Split objects rely on ELF symbol semantics and on bt_tables'
         // ELF writer for debug builds. Disable splitting under ASAN so
         // module-level sanitizer ctors and global redzone tables stay intact.
@@ -952,6 +955,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )
         };
         unsafe { FunctionValue::new(value) }.expect("intrinsic declaration is a FunctionValue")
+    }
+
+    /// True when this module targets macOS.
+    pub(super) fn is_macos_target(&self) -> bool {
+        crate::codegen::abi::target_is_macos(Some(
+            self.module.get_triple().as_str().to_str().unwrap_or(""),
+        ))
     }
 
     /// True when this module targets a WebAssembly triple.

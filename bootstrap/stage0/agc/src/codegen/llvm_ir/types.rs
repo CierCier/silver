@@ -359,14 +359,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(Some((struct_ty, pass)))
     }
 
-    /// The `sret`, `byval` and `alignstack` attributes of a C signature, by
-    /// LLVM parameter index. A function and every call of it carry the same
-    /// set: LLVM reads them from the call site for indirect calls.
+    /// The `sret`, `byval`, `alignstack` and integer extension attributes of
+    /// a C signature, by their place in the LLVM signature. A function and
+    /// every call of it carry the same set: LLVM reads them from the call site
+    /// for indirect calls.
     pub(crate) fn c_abi_attributes(
         &mut self,
         params: &[ast::Type],
         return_type: Option<&ast::Type>,
-    ) -> CodegenResult<Vec<(u32, Attribute)>> {
+    ) -> CodegenResult<Vec<(AttributeLoc, Attribute)>> {
         let target_data = self.target_data();
         let type_attribute =
             |context: &'ctx inkwell::context::Context, name: &str, ty: StructType<'ctx>| {
@@ -384,9 +385,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && let Some((struct_ty, StructPass::Indirect)) =
                 self.c_struct_pass(ret, AbiSlot::Result)?
         {
-            attributes.push((0, type_attribute(self.context, "sret", struct_ty)));
             attributes.push((
-                0,
+                AttributeLoc::Param(0),
+                type_attribute(self.context, "sret", struct_ty),
+            ));
+            attributes.push((
+                AttributeLoc::Param(0),
                 enum_attribute(
                     self.context,
                     "align",
@@ -395,8 +399,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
             offset = 1;
         }
+        if let Some(extension) = return_type.and_then(|ret| self.c_integer_extension(ret)) {
+            attributes.push((
+                AttributeLoc::Return,
+                enum_attribute(self.context, extension, 0),
+            ));
+        }
         for (index, param) in params.iter().enumerate() {
-            let index = index as u32 + offset;
+            let index = AttributeLoc::Param(index as u32 + offset);
+            if let Some(extension) = self.c_integer_extension(param) {
+                attributes.push((index, enum_attribute(self.context, extension, 0)));
+                continue;
+            }
             match self.c_struct_pass(param, AbiSlot::Argument)? {
                 Some((struct_ty, StructPass::ByVal)) => {
                     attributes.push((index, type_attribute(self.context, "byval", struct_ty)));
@@ -416,6 +430,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         Ok(attributes)
+    }
+
+    /// The LLVM attribute that extends the C integer `ty` to 32 bits, when the
+    /// target requires one. Narrow enums are already widened to `int`.
+    fn c_integer_extension(&self, ty: &ast::Type) -> Option<&'static str> {
+        let ast::TypeKind::Primitive(primitive) = ty.kind.as_ref() else {
+            return None;
+        };
+        if !self.abi_handler.as_deref()?.extends_narrow_integers() {
+            return None;
+        }
+        match primitive {
+            ast::PrimitiveType::I8 | ast::PrimitiveType::I16 => Some("signext"),
+            ast::PrimitiveType::Bool | ast::PrimitiveType::U8 | ast::PrimitiveType::U16 => {
+                Some("zeroext")
+            }
+            _ => None,
+        }
     }
 
     /// Whether a struct of type `ty` crosses a C call at `slot` as a pointer
@@ -730,7 +762,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(())
     }
 
-    /// Adds the C-ABI parameter attributes of `sig` to its declaration.
+    /// Adds the C-ABI attributes of `sig` to its declaration.
     pub(crate) fn apply_abi_attributes(
         &mut self,
         function: FunctionValue<'ctx>,
@@ -739,8 +771,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !matches!(sig.linkage, Some(ast::ExternLinkage::C)) {
             return Ok(());
         }
-        for (index, attribute) in self.c_abi_attributes(&sig.params, sig.return_type.as_ref())? {
-            function.add_attribute(AttributeLoc::Param(index), attribute);
+        for (location, attribute) in self.c_abi_attributes(&sig.params, sig.return_type.as_ref())? {
+            function.add_attribute(location, attribute);
         }
         Ok(())
     }

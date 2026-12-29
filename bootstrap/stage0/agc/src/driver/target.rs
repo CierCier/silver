@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::process::Command;
 
-use inkwell::targets::{InitializationConfig, Target, TargetMachine, TargetTriple};
+use inkwell::targets::{InitializationConfig, Target, TargetTriple};
 
-use crate::codegen::abi::{target_is_wasm, target_is_windows};
+use crate::codegen::abi::{host_target_triple, target_is_macos, target_is_wasm, target_is_windows};
 use crate::link::command_exists;
 
 /// The architecture a triple names, spelled like `std::env::consts::ARCH` and
@@ -55,10 +55,9 @@ pub(super) fn validate(target: &str) -> Result<(), String> {
         })
         .collect();
     available.sort();
-    let host = TargetMachine::get_default_triple();
+    let host = host_target_triple();
     Err(format!(
-        "unknown target triple `{target}`.\nhost triple: `{}`\navailable LLVM targets:{}",
-        host.as_str().to_str().unwrap_or("<unknown>"),
+        "unknown target triple `{target}`.\nhost triple: `{host}`\navailable LLVM targets:{}",
         available.concat()
     ))
 }
@@ -75,10 +74,14 @@ fn command_from_env(name: &str) -> Option<Command> {
 /// How to run `binary`, built for `target`, on this host. `SILVER_TEST_RUNNER`
 /// replaces the runner of a target the host cannot execute.
 pub(super) fn run_command(binary: &Path, target: Option<&str>) -> Result<Command, String> {
-    let arch = target.and_then(linux_arch).filter(|arch| *arch != std::env::consts::ARCH);
+    let arch = target
+        .filter(|triple| is_linux(triple))
+        .and_then(linux_arch)
+        .filter(|arch| *arch != std::env::consts::ARCH);
     let is_wasm = target_is_wasm(target);
     let is_windows = target_is_windows(target) && !cfg!(windows);
-    if !is_wasm && !is_windows && arch.is_none() {
+    let is_macos = target_is_macos(target) && !cfg!(target_os = "macos");
+    if !is_wasm && !is_windows && !is_macos && arch.is_none() {
         return Ok(Command::new(binary));
     }
     let runner = command_from_env("SILVER_TEST_RUNNER").map_or_else(
@@ -89,6 +92,10 @@ pub(super) fn run_command(binary: &Path, target: Option<&str>) -> Result<Command
                 command_from_env("WINE").ok_or_else(|| {
                     "cannot execute Windows binary on non-Windows host without runner; set SILVER_TEST_RUNNER (e.g. 'wine64') or WINE".to_string()
                 })
+            } else if is_macos {
+                Err(
+                    "cannot execute macOS binary on non-macOS host without runner; set SILVER_TEST_RUNNER".to_string(),
+                )
             } else {
                 // Another Linux architecture runs under qemu user mode.
                 let arch = arch.unwrap_or_default();

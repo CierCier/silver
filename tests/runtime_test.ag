@@ -62,6 +62,13 @@ struct CDiv { i32 quot; i32 rem; }
 struct CLongDiv { i64 quot; i64 rem; }
 extern "C" CDiv div(i32 numerator, i32 denominator);
 extern "C" CLongDiv lldiv(i64 numerator, i64 denominator);
+// These take an `int` in C. Apple's arm64 ABI makes the caller extend a
+// narrower integer to 32 bits, so they show whether that happened.
+#[link_name("abs")]
+extern "C" i32 c_abs_narrow(i16 value);
+#[link_name("toupper")]
+extern "C" i32 c_toupper_narrow(u8 value);
+volatile i64 g_wide = 0x1234FFFB; // low 16 bits: -5
 
 i64 reference_comparisons = 0;
 i32 compare_reference_values(&i32 left, &i32 right) {
@@ -146,6 +153,11 @@ i32 main() {
         CLongDiv large = lldiv(-47, 10);
         assert_eq_i64(-4, large.quot, "C struct result in two registers: quotient");
         assert_eq_i64(-7, large.rem, "C struct result in two registers: remainder");
+        if (@cfg(os.macos)) {
+            assert_eq_i32(5, c_abs_narrow((i16)g_wide), "C receives an i16 sign-extended");
+            g_wide = 0x12345561; // low 8 bits: 'a'
+            assert_eq_i32(65, c_toupper_narrow((u8)g_wide), "C receives a u8 zero-extended");
+        }
         // Observe C default promotions through sprintf's va_list consumer.
         u8 formatted[64];
         i32 formatted_len = sprintf(&formatted[0], "%d %d %d %d %d %d %.1f %s",

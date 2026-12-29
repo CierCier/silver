@@ -93,9 +93,10 @@ i32 main() {
 }
 ```
 
-**`D11`** `expr.arith`: `%` on floating-point numbers does not link.
+**`D11`** `expr.arith`: `%` on floating-point numbers does not link, except on
+macOS, where every program links the C library that has `fmod`.
 
-```silver rejected="fmod"
+```silver rejected="fmod" except-macos
 f64 a = 5.5;
 f64 b = 2.0;
 @println("{}", a % b);

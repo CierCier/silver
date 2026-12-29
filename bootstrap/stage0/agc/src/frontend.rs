@@ -28,7 +28,6 @@ use crate::symbol_table::CompilerSymbolTable;
 use crate::template_facts::{self, TemplateFacts};
 use crate::{cfg, lexer, parser, profiler};
 use crate::types::{Type, TypeContext, field_offsets, parse_struct_attributes, struct_layout};
-use inkwell::targets::TargetMachine;
 use rustc_hash::FxHashMap;
 
 /// What the caller decides about one compilation unit. The loader carries the
@@ -218,7 +217,7 @@ impl Frontend {
 }
 
 pub(crate) fn host_triple() -> String {
-    TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
+    crate::codegen::abi::host_target_triple()
 }
 
 /// A phase that reports errors ends the analysis: later phases assume its

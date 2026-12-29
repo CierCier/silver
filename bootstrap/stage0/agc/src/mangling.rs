@@ -85,6 +85,117 @@ fn variadic_marker(variadic: bool) -> &'static str {
     if variadic { "..." } else { "" }
 }
 
+/// The libSystem functions that `std/sys/os_macos.ag` calls, sorted.
+const LIBSYSTEM_NAMES: &[&str] = &[
+    "_NSGetExecutablePath",
+    "__error",
+    "__getdirentries64",
+    "_exit",
+    "accept",
+    "bind",
+    "chdir",
+    "clock_gettime",
+    "close",
+    "connect",
+    "dup",
+    "dup2",
+    "execve",
+    "faccessat",
+    "fcntl",
+    "fork",
+    "fstat",
+    "fstatat",
+    "fsync",
+    "ftruncate",
+    "getcwd",
+    "getentropy",
+    "getpeername",
+    "getpid",
+    "getppid",
+    "getsockname",
+    "getsockopt",
+    "ioctl",
+    "isatty",
+    "kevent",
+    "kill",
+    "kqueue",
+    "listen",
+    "lseek",
+    "mach_vm_region",
+    "mkdirat",
+    "mmap",
+    "mprotect",
+    "munmap",
+    "nanosleep",
+    "openat",
+    "os_sync_wait_on_address",
+    "os_sync_wait_on_address_with_timeout",
+    "os_sync_wake_by_address_all",
+    "os_sync_wake_by_address_any",
+    "pipe",
+    "poll",
+    "pread",
+    "preadv",
+    "proc_pidfdinfo",
+    "pthread_attr_destroy",
+    "pthread_attr_init",
+    "pthread_attr_setstacksize",
+    "pthread_create",
+    "pthread_exit",
+    "pthread_join",
+    "pthread_sigmask",
+    "pthread_threadid_np",
+    "pwrite",
+    "pwritev",
+    "read",
+    "readlinkat",
+    "readv",
+    "realpath",
+    "recvfrom",
+    "renameat",
+    "sched_yield",
+    "sendto",
+    "setpgid",
+    "setsid",
+    "setsockopt",
+    "shutdown",
+    "sigaction",
+    "socket",
+    "socketpair",
+    "sysctlbyname",
+    "task_info",
+    "unlinkat",
+    "wait4",
+    "write",
+    "writev",
+];
+
+pub fn is_libsystem_name(name: &str) -> bool {
+    LIBSYSTEM_NAMES.binary_search(&name).is_ok()
+}
+
+/// Ends the symbol of a function that would otherwise take a libSystem name.
+const LIBSYSTEM_CLASH_SUFFIX: &str = ".silver";
+
+/// The symbol of a free function with one signature: its name. On macOS a
+/// program's own `read` would replace the libSystem function std calls, so
+/// those names get a suffix. The rule looks at nothing but the name and the
+/// target, so every module agrees on the symbol.
+pub fn plain_free_function_symbol(name: &str, is_macos: bool) -> String {
+    if is_macos && is_libsystem_name(name) {
+        format!("{name}{LIBSYSTEM_CLASH_SUFFIX}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// The source name behind a symbol of [`plain_free_function_symbol`].
+pub fn plain_free_function_name(symbol: &str) -> &str {
+    symbol
+        .strip_suffix(LIBSYSTEM_CLASH_SUFFIX)
+        .unwrap_or(symbol)
+}
+
 /// Canonical hash key for a (non-generic) free function.
 pub fn free_function_key(
     name: &str,
@@ -197,4 +308,33 @@ pub fn method_symbol(
         key.push_str(declaration);
     }
     format!("{owner}__{method}__{}", signature_hash(&key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn libsystem_names_are_those_the_macos_seam_binds() {
+        let seam = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../std/sys/os_macos.ag"
+        ));
+        let mut bound: Vec<&str> = seam
+            .split("#[link_name(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+            .collect();
+        bound.sort_unstable();
+        bound.dedup();
+        assert_eq!(bound, LIBSYSTEM_NAMES);
+    }
+
+    #[test]
+    fn only_macos_renames_libsystem_names() {
+        assert_eq!(plain_free_function_symbol("read", true), "read.silver");
+        assert_eq!(plain_free_function_symbol("read", false), "read");
+        assert_eq!(plain_free_function_symbol("reader", true), "reader");
+        assert_eq!(plain_free_function_name("read.silver"), "read");
+    }
 }

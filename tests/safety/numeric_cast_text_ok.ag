@@ -10,17 +10,19 @@ i32 main() {
     if (digits.to_str() != "42" || flag.to_str() != "true") { return 6; }
     if (f64("-12.5").unwrap() != -12.5 || !f32("2x").failed()) { return 7; }
     if (i64(digits).unwrap() != 42 || digits.to_str() != "42") { return 8; }
-    if (f80("1.5").unwrap() != (f80)1.5) { return 9; }
     if (f64(" 1.5").unwrap_err() != CastError.InvalidText) { return 10; }
     if (f64("1.5 ").unwrap_err() != CastError.InvalidText) { return 11; }
     if (f64("1e999999999").unwrap_err() != CastError.OutOfRange) { return 12; }
     f32 single = f32("1.00000005960464477539062500000000000001").unwrap();
     if (*(u32*)&single != 1065353217) { return 13; }
-    f80 wide = f80("1.000000000000000000108420217248550443400745280086994171142578125").unwrap();
-    if (*(u64*)&wide != 9223372036854775809) { return 14; }
-    f80 tiny = f80("4e-4951").unwrap();
-    if (*(u64*)&tiny != 1) { return 15; }
-    if (f80("1e4933").unwrap_err() != CastError.OutOfRange) { return 16; }
+    if (@cfg(arch.x86_64)) { // f80 exists only there
+        if (f80("1.5").unwrap() != (f80)1.5) { return 9; }
+        f80 wide = f80("1.000000000000000000108420217248550443400745280086994171142578125").unwrap();
+        if (*(u64*)&wide != 9223372036854775809) { return 14; }
+        f80 tiny = f80("4e-4951").unwrap();
+        if (*(u64*)&tiny != 1) { return 15; }
+        if (f80("1e4933").unwrap_err() != CastError.OutOfRange) { return 16; }
+    }
     f32 least = f32("1e-45").unwrap();
     if (*(u32*)&least != 1) { return 17; }
     if (i8("128x").unwrap_err() != CastError.InvalidText) { return 18; }

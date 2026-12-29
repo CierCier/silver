@@ -80,4 +80,104 @@ i64 syscall6(i64 num, i64 arg1, i64 arg2, i64 arg3, i64 arg4, i64 arg5, i64 arg6
     return asm("syscall", [num, arg1, arg2, arg3, arg4, arg5, arg6]);
 }
 }
+} else if (@cfg(os.macos)) {
+/// Raw Darwin syscalls (aarch64). The compiler binds the number to x8 and
+/// the arguments to x0..x5; Darwin takes the number in x16 and reports a
+/// failure by setting the carry flag with a positive errno in x0. The
+/// wrappers return the Linux convention instead: the result, or a negated
+/// Linux errno in -4095..-1. Apple does not keep syscall numbers or
+/// conventions stable; std itself calls libSystem (std/sys/os_macos.ag).
+/// Numbers: std.sys.darwin_syscalls (`SYSCALL`).
+
+import std.sys.darwin_syscalls;
+import std.sys.os;
+
+/// Maps a raw Darwin result (negated Darwin errno on failure) to Linux's.
+i64 darwin_syscall_result(i64 r) {
+    if (r < 0 && r > -4096) {
+        return -mac_errno_to_linux(-r);
+    }
+    return r;
+}
+
+/// True for the syscalls that return two values (pipe's two descriptors,
+/// fork's pid and child flag in x1), which these one-result wrappers would
+/// truncate: closing pipe's one visible descriptor would leak the other.
+/// Callers use `sys_pipe` / `sys_fork`, which go through libSystem. XNU
+/// dispatches on the low 16 bits of x16 (a negative value is a Mach trap),
+/// so any number outside 1..0xFFFF is refused too rather than aliasing one
+/// of these; 0 is the indirect `syscall`, which takes its number from x0.
+bool darwin_two_result(i64 num) {
+    if (num <= 0 || num > 0xFFFF) {
+        return true;
+    }
+    return num == (i64)SYSCALL.PIPE || num == (i64)SYSCALL.FORK || num == (i64)SYSCALL.VFORK;
+}
+
+/// Performs a 0-argument syscall.
+i64 syscall0(i64 num) {
+    if (darwin_two_result(num)) {
+        return -38; // ENOSYS
+    }
+    return darwin_syscall_result(asm("mov x16, x8\n svc #0x80\n b.cc 1f\n neg x0, x0\n 1:", [num], ["x1", "x16"]));
+}
+
+/// Performs a 1-argument syscall.
+i64 syscall1(i64 num, i64 arg1) {
+    if (darwin_two_result(num)) {
+        return -38; // ENOSYS
+    }
+    return darwin_syscall_result(asm("mov x16, x8\n svc #0x80\n b.cc 1f\n neg x0, x0\n 1:", [num, arg1], ["x1", "x16"]));
+}
+
+// With two or more arguments x1 is an input, which LLVM assumes the asm
+// preserves, but Darwin may return a second value there (fork, pipe). The
+// asm saves x1 in x17 across the trap and restores it before the carry
+// test (mov leaves the flags alone); the second value is discarded.
+
+/// Performs a 2-argument syscall.
+i64 syscall2(i64 num, i64 arg1, i64 arg2) {
+    if (darwin_two_result(num)) {
+        return -38; // ENOSYS
+    }
+    if (num == (i64)SYSCALL.GETPRIORITY) {
+        // A nice value of -1..-20 is a successful result that the
+        // negative-errno convention cannot carry; return Linux's raw
+        // encoding, 20 - nice (1..40), instead.
+        return darwin_syscall_result(asm("mov x16, x8\n mov x17, x1\n svc #0x80\n mov x1, x17\n b.cs 2f\n mov x9, #20\n sub x0, x9, x0\n b 1f\n 2:\n neg x0, x0\n 1:", [num, arg1, arg2], ["x9", "x16", "x17"]));
+    }
+    return darwin_syscall_result(asm("mov x16, x8\n mov x17, x1\n svc #0x80\n mov x1, x17\n b.cc 1f\n neg x0, x0\n 1:", [num, arg1, arg2], ["x16", "x17"]));
+}
+
+/// Performs a 3-argument syscall.
+i64 syscall3(i64 num, i64 arg1, i64 arg2, i64 arg3) {
+    if (darwin_two_result(num)) {
+        return -38; // ENOSYS
+    }
+    return darwin_syscall_result(asm("mov x16, x8\n mov x17, x1\n svc #0x80\n mov x1, x17\n b.cc 1f\n neg x0, x0\n 1:", [num, arg1, arg2, arg3], ["x16", "x17"]));
+}
+
+/// Performs a 4-argument syscall.
+i64 syscall4(i64 num, i64 arg1, i64 arg2, i64 arg3, i64 arg4) {
+    if (darwin_two_result(num)) {
+        return -38; // ENOSYS
+    }
+    return darwin_syscall_result(asm("mov x16, x8\n mov x17, x1\n svc #0x80\n mov x1, x17\n b.cc 1f\n neg x0, x0\n 1:", [num, arg1, arg2, arg3, arg4], ["x16", "x17"]));
+}
+
+/// Performs a 5-argument syscall.
+i64 syscall5(i64 num, i64 arg1, i64 arg2, i64 arg3, i64 arg4, i64 arg5) {
+    if (darwin_two_result(num)) {
+        return -38; // ENOSYS
+    }
+    return darwin_syscall_result(asm("mov x16, x8\n mov x17, x1\n svc #0x80\n mov x1, x17\n b.cc 1f\n neg x0, x0\n 1:", [num, arg1, arg2, arg3, arg4, arg5], ["x16", "x17"]));
+}
+
+/// Performs a 6-argument syscall.
+i64 syscall6(i64 num, i64 arg1, i64 arg2, i64 arg3, i64 arg4, i64 arg5, i64 arg6) {
+    if (darwin_two_result(num)) {
+        return -38; // ENOSYS
+    }
+    return darwin_syscall_result(asm("mov x16, x8\n mov x17, x1\n svc #0x80\n mov x1, x17\n b.cc 1f\n neg x0, x0\n 1:", [num, arg1, arg2, arg3, arg4, arg5, arg6], ["x16", "x17"]));
+}
 }

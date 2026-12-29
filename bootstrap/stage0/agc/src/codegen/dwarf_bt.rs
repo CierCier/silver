@@ -18,7 +18,7 @@
 //! Addresses in the object are `.text`-relative; absolute relocations
 //! (`R_X86_64_64`/`_32`, `R_AARCH64_ABS64`/`ABS32`) against the debug
 //! sections are applied (they carry the section symbol's value plus the
-//! addend).
+//! addend). COFF and Mach-O objects are read into the same shape.
 
 use rustc_hash::FxHashMap as HashMap;
 use rustc_hash::FxHashSet as HashSet;
@@ -169,7 +169,7 @@ struct ElfSym {
     size: u64,
     is_func: bool,
     defined: bool,
-    /// COFF only: 1-based section number (0 = undefined).
+    /// Section number (0 = undefined); COFF and Mach-O count from 1.
     section: i16,
 }
 
@@ -555,9 +555,185 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
     })
 }
 
-/// Parse either container: ELF (Linux) or COFF (Windows).
+// ---------------------------------------------------------------------------
+// Mach-O (64-bit) container: macOS objects. Symbol values are addresses in
+// the object, which no two sections share, and lose C's leading underscore.
+// Debug sections take their ELF names.
+// ---------------------------------------------------------------------------
+
+const MACHO_MAGIC_64: u32 = 0xfeed_facf;
+const MACHO_CPU_ARM64: u32 = 0x0100_000c;
+const MACHO_CPU_X86_64: u32 = 0x0100_0007;
+const MACHO_LC_SYMTAB: u32 = 0x2;
+const MACHO_LC_SEGMENT_64: u32 = 0x19;
+/// `S_ATTR_PURE_INSTRUCTIONS`: the section holds only code.
+const MACHO_CODE_SECTION: u32 = 0x8000_0000;
+/// `N_STAB`, `N_TYPE` and `N_SECT` of a symbol's type byte.
+const MACHO_STAB_MASK: u8 = 0xe0;
+const MACHO_TYPE_MASK: u8 = 0x0e;
+const MACHO_IN_SECTION: u8 = 0x0e;
+
+fn macho_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
+    struct Sec {
+        name: String,
+        addr: u64,
+        size: usize,
+        offset: usize,
+        reloc_ptr: usize,
+        reloc_count: usize,
+        is_code: bool,
+    }
+    let fixed_name = |bytes: [u8; 16]| string_at(&[&bytes[..], &[0]].concat(), 0);
+
+    let mut r = Reader::new(data);
+    if r.u32()? != MACHO_MAGIC_64 {
+        return None;
+    }
+    let machine = match r.u32()? {
+        MACHO_CPU_ARM64 => EM_AARCH64,
+        MACHO_CPU_X86_64 => EM_X86_64,
+        _ => return None,
+    };
+    r.skip(4 + 4); // cpusubtype, filetype
+    let command_count = r.u32()?;
+    r.skip(4 + 4 + 4); // sizeofcmds, flags, reserved
+
+    let mut secs: Vec<Sec> = Vec::new();
+    let mut symtab = None;
+    let mut command_start = r.pos;
+    for _ in 0..command_count {
+        let mut cr = Reader::new(data.get(command_start..)?);
+        let command = cr.u32()?;
+        let command_size = cr.u32()? as usize;
+        if command == MACHO_LC_SYMTAB {
+            let mut field = || Some(cr.u32()? as usize);
+            symtab = Some((field()?, field()?, field()?));
+        } else if command == MACHO_LC_SEGMENT_64 {
+            cr.skip(16 + 4 * 8 + 2 * 4); // segname, addresses and sizes, protections
+            let section_count = cr.u32()?;
+            cr.skip(4); // flags
+            for _ in 0..section_count {
+                let name = fixed_name(cr.array()?);
+                cr.skip(16); // segname
+                let addr = cr.u64()?;
+                let size = cr.u64()? as usize;
+                let offset = cr.u32()? as usize;
+                cr.skip(4); // align
+                let reloc_ptr = cr.u32()? as usize;
+                let reloc_count = cr.u32()? as usize;
+                let is_code = cr.u32()? & MACHO_CODE_SECTION != 0;
+                cr.skip(3 * 4); // reserved
+                secs.push(Sec {
+                    name,
+                    addr,
+                    size,
+                    offset,
+                    reloc_ptr,
+                    reloc_count,
+                    is_code,
+                });
+            }
+        }
+        command_start = command_start.checked_add(command_size)?;
+    }
+
+    let (symbols_off, symbol_count, strings_off) = symtab?;
+    let strings = data.get(strings_off..)?;
+    let mut symbols = Vec::with_capacity(symbol_count);
+    for i in 0..symbol_count {
+        let mut sr = Reader::new(data.get(symbols_off + i * 16..)?);
+        let name = string_at(strings, sr.u32()? as usize);
+        let ty = sr.u8()?;
+        let section = sr.u8()?;
+        sr.skip(2); // desc
+        let value = sr.u64()?;
+        let defined = ty & MACHO_STAB_MASK == 0 && ty & MACHO_TYPE_MASK == MACHO_IN_SECTION;
+        // Without the underscore it is an assembler label such as `ltmp0`.
+        let source_name = name.strip_prefix('_');
+        let in_code = usize::from(section)
+            .checked_sub(1)
+            .and_then(|index| secs.get(index))
+            .is_some_and(|sec| sec.is_code);
+        symbols.push(ElfSym {
+            is_func: defined && in_code && source_name.is_some(),
+            name: source_name.unwrap_or(&name).to_string(),
+            value,
+            size: 0,
+            defined,
+            section: i16::from(section),
+        });
+    }
+
+    // Symbols have no size: a function ends where the next one, or its
+    // section, does.
+    let mut starts: Vec<(i16, u64)> = symbols
+        .iter()
+        .filter(|symbol| symbol.is_func)
+        .map(|symbol| (symbol.section, symbol.value))
+        .collect();
+    starts.sort_unstable();
+    for symbol in symbols.iter_mut().filter(|symbol| symbol.is_func) {
+        let sec = &secs[symbol.section as usize - 1];
+        let next = starts.partition_point(|&start| start <= (symbol.section, symbol.value));
+        let end = match starts.get(next) {
+            Some(&(section, value)) if section == symbol.section => value,
+            _ => sec.addr + sec.size as u64,
+        };
+        symbol.size = end.saturating_sub(symbol.value);
+    }
+
+    // A relocation against a section leaves the final address in place, so
+    // only those against a symbol add to the bytes there.
+    let mut relocations = HashMap::default();
+    for sec in &secs {
+        for i in 0..sec.reloc_count {
+            let mut rr = Reader::new(data.get(sec.reloc_ptr + i * 8..)?);
+            let address = rr.u32()? as usize;
+            let info = rr.u32()?;
+            let is_external = info & (1 << 27) != 0;
+            let is_unsigned = info >> 28 == 0; // ARM64_RELOC_UNSIGNED, X86_64_RELOC_UNSIGNED
+            if is_external
+                && is_unsigned
+                && let Some(symbol) = symbols.get((info & 0x00ff_ffff) as usize)
+            {
+                relocations.insert(sec.offset + address, symbol.value);
+            }
+        }
+    }
+
+    // Symbols count sections from 1. A code section's offset is where address
+    // 0 would be in the file, because symbol values are addresses.
+    let unnumbered = ElfSection {
+        name: String::new(),
+        offset: 0,
+        size: 0,
+    };
+    let sections = secs.into_iter().map(|sec| ElfSection {
+        name: sec
+            .name
+            .strip_prefix("__debug_")
+            .map_or_else(|| sec.name.clone(), |name| format!(".debug_{name}")),
+        offset: if sec.is_code {
+            sec.offset.saturating_sub(sec.addr as usize)
+        } else {
+            sec.offset
+        },
+        size: sec.size,
+    });
+    Some(ObjectFile {
+        data,
+        machine,
+        sections: std::iter::once(unnumbered).chain(sections).collect(),
+        symbols,
+        relocations,
+    })
+}
+
+/// Parses any container: ELF (Linux), Mach-O (macOS) or COFF (Windows).
 fn object_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
-    elf_parse(data).or_else(|| coff_parse(data))
+    elf_parse(data)
+        .or_else(|| macho_parse(data))
+        .or_else(|| coff_parse(data))
 }
 
 impl<'a> ObjectFile<'a> {
