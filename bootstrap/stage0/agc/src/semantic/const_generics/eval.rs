@@ -784,13 +784,23 @@ impl Engine {
                             .types
                             .get(&id.name)
                             .cloned()
-                            .or_else(|| env.locals.get(&id.name)?.clone())
+                            .or_else(|| env.locals.get(&id.name).and_then(Clone::clone))
+                            .or_else(|| {
+                                self.globals
+                                    .get(&id.name)
+                                    .filter(|g| !g.visibility.is_inaccessible_from(id.span.file))
+                                    .map(|g| g.item.var_type.clone())
+                            })
+                            .or_else(|| self.aliases.get(&id.name).cloned())
                             .or_else(|| {
                                 crate::types::parse_primitive_name(&id.name)
                                     .map(|p| primitive(p, s))
                             })
                             .ok_or_else(|| error(s, msg::UNKNOWN))?,
-                        _ => sub(x, None)?.ty,
+                        _ => self
+                            .static_type(x, None, env)
+                            .or_else(|| sub(x, None).ok().map(|v| v.ty))
+                            .ok_or_else(|| error(s, msg::UNKNOWN))?,
                     },
                     _ => return fail(s, msg::UNSUPPORTED),
                 };

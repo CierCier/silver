@@ -1092,8 +1092,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(normalized.as_basic_value_enum())
     }
 
-    /// The LLVM type `@size`/`@align` ask about: a type name, else the type of
-    /// the value the operand evaluates to.
+    /// The LLVM type `@size`/`@align` ask about: a type name, else the static
+    /// type of the operand expression without evaluating it.
     fn layout_query_type(
         &mut self,
         name: &str,
@@ -1106,20 +1106,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expr.span,
             ));
         };
-        let named = match operand.kind.as_ref() {
-            ast::ExpressionKind::TypeName(ty) => return self.lower_basic_type(ty),
-            ast::ExpressionKind::Identifier(ident) => match Self::primitive_named(&ident.name) {
-                Some(ty) => return self.lower_basic_type(&ty),
-                None => Some(named_type(&ident.name, ident.span, expr.span)),
-            },
-            _ => None,
+        let ast_ty = match operand.kind.as_ref() {
+            ast::ExpressionKind::TypeName(ty) => ty.clone(),
+            ast::ExpressionKind::Identifier(ident) => {
+                if let Some(ty) = Self::primitive_named(&ident.name) {
+                    ty
+                } else if let Some(ty) = self.lookup_value_type(&ident.name) {
+                    ty
+                } else if let Some(ty) = self.recorded_expr_type(operand) {
+                    ty
+                } else {
+                    named_type(&ident.name, ident.span, expr.span)
+                }
+            }
+            _ => self
+                .recorded_expr_type(operand)
+                .or_else(|| self.resolve_argument_type(operand))
+                .or_else(|| self.resolve_receiver_type(operand))
+                .ok_or_else(|| {
+                    CodegenError::with_span(
+                        format!("cannot determine {name}: operand has no known type"),
+                        operand.span,
+                    )
+                })?,
         };
-        if let Some(named) = named
-            && let Ok(ty) = self.lower_basic_type(&named)
-        {
-            return Ok(ty);
-        }
-        Ok(self.emit_expression_value(operand)?.get_type())
+        self.lower_basic_type(&ast_ty)
     }
 
     pub(crate) fn size_codegen(

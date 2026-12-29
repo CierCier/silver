@@ -1958,7 +1958,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::MacroCall { name, .. } => match name.name.as_str() {
                 "json" => Some(primitive_type(ast::PrimitiveType::Str, expr.span)),
                 "format" => Some(named_type("String", None, expr.span)),
-                "hash" | "align" => Some(primitive_type(ast::PrimitiveType::I64, expr.span)),
+                "hash" | "size" | "align" => Some(primitive_type(ast::PrimitiveType::I64, expr.span)),
                 _ => None,
             },
             _ => None,

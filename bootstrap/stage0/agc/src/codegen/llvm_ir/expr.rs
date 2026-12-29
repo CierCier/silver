@@ -897,6 +897,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
             }
+            ast::ExpressionKind::MacroCall { name, args } if name.name == "size" => {
+                self.size_codegen(expr, args)?
+            }
+            ast::ExpressionKind::MacroCall { name, args } if name.name == "align" => {
+                self.align_codegen(expr, args)?
+            }
             ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
                 if target.is_int_type() =>
             {

@@ -151,6 +151,19 @@ i32 main() {
 type, or of the type of a value. The value is not evaluated. The result is an
 `i64`, or the 64-bit or wider integer type that the context expects.
 
+```silver prints="20 4 8 0"
+i32 calls = 0;
+i64 bump() { calls += 1; return 0; }
+i32 main() {
+    i32 cells[5];
+    i64 result_size = @size(bump());
+    @println("{} {} {} {}", @size(cells), @align(cells), result_size, calls);
+    return 0;
+}
+```
+
+Tests: `size_align_*`
+
 **`type.recursive`** A type cannot contain itself by value, directly or through
 other types. Use a pointer or an owning container.
 

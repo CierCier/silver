@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: size_align_void.ag:9:13: cannot determine size of type void
+// error: size_align_void.ag:10:13: cannot determine alignment of type void
+// error: size_align_void.ag:11:13: cannot determine size of type void
+//
+void nothing() {}
+
+i32 main() {
+    i64 a = @size(void);
+    i64 b = @align(void);
+    i64 c = @size(nothing());
+    return i32.low_bits(a + b + c);
+}

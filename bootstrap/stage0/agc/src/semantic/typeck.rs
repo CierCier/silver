@@ -4426,12 +4426,32 @@ impl TypeChecker {
             );
             return Type::Unknown;
         };
-        // A generic type param like T is resolved during monomorphization.
-        if part(self.type_ctx.layout_of(&ty)).is_some() || matches!(ty, Type::Named { .. }) {
+        if matches!(ty, Type::Unit | Type::Primitive(ast::PrimitiveType::Void)) {
+            self.error(format!("cannot determine {what_of} type void"), expr.span);
+            return Type::Unknown;
+        }
+        if !inner_expr.ty.is_set() && ty != Type::Unknown {
+            set_expression_type(inner_expr, ty.clone());
+        }
+        // A named type (struct/enum/type parameter) or a compound type
+        // containing one (e.g. `Pair[5]`, `T[3]`, `[T, i32]`) resolves its
+        // exact ABI layout at monomorphization / codegen.
+        if part(self.type_ctx.layout_of(&ty)).is_some() || Self::has_deferred_layout(&ty) {
             Type::Primitive(ast::PrimitiveType::I64)
         } else {
             self.error(format!("cannot determine {what_of} type {ty}"), expr.span);
             Type::Unknown
+        }
+    }
+
+    fn has_deferred_layout(ty: &Type) -> bool {
+        match ty {
+            Type::Named { .. } => true,
+            Type::Array { element, .. } | Type::Optional { inner: element } => {
+                Self::has_deferred_layout(element)
+            }
+            Type::Tuple(items) => items.iter().any(Self::has_deferred_layout),
+            _ => false,
         }
     }
 
@@ -4819,6 +4839,9 @@ impl TypeChecker {
                 if let Some(ty) = self.lookup_type(&ident.name) {
                     return Some(ty);
                 }
+                if let Some(alias) = self.type_aliases.get(&ident.name).cloned() {
+                    return Some(self.type_from_ast(&alias));
+                }
                 if self.known_types.contains(&ident.name) {
                     return Some(Type::Named {
                         path: vec![ident.name.clone()],
@@ -4827,7 +4850,7 @@ impl TypeChecker {
                 }
                 None
             }
-            ast::ExpressionKind::TypeName(ty) => Some(Type::from_ast(ty)),
+            ast::ExpressionKind::TypeName(ty) => Some(self.type_from_ast(ty)),
             _ => {
                 let inner_ty = self.check_expr(expr, None);
                 if inner_ty != Type::Unknown {
