@@ -1,0 +1,19 @@
+// safety: run-pass
+// flags: --no-cache
+import tests.safety.modules.lifetimes;
+
+&'a i32 first<'a, 'b>(&'a i32 x, &'b i32 _y) where 'b: 'a { return x; }
+
+struct Boxed<T> { T value; }
+impl<'a> Boxed<T> {
+    &'b T pick<'b>(&self, &'b T x) { return x; }
+}
+
+i32 main() {
+    i32 a = 37;
+    i32 b = 5;
+    View v = { .value = same(&a) };
+    if (v.plus(&b) != 42 || v.add(&b) != 42) { return 1; }
+    Boxed<i32> box = { .value = b };
+    return *box.pick(first(v.get(), &b)) - 37;
+}

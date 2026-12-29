@@ -479,7 +479,7 @@ impl<'t> Parser<'t> {
     /// takes them.
     pub(super) fn header(&mut self) -> Result<Option<ast::Generics>, ParseError> {
         let generics = self.generics()?;
-        self.where_clause(generics)
+        self.finish_generics(generics)
     }
 
     pub(super) fn generics(&mut self) -> Result<Option<ast::Generics>, ParseError> {
@@ -666,11 +666,13 @@ impl<'t> Parser<'t> {
         matches!(self.peek(), Some(Token::Identifier(word)) if word == "where")
     }
 
-    /// Adds the `where` clause at the cursor, if any, to `generics`.
-    pub(super) fn where_clause(
+    /// Reads the optional `where` clause. A declaration with only lifetime
+    /// parameters and lifetime bounds needs no specialization (`borrow.lifetime`).
+    pub(super) fn finish_generics(
         &mut self,
         generics: Option<ast::Generics>,
     ) -> Result<Option<ast::Generics>, ParseError> {
+        let generics = generics.filter(|g| g.params.iter().any(|p| !matches!(p, ast::GenericParam::Lifetime(_))));
         if !self.at_where() {
             return Ok(generics);
         }
@@ -685,6 +687,14 @@ impl<'t> Parser<'t> {
         }
         if predicates.is_empty() {
             return self.error_at(self.tokens[start].span, msg::WHERE_CLAUSE_REQUIRES_PREDICATE);
+        }
+        // A trait default can consume the type bounds when copied into an
+        // impl. A leftover lifetime bound must not make the copy a template.
+        if generics.is_none() {
+            predicates.retain(|p| matches!(p, ast::WherePredicate::Type { .. }));
+            if predicates.is_empty() {
+                return Ok(None);
+            }
         }
         let clause = ast::WhereClause {
             predicates,

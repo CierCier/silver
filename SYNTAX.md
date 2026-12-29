@@ -205,6 +205,15 @@ void keep() {
 }
 ```
 
+A lifetime name documents a borrow. Callers omit it, and the same escape
+checks apply as for a plain reference.
+
+```silver
+&i32 same<'a>(&'a i32 x) { return x; }
+i32 read(&i32 a) { return *same(a); }
+&i32 bad() { i32 a = 7; return same(&a); }  // error: a dies with bad
+```
+
 A semantic reference to a raw-pointer variable, such as `&slot` or `&mut slot`,
 borrows that variable's storage. It cannot outlive the variable, and a live mutable
 borrow prevents reassignment of the slot. Access through a raw pointee, such as

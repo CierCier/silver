@@ -1,0 +1,18 @@
+&i32 same<'a>(&'a i32 x) { return x; }
+
+struct View<'a> { &'a i32 value; }
+enum Reading<'a> { Found(&'a i32); Missing; }
+
+impl<'a> View {
+    &'a i32 get(&self) { return self.value; }
+    i32 plus<'b>(&self, &'b i32 n) { return *self.value + *n; }
+}
+
+trait Read<'a> {
+    i32 read(&self);
+    i32 add<'b>(&self, &'b i32 n) where 'b: 'a, Self{Read} { return self.read() + *n; }
+}
+
+impl<'a> Read for View {
+    i32 read(&self) { return *self.value; }
+}
