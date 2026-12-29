@@ -29,12 +29,6 @@ complex numbers, but no program can use them.
 c64 z = 3.5i;
 ```
 
-**`D14`** Expressions cannot nest deeper than 16 levels.
-
-```silver rejected="expression nesting exceeds maximum depth"
-i32 a = (((((((((((((((((1)))))))))))))))));
-```
-
 **`D18`** `lex.ident`: the compiler checks a name byte by byte, so it accepts some
 letters outside ASCII after the first one. It accepts `fê` and rejects `fé`.
 

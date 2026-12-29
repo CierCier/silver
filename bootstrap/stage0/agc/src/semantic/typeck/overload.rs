@@ -614,6 +614,7 @@ impl TypeChecker {
         // function-type parameter once the receiver fixes its types
         // (`v.iter().filter((x) => ...)` types `x` as `&i64`), and its return
         // type from what the chain expects (`map`'s `Out`, #210).
+        let mut checked_lambdas: Vec<Option<Type>> = vec![None; arguments.len()];
         if !self.is_current_type_param(receiver_ty) {
             for (index, argument) in arguments.iter().enumerate() {
                 if let ast::ExpressionKind::Lambda { parameters, .. } = argument.kind.as_ref()
@@ -630,7 +631,7 @@ impl TypeChecker {
                     if from_bound {
                         self.allow_capturing_argument(argument.span);
                     }
-                    self.check_expr(argument, Some(&expected_fn));
+                    checked_lambdas[index] = Some(self.check_expr(argument, Some(&expected_fn)));
                 }
             }
         }
@@ -638,7 +639,9 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .map(|(index, arg)| {
-                if !self.is_current_type_param(receiver_ty)
+                if let Some(ty) = checked_lambdas[index].take() {
+                    ty
+                } else if !self.is_current_type_param(receiver_ty)
                     && Self::needs_expected_type(arg)
                     && let Some(expected_arg) = self.method_argument_expectation(
                         receiver_ty,

@@ -45,7 +45,6 @@ pub(crate) struct Parser<'t> {
     /// For each opening bracket, the index of its closer of the same kind.
     closers: Vec<usize>,
     pub names: Names,
-    pub depth: usize,
     /// Levels the current construct is inside of.
     pub nesting: usize,
     /// The deepest level read in the innermost `nested`, which a node that
@@ -118,7 +117,6 @@ impl<'t> Parser<'t> {
             end: tokens.len(),
             closers,
             names,
-            depth: 0,
             nesting: 0,
             deepest: 0,
             type_height: 0,

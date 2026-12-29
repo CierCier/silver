@@ -8,8 +8,6 @@ use super::types::Grammar;
 use crate::diagnostics::messages as msg;
 use crate::lexer::Token;
 
-const MAX_EXPRESSION_DEPTH: usize = 16;
-
 /// Binding strength, loosest first.
 const SHIFT: u8 = 8;
 
@@ -43,23 +41,13 @@ impl<'t> Parser<'t> {
     /// A compile-time value filling the current bound: any expression except an
     /// assignment.
     pub(super) fn value(&mut self) -> Option<Expression> {
-        let depth = std::mem::take(&mut self.depth);
         let value = self.speculate(|p| p.whole_expression().ok());
-        self.depth = depth;
         value.filter(|value| !matches!(value.kind.as_ref(), E::Binary { operator, .. } if operator.is_assignment()))
     }
 
     /// Assignment and `?`, both right associative.
     pub(super) fn expression(&mut self) -> Result<Expression, ParseError> {
-        if self.depth >= MAX_EXPRESSION_DEPTH {
-            return self.error(format!(
-                "expression nesting exceeds maximum depth ({MAX_EXPRESSION_DEPTH})"
-            ));
-        }
-        self.depth += 1;
-        let result = self.assignment();
-        self.depth -= 1;
-        result
+        self.nested(|p| p.assignment())
     }
 
     fn assignment(&mut self) -> Result<Expression, ParseError> {
@@ -132,7 +120,7 @@ impl<'t> Parser<'t> {
 
     /// Left associative operators binding at least as strongly as `minimum`.
     fn binary(&mut self, minimum: u8) -> Result<Expression, ParseError> {
-        self.nested(|p| p.operands(minimum))
+        self.operands(minimum)
     }
 
     fn operands(&mut self, minimum: u8) -> Result<Expression, ParseError> {
@@ -140,16 +128,19 @@ impl<'t> Parser<'t> {
         while let Some((operator, strength, width)) = self.operator()
             && strength >= minimum
         {
-            self.wrap(1)?;
+            let left_deepest = self.deepest;
+            self.deepest = self.nesting;
             self.pos += width;
             let right = self.binary(strength + 1)?;
+            self.deepest = left_deepest.max(self.deepest);
+            self.wrap(1)?;
             left = binary(left, operator, right);
         }
         Ok(left)
     }
 
     fn unary(&mut self) -> Result<Expression, ParseError> {
-        self.nested(Self::prefixed)
+        self.prefixed()
     }
 
     fn prefixed(&mut self) -> Result<Expression, ParseError> {
@@ -163,7 +154,7 @@ impl<'t> Parser<'t> {
                 && let Some(target_type) = self.cast_type(close)
             {
                 self.pos = close + 1;
-                let value = self.unary()?;
+                let value = self.nested(Self::unary)?;
                 let span = start.with_end(value.span.end);
                 return Ok(expr(
                     E::Cast {
@@ -196,7 +187,7 @@ impl<'t> Parser<'t> {
             _ => return self.postfix(),
         };
         self.pos += 1;
-        let value = self.unary()?;
+        let value = self.nested(Self::unary)?;
         let span = start.with_end(value.span.end);
         Ok(expr(prefix(Box::new(value)), span))
     }
@@ -210,6 +201,16 @@ impl<'t> Parser<'t> {
     fn postfix(&mut self) -> Result<Expression, ParseError> {
         let mut value = self.primary()?;
         loop {
+            let Some(
+                Token::LeftParen
+                | Token::Dot
+                | Token::LeftBracket
+                | Token::Increment
+                | Token::Decrement,
+            ) = self.peek()
+            else {
+                return Ok(value);
+            };
             self.wrap(1)?;
             let token = self.here();
             let start = value.span;
