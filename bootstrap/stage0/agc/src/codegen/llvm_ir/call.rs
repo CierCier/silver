@@ -1381,6 +1381,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // The storage and owner state of a receiver that is not a local's own
         // place, such as `items[i]` or `*reference`.
         let mut receiver_place = None;
+        // A place that a raw pointer reaches has no owner state to consult.
+        let mut raw_receiver = None;
         if inject_receiver {
             fn indirection_depth(mut ty: &ast::Type) -> usize {
                 let mut depth = 0;
@@ -1457,7 +1459,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?
             } else if borrow_receiver {
                 if let Ok(place) = self.resolve_lvalue_place(receiver) {
-                    if !place.raw {
+                    if place.raw {
+                        raw_receiver = Some((place.ptr, place.ty.clone()));
+                    } else {
                         receiver_place =
                             place.state.map(|state| (place.ptr, state, place.ty.clone()));
                     }
@@ -1522,6 +1526,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.receiver_reference(value, semantic_reference)?
             } else if expects_ref {
                 let value = self.emit_expression_value(receiver)?;
+                if let (Some(ast::TypeKind::Pointer(pointer)), BasicValueEnum::PointerValue(data)) =
+                    (receiver_ty.as_ref().map(|ty| ty.kind.as_ref()), value)
+                {
+                    raw_receiver = Some((data, (*pointer.inner).clone()));
+                }
                 self.receiver_reference(value, semantic_reference)?
             } else {
                 // An array receiver passes by value, not as a decayed pointer.
@@ -1599,6 +1608,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.drop_remaining_fields(&owner, node)?;
             } else if let Some((data, state, ty)) = &receiver_place {
                 self.finish_borrowed_drop(*data, ty, *state, receiver.span)?;
+            } else if let Some((data, ty)) = &raw_receiver {
+                self.emit_field_drop_glue(ty, *data)?;
             }
             self.clear_drop_flag_of(receiver)?;
         }

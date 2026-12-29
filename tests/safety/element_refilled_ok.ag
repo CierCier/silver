@@ -1,0 +1,80 @@
+// safety: run-pass
+// An element moved out by index is usable again after an assignment that
+// surely names the same element, or after one to the whole array.
+import std.optional;
+
+i32 dropped;
+
+struct Owner { i32 id; }
+impl Drop for Owner { void drop(*self) { dropped = dropped * 10 + self.id; } }
+struct Pair { Owner owner; i32 id; }
+struct Items { Owner items[2]; }
+const i32 SECOND = 1;
+
+Owner make(i32 id) { return { .id = id }; }
+i32 take(Owner owner) { return owner.id; }
+i32 twice(&i32 value) { return *value * 2; }
+
+impl Items {
+    void refill(*self, i32 i) { take(move self.items[i]); self.items[i] = make(3); }
+    void refill_borrowed(&mut self, i32 i) { take(move self.items[i]); self.items[i] = make(4); }
+}
+
+i32 main() {
+    {
+        Owner a[2] = { make(1), make(2) };
+        i32 i = 1;
+        i32 j = 0;
+        take(move a[0]);
+        a[0] = make(3);
+        take(move a[i]);
+        j = i + j;
+        a[i] = make(4);
+        take(move a[SECOND]);
+        a[SECOND] = make(5);
+        if (a[0].id != 3 || a[j].id != 5 || dropped != 124) { return 1; }
+        dropped = 0;
+        // Reading the index does not change it, nor does another variable.
+        take(move a[i]);
+        if (twice(i) != 2) { return 2; }
+        { i32 k = i; k += 1; }
+        a[i] = make(6);
+        take(move a[i]);
+        a = { make(7), make(8) };
+    }
+    if (dropped != 56378) { return 3; }
+    dropped = 0;
+    {
+        Owner a[3] = { make(1), make(2), make(3) };
+        for (i32 i = 0; i < 3; i++) {
+            i32 id = take(move a[i]);
+            a[i] = make(id + 3);
+        }
+        for i in 0..3 {
+            Owner old = move a[i];
+            if (i == 1) { a[i] = move old; continue; }
+            a[i] = make(7);
+        }
+        if (a[0].id != 7 || a[1].id != 5 || a[2].id != 7 || dropped != 12346) { return 4; }
+    }
+    dropped = 0;
+    {
+        i32 i = 1;
+        Pair pairs[2] = { { .owner = make(1), .id = 1 }, { .owner = make(2), .id = 2 } };
+        take(move pairs[i].owner);
+        pairs[i].owner = make(3);
+        Owner grid[2][2] = { { make(4), make(5) }, { make(6), make(7) } };
+        take(move grid[i][0]);
+        grid[i][0] = make(8);
+        Optional<Owner> slots[2] = { Some(make(1)), Some(make(9)) };
+        match slots[i] { Some(move value): take(move value), None: 0 };
+        slots[i] = None;
+        Items items = { .items = { make(1), make(2) } };
+        items.refill(i);
+        items.refill_borrowed(i);
+        if (pairs[i].owner.id != 3 || grid[i][0].id != 8 || slots[i].is_some() || items.items[i].id != 4) {
+            return 5;
+        }
+    }
+    return 0;
+}

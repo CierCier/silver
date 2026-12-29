@@ -257,7 +257,6 @@ struct WebSocket {
 
 impl Drop for WebSocket {
     void drop(*self) {
-        self.frag_buf.drop();
         self.conn.close();
     }
 }

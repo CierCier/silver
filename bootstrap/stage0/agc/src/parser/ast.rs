@@ -1237,6 +1237,13 @@ pub enum UnaryOperator {
     Decrement,
 }
 
+impl UnaryOperator {
+    /// Whether it writes its operand: `++` or `--`.
+    pub fn is_step(&self) -> bool {
+        matches!(self, Self::Increment | Self::Decrement)
+    }
+}
+
 /// Match arms
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatchArm {

@@ -41,39 +41,6 @@ i32 main() {
 }
 ```
 
-**`D23`** `own.refill`: a `*self` method that destroys a field by hand, with
-`self.x.drop()`, is accepted, and the owner destroys the field again. The `drop`
-methods in `std` do this to fields whose `drop` can run twice, against `own.drop`.
-
-```silver wrong="drop drop"
-struct D { i32 n; }
-impl Drop for D { void drop(*self) { @print("drop "); } }
-struct Pair { D d; }
-impl Pair { void clear(*self) { self.d.drop(); } }
-i32 main() {
-    Pair p = { .d = { .n = 1 } };
-    p.clear();
-    return 0;
-}
-```
-
-**`D24`** `own.element`: after `move a[i]`, assigning `a[j]` makes every element usable,
-although `j` may be another index.
-
-```silver accepted
-struct D { i32 n; }
-impl Drop for D { void drop(*self) { } }
-void eat(D d) { }
-i32 main() {
-    D a[2] = { { .n = 1 }, { .n = 2 } };
-    i32 i = 0;
-    i32 j = 1;
-    eat(move a[i]);
-    a[j] = { .n = 3 };
-    return a[i].n;
-}
-```
-
 **`D38`** `kernel.group`, `kernel.local`, `kernel.uniformity`: phase-structured
 `Group<D, S>`, `Local<T, D, S>`, `GroupOutput<T, D>`, group collectives, and
 compile-time uniformity analysis are not yet implemented.
@@ -97,5 +64,55 @@ import std.kernel;
 i32 main() {
     let t = Tensor<i32*, 1>.zeros({ 1 });
     return (i32)t.len() - 1;
+}
+```
+
+**`D43`** `own.refill`: in a `*self` method, a call that takes a field by value, such as
+`self.x.unwrap()`, is accepted, and the owner destroys the value again. `move self.x`
+is checked.
+
+```silver wrong="drop drop"
+import std.optional;
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { @print("drop "); } }
+struct Pair { Optional<D> d; }
+impl Pair { void clear(*self) { D _taken = self.d.unwrap(); } }
+i32 main() {
+    Pair p = { .d = Some({ .n = 1 }) };
+    p.clear();
+    return 0;
+}
+```
+
+**`D44`** `own.drop-assign`: in a `*self` method, assigning a field or `*self` does not
+destroy the value it held. Call `self.x.drop()` first. This example should print
+`1 2`.
+
+```silver wrong="2"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { @print("{} ", self.n); } }
+struct Pair { D d; }
+impl Pair { void set(*self) { self.d = { .n = 2 }; } }
+i32 main() {
+    Pair p = { .d = { .n = 1 } };
+    p.set();
+    return 0;
+}
+```
+
+**`D45`** `own.refill`: `r.drop()` followed by `*r = value` destroys the old value
+twice if `r` refers into a container, such as a `Vec`. It should print `1 2`.
+Assign without the `drop` instead.
+
+```silver wrong="1 1 2"
+import std.mem.vec;
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { @print("{} ", self.n); } }
+void replace(&mut D r) { r.drop(); *r = { .n = 2 }; }
+i32 main() {
+    Vec<D> v;
+    v.push({ .n = 1 });
+    replace(v.get_mut(0));
+    return 0;
 }
 ```

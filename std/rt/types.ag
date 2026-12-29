@@ -109,9 +109,8 @@ impl TypeResult {
 }
 
 impl Drop for TypeResult {
-    void drop(*self) {
-        self.msg.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -660,26 +659,6 @@ impl TypeRegistry {
 }
 
 impl Drop for TypeRegistry {
-    /// Frees every interned Type (names, fields, variants, payloads), the
-    /// name/interning maps, and the owned fn-cache key strings.  Idempotent.
-    void drop(*self) {
-        i64 i = 0;
-        while (i < self.types.len()) {
-            Type* ty = self.types.get_ptr(i);
-            ty.drop();
-            i += 1;
-        }
-        self.types.drop();
-        self.by_name.drop();
-        self.vec_cache.drop();
-        self.optional_cache.drop();
-        self.fn_cache.drop();
-        i = 0;
-        while (i < self.fn_cache_keys.len()) {
-            String* key = self.fn_cache_keys.get_ptr(i);
-            key.drop();
-            i += 1;
-        }
-        self.fn_cache_keys.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }

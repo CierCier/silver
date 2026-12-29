@@ -198,12 +198,8 @@ impl Cookie {
 }
 
 impl Drop for Cookie {
-    void drop(*self) {
-        self.name.drop();
-        self.value.drop();
-        self.path.drop();
-        self.domain.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// Drop every element of `v` (each Cookie owns Strings) and free the buffer.
@@ -674,16 +670,8 @@ impl CookieJar {
 }
 
 impl Drop for CookieJar {
-    // Idempotent: the compiler may also register a field-drop for the inner
-    // Vec after this runs, so len is cleared and Vec.drop nulls the buffer
-    // to make a second call a no-op (Cookie.drop is itself guarded).
-    void drop(*self) {
-        while (self.cookies.len > 0) {
-            Cookie c = self.cookies.take(0);
-            c.drop();
-        }
-        self.cookies.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// True when stored index `a` sorts before `b` (longer path, then older

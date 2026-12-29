@@ -981,11 +981,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             self.call_destructor(function, value_ptr, "drop.glue")?;
         }
+        self.emit_field_drop_glue(ty, value_ptr)
+    }
 
+    /// Drops what the value of `ty` at `value_ptr` holds, after its own `drop`.
+    pub(crate) fn emit_field_drop_glue(
+        &mut self,
+        ty: &ast::Type,
+        value_ptr: PointerValue<'ctx>,
+    ) -> CodegenResult<()> {
         if let Some(named) = Self::extract_named_type(ty).cloned() {
             let base = Self::named_type_name(&named);
             if self.enum_payload_layouts.contains_key(&base) {
-                if drop_fn.is_none() {
+                if self.get_drop_function_name(ty)?.is_none() {
                     self.emit_enum_payload_drop(ty, value_ptr)?;
                 }
                 return Ok(());

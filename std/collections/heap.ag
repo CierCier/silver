@@ -231,9 +231,8 @@ impl<T> Iterator for BinaryHeapIntoIter<T> {
 }
 
 impl<T> Drop for BinaryHeapIntoIter<T> {
-    void drop(*self) {
-        self.heap.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 impl<T> IntoIterator for BinaryHeap<T> {

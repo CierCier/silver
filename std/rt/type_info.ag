@@ -138,9 +138,8 @@ struct Field {
 }
 
 impl Drop for Field {
-    void drop(*self) {
-        self.name.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// The fields of a struct type. Owns them; dropping it frees each name.
@@ -158,15 +157,8 @@ impl StructType {
 }
 
 impl Drop for StructType {
-    void drop(*self) {
-        i64 i = 0;
-        while (i < self.fields.len()) {
-            Field* f = self.fields.get_ptr(i);
-            f.drop();
-            i += 1;
-        }
-        self.fields.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// One enum variant: discriminant, owned name, and payload types.
@@ -177,10 +169,8 @@ struct EnumVariant {
 }
 
 impl Drop for EnumVariant {
-    void drop(*self) {
-        self.name.drop();
-        self.payload.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// The variants of an enum type. Owns them; dropping it frees each one.
@@ -198,15 +188,8 @@ impl EnumType {
 }
 
 impl Drop for EnumType {
-    void drop(*self) {
-        i64 i = 0;
-        while (i < self.variants.len()) {
-            EnumVariant* v = self.variants.get_ptr(i);
-            v.drop();
-            i += 1;
-        }
-        self.variants.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// A function type: parameter types and return type.
@@ -226,9 +209,8 @@ impl FunctionType {
 }
 
 impl Drop for FunctionType {
-    void drop(*self) {
-        self.params.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -268,12 +250,8 @@ impl Type {
 }
 
 impl Drop for Type {
-    void drop(*self) {
-        self.name.drop();
-        self.struct_data.drop();
-        self.enum_data.drop();
-        self.fn_data.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------

@@ -116,9 +116,8 @@ impl MethodResult {
 }
 
 impl Drop for MethodResult {
-    void drop(*self) {
-        self.msg.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -418,18 +417,6 @@ impl MethodRegistry {
 }
 
 impl Drop for MethodRegistry {
-    /// Release the tables and every interned name.  The borrowed
-    /// TypeRegistry/Heap are NOT referenced (the caller owns them).  Idempotent.
-    void drop(*self) {
-        self.by_type.drop();
-        self.global.drop();
-        self.intern_ids.drop();
-        i64 i = 0;
-        while (i < self.interned.len()) {
-            String* name = self.interned.get_ptr(i);
-            name.drop();
-            i += 1;
-        }
-        self.interned.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }

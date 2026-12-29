@@ -58,8 +58,9 @@ Tests: `shared_reference_move`, `mut_reference_bare_move`, `reference_move_ok`
 **`own.refill`** The owner goes on using a value that it lent. So after `move *r`,
 `move r.x`, `wait *r` or `r.drop()`, every path has to assign the place again before
 the function returns, `r` leaves its scope, or `r` is made to refer to something else.
-Until then the place is empty (`own.path`). The same holds for `move self.x` in a
-`*self` method. The `drop` of an enum is the exception (`own.drop`).
+Until then the place is empty (`own.path`). The same holds for `move self.x`,
+`self.x.drop()` and `self.drop()` in a `*self` method. The `drop` of an enum is the
+exception (`own.drop`).
 
 ```silver error="is taken out of a reference, and some path leaves it empty"
 struct D { i32 n; }
@@ -85,7 +86,15 @@ i32 main() {
 }
 ```
 
-Tests: `reference_left_empty`, `reference_refilled_ok`
+```silver error="'self.d' is dropped by hand, and its owner drops it again"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { } }
+struct Pair { D d; }
+impl Pair { void clear(*self) { self.d.drop(); } }
+i32 main() { return 0; }
+```
+
+Tests: `reference_left_empty`, `reference_refilled_ok`, `field_dropped_by_hand*`
 
 **`own.move-convert`** Converting a value on its own (`conv.implicit`), as in
 `str view = text`, only reads it. The value stays with its owner.
@@ -153,7 +162,10 @@ usable. The struct as a whole is not usable until the field has a value again.
 A field cannot be moved out of a type that implements `Drop`.
 
 **`own.element`** An array element can be moved out by constant index. After a move
-by variable index, no element is usable. An element cannot be moved out of a
+by variable index, no element is usable until that element has a value again. An
+assignment does that if it surely names the same element: `a[i]` after `move a[i]`,
+where `i` is a constant, or a local variable that cannot have changed in between.
+Assigning the whole array does it too. An element cannot be moved out of a
 `Vec`, `Slice` or other container by indexing: use a method such as `take` or
 `pop`.
 
@@ -166,6 +178,36 @@ i32 i = 0;
 String first = move names[i];
 String second = move names[1];
 ```
+
+```silver error="use of partially moved value 'a': 'a[i]' was moved"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { } }
+void eat(D d) { }
+i32 main() {
+    D a[2] = { { .n = 1 }, { .n = 2 } };
+    i32 i = 0;
+    i32 j = 1;
+    eat(move a[i]);
+    a[j] = { .n = 3 };
+    return a[i].n;
+}
+```
+
+```silver prints="3 2"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { } }
+void eat(D d) { }
+i32 main() {
+    D a[2] = { { .n = 1 }, { .n = 2 } };
+    i32 i = 0;
+    eat(move a[i]);
+    a[i] = { .n = 3 };
+    @println("{} {}", a[0].n, a[1].n);
+    return 0;
+}
+```
+
+Tests: `element_moved_twice`, `element_refilled_*`
 
 ## Destruction
 

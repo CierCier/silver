@@ -324,7 +324,6 @@ impl UdpSocket {
 }
 
 impl Drop for UdpSocket {
-    void drop(*self) {
-        self.sock.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }

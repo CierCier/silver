@@ -12,8 +12,7 @@
 //
 // Ownership notes:
 // - Value owns a String (string payload) and a Vec<Value> (vec items /
-//   struct fields / enum payload).  Vec<T> never drops its elements, so
-//   Value.drop() walks the element buffer manually before releasing it.
+//   struct fields / enum payload), which are destroyed with it.
 // - OPTIONAL holds at most one boxed inner Value behind `inner` (null for
 //   none), matching Rust's Option<Box<Value>>.
 // - ValueResult owns both `value` and `msg`; whichever arm is inactive is
@@ -336,24 +335,15 @@ impl Clone for Value {
 }
 
 impl Drop for Value {
-    /// Release owned payloads: the string buffer, the boxed optional inner,
-    /// and every element of the items vector before its buffer.  Idempotent
-    /// (String/Vec drops null-check internally; inner is re-nulled).
+    /// Release the boxed optional inner. The string and the items are fields,
+    /// which are destroyed after this.
     void drop(*self) {
-        self.text.drop();
         if (self.inner != null) {
             self.inner.drop();
             free_value(self.inner);
             self.inner = null;
             self.has_inner = false;
         }
-        i64 i = 0;
-        while (i < self.items.len()) {
-            Value* elem = self.items.get_ptr(i);
-            elem.drop();
-            i += 1;
-        }
-        self.items.drop();
     }
 }
 
@@ -404,10 +394,8 @@ impl ValueResult {
 }
 
 impl Drop for ValueResult {
-    void drop(*self) {
-        self.value.drop();
-        self.msg.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
-use crate::parser::visit::{VisitMut, walk_type_mut};
+use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_local, walk_type_mut};
 use crate::semantic::move_path::InitState;
 use crate::semantic::place::{Place, Projection};
 use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable, operator_method_name, unary_operator_method_name};
@@ -83,7 +83,7 @@ impl VarState {
         if !self.zero_filled {
             return;
         }
-        let computed = place.projections.contains(&Projection::Index);
+        let computed = place.projections.iter().any(Projection::is_computed);
         let place = place.before_computed_index();
         match self.written.iter_mut().find(|w| w.place == place && w.computed == computed) {
             Some(written) => written.maybe = false,
@@ -140,7 +140,8 @@ impl VarState {
     }
 
     /// A write restores `place`, but not the rest of a moved part around it,
-    /// nor another element that a computed index may not name.
+    /// nor another element that a computed index may not name. The caller
+    /// checks that each index variable in `place` still picks one element.
     fn reinitialize(&mut self, place: &Place) {
         self.parts.retain(|(p, _)| p.local != place.local || !p.projections.starts_with(&place.projections));
     }
@@ -152,6 +153,16 @@ impl VarState {
             .iter()
             .find(|(p, _)| p.is_prefix_of(place))
             .or_else(|| self.parts.iter().find(|(p, _)| place.is_prefix_of(p)))
+    }
+
+    /// The variable `name` got a new value, so an element that it picked
+    /// before can no longer be named.
+    fn forget_index(&mut self, name: &str) {
+        for projection in self.parts.iter_mut().flat_map(|(place, _)| &mut place.projections) {
+            if matches!(projection, Projection::Index(Some(index)) if index == name) {
+                *projection = Projection::Index(None);
+            }
+        }
     }
 
     /// Whether `place` still holds only the zero value of declared storage.
@@ -303,9 +314,10 @@ fn place_from_expr(expr: &ast::Expression) -> Option<Place> {
             let mut base = place_from_expr(object)?;
             base.push_projection(match index.kind.as_ref() {
                 ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
-                    usize::try_from(*value).map_or(Projection::Index, Projection::ArrayElement)
+                    usize::try_from(*value).map_or(Projection::Index(None), Projection::ArrayElement)
                 }
-                _ => Projection::Index,
+                ast::ExpressionKind::Identifier(index) => Projection::Index(Some(index.name.clone())),
+                _ => Projection::Index(None),
             });
             Some(base)
         }
@@ -328,6 +340,22 @@ struct LoopFrame {
     depth: usize,
     breaks: Option<State>,
     continues: Option<State>,
+}
+
+/// Runs `VarState::forget_index` on every variable.
+fn forget_index(state: &mut State, name: &str) {
+    state.values_mut().for_each(|var| var.forget_index(name));
+}
+
+/// `saved` for a scope entry. A write to an index variable is not followed
+/// into a hidden variable, so its moved elements lose their names.
+fn hidden_state(mut saved: Option<VarState>) -> Option<VarState> {
+    for projection in saved.iter_mut().flat_map(|var| &mut var.parts).flat_map(|(place, _)| &mut place.projections) {
+        if projection.is_computed() {
+            *projection = Projection::Index(None);
+        }
+    }
+    saved
 }
 
 /// Joins `other` into `into`: a variable moved on either path is moved.
@@ -375,6 +403,8 @@ pub(super) struct Facts {
     drop_owners: FxHashSet<String>,
     /// The types of global variables, by name.
     globals: FxHashMap<String, ast::Type>,
+    /// The names of the `const` globals.
+    constants: FxHashSet<String>,
     /// The source type and method name of each user-defined cast.
     casts: FxHashSet<(String, String)>,
     /// For each type with a `clone` method, the positions of the type
@@ -515,6 +545,9 @@ impl Facts {
             }
             ast::ItemKind::GlobalVariable(global) => {
                 self.globals.insert(global.name.name.clone(), global.var_type.clone());
+                if !global.is_mutable {
+                    self.constants.insert(global.name.name.clone());
+                }
             }
             ast::ItemKind::Function(func) => {
                 for (i, param) in func.parameters.iter().enumerate() {
@@ -574,6 +607,9 @@ impl Facts {
                         );
                     }
                     self.add_fields(&export.name, export.type_params.clone(), fields);
+                }
+                ExportKind::Constant => {
+                    self.constants.insert(export.name.clone());
                 }
                 ExportKind::Global => {
                     if let Some(ty) = parse(&export.signature) {
@@ -896,6 +932,7 @@ pub fn analyze_program_with_imports(
         borrowed_payloads: FxHashSet::default(),
         cast_operand: None,
         destroys_enum: false,
+        unstable_indexes: FxHashSet::default(),
         loops: Vec::new(),
         defers: Vec::new(),
         bare_moves: FxHashMap::default(),
@@ -977,6 +1014,9 @@ struct MoveChecker {
     cast_operand: Option<String>,
     /// The body may be the `drop` of an enum, which destroys the payload itself.
     destroys_enum: bool,
+    /// Variables of the function being checked that can change where no
+    /// assignment shows it. See `UnstableIndexes`.
+    unstable_indexes: FxHashSet<String>,
     /// Enclosing loops of the statement being checked, innermost last.
     loops: Vec<LoopFrame>,
     /// Registered `defer` statements with the scope depth that owns them.
@@ -1031,6 +1071,7 @@ impl OwnerLayouts {
             cast_operand: None,
             // An instance of a generic body does not say what it implements.
             destroys_enum: true,
+            unstable_indexes: FxHashSet::default(),
             loops: Vec::new(),
             defers: Vec::new(),
             bare_moves: FxHashMap::default(),
@@ -1818,7 +1859,10 @@ impl MoveChecker {
         let used = place.before_computed_index();
         if let Some((part, emptied)) = var.moved_part(place) {
             let name = used.to_string();
-            let message = if part.projections.len() <= used.projections.len()
+            let message = if part.projections.iter().any(Projection::is_computed) {
+                let holder = part.before_computed_index().to_string();
+                msg::use_after_computed_move(&name, &part.to_string(), &holder, emptied.maybe)
+            } else if part.projections.len() <= used.projections.len()
                 && part.projections[..] == used.projections[..part.projections.len()]
             {
                 if emptied.maybe {
@@ -1975,6 +2019,28 @@ impl MoveChecker {
         }
     }
 
+    /// Records a write to `target`, which may pick elements as an index.
+    fn write_index(&self, target: &ast::Expression, state: &mut State) {
+        if let ast::ExpressionKind::Identifier(name) = target.kind.as_ref() {
+            forget_index(state, &name.name);
+        }
+    }
+
+    /// Whether `place` is the same element each time it is evaluated, until
+    /// `write_index` sees a write to one of its index variables.
+    fn names_one_element(&self, place: &Place, var_types: &FxHashMap<String, ast::Type>) -> bool {
+        place.projections.iter().all(|projection| match projection {
+            Projection::Index(Some(name)) => {
+                !self.unstable_indexes.contains(name)
+                    && match var_types.get(name) {
+                        Some(ty) => matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(_)),
+                        None => self.facts.constants.contains(name),
+                    }
+            }
+            projection => !projection.is_computed(),
+        })
+    }
+
     /// A compound store to a field of a value its right side moved leaves
     /// that field live and the value's other owned fields moved.
     fn store_into_moved(
@@ -2056,6 +2122,7 @@ impl MoveChecker {
         let id = super::init_plan::FunctionId::for_body(parameters, return_type, body);
         self.current_function = Some(id.clone());
         self.current_plan = super::init_plan::FunctionInitPlan::default();
+        self.unstable_indexes = UnstableIndexes::find(&self.facts, body);
         let mut state = State::default();
         let mut scopes: Vec<Vec<ScopeEntry>> = Vec::new();
         let mut var_types: FxHashMap<String, ast::Type> = FxHashMap::default();
@@ -2408,6 +2475,7 @@ impl MoveChecker {
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
         let name = &identifier.name;
+        forget_index(state, name);
         let old_borrowed = self.borrowed_payloads.remove(name);
         let old_locked = self.locked_bindings.remove(name);
         if let Some(ty) = ty {
@@ -2419,7 +2487,7 @@ impl MoveChecker {
             if self.current_plan.owner(&id).is_some() {
                 self.owner_bindings.insert(name.clone(), id);
             }
-            let old_state = state.get(name).cloned();
+            let old_state = hidden_state(state.get(name).cloned());
             let old_type = var_types.get(name).cloned();
             if self.facts.is_tracked(ty) {
                 let var = VarState::default();
@@ -2441,12 +2509,12 @@ impl MoveChecker {
                 old_locked,
                 old_borrowed,
             ));
-        } else if old_locked.is_some() || old_borrowed || state.contains_key(name) {
+        } else {
             // An untyped local shadows the outer name until its scope ends.
             scopes.last_mut().expect("scope stack is non-empty").push((
                 name.to_string(),
-                state.remove(name),
-                var_types.get(name).cloned(),
+                hidden_state(state.remove(name)),
+                var_types.remove(name),
                 self.owner_bindings.get(name).cloned(),
                 old_locked,
                 old_borrowed,
@@ -2499,7 +2567,12 @@ impl MoveChecker {
         let whole = var.whole.map(|emptied| (format!("*{name}"), emptied));
         let parts = var.parts.iter().map(|(part, emptied)| (part.to_string(), *emptied));
         for (place, emptied) in whole.into_iter().chain(parts) {
-            self.error(msg::reference_left_empty(&place), emptied.span);
+            let message = if emptied.reason == msg::NOTE_VALUE_DROPPED {
+                msg::reference_left_dropped(&place)
+            } else {
+                msg::reference_left_empty(&place)
+            };
+            self.error(message, emptied.span);
         }
     }
 
@@ -2537,26 +2610,27 @@ impl MoveChecker {
         reference
     }
 
-    /// `r.drop()` destroys the value that the reference `r` refers to. A field
-    /// that a `*self` method destroys by hand is not checked (`D23` in
-    /// docs/spec/open-questions.md).
+    /// `r.drop()` destroys the value that the reference `r` refers to, and
+    /// `r.x.drop()` a part of it. So do `self.drop()` and `self.x.drop()` in a
+    /// `*self` method.
     fn empty_dropped(&mut self, receiver: &ast::Expression, state: &mut State, var_types: &FxHashMap<String, ast::Type>) {
-        let note = msg::NOTE_VALUE_CONSUMED_BY_METHOD;
         let base = self.indirection(receiver, var_types).unwrap_or(receiver);
         let Some(ty) = self.place_type(base, var_types) else {
             return;
         };
-        if !matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
+        let lent = matches!(base.kind.as_ref(), ast::ExpressionKind::Identifier(name)
+            if self.lends_owned_value(&name.name, &ty));
+        if !lent && !matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
             return;
         }
         match receiver.kind.as_ref() {
-            ast::ExpressionKind::Identifier(name) if self.lends_owned_value(&name.name, &ty) => {
+            ast::ExpressionKind::Identifier(name) if lent => {
                 if let Some(var) = state.get_mut(&name.name) {
-                    var.mark_moved(receiver.span, note);
+                    var.mark_moved(receiver.span, msg::NOTE_VALUE_DROPPED);
                 }
             }
             _ => {
-                self.empty_referent(receiver, note, state, var_types);
+                self.empty_referent(receiver, msg::NOTE_VALUE_DROPPED, state, var_types);
             }
         }
     }
@@ -2598,6 +2672,7 @@ impl MoveChecker {
     ) {
         if let Some(scope) = scopes.pop() {
             for (name, old_state, old_type, old_owner, old_locked, old_borrowed) in scope {
+                forget_index(state, &name);
                 self.owner_bindings.remove(&name);
                 self.locked_bindings.remove(&name);
                 self.borrowed_payloads.remove(&name);
@@ -2798,7 +2873,10 @@ impl MoveChecker {
                 }
             }
         }
+        // An index names another variable inside the defer than outside it.
+        shadowed.iter().for_each(|name| forget_index(&mut view, name));
         self.check_statement(deferred, &mut view, scopes, &mut view_types);
+        shadowed.iter().for_each(|name| forget_index(&mut view, name));
         self.owner_bindings = saved_owners;
         self.locked_bindings = saved_locked;
         self.borrowed_payloads = saved_borrowed;
@@ -2815,7 +2893,7 @@ impl MoveChecker {
                 .find(|entry| entry.0 == name)
                 && entry.1.is_some()
             {
-                entry.1 = Some(var);
+                entry.1 = hidden_state(Some(var));
             }
         }
     }
@@ -3072,6 +3150,7 @@ impl MoveChecker {
         let mut exit = state.clone();
         for scope in scopes.iter().skip(depth).rev() {
             for (name, old_state, ..) in scope.iter().rev() {
+                forget_index(&mut exit, name);
                 match old_state {
                     Some(old) => {
                         exit.insert(name.clone(), old.clone());
@@ -3279,6 +3358,7 @@ impl MoveChecker {
                 if *operator == ast::BinaryOperator::Assign {
                     // Evaluate RHS first (in case it uses or moves resources).
                     self.transfer_value(right, left.ty.get().as_ref(), state, scopes, var_types);
+                    self.write_index(left, state);
                     self.check_place_operands(left, state, scopes, var_types);
                     if let ast::ExpressionKind::Identifier(name) = left.kind.as_ref()
                         && let (Some(var), Some(ty)) = (state.get(&name.name), var_types.get(&name.name))
@@ -3305,7 +3385,7 @@ impl MoveChecker {
                         Some(place) => {
                             // A computed index may leave out some elements,
                             // which matters if zero is not a value of theirs.
-                            let fills = !place.projections.contains(&Projection::Index)
+                            let fills = !place.projections.iter().any(Projection::is_computed)
                                 || self
                                     .place_type(left, var_types)
                                     .is_none_or(|ty| self.facts.has_zero_value(&ty, &mut Vec::new()));
@@ -3324,7 +3404,8 @@ impl MoveChecker {
                                             emptied.reason,
                                         );
                                     }
-                                    None => var.reinitialize(&place),
+                                    None if self.names_one_element(&place, var_types) => var.reinitialize(&place),
+                                    None => {}
                                 }
                             }
                         }
@@ -3351,6 +3432,7 @@ impl MoveChecker {
                         self.check_expr(right, state, scopes, var_types);
                     }
                     if operator.is_compound_assignment() {
+                        self.write_index(left, state);
                         self.store_into_moved(left, state, var_types);
                     }
                 }
@@ -3360,9 +3442,14 @@ impl MoveChecker {
             {
                 self.consume_operand(operand, state, scopes, var_types);
             }
-            ast::ExpressionKind::Unary { operand, .. }
-            | ast::ExpressionKind::Postfix { operand, .. }
-            | ast::ExpressionKind::Comptime(operand) => {
+            ast::ExpressionKind::Unary { operand, operator }
+            | ast::ExpressionKind::Postfix { operand, operator } => {
+                self.check_expr(operand, state, scopes, var_types);
+                if operator.is_step() {
+                    self.write_index(operand, state);
+                }
+            }
+            ast::ExpressionKind::Comptime(operand) => {
                 self.check_expr(operand, state, scopes, var_types);
             }
             ast::ExpressionKind::Cast { expression, target_type } => {
@@ -3429,7 +3516,12 @@ impl MoveChecker {
                 self.check_expr(iterable, state, scopes, var_types);
                 // The loop binding is a fresh per-iteration variable; the
                 // original iterable is only borrowed (a copy feeds iteration).
-                let item = Some((binding, item_type.as_deref()));
+                // A range has the type of its bounds.
+                let range = matches!(iterable.kind.as_ref(), ast::ExpressionKind::Binary {
+                    operator: ast::BinaryOperator::Range, ..
+                });
+                let ty = item_type.as_deref().cloned().or_else(|| iterable.ty.get().filter(|_| range));
+                let item = Some((binding, ty.as_ref()));
                 self.check_loop(None, item, body, None, state, scopes, var_types);
             }
             ast::ExpressionKind::For {
@@ -3918,7 +4010,8 @@ impl MoveChecker {
         scopes: &mut [Vec<ScopeEntry>],
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
-        let old_state = state.remove(name);
+        forget_index(state, name);
+        let old_state = hidden_state(state.remove(name));
         let old_type = var_types.remove(name);
         let old_owner = self.owner_bindings.remove(name);
         let old_borrowed = self.borrowed_payloads.remove(name);
@@ -4314,6 +4407,73 @@ impl MoveChecker {
             ast::PatternKind::Tuple(items) => items.iter().any(Self::pattern_has_move),
             _ => false,
         }
+    }
+}
+
+/// Finds the variables that can change without an assignment in the order that
+/// the checker walks: something borrows them, a closure writes them, or another
+/// call shares them. Shadowed variables of one name count as one.
+struct UnstableIndexes<'a> {
+    facts: &'a Facts,
+    names: FxHashSet<String>,
+    in_closure: bool,
+}
+
+impl UnstableIndexes<'_> {
+    fn find(facts: &Facts, body: &ast::Block) -> FxHashSet<String> {
+        let mut finder = UnstableIndexes { facts, names: FxHashSet::default(), in_closure: false };
+        finder.block(body);
+        finder.names
+    }
+
+    fn add(&mut self, expr: &ast::Expression) {
+        if let ast::ExpressionKind::Identifier(name) = expr.kind.as_ref() {
+            self.names.insert(name.name.clone());
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for UnstableIndexes<'_> {
+    fn local(&mut self, local: &'ast ast::LetStatement) {
+        if local.is_static
+            && let ast::PatternKind::Identifier(name) = &local.pattern.kind
+        {
+            self.names.insert(name.name.clone());
+        }
+        walk_local(self, local);
+    }
+
+    fn expression(&mut self, expr: &'ast ast::Expression) {
+        let span = expr.span;
+        let site = (span.file, span.start, span.end, span.expansion);
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Reference { expression, .. } => self.add(expression),
+            ast::ExpressionKind::MethodCall { receiver, method, .. } => {
+                let reads = self.facts.consuming_calls.get(&(site, method.name.clone())) == Some(&true)
+                    || self.facts.resolved_callables.get(&site).is_some_and(|call| {
+                        call.reference_parameters.contains(&0) && !call.mutable_parameters.contains(&0)
+                    });
+                if !reads {
+                    self.add(receiver);
+                }
+            }
+            ast::ExpressionKind::Binary { left, operator, .. } if self.in_closure && operator.is_assignment() => {
+                self.add(left);
+            }
+            ast::ExpressionKind::Unary { operand, operator } | ast::ExpressionKind::Postfix { operand, operator }
+                if self.in_closure && operator.is_step() =>
+            {
+                self.add(operand);
+            }
+            ast::ExpressionKind::Lambda { .. } => {
+                let outer = std::mem::replace(&mut self.in_closure, true);
+                walk_expression(self, expr);
+                self.in_closure = outer;
+                return;
+            }
+            _ => {}
+        }
+        walk_expression(self, expr);
     }
 }
 

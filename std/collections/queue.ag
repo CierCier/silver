@@ -86,8 +86,6 @@ impl<T{Copy}> Queue<T> {
 }
 
 impl<T> Drop for Queue<T> {
-    /// Frees the backing buffer.
-    void drop(*self) {
-        self.inner.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
