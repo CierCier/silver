@@ -699,6 +699,45 @@ impl Engine {
                 );
                 self.aggregate(&constructor, Some(&named(&id.name, s)), env, depth + 1)?
             }
+            E::FieldAccess { object, field }
+                if matches!(field.name.as_str(), "min" | "max")
+                    && matches!(object.kind.as_ref(), E::TypeName(_) | E::Identifier(_)) =>
+            {
+                let target_ty = match object.kind.as_ref() {
+                    E::TypeName(t) => Some(t.clone()),
+                    E::Identifier(id) if !env.locals.contains_key(&id.name) => env
+                        .types
+                        .get(&id.name)
+                        .cloned()
+                        .or_else(|| crate::types::parse_primitive_name(&id.name).map(|p| primitive(p, s))),
+                    _ => None,
+                };
+                if let Some(ty) = target_ty
+                    && let Some(shape) = crate::const_fold::ConstIntShape::primitive(&ty)
+                    && shape.bits >= 8
+                {
+                    let val = match (field.name.as_str(), shape.unsigned) {
+                        ("min", true) => 0,
+                        ("min", false) if shape.bits == 128 => i128::MIN,
+                        ("min", false) => -(1i128 << (shape.bits - 1)),
+                        ("max", true) => shape.mask() as i128,
+                        ("max", false) if shape.bits == 128 => i128::MAX,
+                        ("max", false) => (1i128 << (shape.bits - 1)) - 1,
+                        _ => unreachable!(),
+                    };
+                    Value { ty, data: Data::Scalar(L::Integer(val)) }
+                } else {
+                    let value = sub(object, None)?;
+                    let Data::Fields(fields) = value.data else {
+                        return fail(s, msg::UNKNOWN);
+                    };
+                    fields
+                        .into_iter()
+                        .find(|(name, _)| *name == field.name)
+                        .ok_or_else(|| error(s, msg::AGGREGATE))?
+                        .1
+                }
+            }
             E::FieldAccess { object, field } => {
                 let value = sub(object, None)?;
                 let Data::Fields(fields) = value.data else {

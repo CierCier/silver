@@ -171,6 +171,10 @@ generics, and algebraic data types.
 | String & Character | `str`, `char` | NUL-terminated byte pointer, 32-bit codepoint |
 | Boolean & Void | `bool`, `void` | `true`/`false`, unit return |
 
+Every numeric type provides its lowest and highest finite values as `T.min` and
+`T.max` (for example `i64.min`, `u8.max`, `f64.max`), including inside generic
+functions bounded by `Numeric`, `Integer`, or `SignedInteger`.
+
 `char` is a 32-bit Unicode scalar and `char*` points at `char` values. Byte
 buffers use `u8`/`i8`, and a `u8*`/`i8*` never converts to a `char*` (or the
 reverse) without an explicit cast: the element widths differ, so an implicit

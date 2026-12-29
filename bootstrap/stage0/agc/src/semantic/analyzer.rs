@@ -636,6 +636,14 @@ impl<'ast> Visit<'ast> for Analyzer {
                     self.expression(argument);
                 }
             }
+            // `T.min` / `T.max` on a type parameter names no variable.
+            ast::ExpressionKind::FieldAccess { object, .. } => {
+                if !matches!(object.kind.as_ref(), ast::ExpressionKind::Identifier(ident)
+                    if self.is_type_param(&ident.name) && !self.is_bound(&ident.name))
+                {
+                    self.expression(object);
+                }
+            }
             ast::ExpressionKind::For { .. } => {
                 self.push_var_scope();
                 walk_expression(self, expr);

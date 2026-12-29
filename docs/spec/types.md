@@ -17,6 +17,17 @@ error at the expression.
 | `bool` | `true` and `false` |
 | `char` | A Unicode scalar value, stored in 32 bits |
 
+Every numeric type `T` (`i8`..`i128`, `u8`..`u128`, `f32`, `f64`, `f80`) exposes
+its lowest and highest finite values as `T.min` and `T.max`. In generic code, a
+type parameter bounded by `Numeric`, `Integer` or `SignedInteger` has them too.
+They are properties of the type, not of a value.
+
+```silver prints="-128 127 0 255"
+@println("{} {} {} {}", i8.min, i8.max, u8.min, u8.max);
+```
+
+Tests: `numeric_bounds_*`
+
 **`type.void`** `void` is the result type of a function that returns nothing.
 No variable, field or parameter has type `void`. `void*` is a pointer to
 anything.

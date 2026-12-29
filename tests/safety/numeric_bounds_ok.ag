@@ -1,0 +1,47 @@
+// safety: run-pass
+//
+// Every primitive numeric type exposes `T.min` and `T.max`, usable directly,
+// in constants, through type aliases, and on bounded generic type parameters.
+import std.integer;
+import std.ops;
+
+type Byte = u8;
+struct Range { i64 min; i64 max; }
+
+const i8 C_I8_MIN = i8.min;
+const i8 C_I8_MAX = i8.max;
+const u64 C_U64_MAX = u64.max;
+const u128 C_U128_MAX = u128.max;
+const f64 C_F64_MAX = f64.max;
+
+T upper_int<T{Integer}>() { return T.max; }
+T lower_num<T{Numeric}>() { return T.min; }
+
+i32 main() {
+    if (i8.min != -128 || i8.max != 127) { return 1; }
+    if (i16.min != -32768 || i16.max != 32767) { return 2; }
+    if (i32.min != -2147483648 || i32.max != 2147483647) { return 3; }
+    if (i64.max != 9223372036854775807 || i64.min != -9223372036854775807 - 1) { return 4; }
+    if (i128.max != 170141183460469231731687303715884105727) { return 5; }
+    if (i128.min != -170141183460469231731687303715884105727 - 1) { return 6; }
+
+    if (u8.min != 0 || u8.max != 255) { return 7; }
+    if (u16.min != 0 || u16.max != 65535) { return 8; }
+    if (u32.min != 0 || u32.max != 4294967295) { return 9; }
+    if (u64.min != 0 || u64.max != 18446744073709551615) { return 10; }
+    if (u128.min != 0 || u128.max != 340282366920938463463374607431768211455) { return 11; }
+
+    if (!(f32.max > 1000000.0) || !(f32.min < -1000000.0) || f32.min != -f32.max) { return 12; }
+    if (!(f64.max > 1000000.0) || !(f64.min < -1000000.0) || f64.min != -f64.max) { return 13; }
+
+    if (Byte.min != 0 || Byte.max != 255) { return 14; }
+    if (C_I8_MIN != -128 || C_I8_MAX != 127 || C_U64_MAX != u64.max || C_U128_MAX != u128.max) { return 15; }
+    if (C_F64_MAX != f64.max) { return 16; }
+
+    if (upper_int<i32>() != i32.max || upper_int<u8>() != 255) { return 17; }
+    if (lower_num<i16>() != i16.min || lower_num<f64>() != f64.min) { return 18; }
+    if (!i8.max.checked_add(1).failed()) { return 19; }
+    Range r = { .min = 2, .max = 10 };
+    if (10 / r.min != 5 || r.max != 10) { return 20; }
+    return 0;
+}

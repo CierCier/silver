@@ -133,6 +133,33 @@ fn fold_const_operand(
             ConstOperand::typed(i128::from(u32::from(*value)), ConstIntShape::CHAR)
         }
         ast::ExpressionKind::Identifier(identifier) => env.reference(&identifier.name)?,
+        ast::ExpressionKind::FieldAccess { object, field }
+            if matches!(field.name.as_str(), "min" | "max") =>
+        {
+            let shape = match object.kind.as_ref() {
+                ast::ExpressionKind::TypeName(ty) => env.shape(ty)?,
+                ast::ExpressionKind::Identifier(_) => {
+                    // Only fold type-alias targets (`Byte.max`), never struct
+                    // fields (`range.min`, whose object type is a struct).
+                    let ty = object.ty.get()?;
+                    env.shape(&ty)?
+                }
+                _ => return None,
+            };
+            if shape.bits < 8 {
+                return None;
+            }
+            let value = match (field.name.as_str(), shape.unsigned) {
+                ("min", true) => 0,
+                ("min", false) if shape.bits == 128 => i128::MIN,
+                ("min", false) => -(1i128 << (shape.bits - 1)),
+                ("max", true) => shape.mask() as i128,
+                ("max", false) if shape.bits == 128 => i128::MAX,
+                ("max", false) => (1i128 << (shape.bits - 1)) - 1,
+                _ => return None,
+            };
+            ConstOperand::typed(value, shape)
+        }
         ast::ExpressionKind::Call { arguments, .. }
         | ast::ExpressionKind::MethodCall { arguments, .. }
             if matches!(

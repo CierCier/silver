@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: numeric_bounds_error.ag:7:23: 'T.max' requires 'T' to be bounded by Numeric, Integer, or SignedInteger
+// error: numeric_bounds_error.ag:11:15: 'max' is accessed on the numeric type, not a value; write 'i64.max'
+// error: numeric_bounds_error.ag:13:15: 'min' is accessed on the numeric type, not a value; write 'f64.min'
+// error: numeric_bounds_error.ag:14:19: unknown field 'max' on type bool
+//
+T bad<T>() { return T.max; }
+
+i32 main() {
+    i64 x = 5;
+    i64 a = x.max;
+    f64 y = 1.0;
+    f64 b = y.min;
+    bool c = bool.max;
+    return 0;
+}
