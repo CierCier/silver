@@ -235,6 +235,33 @@ void signal_number_checks() {
         spins += 1;
     }
     assert_eq_i64(10, __atomic_load_i64(&g_signal_seen, ATOMIC_ACQUIRE), "handler receives SIGUSR1 as 10");
+
+    // A signal ends a blocking eventfd read, and a write to a full counter.
+    // The child repeats it, so one that lands before the wait does no harm.
+    i64 parent = sys_getpid();
+    i64 child = sys_fork();
+    if (child == 0) {
+        i64 nap[2];
+        nap[0] = 0;
+        nap[1] = 20000000; // 20 ms
+        for (i64 i = 0; i < 500 && sys_getppid() == parent; i += 1) {
+            sys_nanosleep((i64)&nap[0], 0);
+            sys_kill(parent, 10);
+        }
+        sys_exit_group(0);
+    }
+    assert_true(child > 0, "fork the signaller");
+    i64 efd = sys_eventfd2(0, 0);
+    u64 value = (u64)0xFFFFFFFFFFFFFFFE;
+    assert_eq_i64(-4, sys_read(efd, (i64)&value, 8), "a signal interrupts an eventfd read");
+    assert_eq_i64(-22, sys_write(efd, (i64)&value, 16), "an eventfd write takes exactly 8 bytes");
+    assert_eq_i64(8, sys_write(efd, (i64)&value, 8), "fill the counter");
+    assert_eq_i64(-4, sys_write(efd, (i64)&value, 8), "a signal interrupts a full eventfd write");
+    sys_kill(child, 9);
+    i32 status = 0;
+    while (sys_wait4(child, (i64)&status, 0, 0) == -4) {}
+    sys_close(efd);
+
     i64 old[4];
     act[0] = 0; // SIG_DFL
     assert_eq_i64(0, sys_rt_sigaction(10, (i64)&act[0], (i64)&old[0], 8), "restore SIGUSR1");

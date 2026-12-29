@@ -3131,7 +3131,7 @@ void mac_eventfd_settle(MacEventFd* e, MacEventState* state, i64* counter) {
 }
 
 /// eventfd read: takes the counter (or 1 with EFD_SEMAPHORE), blocking
-/// while it is zero unless EFD_NONBLOCK.
+/// while it is zero unless EFD_NONBLOCK. A signal ends the wait with EINTR.
 i64 mac_eventfd_read(MacEventFd* e, i64 buf, i64 len) {
     if (len < 8) {
         return -22;
@@ -3150,7 +3150,10 @@ i64 mac_eventfd_read(MacEventFd* e, i64 buf, i64 len) {
             if ((__atomic_load_i64(&state.flags, ATOMIC_ACQUIRE) & O_NONBLOCK) != 0) {
                 return -11; // EAGAIN
             }
-            sys_wait_readable(e.fd, -1);
+            i64 waited = sys_wait_readable(e.fd, -1);
+            if (waited < 0) {
+                return waited;
+            }
             continue;
         }
         u64 taken = (state.flags & LINUX_EFD_SEMAPHORE) != 0 ? (u64)1 : c;
@@ -3170,9 +3173,10 @@ i64 mac_eventfd_read(MacEventFd* e, i64 buf, i64 len) {
 
 /// eventfd write: adds the 8-byte value to the counter. As on Linux, a sum
 /// past 0xfffffffffffffffe never wraps: the write fails with EAGAIN under
-/// EFD_NONBLOCK and otherwise waits until a read makes room.
+/// EFD_NONBLOCK and otherwise waits until a read makes room or a signal
+/// interrupts it (EINTR).
 i64 mac_eventfd_write(MacEventFd* e, i64 buf, i64 len) {
-    if (len < 8) {
+    if (len != 8) {
         return -22;
     }
     u64 add = *(u64*)buf;
@@ -3188,7 +3192,10 @@ i64 mac_eventfd_write(MacEventFd* e, i64 buf, i64 len) {
                 return -11; // EAGAIN
             }
             // Sleeps until a read changes the counter (or it already has).
-            mac_os_sync_wait_on_address((u8*)counter, c, 8, MAC_OS_SYNC_SHARED);
+            if (mac_os_sync_wait_on_address((u8*)counter, c, 8, MAC_OS_SYNC_SHARED) < 0
+                && mac_neg_errno() == -4) {
+                return -4; // EINTR; any other failure is transient
+            }
             continue;
         }
         if (__atomic_cmpxchg_i64(counter, (i64)c, (i64)(c + add), ATOMIC_SEQ_CST, ATOMIC_ACQUIRE)) {
