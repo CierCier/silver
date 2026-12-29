@@ -1,0 +1,17 @@
+// safety: run-trap
+// exit: 134
+// stderr: shift count out of range at shift_out_of_range.ag:9: << 32 (width 32)
+// stderr: args: x=1 count=32
+//
+// An oversized shift stops with the file, line, count and width.
+i32 shift_left(i32 x, i32 count) {
+    i32 result = 0;
+    result = x << count;
+    return result;
+}
+
+i32 main() {
+    i32 count = 30;
+    count += 2;
+    return shift_left(1, count);
+}

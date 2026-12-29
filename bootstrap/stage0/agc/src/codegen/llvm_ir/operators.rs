@@ -45,6 +45,8 @@ fn unsupported_cast<'ctx>(
 
 /// The std function that reports a division with no result and stops.
 pub(super) const DIVISION_FAILED: &str = "__silver_division_failed";
+/// The std function that reports an out-of-range shift count and stops.
+pub(super) const SHIFT_FAILED: &str = "__silver_shift_failed";
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// A two-field aggregate such as a slice's `{ data, len }`.
@@ -594,6 +596,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let updated = if lhs.is_pointer_value() {
                     self.emit_arith_values(&lhs, &bin_op, &rhs, whole_expr, is_unsigned)?
                 } else {
+                    if matches!(
+                        operator,
+                        ast::BinaryOperator::LeftShiftAssign
+                            | ast::BinaryOperator::RightShiftAssign
+                    ) && lhs.is_int_value()
+                        && rhs.is_int_value()
+                    {
+                        let right_unsigned = self.expression_is_unsigned(right);
+                        let is_right =
+                            matches!(operator, ast::BinaryOperator::RightShiftAssign);
+                        self.emit_shift_check(
+                            lhs.into_int_value(),
+                            rhs.into_int_value(),
+                            right_unsigned,
+                            is_right,
+                            &whole_expr.span,
+                        )?;
+                    }
                     let rhs = self.cast_value_to_basic_type(rhs, llvm_ty, &right.span)?;
                     self.emit_arith_values(&lhs, operator, &rhs, whole_expr, is_unsigned)?
                 };
@@ -749,6 +769,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     if !is_shift {
                         rhs = coerce_int_literal(self, right, rhs)?;
                     }
+                }
+                if is_shift && lhs.is_int_value() && rhs.is_int_value() {
+                    let right_unsigned = self.expression_is_unsigned(right);
+                    let is_right = matches!(operator, ast::BinaryOperator::RightShift);
+                    self.emit_shift_check(
+                        lhs.into_int_value(),
+                        rhs.into_int_value(),
+                        right_unsigned,
+                        is_right,
+                        &whole_expr.span,
+                    )?;
                 }
                 if is_shift
                     && lhs.get_type().is_int_type()
@@ -1748,6 +1779,73 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let ty = self.context.void_type().fn_type(&params, false);
             self.module.add_function(DIVISION_FAILED, ty, None)
         });
+        let kind = i64_ty.const_int(kind, false);
+        let arguments = [file.into(), line.into(), low.into(), high.into(), kind.into()];
+        let call = self.builder.build_call(stop, &arguments, "")?;
+        for attribute in ["noreturn", "cold"] {
+            call.add_attribute(AttributeLoc::Function, self.enum_attribute(attribute));
+        }
+        self.builder.build_unreachable()?;
+        self.builder.position_at_end(ok_bb);
+        Ok(())
+    }
+
+    /// Stops the program before a shift whose count is negative or at least
+    /// the bit width of `lhs`. Checked on `rhs` at its own width before any
+    /// narrowing cast, so `u8(1) << i32(256)` still traps.
+    fn emit_shift_check(
+        &mut self,
+        lhs: inkwell::values::IntValue<'ctx>,
+        rhs: inkwell::values::IntValue<'ctx>,
+        rhs_unsigned: bool,
+        is_right: bool,
+        span: &Span,
+    ) -> CodegenResult<()> {
+        let left_bits = lhs.get_type().get_bit_width();
+        let rhs_ty = rhs.get_type();
+        // Because `left_bits` <= 128 and every integer type is at least 8 bits
+        // wide, `left_bits` fits in `rhs_ty`. An unsigned compare catches both
+        // negative signed counts (high bit set => >= 128) and counts >= width.
+        let limit = rhs_ty.const_int(u64::from(left_bits), false);
+        let failed = self
+            .builder
+            .build_int_compare(IntPredicate::UGE, rhs, limit, "shift.oob")?;
+        if failed.get_zero_extended_constant() == Some(0) {
+            return Ok(());
+        }
+        let function = self.insertion_function()?;
+        let failed_bb = self.context.append_basic_block(function, "shift.failed");
+        let ok_bb = self.context.append_basic_block(function, "shift.ok");
+        self.builder.build_conditional_branch(failed, failed_bb, ok_bb)?;
+
+        self.builder.position_at_end(failed_bb);
+        let i64_ty = self.context.i64_type();
+        let wide = self.context.i128_type();
+        let count = self
+            .builder
+            .build_int_cast_sign_flag(rhs, wide, !rhs_unsigned, "shift.count")?;
+        let low = self.builder.build_int_truncate(count, i64_ty, "shift.low")?;
+        let shift64 = wide.const_int(64, false);
+        let high = self
+            .builder
+            .build_right_shift(count, shift64, false, "shift.high")?;
+        let high = self.builder.build_int_truncate(high, i64_ty, "shift.high")?;
+        let path = crate::lexer::source_file(span.file)
+            .map(|file| file.path)
+            .unwrap_or_default();
+        let file = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("?");
+        let file = self.intern_const_string_global(file);
+        let line = i64_ty.const_int(span.start_line as u64, false);
+        let stop = self.module.get_function(SHIFT_FAILED).unwrap_or_else(|| {
+            let mut params: [BasicMetadataTypeEnum; 5] = [i64_ty.into(); 5];
+            params[0] = file.get_type().into();
+            let ty = self.context.void_type().fn_type(&params, false);
+            self.module.add_function(SHIFT_FAILED, ty, None)
+        });
+        let kind = u64::from(is_right) | (u64::from(rhs_unsigned) << 1) | (u64::from(left_bits) << 2);
         let kind = i64_ty.const_int(kind, false);
         let arguments = [file.into(), line.into(), low.into(), high.into(), kind.into()];
         let call = self.builder.build_call(stop, &arguments, "")?;

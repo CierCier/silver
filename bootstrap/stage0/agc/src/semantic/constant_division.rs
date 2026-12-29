@@ -100,6 +100,36 @@ impl<'a> Finder<'a> {
             _ => {}
         }
     }
+
+    fn check_shift(&mut self, right: &'a ast::Expression, left_ty: &ast::Type) {
+        let Some(left_shape) = ConstIntShape::primitive(left_ty) else {
+            return;
+        };
+        let right_shape = right
+            .ty
+            .get()
+            .and_then(|ty| ConstIntShape::primitive(&ty))
+            .unwrap_or(ConstIntShape::WIDE);
+        let Some(count) = self.value(right, right_shape) else {
+            return;
+        };
+        if right_shape.unsigned {
+            let unsigned = (count as u128) & right_shape.mask();
+            if unsigned >= u128::from(left_shape.bits) {
+                let ty = crate::types::Type::from_ast(left_ty);
+                self.errors.push(Diagnostic::error(
+                    right.span,
+                    msg::shift_count_out_of_range(unsigned, ty, left_shape.bits),
+                ));
+            }
+        } else if count < 0 || count >= i128::from(left_shape.bits) {
+            let ty = crate::types::Type::from_ast(left_ty);
+            self.errors.push(Diagnostic::error(
+                right.span,
+                msg::shift_count_out_of_range(count, ty, left_shape.bits),
+            ));
+        }
+    }
 }
 
 /// Whether `expr` holds a number that replaced the name of a const parameter.
@@ -254,6 +284,18 @@ impl<'a> Visit<'a> for Finder<'a> {
                 walk_expression(self, expression);
                 if let Some(ty) = left.ty.get() {
                     self.check_division(left, right, &ty);
+                }
+            }
+            E::Binary { operator: Op::LeftShift | Op::RightShift, right, .. } => {
+                walk_expression(self, expression);
+                if let Some(ty) = expression.ty.get() {
+                    self.check_shift(right, &ty);
+                }
+            }
+            E::Binary { left, operator: Op::LeftShiftAssign | Op::RightShiftAssign, right } => {
+                walk_expression(self, expression);
+                if let Some(ty) = left.ty.get() {
+                    self.check_shift(right, &ty);
                 }
             }
             _ => walk_expression(self, expression),
