@@ -128,9 +128,12 @@ impl<'t> Parser<'t> {
         while let Some((operator, strength, width)) = self.operator()
             && strength >= minimum
         {
-            self.wrap(1)?;
+            let left_deepest = self.deepest;
+            self.deepest = self.nesting;
             self.pos += width;
             let right = self.binary(strength + 1)?;
+            self.deepest = left_deepest.max(self.deepest);
+            self.wrap(1)?;
             left = binary(left, operator, right);
         }
         Ok(left)

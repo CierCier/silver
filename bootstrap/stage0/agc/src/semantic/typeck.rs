@@ -378,6 +378,9 @@ pub struct TypeChecker {
     inferred_lets: HashMap<CallSiteKey, (Type, Span)>,
     /// Where a user-defined cast converts a stored value on its own.
     implicit_casts: ImplicitCasts,
+    /// Per-item memoization of bottom-up literal-only integer evaluation,
+    /// keyed by expression address and destination primitive type.
+    const_literal_cache: HashMap<(usize, Option<ast::PrimitiveType>), Option<Result<ConstValues, ConstFoldError>>>,
 }
 
 /// The types an expression, by its span, is converted from and to.
@@ -715,6 +718,7 @@ impl TypeChecker {
                     }
                 }
                 self.check_function(func);
+                self.const_literal_cache.clear();
             }
             if let ast::ItemKind::ExternFunction(_) = &item.kind {
                 self.errors
@@ -722,6 +726,7 @@ impl TypeChecker {
             }
             if let ast::ItemKind::GlobalVariable(var) = &item.kind {
                 self.check_global_variable(program, var);
+                self.const_literal_cache.clear();
             }
             if let ast::ItemKind::Impl(impl_item) = &item.kind {
                 let self_ty = Type::from_ast(&impl_item.self_type);
@@ -739,9 +744,11 @@ impl TypeChecker {
                             self.errors
                                 .extend(Self::check_function_attributes(&func.attributes));
                             self.check_impl_method(impl_item, &self_ty, func, &type_params);
+                            self.const_literal_cache.clear();
                         }
                         ast::ImplItemKind::Cast(cast) => {
                             self.check_impl_cast(&self_ty, cast, &type_params);
+                            self.const_literal_cache.clear();
                         }
                         _ => {}
                     }
@@ -2968,9 +2975,9 @@ impl TypeChecker {
         128 - magnitude.leading_zeros() - magnitude.trailing_zeros() <= mantissa
     }
 
-    /// Every value a literal-only integer expression (`200 + 100`,
-    /// `-(1 << 8)`, `(flag ? 200 : 1) + 100`) can take, one per `?:` branch
-    /// combination that has one. None when it is not one; `Some(Err(Overflow))`
+    /// Every distinct value a literal-only integer expression (`200 + 100`,
+    /// `-(1 << 8)`, `(flag ? 200 : 1) + 100`) can take across its `?:` branch
+    /// combinations. None when it is not literal-only; `Some(Err(Overflow))`
     /// when a value leaves the u128 magnitude range; `Some(Err(TooManyBranches))`
     /// when it has more branch combinations than are checked (#214). `prim`
     /// is the type it computes in, which `~v` needs.
@@ -2978,27 +2985,27 @@ impl TypeChecker {
         expr: &ast::Expression,
         prim: Option<&ast::PrimitiveType>,
     ) -> Option<Result<Vec<ConstInt>, ConstFoldError>> {
-        let mut values = Vec::new();
-        let mut choices: u64 = 0;
-        let mut limit: u64 = 1;
-        while choices < limit {
-            let mut ternaries = 0u32;
-            let value = Self::const_literal_eval(expr, prim, choices, &mut ternaries)?;
-            match value {
-                Ok(value) => values.push(value),
-                Err(ConstStop::Overflow) => return Some(Err(ConstFoldError::Overflow)),
-                // `~300` for a u8: the operand is the value that misfits.
-                Err(ConstStop::Misfit(value)) => values.push(value),
-                // `200 / (flag ? 1 : 0) + 100` has no value when flag is
-                // false, but still reaches 300 when it is true.
-                Err(ConstStop::Undefined) => {}
-            }
-            if ternaries >= 64 || (1u64 << ternaries) > CONST_MAX_CHOICES {
-                return Some(Err(ConstFoldError::TooManyBranches));
-            }
-            limit = limit.max(1u64 << ternaries);
-            choices += 1;
-        }
+        let mut cache = HashMap::default();
+        Self::const_literal_values_with_cache(expr, prim, &mut cache)
+    }
+
+    fn const_literal_values_with_cache(
+        expr: &ast::Expression,
+        prim: Option<&ast::PrimitiveType>,
+        cache: &mut HashMap<(usize, Option<ast::PrimitiveType>), Option<Result<ConstValues, ConstFoldError>>>,
+    ) -> Option<Result<Vec<ConstInt>, ConstFoldError>> {
+        let set = match Self::eval_const_literal_set(expr, prim, cache)? {
+            Ok(set) => set,
+            Err(err) => return Some(Err(err)),
+        };
+        let values = set
+            .outcomes
+            .into_iter()
+            .filter_map(|outcome| match outcome {
+                ConstOutcome::Value(v) | ConstOutcome::Misfit(v) => Some(v),
+                ConstOutcome::Undefined => None,
+            })
+            .collect();
         Some(Ok(values))
     }
 
@@ -3018,55 +3025,103 @@ impl TypeChecker {
         }
     }
 
-    /// Folds a literal-only integer expression exactly, taking at each `?:`
-    /// with a non-literal condition the branch bit `choices` holds for it
-    /// (numbered in visiting order through `ternaries`). None when it is not
-    /// one; `Some(Err(Overflow))` when the value leaves the u128 magnitude
-    /// range; `Some(Err(Misfit(v)))` when a `~v` operand does not fit
-    /// `prim`; `Some(Err(Undefined))`
-    /// when this combination has no value (a division by zero).
-    fn const_literal_eval(
+    fn eval_const_literal_set(
         expr: &ast::Expression,
         prim: Option<&ast::PrimitiveType>,
-        choices: u64,
-        ternaries: &mut u32,
-    ) -> Option<Result<ConstInt, ConstStop>> {
+        cache: &mut HashMap<(usize, Option<ast::PrimitiveType>), Option<Result<ConstValues, ConstFoldError>>>,
+    ) -> Option<Result<ConstValues, ConstFoldError>> {
+        let key = (expr as *const ast::Expression as usize, prim.cloned());
+        if let Some(cached) = cache.get(&key) {
+            return cached.clone();
+        }
+        let result = Self::eval_const_literal_set_uncached(expr, prim, cache);
+        cache.insert(key, result.clone());
+        result
+    }
+
+    fn eval_const_literal_set_uncached(
+        expr: &ast::Expression,
+        prim: Option<&ast::PrimitiveType>,
+        cache: &mut HashMap<(usize, Option<ast::PrimitiveType>), Option<Result<ConstValues, ConstFoldError>>>,
+    ) -> Option<Result<ConstValues, ConstFoldError>> {
         use ast::BinaryOperator as B;
+        let push_unique = |out: &mut Vec<ConstOutcome>, seen: &mut HashSet<ConstOutcome>, item: ConstOutcome| {
+            if seen.insert(item) {
+                out.push(item);
+            }
+        };
         match expr.kind.as_ref() {
             // Magnitudes above i128::MAX are stored wrapped; the bits are the
             // magnitude.
-            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => {
-                Some(Ok(ConstInt::new(false, *n as u128)))
-            }
+            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => Some(Ok(ConstValues {
+                ternaries: 0,
+                outcomes: vec![ConstOutcome::Value(ConstInt::new(false, *n as u128))],
+            })),
             // A char literal is its code point.
-            ast::ExpressionKind::Literal(ast::Literal::Char(value)) => {
-                Some(Ok(ConstInt::new(false, u128::from(u32::from(*value)))))
-            }
+            ast::ExpressionKind::Literal(ast::Literal::Char(value)) => Some(Ok(ConstValues {
+                ternaries: 0,
+                outcomes: vec![ConstOutcome::Value(ConstInt::new(
+                    false,
+                    u128::from(u32::from(*value)),
+                ))],
+            })),
             // `@size`/`@align` have no value until layout; the other `?:`
             // selections are still checked.
             ast::ExpressionKind::MacroCall { .. } if Self::is_layout_macro(expr) => {
-                Some(Err(ConstStop::Undefined))
+                Some(Ok(ConstValues {
+                    ternaries: 0,
+                    outcomes: vec![ConstOutcome::Undefined],
+                }))
             }
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-                let take_then = match condition.kind.as_ref() {
-                    ast::ExpressionKind::Literal(ast::Literal::Bool(b)) => *b,
-                    _ => {
-                        let index = *ternaries;
-                        *ternaries += 1;
-                        index < 64 && (choices >> index) & 1 == 1
-                    }
+                if let ast::ExpressionKind::Literal(ast::Literal::Bool(b)) = condition.kind.as_ref() {
+                    let branch = if *b { then_expr } else { else_expr };
+                    return Self::eval_const_literal_set(branch, prim, cache);
+                }
+                let else_res = Self::eval_const_literal_set(else_expr, prim, cache)?;
+                let then_res = Self::eval_const_literal_set(then_expr, prim, cache)?;
+                let else_set = match else_res {
+                    Ok(set) => set,
+                    Err(err) => return Some(Err(err)),
                 };
-                let branch = if take_then { then_expr } else { else_expr };
-                Self::const_literal_eval(branch, prim, choices, ternaries)
+                let then_set = match then_res {
+                    Ok(set) => set,
+                    Err(err) => return Some(Err(err)),
+                };
+                let ternaries = 1u32.saturating_add(then_set.ternaries.max(else_set.ternaries));
+                if ternaries >= 64 || (1u64 << ternaries) > CONST_MAX_CHOICES {
+                    return Some(Err(ConstFoldError::TooManyBranches));
+                }
+                let mut outcomes = Vec::with_capacity(else_set.outcomes.len() + then_set.outcomes.len());
+                let mut seen = HashSet::default();
+                for item in else_set.outcomes.into_iter().chain(then_set.outcomes) {
+                    push_unique(&mut outcomes, &mut seen, item);
+                }
+                Some(Ok(ConstValues { ternaries, outcomes }))
             }
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Minus,
                 operand,
-            } => Some(Self::const_literal_eval(operand, prim, choices, ternaries)?.map(ConstInt::negate)),
+            } => {
+                let set = match Self::eval_const_literal_set(operand, prim, cache)? {
+                    Ok(set) => set,
+                    Err(err) => return Some(Err(err)),
+                };
+                let mut outcomes = Vec::with_capacity(set.outcomes.len());
+                let mut seen = HashSet::default();
+                for item in set.outcomes {
+                    let mapped = match item {
+                        ConstOutcome::Value(v) => ConstOutcome::Value(v.negate()),
+                        other => other,
+                    };
+                    push_unique(&mut outcomes, &mut seen, mapped);
+                }
+                Some(Ok(ConstValues { ternaries: set.ternaries, outcomes }))
+            }
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Plus,
                 operand,
-            } => Self::const_literal_eval(operand, prim, choices, ternaries),
+            } => Self::eval_const_literal_set(operand, prim, cache),
             // `~v` flips the bits of v in the destination type, so v must
             // fit it: `u8 m = ~0x0F` is 0xF0, while `~300` has no u8 value.
             ast::ExpressionKind::Unary {
@@ -3074,65 +3129,129 @@ impl TypeChecker {
                 operand,
             } => {
                 let prim = prim.filter(|p| Self::integer_layout(p).is_some())?;
-                let value = Self::const_literal_eval(operand, Some(prim), choices, ternaries)?;
-                Some(value.and_then(|v| Self::const_bitwise_not(prim, v).ok_or(ConstStop::Misfit(v))))
+                let set = match Self::eval_const_literal_set(operand, Some(prim), cache)? {
+                    Ok(set) => set,
+                    Err(err) => return Some(Err(err)),
+                };
+                let mut outcomes = Vec::with_capacity(set.outcomes.len());
+                let mut seen = HashSet::default();
+                for item in set.outcomes {
+                    let mapped = match item {
+                        ConstOutcome::Value(v) => match Self::const_bitwise_not(prim, v) {
+                            Some(flipped) => ConstOutcome::Value(flipped),
+                            None => ConstOutcome::Misfit(v),
+                        },
+                        other => other,
+                    };
+                    push_unique(&mut outcomes, &mut seen, mapped);
+                }
+                Some(Ok(ConstValues { ternaries: set.ternaries, outcomes }))
             }
             ast::ExpressionKind::Binary { left, operator, right } => {
-                let l = Self::const_literal_eval(left, prim, choices, ternaries)?;
-                let r = Self::const_literal_eval(right, prim, choices, ternaries)?;
-                let (l, r) = match (l, r) {
-                    (Ok(l), Ok(r)) => (l, r),
-                    (Err(ConstStop::Overflow), _) | (_, Err(ConstStop::Overflow)) => {
-                        return Some(Err(ConstStop::Overflow));
-                    }
-                    (Err(misfit @ ConstStop::Misfit(_)), _) | (_, Err(misfit @ ConstStop::Misfit(_))) => {
-                        return Some(Err(misfit));
-                    }
-                    _ => return Some(Err(ConstStop::Undefined)),
+                if !matches!(
+                    operator,
+                    B::Add
+                        | B::Subtract
+                        | B::Multiply
+                        | B::Divide
+                        | B::Modulo
+                        | B::LeftShift
+                        | B::RightShift
+                        | B::BitwiseAnd
+                        | B::BitwiseOr
+                        | B::BitwiseXor
+                ) {
+                    return None;
+                }
+                let left_res = Self::eval_const_literal_set(left, prim, cache)?;
+                let right_res = Self::eval_const_literal_set(right, prim, cache)?;
+                let left_set = match left_res {
+                    Ok(set) => set,
+                    Err(err) => return Some(Err(err)),
                 };
-                let value = match operator {
-                    B::Add => l.add(r),
-                    B::Subtract => l.add(r.negate()),
-                    B::Multiply => l.mag.checked_mul(r.mag).map(|mag| ConstInt::new(l.neg != r.neg, mag)),
-                    // Division by zero is not a value; leave it to codegen.
-                    B::Divide | B::Modulo if r.mag == 0 => return Some(Err(ConstStop::Undefined)),
-                    // Both truncate toward zero; a remainder takes the
-                    // dividend's sign.
-                    B::Divide => Some(ConstInt::new(l.neg != r.neg, l.mag / r.mag)),
-                    B::Modulo => Some(ConstInt::new(l.neg, l.mag % r.mag)),
-                    B::LeftShift if r.neg => return Some(Err(ConstStop::Undefined)),
-                    B::LeftShift if l.mag == 0 => Some(l),
-                    B::LeftShift => u32::try_from(r.mag)
-                        .ok()
-                        .filter(|shift| *shift < 128 && l.mag.leading_zeros() >= *shift)
-                        .map(|shift| ConstInt::new(l.neg, l.mag << shift)),
-                    B::RightShift if r.neg => return Some(Err(ConstStop::Undefined)),
-                    B::RightShift => Some(l.shift_right(r.mag)),
-                    B::BitwiseAnd | B::BitwiseOr | B::BitwiseXor => {
-                        let apply = |a: u128, b: u128| match operator {
-                            B::BitwiseAnd => a & b,
-                            B::BitwiseOr => a | b,
-                            _ => a ^ b,
-                        };
-                        if !l.neg && !r.neg {
-                            Some(ConstInt::new(false, apply(l.mag, r.mag)))
-                        } else {
-                            // A negative operand works in two's complement,
-                            // which i128 holds for every integer type's values.
-                            match (l.to_i128(), r.to_i128()) {
-                                (Some(a), Some(b)) => {
-                                    Some(ConstInt::from_i128(apply(a as u128, b as u128) as i128))
-                                }
-                                _ => None,
+                let right_set = match right_res {
+                    Ok(set) => set,
+                    Err(err) => return Some(Err(err)),
+                };
+                let ternaries = left_set.ternaries.saturating_add(right_set.ternaries);
+                if ternaries >= 64 || (1u64 << ternaries) > CONST_MAX_CHOICES {
+                    return Some(Err(ConstFoldError::TooManyBranches));
+                }
+                let mut outcomes = Vec::new();
+                let mut seen = HashSet::default();
+                for &lo in &left_set.outcomes {
+                    for &ro in &right_set.outcomes {
+                        let outcome = match (lo, ro) {
+                            (ConstOutcome::Misfit(v), _) | (_, ConstOutcome::Misfit(v)) => {
+                                ConstOutcome::Misfit(v)
                             }
-                        }
+                            (ConstOutcome::Undefined, _) | (_, ConstOutcome::Undefined) => {
+                                ConstOutcome::Undefined
+                            }
+                            (ConstOutcome::Value(l), ConstOutcome::Value(r)) => {
+                                match Self::eval_const_binary(l, operator, r) {
+                                    Ok(v) => ConstOutcome::Value(v),
+                                    Err(ConstStop::Undefined) => ConstOutcome::Undefined,
+                                    Err(ConstStop::Overflow) => {
+                                        return Some(Err(ConstFoldError::Overflow));
+                                    }
+                                }
+                            }
+                        };
+                        push_unique(&mut outcomes, &mut seen, outcome);
                     }
-                    _ => return None,
-                };
-                Some(value.ok_or(ConstStop::Overflow))
+                }
+                Some(Ok(ConstValues { ternaries, outcomes }))
             }
             _ => None,
         }
+    }
+
+    fn eval_const_binary(
+        l: ConstInt,
+        operator: &ast::BinaryOperator,
+        r: ConstInt,
+    ) -> Result<ConstInt, ConstStop> {
+        use ast::BinaryOperator as B;
+        let value = match operator {
+            B::Add => l.add(r),
+            B::Subtract => l.add(r.negate()),
+            B::Multiply => l.mag.checked_mul(r.mag).map(|mag| ConstInt::new(l.neg != r.neg, mag)),
+            // Division by zero is not a value; leave it to codegen.
+            B::Divide | B::Modulo if r.mag == 0 => return Err(ConstStop::Undefined),
+            // Both truncate toward zero; a remainder takes the dividend's sign.
+            B::Divide => Some(ConstInt::new(l.neg != r.neg, l.mag / r.mag)),
+            B::Modulo => Some(ConstInt::new(l.neg, l.mag % r.mag)),
+            B::LeftShift if r.neg => return Err(ConstStop::Undefined),
+            B::LeftShift if l.mag == 0 => Some(l),
+            B::LeftShift => u32::try_from(r.mag)
+                .ok()
+                .filter(|shift| *shift < 128 && l.mag.leading_zeros() >= *shift)
+                .map(|shift| ConstInt::new(l.neg, l.mag << shift)),
+            B::RightShift if r.neg => return Err(ConstStop::Undefined),
+            B::RightShift => Some(l.shift_right(r.mag)),
+            B::BitwiseAnd | B::BitwiseOr | B::BitwiseXor => {
+                let apply = |a: u128, b: u128| match operator {
+                    B::BitwiseAnd => a & b,
+                    B::BitwiseOr => a | b,
+                    _ => a ^ b,
+                };
+                if !l.neg && !r.neg {
+                    Some(ConstInt::new(false, apply(l.mag, r.mag)))
+                } else {
+                    // A negative operand works in two's complement, which i128
+                    // holds for every integer type's values.
+                    match (l.to_i128(), r.to_i128()) {
+                        (Some(a), Some(b)) => {
+                            Some(ConstInt::from_i128(apply(a as u128, b as u128) as i128))
+                        }
+                        _ => None,
+                    }
+                }
+            }
+            _ => unreachable!("checked by caller"),
+        };
+        value.ok_or(ConstStop::Overflow)
     }
 
     /// `~value` in integer type `prim`, or None when `value` does not fit it.
@@ -3200,7 +3319,7 @@ impl TypeChecker {
         let Type::Primitive(prim) = ty else {
             return;
         };
-        match Self::const_literal_values(expr, Some(prim)) {
+        match Self::const_literal_values_with_cache(expr, Some(prim), &mut self.const_literal_cache) {
             Some(Ok(values)) => {
                 if let Some(value) = values.into_iter().find(|v| !Self::const_int_fits(prim, *v)) {
                     match value.to_i128() {
@@ -7664,12 +7783,50 @@ mod tests {
         let errs = type_errors_in(ref_null);
         assert!(errs.iter().any(|e| e.contains("cannot use `null` for reference type")), "{errs:?}");
     }
+
+    #[test]
+    fn deep_constant_ternary_sum_reuses_cached_values() {
+        std::thread::Builder::new()
+            .stack_size(crate::driver::STACK_BYTES)
+            .spawn(|| {
+                let ternaries = vec!["(flag ? 0 : 0)"; 12].join(" + ");
+                let tail = " + 0".repeat(500);
+                let ok = format!("i32 f(bool flag) {{ return {ternaries}{tail}; }}\n");
+                let errs = type_errors_in(&ok);
+                assert!(errs.is_empty(), "{errs:?}");
+
+                let misfit = format!("u8 f(bool flag) {{ return {ternaries}{tail} + 300; }}\n");
+                let errs = type_errors_in(&misfit);
+                assert!(!errs.is_empty(), "expected range error for + 300 into u8");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn deeply_nested_lambda_method_arguments_do_not_recheck_exponentially() {
+        let mut expr = "x".to_string();
+        for _ in 0..22 {
+            expr = format!("Boxed.make(x).apply((x) => {expr})");
+        }
+        let code = format!(
+            "struct Boxed {{ i32 v; }}\n\
+             impl Boxed {{\n\
+                 Boxed make(i32 v) {{ Boxed out = {{ .v = v }}; return out; }}\n\
+                 i32 apply(&self, i32(i32) f) {{ return f(self.v); }}\n\
+             }}\n\
+             i32 f(i32 x) {{ return {expr}; }}\n"
+        );
+        let errs = type_errors_in(&code);
+        assert!(errs.is_empty(), "{errs:?}");
+    }
 }
 
 /// A folded literal-only integer as sign and magnitude, so every value from
 /// -u128::MAX to u128::MAX is exact: a u128 sum such as 2^127 fits, and
 /// i128::MIN is an ordinary negative value (#214).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ConstInt {
     neg: bool,
     mag: u128,
@@ -7730,15 +7887,28 @@ enum ConstFoldError {
     TooManyBranches,
 }
 
-/// Why one `?:` combination of a literal-only expression has no value.
+/// Why one binary evaluation of a literal-only expression has no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConstStop {
     /// The value leaves the u128 magnitude range.
     Overflow,
-    /// The operand of a `~v` does not fit the destination type.
+    /// No value on this combination: a division by zero or a negative shift.
+    /// The other combinations are still checked.
+    Undefined,
+}
+
+/// Deduplicated set of outcomes for a literal-only integer subtree.
+#[derive(Clone, Debug)]
+struct ConstValues {
+    ternaries: u32,
+    outcomes: Vec<ConstOutcome>,
+}
+
+/// One distinct outcome of a literal-only integer subtree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ConstOutcome {
+    Value(ConstInt),
     Misfit(ConstInt),
-    /// No value on this combination: a division by zero, a negative shift
-    /// or a layout macro. The other combinations are still checked.
     Undefined,
 }
 
