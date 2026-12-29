@@ -354,6 +354,7 @@ impl TypeChecker {
             let param = params.get(index).or(variadic);
             if let Some(param) = param {
                 self.reject_pointer_argument(argument, param);
+                self.check_initializer_argument_visibility(argument, param);
             }
             self.validate_null_argument(argument, param);
         }
@@ -415,7 +416,10 @@ impl TypeChecker {
                 .into_iter()
                 .flatten()
                 .filter_map(|symbol| self.function_symbols.get(symbol))
-                .filter(|signature| signature.params.len() == arguments.len())
+                .filter(|signature| {
+                    signature.is_accessible_from(span.file)
+                        && signature.params.len() == arguments.len()
+                })
                 .filter_map(|signature| {
                     if explicit_types.is_empty() && signature.type_params.is_empty() {
                         Some(signature.params.clone())
@@ -462,6 +466,7 @@ impl TypeChecker {
         };
         let call = Arguments { types: &arg_types, expressions: Some(arguments), lends: false };
         let mut found = Fits::new();
+        let mut private_found = Fits::new();
         for candidate_id in &candidate_ids {
             let Some(candidate) = self.function_symbols.get(candidate_id).cloned() else {
                 continue;
@@ -499,11 +504,18 @@ impl TypeChecker {
             }
             let rank = Self::initializer_rank(&candidate.params, arguments, variadic, score);
             let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
-            self.admit(&mut found, &bounds, &type_params, mapping, rank, candidate, span);
+            let target = if candidate.is_accessible_from(span.file) {
+                &mut found
+            } else {
+                &mut private_found
+            };
+            self.admit(target, &bounds, &type_params, mapping, rank, candidate, span);
         }
 
         if found.fits.is_empty() {
-            if let Some((bounds, mapping)) = found.unmet {
+            if !private_found.fits.is_empty() {
+                self.error(msg::private_item("function", &ident.name), span);
+            } else if let Some((bounds, mapping)) = found.unmet {
                 self.bounds_satisfied(&bounds, &mapping, Some(&ident.name), span);
             } else {
                 self.report_no_function(&ident.name, &candidate_ids, arguments, &arg_types, span);
@@ -514,11 +526,6 @@ impl TypeChecker {
             return (Type::Unknown, arg_types);
         };
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
-        if matches!(candidate.visibility, ast::Visibility::Private)
-            && crate::lexer::outside_file(candidate.source.name.span.file, span.file)
-        {
-            self.error(msg::private_item("function", &ident.name), span);
-        }
         let callee = Callee {
             name: &ident.name,
             is_method: false,
@@ -1079,6 +1086,7 @@ impl TypeChecker {
         let instance = style == MethodCallStyle::Instance;
         let call = Arguments { types: arg_types, expressions: arg_exprs, lends: false };
         let mut found = Fits::new();
+        let mut private_found = Fits::new();
         for candidate_id in candidate_ids {
             let Some(candidate) = self.method_symbols.get(&candidate_id).cloned() else {
                 continue;
@@ -1131,10 +1139,20 @@ impl TypeChecker {
                 score + argument_score,
             );
             let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
-            self.admit(&mut found, &bounds, &type_params, mapping, rank, candidate, span);
+            let accessible = !matches!(candidate.source_method.visibility, ast::Visibility::Private)
+                || !crate::lexer::outside_file(candidate.source_method.name.span.file, site.span.file);
+            let fits_target = if accessible { &mut found } else { &mut private_found };
+            self.admit(fits_target, &bounds, &type_params, mapping, rank, candidate, span);
         }
 
         if found.fits.is_empty() {
+            if let Some(private_fit) = private_found.fits.first() {
+                self.error(
+                    msg::private_member("method", &private_fit.signature.owner, name),
+                    site.span,
+                );
+                return Some(Type::Unknown);
+            }
             if let Some((bounds, mapping)) = found.unmet {
                 self.bounds_satisfied(&bounds, &mapping, Some(name), span);
             }
@@ -1152,14 +1170,6 @@ impl TypeChecker {
             return None;
         }
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
-        if matches!(candidate.source_method.visibility, ast::Visibility::Private)
-            && crate::lexer::outside_file(candidate.source_method.name.span.file, site.span.file)
-        {
-            self.error(
-                msg::private_member("method", &candidate.owner, name),
-                site.span,
-            );
-        }
         let callee = Callee {
             name,
             is_method: true,

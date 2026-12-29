@@ -558,7 +558,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return None;
                 }
                 let symbol = self
-                    .resolve_free_function_symbol(&ident.name, arguments)
+                    .resolve_free_function_symbol(&ident.name, arguments, ident.span)
                     .ok()?;
                 self.signature_for_name(&symbol).map(|sig| sig.return_type)
             }
@@ -2105,6 +2105,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         self.overloaded_method_symbol_name(&owner, &func.name.name, &Self::method_signature(func));
                     let effective_visibility =
                         Self::method_effective_visibility(impl_visibility, &func.visibility);
+                    if effective_visibility == ast::Visibility::Private {
+                        self.private_symbols.insert(
+                            mangled_name.clone(),
+                            super::PrivateScope::File(func.name.span.file),
+                        );
+                    }
                     let signature = Self::declared_signature(
                         &func.parameters,
                         func.return_type.as_ref(),

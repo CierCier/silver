@@ -1,10 +1,22 @@
 // safety: compile-fail
 // error: field 'code' on 'Vault' is private
-// error: private_visibility_init.ag:7
-// error: private_visibility_init.ag:8
+// error: private_visibility_init.ag:12
+// error: private_visibility_init.ag:13
+// error: private_visibility_init.ag:15
+// error: private_visibility_init.ag:16
+// error: private_visibility_init.ag:17
+// error: private_visibility_init.ag:19
+// error: private_visibility_init.ag:20
 import tests.safety.modules.visibility;
 i32 main() {
     Vault named = { .code = 1 };
     Vault positional = { 2 };
-    return named.read() + positional.read();
+    Vault live = make_vault();
+    i32 a = take_vault({ .code = 3 });
+    i32 b = take_vault({ 4 });
+    i32 c = live.accept({ .code = 5 });
+    i32(Vault) cb = take_vault;
+    i32 d = cb({ .code = 6 });
+    i32 e = vault_consumer()({ 7 });
+    return named.read() + positional.read() + a + b + c + d + e;
 }

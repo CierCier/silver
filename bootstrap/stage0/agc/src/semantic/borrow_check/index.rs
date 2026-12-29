@@ -81,7 +81,7 @@ pub(super) struct Imported {
 
 impl Imported {
     pub(super) fn collect(modules: &[ModuleArtifact]) -> Vec<Imported> {
-        let exports = modules.iter().flat_map(|module| module.exports.iter().map(move |export| (module, export)));
+        let exports = modules.iter().flat_map(|module| module.link_exports().map(move |export| (module, export)));
         let functions = exports.filter(|(_, export)| export.kind == ExportKind::Function);
         let signatures = functions.filter_map(|(module, export)| {
             let (declared, return_type) = crate::types::parse_canonical_function_signature(&export.signature).ok()?;

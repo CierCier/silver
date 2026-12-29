@@ -534,7 +534,7 @@ impl Facts {
     fn add_module(&mut self, module: &ModuleArtifact) {
         let parse = |key: &str| crate::module_artifact::ast_type_from_canonical_key(key).ok();
         let base_name = |owner: &str| owner.split('<').next().unwrap_or(owner).to_string();
-        for export in &module.exports {
+        for export in module.link_exports() {
             match export.kind {
                 ExportKind::Struct => {
                     let fields = export

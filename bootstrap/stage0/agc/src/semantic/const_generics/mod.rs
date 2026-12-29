@@ -252,10 +252,37 @@ enum Added {
     Unconditioned(String, Obligation),
 }
 
+enum GlobalVisibility {
+    Public,
+    PrivateFile(u32),
+    PrivateModule(String),
+}
+
+impl GlobalVisibility {
+    fn is_inaccessible_from(&self, usage_file: u32) -> bool {
+        match self {
+            Self::Public => false,
+            Self::PrivateFile(decl_file) => crate::lexer::outside_file(*decl_file, usage_file),
+            Self::PrivateModule(source_path) => {
+                usage_file != 0
+                    && crate::lexer::source_file(usage_file).is_none_or(|source| {
+                        let base = source.path.split('#').next().unwrap_or(&source.path);
+                        base != source_path
+                    })
+            }
+        }
+    }
+}
+
+struct GlobalDecl {
+    item: GlobalVariableItem,
+    visibility: GlobalVisibility,
+}
+
 struct Engine {
     context: TypeContext,
     max_size: usize,
-    globals: Map<String, GlobalVariableItem>,
+    globals: Map<String, GlobalDecl>,
     /// Completed values of immutable globals, so shared initializers are
     /// evaluated once per lowering run.
     global_values: std::cell::RefCell<Map<String, Value>>,
@@ -487,7 +514,18 @@ impl Engine {
                     self.enums.insert(d.name.name.clone(), d.clone());
                 }
                 ItemKind::GlobalVariable(g) => {
-                    self.globals.insert(g.name.name.clone(), g.clone());
+                    let visibility = if item.visibility == Visibility::Private {
+                        GlobalVisibility::PrivateFile(item.span.file)
+                    } else {
+                        GlobalVisibility::Public
+                    };
+                    self.globals.insert(
+                        g.name.name.clone(),
+                        GlobalDecl {
+                            item: g.clone(),
+                            visibility,
+                        },
+                    );
                 }
                 ItemKind::TypeAlias(a) => {
                     self.aliases.insert(a.name.name.clone(), a.type_def.clone());
@@ -875,7 +913,18 @@ impl Engine {
                     self.expression(x, &mut env)?;
                 }
                 self.global_values.borrow_mut().remove(&g.name.name);
-                self.globals.insert(g.name.name.clone(), g.clone());
+                let visibility = if item.visibility == Visibility::Private {
+                    GlobalVisibility::PrivateFile(item.span.file)
+                } else {
+                    GlobalVisibility::Public
+                };
+                self.globals.insert(
+                    g.name.name.clone(),
+                    GlobalDecl {
+                        item: g.clone(),
+                        visibility,
+                    },
+                );
             }
             ItemKind::Struct(d) => {
                 self.defaults(&mut d.generics, &env)?;
@@ -1026,13 +1075,20 @@ pub fn lower(
     let mut engine = Engine::new(pointer_size);
     let mut imported = vec![];
     for module in imports {
-        for export in &module.exports {
-            engine.register_export(export);
-            if export.kind == ExportKind::TypeAlias
-                && let Some(k) = &export.type_key
-                && let Ok(target) = ast_type_from_canonical_key(k)
-            {
-                engine.aliases.entry(export.name.clone()).or_insert(target);
+        for (export, is_internal) in module
+            .exports
+            .iter()
+            .map(|export| (export, false))
+            .chain(module.internal_exports.iter().map(|export| (export, true)))
+        {
+            if !is_internal {
+                engine.register_export(export);
+                if export.kind == ExportKind::TypeAlias
+                    && let Some(k) = &export.type_key
+                    && let Ok(target) = ast_type_from_canonical_key(k)
+                {
+                    engine.aliases.entry(export.name.clone()).or_insert(target);
+                }
             }
             if let (Some(raw), Some(k)) = (&export.const_value, &export.type_key)
                 && let (Ok(n), Ok(resolved)) =
@@ -1049,18 +1105,26 @@ pub fn lower(
                     }
                     _ => eval::integer(n, span),
                 };
+                let visibility = if is_internal {
+                    GlobalVisibility::PrivateModule(module.source_path.clone())
+                } else {
+                    GlobalVisibility::Public
+                };
                 engine.globals.insert(
                     export.name.clone(),
-                    GlobalVariableItem {
-                        name: Identifier {
-                            name: export.name.clone(),
-                            span,
+                    GlobalDecl {
+                        item: GlobalVariableItem {
+                            name: Identifier {
+                                name: export.name.clone(),
+                                span,
+                            },
+                            var_type: resolved.to_ast(),
+                            initializer: Some(initializer),
+                            is_mutable: false,
+                            is_static: true,
+                            is_volatile: false,
                         },
-                        var_type: resolved.to_ast(),
-                        initializer: Some(initializer),
-                        is_mutable: false,
-                        is_static: true,
-                        is_volatile: false,
+                        visibility,
                     },
                 );
             }

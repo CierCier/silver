@@ -22,7 +22,8 @@ Rust name, such as `"Function"`.
 | `compiler_version`, `target_triple` | What built the module, and for which target |
 | `code_artifacts` | Whether a static and a shared library were built beside it |
 | `module_deps`, `transitive_deps` | Imported modules |
-| `exports` | Every exported declaration, in source order |
+| `exports` | Every public exported declaration, in source order |
+| `internal_exports` | Private declarations needed to compile and link instantiations of published templates; excluded from source-level name lookup |
 | `native_libs`, `native_lib_paths` | Libraries to link and where to look for them |
 | `generic_templates`, `const_templates` | Source text of declarations that importers specialize |
 | `trait_defaults` | Which default methods the implementations in `generic_templates` take from their traits, and the traits and macros of other modules that the templates need |

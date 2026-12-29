@@ -447,7 +447,7 @@ impl Engine {
                     .locals
                     .get(&id.name)
                     .cloned()
-                    .unwrap_or_else(|| self.globals.get(&id.name).map(|g| g.var_type.clone())));
+                    .unwrap_or_else(|| self.globals.get(&id.name).map(|g| g.item.var_type.clone())));
             }
             E::Literal(_) => return Ok(self.eval(x, None, env).ok().map(|v| v.ty)),
             E::TypeName(t) => {

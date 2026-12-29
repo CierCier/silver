@@ -407,6 +407,20 @@ struct FunctionSig {
     /// monomorphized instance must be emitted as an external declaration.
     is_imported: bool,
     visibility: ast::Visibility,
+    /// Source files that declared this signature. Merged identical extern
+    /// declarations remain accessible from every file that declared them.
+    declaring_files: Vec<u32>,
+}
+
+impl FunctionSig {
+    pub(super) fn is_accessible_from(&self, usage_file: u32) -> bool {
+        if self.visibility == ast::Visibility::Public {
+            return true;
+        }
+        self.declaring_files
+            .iter()
+            .any(|&decl_file| !crate::lexer::outside_file(decl_file, usage_file))
+    }
 }
 
 fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
@@ -835,6 +849,7 @@ impl TypeChecker {
                 is_variadic: export.is_variadic,
                 is_imported: true,
                 visibility: ast::Visibility::Public,
+                declaring_files: Vec::new(),
             });
 
         let Some((owner_name, method_name)) = export.name.split_once("::") else {
@@ -1980,19 +1995,25 @@ impl TypeChecker {
                     ) {
                         return bare;
                     }
-                    if let Some(sigs) = self.functions.get(&ident.name).and_then(|syms| {
-                        syms.first().and_then(|sym| self.function_symbols.get(sym))
-                    }) {
-                        let is_private = matches!(sigs.visibility, ast::Visibility::Private)
-                            && crate::lexer::outside_file(sigs.source.name.span.file, ident.span.file);
-                        let fn_ty = Type::Function {
-                            params: sigs.params.clone(),
-                            return_type: Box::new(sigs.return_type.clone()),
-                        };
-                        if is_private {
-                            self.error(msg::private_item("function", &ident.name), ident.span);
+                    if let Some(syms) = self.functions.get(&ident.name) {
+                        if let Some(sig) = syms
+                            .iter()
+                            .filter_map(|sym| self.function_symbols.get(sym))
+                            .find(|sig| sig.is_accessible_from(ident.span.file))
+                        {
+                            return Type::Function {
+                                params: sig.params.clone(),
+                                return_type: Box::new(sig.return_type.clone()),
+                            };
                         }
-                        return fn_ty;
+                        if let Some(sig) = syms.first().and_then(|sym| self.function_symbols.get(sym)) {
+                            let fn_ty = Type::Function {
+                                params: sig.params.clone(),
+                                return_type: Box::new(sig.return_type.clone()),
+                            };
+                            self.error(msg::private_item("function", &ident.name), ident.span);
+                            return fn_ty;
+                        }
                     }
                     if let Some(sigs) = self.imported_functions.get(&ident.name)
                         && let Some(sig) = sigs.first()
@@ -2654,8 +2675,16 @@ impl TypeChecker {
             return_type.canonical_key(),
             if is_variadic { "::variadic" } else { "" }
         ));
+        let decl_file = func.name.span.file;
         self.function_symbols
             .entry(symbol_id)
+            .and_modify(|sig| {
+                if visibility == ast::Visibility::Public {
+                    sig.visibility = ast::Visibility::Public;
+                } else if !sig.declaring_files.contains(&decl_file) {
+                    sig.declaring_files.push(decl_file);
+                }
+            })
             .or_insert_with(|| FunctionSig {
                 params,
                 return_type,
@@ -2665,6 +2694,7 @@ impl TypeChecker {
                 is_variadic,
                 is_imported: false,
                 visibility,
+                declaring_files: vec![decl_file],
             });
         let overloads = self.functions.entry(func.name.name.clone()).or_default();
         // Identical redeclarations (e.g. the same `extern "C"` prototype
@@ -5966,6 +5996,69 @@ impl TypeChecker {
                 msg::private_member("field", struct_name, field_name),
                 use_span,
             );
+        }
+    }
+
+    /// Checks private field visibility on brace initializers passed as call
+    /// arguments once the callee's parameter type is known.
+    pub(super) fn check_initializer_argument_visibility(
+        &mut self,
+        expr: &ast::Expression,
+        expected: &Type,
+    ) {
+        let target = expected.strip_refs();
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Initializer { items } => {
+                let struct_fields = match target {
+                    Type::Named { path, .. } => path
+                        .last()
+                        .and_then(|name| self.struct_defs.get(name))
+                        .map(|def| def.field_order.clone()),
+                    _ => None,
+                };
+                for (position, item) in items.iter().enumerate() {
+                    let (value, field, item_span) = match item {
+                        ast::InitializerItem::Field { name, value } => {
+                            (value, Some(&name.name), name.span)
+                        }
+                        ast::InitializerItem::Positional(value) => (
+                            value,
+                            struct_fields.as_ref().and_then(|fields| fields.get(position)),
+                            value.span,
+                        ),
+                        ast::InitializerItem::Index { value, .. } => (value, None, value.span),
+                    };
+                    if let Some(field_name) = field {
+                        self.check_struct_field_visibility(target, field_name, item_span);
+                    }
+                    let field_ty = match (target, field) {
+                        (ty, Some(name)) => self.resolve_field_access_type(ty, name),
+                        (Type::Tuple(types), None) => types.get(position).cloned(),
+                        (Type::Array { element, .. } | Type::Slice { element }, None) => {
+                            Some((**element).clone())
+                        }
+                        _ => None,
+                    };
+                    if let Some(field_ty) = field_ty {
+                        self.check_initializer_argument_visibility(value, &field_ty);
+                    }
+                }
+            }
+            ast::ExpressionKind::Tuple(items) => {
+                if let Type::Tuple(types) = target {
+                    for (item, ty) in items.iter().zip(types) {
+                        self.check_initializer_argument_visibility(item, ty);
+                    }
+                }
+            }
+            ast::ExpressionKind::Reference { expression, .. } => {
+                self.check_initializer_argument_visibility(expression, target);
+            }
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
+                self.check_initializer_argument_visibility(then_expr, target);
+                self.check_initializer_argument_visibility(else_expr, target);
+            }
+            _ => {}
         }
     }
 

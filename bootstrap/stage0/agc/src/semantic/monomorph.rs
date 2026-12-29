@@ -697,7 +697,7 @@ fn collect_imported_generic_types(modules: &[ModuleArtifact]) -> HashMap<String,
         })
     };
     let mut types = HashMap::default();
-    for export in modules.iter().flat_map(|module| &module.exports) {
+    for export in modules.iter().flat_map(ModuleArtifact::link_exports) {
         if export.type_params.is_empty() {
             continue;
         }

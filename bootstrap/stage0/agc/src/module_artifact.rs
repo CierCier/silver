@@ -31,6 +31,11 @@ pub struct ModuleArtifact {
     pub module_deps: Vec<String>,
     pub transitive_deps: Vec<String>,
     pub exports: Vec<ModuleExport>,
+    /// Private declarations of this module needed to compile and link
+    /// instantiations of its published templates; never exposed to source-level
+    /// name lookup.
+    #[serde(default)]
+    pub internal_exports: Vec<ModuleExport>,
     pub native_libs: Vec<String>,
     pub native_lib_paths: Vec<String>,
     pub generic_templates: Vec<String>,
@@ -388,7 +393,7 @@ impl ModuleArtifact {
         // to what the library actually declares (generated/synthetic items
         // with file id 0 are excluded too).
         let lib_file = lexer::register_source(&source_path, source_text);
-        let exports = collect_exports(program, lib_file);
+        let (exports, internal_exports) = collect_exports(program, lib_file);
         let active_cfg = Self::default_cfg_for_target(&target_triple);
         Self {
             module_name,
@@ -401,6 +406,7 @@ impl ModuleArtifact {
             module_deps,
             transitive_deps,
             exports,
+            internal_exports,
             native_libs,
             native_lib_paths: Vec::new(),
             generic_templates: Vec::new(),
@@ -418,13 +424,18 @@ impl ModuleArtifact {
         }
     }
 
+    /// All declarations this module links against: public API plus private
+    /// helpers needed by published templates.
+    pub fn link_exports(&self) -> impl Iterator<Item = &ModuleExport> {
+        self.exports.iter().chain(self.internal_exports.iter())
+    }
+
     /// Records what calls of the exported functions store, each function given
     /// by name and signature.
     pub fn record_view_flows(&mut self, functions: Vec<(String, String, Vec<Flow>)>) {
         for (name, signature, flows) in functions {
             let export = self
-                .exports
-                .iter()
+                .link_exports()
                 .find(|export| export.is_function() && export.name == name && export.signature == signature);
             if let Some(link_name) = export.and_then(|export| export.link_name.clone()) {
                 self.view_flows.push((link_name, flows));
@@ -436,8 +447,7 @@ impl ModuleArtifact {
     pub fn record_unsafe_to_call(&mut self, functions: &[(String, String, UnsafeReason)]) {
         for (name, signature, reason) in functions {
             let export = self
-                .exports
-                .iter()
+                .link_exports()
                 .find(|export| export.is_function() && export.name == *name && export.signature == *signature);
             if let Some(link_name) = export.and_then(|export| export.link_name.clone()) {
                 self.unsafe_to_call.push((link_name, *reason));
@@ -544,7 +554,7 @@ impl ModuleArtifact {
         // Each was parsed without the module's other declarations, so it took
         // their names for type parameters.
         let is_type = |name: &String| {
-            self.exports.iter().any(|export| export.is_type() && export.name == *name)
+            self.link_exports().any(|export| export.is_type() && export.name == *name)
         };
         for item in programs.iter_mut().flat_map(|program| &mut program.items) {
             if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
@@ -817,21 +827,22 @@ fn overloaded_names<'a>(items: &[&'a ast::Item]) -> Vec<&'a str> {
     overloaded
 }
 
-fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
+fn collect_exports(program: &ast::Program, lib_file: u32) -> (Vec<ModuleExport>, Vec<ModuleExport>) {
     let items: Vec<&ast::Item> = program
         .items
         .iter()
         .filter(|item| lexer::belongs_to(item.span.file, lib_file))
-        .filter(|item| {
-            // Generated impls have internal linkage, but public instances still need symbols.
-            item.visibility == ast::Visibility::Public
-                || matches!(&item.kind, ast::ItemKind::Impl(imp) if crate::semantic::monomorph::is_impl_instance(imp))
-        })
         .collect();
+    // Compute overload hashing across every declaration codegen sees,
+    // including private overloads, so exported link names match the object file.
     let overloaded = overloaded_names(&items);
     let mut program_consts = crate::const_fold::ProgramConsts::new(program);
     let mut exports = Vec::new();
+    let mut internal_exports = Vec::new();
     for item in items {
+        let is_public = item.visibility == ast::Visibility::Public
+            || matches!(&item.kind, ast::ItemKind::Impl(imp) if crate::semantic::monomorph::is_impl_instance(imp));
+        let target = if is_public { &mut exports } else { &mut internal_exports };
         let pinned = function_link_name(&item.attributes).map(str::to_string);
         match &item.kind {
             ast::ItemKind::Function(func) => {
@@ -845,7 +856,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     crate::mangling::overloaded_free_function_symbol(name, &params, Some(&ret), func.is_variadic)
                 });
                 let signature = function_signature(&func.parameters, func.return_type.as_ref());
-                exports.push(ModuleExport {
+                target.push(ModuleExport {
                     type_params: type_params(func.generics.as_ref()),
                     link_name: Some(link_name),
                     abi: Some(ModuleAbi::Silver),
@@ -853,7 +864,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     ..ModuleExport::new(ExportKind::Function, name, signature)
                 });
             }
-            ast::ItemKind::ExternFunction(func) => exports.push(ModuleExport {
+            ast::ItemKind::ExternFunction(func) => target.push(ModuleExport {
                 link_name: Some(pinned.unwrap_or_else(|| func.name.name.clone())),
                 ..extern_export(&func.name.name, &func.signature, func.linkage)
             }),
@@ -864,7 +875,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 let layout = struct_layout(&TypeContext::default(), &field_types, &attrs);
                 let shape: Vec<String> = fields.iter().map(|f| format!("{}:{}", f.name, f.type_key)).collect();
                 let signature = format!("struct{{{}}}", shape.join(","));
-                exports.push(ModuleExport {
+                target.push(ModuleExport {
                     type_params: type_params(s.generics.as_ref()),
                     type_key: Some(named_type_key(&s.name.name)),
                     fields,
@@ -877,8 +888,8 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     ..ModuleExport::new(ExportKind::Struct, &s.name.name, signature)
                 });
             }
-            ast::ItemKind::Enum(e) => exports.push(enum_export(e)),
-            ast::ItemKind::Trait(t) => exports.push(trait_export(t)),
+            ast::ItemKind::Enum(e) => target.push(enum_export(e)),
+            ast::ItemKind::Trait(t) => target.push(trait_export(t)),
             ast::ItemKind::GlobalVariable(global) => {
                 let ty = type_key(&global.var_type);
                 let kind = if global.is_mutable { ExportKind::Global } else { ExportKind::Constant };
@@ -888,7 +899,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 } else {
                     program_consts.value(&global.name.name).map(|value| value.to_string())
                 };
-                exports.push(ModuleExport {
+                target.push(ModuleExport {
                     link_name: Some(global.name.name.clone()),
                     abi: Some(ModuleAbi::Silver),
                     type_key: Some(ty.clone()),
@@ -900,14 +911,14 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
             ast::ItemKind::ExternBlock(block) => {
                 for func in &block.functions {
                     let pinned = function_link_name(&func.attributes).map(str::to_string);
-                    exports.push(ModuleExport {
+                    target.push(ModuleExport {
                         link_name: Some(pinned.unwrap_or_else(|| func.name.name.clone())),
                         ..extern_export(&func.name.name, &func.signature, block.linkage)
                     });
                 }
                 for var in &block.variables {
                     let ty = type_key(&var.var_type);
-                    exports.push(ModuleExport {
+                    target.push(ModuleExport {
                         link_name: Some(var.name.name.clone()),
                         abi: Some(block.linkage),
                         type_key: Some(ty.clone()),
@@ -918,16 +929,16 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
             }
             ast::ItemKind::TypeAlias(alias) => {
                 let ty = type_key(&alias.type_def);
-                exports.push(ModuleExport {
+                target.push(ModuleExport {
                     type_key: Some(ty.clone()),
                     ..ModuleExport::new(ExportKind::TypeAlias, &alias.name.name, format!("type {ty}"))
                 });
             }
-            ast::ItemKind::Impl(impl_item) => method_exports(impl_item, &mut exports),
+            ast::ItemKind::Impl(impl_item) => method_exports(impl_item, is_public, &mut exports, &mut internal_exports),
             _ => {}
         }
     }
-    exports
+    (exports, internal_exports)
 }
 
 fn enum_export(e: &ast::EnumItem) -> ModuleExport {
@@ -1028,7 +1039,12 @@ fn trait_export(t: &ast::TraitItem) -> ModuleExport {
 }
 
 /// `Owner::method` exports of a non-generic impl block.
-fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
+fn method_exports(
+    impl_item: &ast::ImplItem,
+    impl_is_public: bool,
+    exports: &mut Vec<ModuleExport>,
+    internal_exports: &mut Vec<ModuleExport>,
+) {
     if impl_item.generics.is_some() || is_type_or_named_generic(&impl_item.self_type) {
         return;
     }
@@ -1048,13 +1064,16 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
     let mut owner_params = Vec::new();
     collect_implicit_type_params(&impl_item.self_type, &mut owner_params);
     for member in impl_item.items.iter().filter(|member| !has_type_params(member)) {
-        let (name, parameters, return_type) = match member {
-            ast::ImplItemKind::Function(func) if !matches!(func.visibility, ast::Visibility::Private) => {
-                (func.name.name.clone(), &func.parameters, func.return_type.as_ref())
-            }
+        let (name, parameters, return_type, is_public) = match member {
+            ast::ImplItemKind::Function(func) => (
+                func.name.name.clone(),
+                &func.parameters,
+                func.return_type.as_ref(),
+                impl_is_public && !matches!(func.visibility, ast::Visibility::Private),
+            ),
             ast::ImplItemKind::Cast(cast) => {
                 let name = crate::mangling::cast_method(&Type::from_ast(&cast.target_type));
-                (name, &cast.parameters, Some(&cast.target_type))
+                (name, &cast.parameters, Some(&cast.target_type), impl_is_public)
             }
             _ => continue,
         };
@@ -1071,7 +1090,8 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
             || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, declaration),
             str::to_string,
         );
-        exports.push(ModuleExport {
+        let target = if is_public { &mut *exports } else { &mut *internal_exports };
+        target.push(ModuleExport {
             type_params: owner_params.clone(),
             link_name: Some(link_name),
             abi: Some(ModuleAbi::Silver),
