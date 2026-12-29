@@ -1,12 +1,15 @@
 //! Resolve typed value arguments before ordinary symbol registration. Each
 //! concrete declaration goes through the same checker and ownership passes
 //! as a non-generic declaration. Type-only templates stay in monomorph.rs.
+mod comptime;
 mod eval;
 pub(super) mod flow;
 mod private;
 mod resolve;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use comptime::fold_comptime;
 
 use super::kernels::KERNEL_BODY_PREFIXES;
 use super::typeck::TypeError;
@@ -592,6 +595,64 @@ impl Engine {
         self.returns.entry(name).or_default().push(declared);
     }
 
+    /// Register exports, aliases, and folded constants from one compiled module.
+    fn register_exports(&mut self, module: &ModuleArtifact) {
+        for (export, is_internal) in module
+            .exports
+            .iter()
+            .map(|export| (export, false))
+            .chain(module.internal_exports.iter().map(|export| (export, true)))
+        {
+            if !is_internal {
+                self.register_export(export);
+                if export.kind == ExportKind::TypeAlias
+                    && let Some(k) = &export.type_key
+                    && let Ok(target) = ast_type_from_canonical_key(k)
+                {
+                    self.aliases.entry(export.name.clone()).or_insert(target);
+                }
+            }
+            if let (Some(raw), Some(k)) = (&export.const_value, &export.type_key)
+                && let (Ok(n), Ok(resolved)) =
+                    (raw.parse::<i128>(), Resolved::from_canonical_key(k))
+            {
+                let span = Span::default();
+                let initializer = match resolved {
+                    Resolved::Primitive(P::Bool) => expr(E::Literal(Literal::Bool(n != 0)), span),
+                    Resolved::Primitive(P::Char) => {
+                        let Some(c) = u32::try_from(n).ok().and_then(char::from_u32) else {
+                            continue;
+                        };
+                        expr(E::Literal(Literal::Char(c)), span)
+                    }
+                    _ => eval::integer(n, span),
+                };
+                let visibility = if is_internal {
+                    GlobalVisibility::PrivateModule(module.source_path.clone())
+                } else {
+                    GlobalVisibility::Public
+                };
+                self.globals.insert(
+                    export.name.clone(),
+                    GlobalDecl {
+                        item: GlobalVariableItem {
+                            name: Identifier {
+                                name: export.name.clone(),
+                                span,
+                            },
+                            var_type: resolved.to_ast(),
+                            initializer: Some(initializer),
+                            is_mutable: false,
+                            is_static: true,
+                            is_volatile: false,
+                        },
+                        visibility,
+                    },
+                );
+            }
+        }
+    }
+
     /// Types that calls to and fields of imported declarations have.
     fn register_export(&mut self, export: &ModuleExport) {
         if !export.type_params.is_empty() {
@@ -1075,60 +1136,7 @@ pub fn lower(
     let mut engine = Engine::new(pointer_size);
     let mut imported = vec![];
     for module in imports {
-        for (export, is_internal) in module
-            .exports
-            .iter()
-            .map(|export| (export, false))
-            .chain(module.internal_exports.iter().map(|export| (export, true)))
-        {
-            if !is_internal {
-                engine.register_export(export);
-                if export.kind == ExportKind::TypeAlias
-                    && let Some(k) = &export.type_key
-                    && let Ok(target) = ast_type_from_canonical_key(k)
-                {
-                    engine.aliases.entry(export.name.clone()).or_insert(target);
-                }
-            }
-            if let (Some(raw), Some(k)) = (&export.const_value, &export.type_key)
-                && let (Ok(n), Ok(resolved)) =
-                    (raw.parse::<i128>(), Resolved::from_canonical_key(k))
-            {
-                let span = Span::default();
-                let initializer = match resolved {
-                    Resolved::Primitive(P::Bool) => expr(E::Literal(Literal::Bool(n != 0)), span),
-                    Resolved::Primitive(P::Char) => {
-                        let Some(c) = u32::try_from(n).ok().and_then(char::from_u32) else {
-                            continue;
-                        };
-                        expr(E::Literal(Literal::Char(c)), span)
-                    }
-                    _ => eval::integer(n, span),
-                };
-                let visibility = if is_internal {
-                    GlobalVisibility::PrivateModule(module.source_path.clone())
-                } else {
-                    GlobalVisibility::Public
-                };
-                engine.globals.insert(
-                    export.name.clone(),
-                    GlobalDecl {
-                        item: GlobalVariableItem {
-                            name: Identifier {
-                                name: export.name.clone(),
-                                span,
-                            },
-                            var_type: resolved.to_ast(),
-                            initializer: Some(initializer),
-                            is_mutable: false,
-                            is_static: true,
-                            is_volatile: false,
-                        },
-                        visibility,
-                    },
-                );
-            }
-        }
+        engine.register_exports(module);
         for (i, src) in module.const_templates.iter().enumerate() {
             let path = format!("{}#const{i}", module.source_path);
             let file = crate::lexer::register_source(&path, src);

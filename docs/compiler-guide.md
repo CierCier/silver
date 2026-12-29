@@ -157,13 +157,17 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 #### 4. Semantic Analyzer (`semantic/analyzer.rs`)
 - Registers top-level functions, structs, enums, globals, aliases and traits, and tracks the local names each block binds.
 - Performs static checks (checking for duplicate symbols and validating declaration formats).
-- Then `semantic/comptime_cast_hook.rs` folds constant casts (e.g. `comptime (i32) 3.9` into `3`).
 
 #### 5. Type Checker (`semantic/typeck.rs`)
 - Calculates struct memory layouts (System V / C structure alignment).
 - Enforces trait bounds and matches type signatures.
 - Maps arithmetic/logical expressions to overloaded methods (traits like `Add`, `Eq`, `IndexedAccess` in `std.ops`) by searching for double-underscored matching functions (e.g., `__add`, `__index_get`).
 - Generates type error reports and compiles `MonomorphRequest` generics requests.
+
+After type checking, [constant evaluation](../bootstrap/stage0/agc/src/semantic/const_generics/comptime.rs)
+replaces `comptime` expressions with their values. It shares the const argument
+evaluator, but only tracks immutable locals with known initializers. Layout
+queries that depend on a type parameter wait for its concrete type.
 
 #### 6. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `init_plan.rs`)
 - `Place {local, projections}` with `is_prefix_of` / `overlaps` (Index `v[i]` vs `v[j]` conservative, `v` overlaps `v[i]`).

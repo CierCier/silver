@@ -1274,6 +1274,14 @@ const i32 BLOCK_SIZE = comptime (1024 * 64);
 i32 folded_val = comptime (i32)3.99;   // → 3
 ```
 
+A `comptime` operand must have a value the compiler can compute. It can
+use constants, const parameters, layout queries and calls the compiler can
+evaluate. A `const` local initialized from a runtime parameter still depends
+on that parameter.
+
+**Migration for `expr.comptime`.** To take a local's address at run time,
+replace `i64 address = comptime (i64)&x;` with `i64 address = (i64)&x;`.
+
 ### Function Calls & Method Invocations
 
 ```silver

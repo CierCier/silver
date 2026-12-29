@@ -34,14 +34,6 @@ c64 z = 3.5i;
 i32 a = (((((((((((((((((1)))))))))))))))));
 ```
 
-**`D15`** `expr.comptime`: a `comptime` expression that depends on a value known only
-when the program runs is accepted, and computed then.
-
-```silver accepted
-i32 x = 1;
-i64 address = comptime (i64)&x;
-```
-
 **`D16`** `type.layout`: `#[align(n)]` on a struct does not change its size or alignment.
 Both numbers in this example should be 16.
 
