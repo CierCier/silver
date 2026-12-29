@@ -492,6 +492,13 @@ bool mac_addr_in_shared_mapping(i64 addr) {
         && *(i32*)&basic[MAC_REGION_INHERITANCE] == MAC_VM_INHERIT_SHARE;
 }
 
+/// True when the `len` bytes at `addr` lie in one readable mapping.
+bool mac_addr_readable(i64 addr, i64 len) {
+    u8 basic[36];
+    return mac_region_info(addr, len, MAC_VM_REGION_BASIC_INFO_64, &basic[0])
+        && ((i64)*(i32*)&basic[0] & PROT_READ) != 0;
+}
+
 /// The protection (Linux PROT_* bits, which Mach shares) of the private
 /// anonymous mapping covering [addr, addr + len), or -errno: EFAULT when
 /// the range is not one mapping, ENOMEM when it is shared or file-backed,
@@ -1551,7 +1558,14 @@ i64 sys_futex(i64 uaddr, i64 op, i64 val, i64 timeout, i64 uaddr2, i64 val3) {
         // a spurious wake and recheck their word.
         return 0;
     }
-    return mac_neg_errno();
+    i64 failed = mac_neg_errno();
+    if (failed == -14 && mac_addr_readable(uaddr, 4)) {
+        // os_sync also reports EFAULT for a valid page that is not in memory
+        // yet, which Linux loads itself. Reading the word loads it.
+        __atomic_load_i32((i32*)uaddr, ATOMIC_ACQUIRE);
+        return sys_futex(uaddr, op, val, timeout, uaddr2, val3);
+    }
+    return failed;
 }
 
 // ---------------------------------------------------------------------------
