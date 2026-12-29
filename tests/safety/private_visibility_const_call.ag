@@ -1,0 +1,6 @@
+// safety: compile-fail
+// flags: --no-cache
+// error: function 'private_extent' is private
+import tests.safety.modules.visibility;
+
+i32 main() { return i32.low_bits(private_extent<3>()); }

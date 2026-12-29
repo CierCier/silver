@@ -162,24 +162,47 @@ void check_flow_control(SocketAddr* addr) {
     stream.close();
 }
 
+// Alternate a full frame for another stream with an empty one for stream 1.
+Result<i64, Error> queue_read(void* ctx, u8* buf, i64 len) {
+    i64* frame = (i64*)ctx;
+    if (len == 9) {
+        if (*frame % 2 == 0) {
+            h2_put_header(buf, 16384, H2_DATA, 0, *frame + 3);
+        } else {
+            h2_put_header(buf, 0, H2_DATA, 0, 1);
+        }
+        *frame += 1;
+    } else {
+        silver_rt_memset(buf, 7, len);
+    }
+    return Ok(len);
+}
+
+Result<i64, Error> queue_window_update(void* _ctx, u8* _buf, i64 len) {
+    return Ok(len);
+}
+
 /// A connection that always has a frame waiting reuses the space of the frames
 /// already read.
 void check_queue_reuse() {
+    i64 frame = 0;
     StreamIo io;
-    io.ctx = null;
+    io.ctx = (void*)&frame;
+    io.read = queue_read;
+    io.write = queue_window_update;
     H2Connection c;
     h2_init(&c, &io);
+    h2_open_stream(&c, 1);
     u8 payload[16384];
-    silver_rt_memset(&payload[0], 7, 16384);
     i64 len = 0;
     i64 kind = 0;
     i64 flags = 0;
     i64 sid = 0;
-    bool ok = h2_queue_frame(&c, H2_DATA, 0, 1, &payload[0], 16384) == 0;
+    bool ok = h2_read_stream_frame(&c, &payload[0], &mut len, &mut kind, &mut flags) == 0;
     for (i64 i = 1; ok && i < 3000; i = i + 1) {
-        ok = h2_queue_frame(&c, H2_DATA, 0, i + 1, &payload[0], 16384) == 0
+        ok = h2_read_stream_frame(&c, &payload[0], &mut len, &mut kind, &mut flags) == 0
             && h2_read_frame(&c, &payload[0], &mut len, &mut kind, &mut flags, &mut sid) == 0
-            && sid == i && len == 16384 && payload[16383] == (u8)7;
+            && sid == 2 * i + 1 && len == 16384 && payload[16383] == (u8)7;
     }
     assert_true(ok, "queue space is reused");
     c.drop();

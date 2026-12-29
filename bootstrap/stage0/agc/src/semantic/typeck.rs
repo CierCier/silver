@@ -406,6 +406,21 @@ struct FunctionSig {
     /// source is a signature-only placeholder with no body, and any
     /// monomorphized instance must be emitted as an external declaration.
     is_imported: bool,
+    visibility: ast::Visibility,
+    /// Source files that declared this signature. Merged identical extern
+    /// declarations remain accessible from every file that declared them.
+    declaring_files: Vec<u32>,
+}
+
+impl FunctionSig {
+    pub(super) fn is_accessible_from(&self, usage_file: u32) -> bool {
+        if self.visibility == ast::Visibility::Public {
+            return true;
+        }
+        self.declaring_files
+            .iter()
+            .any(|&decl_file| !crate::lexer::outside_file(decl_file, usage_file))
+    }
 }
 
 fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
@@ -442,6 +457,9 @@ struct TraitImpl {
 struct StructDef {
     type_params: Vec<String>,
     fields: HashMap<String, Type>,
+    /// Private fields mapped to their declaring file id (`None` for fields
+    /// imported from a precompiled `.agm` module).
+    private_fields: HashMap<String, Option<u32>>,
     /// Field names as declared, for positional initializers.
     field_order: Vec<String>,
     /// Marked `#[safe]`: trusted to cross a thread boundary.
@@ -830,6 +848,8 @@ impl TypeChecker {
                 }),
                 is_variadic: export.is_variadic,
                 is_imported: true,
+                visibility: ast::Visibility::Public,
+                declaring_files: Vec::new(),
             });
 
         let Some((owner_name, method_name)) = export.name.split_once("::") else {
@@ -918,12 +938,19 @@ impl TypeChecker {
             .collect();
         // Register only a complete definition; an empty struct is one.
         if fields.len() == export.fields.len() {
+            let private_fields = export
+                .fields
+                .iter()
+                .filter(|field| field.is_private)
+                .map(|field| (field.name.clone(), None))
+                .collect();
             self.struct_defs.insert(
                 export.name.clone(),
                 StructDef {
                     type_params: export.type_params.clone(),
                     field_order: export.fields.iter().map(|f| f.name.clone()).collect(),
                     fields,
+                    private_fields,
                     thread_safe: export.thread_safe,
                     packed: export.layout.is_some_and(|layout| layout.packed),
                 },
@@ -1022,6 +1049,12 @@ impl TypeChecker {
                     let has = |test: fn(&crate::types::StructAttributes) -> bool| {
                         attributes.as_ref().is_ok_and(test)
                     };
+                    let private_fields = struct_item
+                        .fields
+                        .iter()
+                        .filter(|field| matches!(field.visibility, ast::Visibility::Private))
+                        .map(|field| (field.name.name.clone(), Some(field.name.span.file)))
+                        .collect();
                     self.struct_defs.insert(
                         struct_item.name.name.clone(),
                         StructDef {
@@ -1032,6 +1065,7 @@ impl TypeChecker {
                                 .map(|field| field.name.name.clone())
                                 .collect(),
                             fields,
+                            private_fields,
                             thread_safe: has(|attributes| attributes.safe),
                             packed: has(|attributes| attributes.packed),
                         },
@@ -1961,13 +1995,25 @@ impl TypeChecker {
                     ) {
                         return bare;
                     }
-                    if let Some(sigs) = self.functions.get(&ident.name).and_then(|syms| {
-                        syms.first().and_then(|sym| self.function_symbols.get(sym))
-                    }) {
-                        return Type::Function {
-                            params: sigs.params.clone(),
-                            return_type: Box::new(sigs.return_type.clone()),
-                        };
+                    if let Some(syms) = self.functions.get(&ident.name) {
+                        if let Some(sig) = syms
+                            .iter()
+                            .filter_map(|sym| self.function_symbols.get(sym))
+                            .find(|sig| sig.is_accessible_from(ident.span.file))
+                        {
+                            return Type::Function {
+                                params: sig.params.clone(),
+                                return_type: Box::new(sig.return_type.clone()),
+                            };
+                        }
+                        if let Some(sig) = syms.first().and_then(|sym| self.function_symbols.get(sym)) {
+                            let fn_ty = Type::Function {
+                                params: sig.params.clone(),
+                                return_type: Box::new(sig.return_type.clone()),
+                            };
+                            self.error(msg::private_item("function", &ident.name), ident.span);
+                            return fn_ty;
+                        }
                     }
                     if let Some(sigs) = self.imported_functions.get(&ident.name)
                         && let Some(sig) = sigs.first()
@@ -2496,16 +2542,22 @@ impl TypeChecker {
                         || item.attributes.iter().any(|attr| {
                             attr.name.name == crate::semantic::monomorph::MODULE_IMPORT_ATTR
                         });
-                    self.collect_function_item(func, is_var, !synthetic, table);
+                    // The const-generic resolver checked access before replacing the call.
+                    let visibility = if crate::semantic::monomorph::is_monomorph_instance(&item.attributes) {
+                        ast::Visibility::Public
+                    } else {
+                        item.visibility.clone()
+                    };
+                    self.collect_function_item(func, is_var, !synthetic, visibility, table);
                 }
                 ast::ItemKind::ExternFunction(func) => {
                     let stub = extern_stub(&func.name, &func.signature);
-                    self.collect_function_item(&stub, func.signature.is_variadic, false, table);
+                    self.collect_function_item(&stub, func.signature.is_variadic, false, item.visibility.clone(), table);
                 }
                 ast::ItemKind::ExternBlock(block) => {
                     for func in &block.functions {
                         let stub = extern_stub(&func.name, &func.signature);
-                        self.collect_function_item(&stub, func.signature.is_variadic, false, table);
+                        self.collect_function_item(&stub, func.signature.is_variadic, false, item.visibility.clone(), table);
                     }
                 }
                 _ => {}
@@ -2581,6 +2633,7 @@ impl TypeChecker {
         func: &ast::FunctionItem,
         is_variadic: bool,
         reject_duplicate: bool,
+        visibility: ast::Visibility,
         table: &mut CompilerSymbolTable,
     ) {
         let type_params: Vec<String> = Self::type_param_names(func.generics.as_ref()).collect();
@@ -2622,8 +2675,16 @@ impl TypeChecker {
             return_type.canonical_key(),
             if is_variadic { "::variadic" } else { "" }
         ));
+        let decl_file = func.name.span.file;
         self.function_symbols
             .entry(symbol_id)
+            .and_modify(|sig| {
+                if visibility == ast::Visibility::Public {
+                    sig.visibility = ast::Visibility::Public;
+                } else if !sig.declaring_files.contains(&decl_file) {
+                    sig.declaring_files.push(decl_file);
+                }
+            })
             .or_insert_with(|| FunctionSig {
                 params,
                 return_type,
@@ -2632,6 +2693,8 @@ impl TypeChecker {
                 source: std::sync::Arc::new(func.clone()),
                 is_variadic,
                 is_imported: false,
+                visibility,
+                declaring_files: vec![decl_file],
             });
         let overloads = self.functions.entry(func.name.name.clone()).or_default();
         // Identical redeclarations (e.g. the same `extern "C"` prototype
@@ -5913,6 +5976,92 @@ impl TypeChecker {
         }
     }
 
+    fn check_struct_field_visibility(
+        &mut self,
+        struct_ty: &Type,
+        field_name: &str,
+        use_span: Span,
+    ) {
+        let mut current = struct_ty;
+        while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = current {
+            current = inner.as_ref();
+        }
+        if let Type::Named { path, .. } = current
+            && let Some(struct_name) = path.last()
+            && let Some(def) = self.struct_defs.get(struct_name)
+            && let Some(&decl_file) = def.private_fields.get(field_name)
+            && decl_file.is_none_or(|file| crate::lexer::outside_file(file, use_span.file))
+        {
+            self.error(
+                msg::private_member("field", struct_name, field_name),
+                use_span,
+            );
+        }
+    }
+
+    /// Checks private field visibility on brace initializers passed as call
+    /// arguments once the callee's parameter type is known.
+    pub(super) fn check_initializer_argument_visibility(
+        &mut self,
+        expr: &ast::Expression,
+        expected: &Type,
+    ) {
+        let target = expected.strip_refs();
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Initializer { items } => {
+                let struct_fields = match target {
+                    Type::Named { path, .. } => path
+                        .last()
+                        .and_then(|name| self.struct_defs.get(name))
+                        .map(|def| def.field_order.clone()),
+                    _ => None,
+                };
+                for (position, item) in items.iter().enumerate() {
+                    let (value, field, item_span) = match item {
+                        ast::InitializerItem::Field { name, value } => {
+                            (value, Some(&name.name), name.span)
+                        }
+                        ast::InitializerItem::Positional(value) => (
+                            value,
+                            struct_fields.as_ref().and_then(|fields| fields.get(position)),
+                            value.span,
+                        ),
+                        ast::InitializerItem::Index { value, .. } => (value, None, value.span),
+                    };
+                    if let Some(field_name) = field {
+                        self.check_struct_field_visibility(target, field_name, item_span);
+                    }
+                    let field_ty = match (target, field) {
+                        (ty, Some(name)) => self.resolve_field_access_type(ty, name),
+                        (Type::Tuple(types), None) => types.get(position).cloned(),
+                        (Type::Array { element, .. } | Type::Slice { element }, None) => {
+                            Some((**element).clone())
+                        }
+                        _ => None,
+                    };
+                    if let Some(field_ty) = field_ty {
+                        self.check_initializer_argument_visibility(value, &field_ty);
+                    }
+                }
+            }
+            ast::ExpressionKind::Tuple(items) => {
+                if let Type::Tuple(types) = target {
+                    for (item, ty) in items.iter().zip(types) {
+                        self.check_initializer_argument_visibility(item, ty);
+                    }
+                }
+            }
+            ast::ExpressionKind::Reference { expression, .. } => {
+                self.check_initializer_argument_visibility(expression, target);
+            }
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
+                self.check_initializer_argument_visibility(then_expr, target);
+                self.check_initializer_argument_visibility(else_expr, target);
+            }
+            _ => {}
+        }
+    }
+
     fn check_initializer(
         &mut self,
         items: &[ast::InitializerItem],
@@ -5940,11 +6089,12 @@ impl TypeChecker {
         // The element a positional item fills: the one after the last filled.
         let mut next = 0i128;
         for (position, item) in items.iter().enumerate() {
-            let (value, field) = match item {
-                ast::InitializerItem::Field { name, value } => (value, Some(&name.name)),
+            let (value, field, item_span) = match item {
+                ast::InitializerItem::Field { name, value } => (value, Some(&name.name), name.span),
                 ast::InitializerItem::Positional(value) => (
                     value,
                     struct_fields.as_ref().and_then(|fields| fields.get(position)),
+                    value.span,
                 ),
                 ast::InitializerItem::Index { index, value } => {
                     self.check_expr(index, None);
@@ -5952,9 +6102,12 @@ impl TypeChecker {
                         Some(at) => next = at,
                         None => self.error(msg::array_designator_not_constant(), index.span),
                     }
-                    (value, None)
+                    (value, None, value.span)
                 }
             };
+            if let (Some(expected_ty), Some(field_name)) = (expected, field) {
+                self.check_struct_field_visibility(expected_ty, field_name, item_span);
+            }
             if designated
                 && let Some(count) = elements
                 && !(0..count).contains(&next)

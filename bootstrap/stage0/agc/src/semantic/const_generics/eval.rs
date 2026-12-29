@@ -395,7 +395,7 @@ impl Engine {
                     .values
                     .get(&id.name)
                     .map(|v| v.ty.clone())
-                    .or_else(|| self.globals.get(&id.name).map(|g| g.var_type.clone())),
+                    .or_else(|| self.globals.get(&id.name).map(|g| g.item.var_type.clone())),
             },
             E::Unary {
                 operator: U::Not, ..
@@ -507,14 +507,21 @@ impl Engine {
                     }
                 }
                 None if !env.locals.contains_key(&id.name) => {
+                    let decl = self
+                        .globals
+                        .get(&id.name)
+                        .ok_or_else(|| error(s, msg::UNKNOWN))?;
+                    if decl.visibility.is_inaccessible_from(s.file) {
+                        let kind = if decl.item.is_mutable { "global" } else { "constant" };
+                        return fail(s, messages::private_item(kind, &id.name));
+                    }
                     if let Some(v) = self.global_values.borrow().get(&id.name) {
                         return v.clone().convert(expected, false, s);
                     }
-                    let g = self
-                        .globals
-                        .get(&id.name)
-                        .filter(|g| !g.is_mutable && !g.is_volatile)
-                        .ok_or_else(|| error(s, msg::UNKNOWN))?;
+                    let g = &decl.item;
+                    if g.is_mutable || g.is_volatile {
+                        return fail(s, msg::UNKNOWN);
+                    }
                     // Only a completed value is cached; a cycle still reaches
                     // the depth limit.
                     let v = self.evaluate(
@@ -539,13 +546,21 @@ impl Engine {
                 let E::Identifier(id) = expression.kind.as_ref() else {
                     return fail(s, msg::UNSUPPORTED);
                 };
-                let global = self
+                if env.locals.contains_key(&id.name) {
+                    return fail(s, msg::UNKNOWN);
+                }
+                let decl = self
                     .globals
                     .get(&id.name)
-                    .filter(|g| {
-                        !g.is_mutable && !g.is_volatile && !env.locals.contains_key(&id.name)
-                    })
                     .ok_or_else(|| error(s, msg::UNKNOWN))?;
+                if decl.visibility.is_inaccessible_from(id.span.file) {
+                    let kind = if decl.item.is_mutable { "global" } else { "constant" };
+                    return fail(id.span, messages::private_item(kind, &id.name));
+                }
+                let global = &decl.item;
+                if global.is_mutable || global.is_volatile {
+                    return fail(s, msg::UNKNOWN);
+                }
                 Value {
                     ty: ty(
                         K::Reference(ReferenceType {

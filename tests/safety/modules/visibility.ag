@@ -1,0 +1,39 @@
+private const i32 secret_number = 21;
+private type HiddenNumber = i32;
+private struct HiddenState { HiddenNumber value; }
+
+struct Vault { private i32 code; }
+
+private i32 double_secret(i32 n) { return n * 2; }
+
+impl Vault {
+    private i32 read_code(&self) { return self.code; }
+    i32 read(&self) { return self.read_code(); }
+    i32 accept(&self, Vault other) { return self.read() + other.read(); }
+    private i32 pick(&self, i32 x) { return x + 100; }
+    i32 pick(&self, i64 x) { return i32.low_bits(x) + 2; }
+}
+
+i32 take_vault(Vault v) { return v.read(); }
+i32(Vault) vault_consumer() { return take_vault; }
+
+private i32 choose(i32 x) { return x + 100; }
+i32 choose(i64 x) { return i32.low_bits(x) + 1; }
+
+struct PublicBuffer<const i32 N> { i32 data[N]; }
+
+i32 same_file_const_buffer() {
+    PublicBuffer<secret_number> b;
+    b.data[0] = 7;
+    return b.data[0];
+}
+
+Vault make_vault() {
+    HiddenState state = { secret_number };
+    Vault vault = { .code = double_secret(state.value) };
+    return vault;
+}
+private macro hidden_value(x) { return x; }
+
+private i64 private_extent<const i64 N>() { return N; }
+private struct PrivateBlock<const i64 N> { i32 data[N]; }

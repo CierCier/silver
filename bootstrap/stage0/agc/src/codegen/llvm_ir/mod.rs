@@ -20,6 +20,29 @@ use crate::semantic::monomorph::{ImportedTemplates, Lineage};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::types::Type;
 
+/// Visibility boundary of a private symbol in codegen, so overload dispatch
+/// skips out-of-file private overloads when an accessible overload matches.
+#[derive(Clone, Debug)]
+pub(crate) enum PrivateScope {
+    File(u32),
+    Module(String),
+}
+
+impl PrivateScope {
+    pub(crate) fn is_accessible_from(&self, usage_file: u32) -> bool {
+        match self {
+            Self::File(decl_file) => !crate::lexer::outside_file(*decl_file, usage_file),
+            Self::Module(source_path) => {
+                usage_file == 0
+                    || crate::lexer::source_file(usage_file).is_some_and(|source| {
+                        let base = source.path.split('#').next().unwrap_or(&source.path);
+                        base == source_path
+                    })
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct FunctionSig {
     pub(crate) params: Vec<ast::Type>,
@@ -227,6 +250,7 @@ pub struct LlvmIrGenerator<'ctx> {
     pub(crate) variables: Vec<HashMap<String, VarInfo<'ctx>>>,
     pub(crate) argument_type_scopes: Vec<HashMap<String, ast::Type>>,
     pub(crate) function_sigs: HashMap<SymbolId, FunctionSig>,
+    pub(crate) private_symbols: HashMap<String, PrivateScope>,
     pub(crate) function_name_to_symbol: HashMap<String, SymbolId>,
     /// Distinct full signatures per source function name (params + return +
     /// variadic, as canonical keys). Names with more than one signature get

@@ -198,7 +198,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 function.span,
             ));
         }
-        let symbol = self.resolve_free_function_symbol(&ident.name, arguments)?;
+        let symbol = self.resolve_free_function_symbol(&ident.name, arguments, ident.span)?;
         if self.module.get_function(&symbol).is_none() {
             return Err(CodegenError::with_span(
                 format!(

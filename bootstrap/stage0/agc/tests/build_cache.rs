@@ -830,6 +830,100 @@ fn files_with_extension(dir: &Path, extension: &str) -> Vec<PathBuf> {
 }
 
 #[test]
+fn cached_modules_keep_private_declarations_out_of_reach() {
+    let p = Project::new("private-declarations");
+    p.write("helper.ag", include_str!("../../../../tests/safety/modules/visibility.ag"));
+    p.write("main.ag", "import helper; i32 main() { Vault v = make_vault(); return v.read(); }");
+    for flags in [&["--no-cache"][..], &["--cache-dir", "cache"]] {
+        let (build, bin) = p.link(flags, "program");
+        assert_success(&build, "public method");
+        assert_exit(&bin, 42, "private implementation");
+    }
+    for expr in ["double_secret(1)", "secret_number", "v.read_code()", "v.code", "renamed_secret(1)"] {
+        p.write("main.ag", &format!(
+            "import helper {{ double_secret as renamed_secret }}; i32 main() {{ Vault v = make_vault(); return {expr}; }}"
+        ));
+        let build = p.cached(&[]);
+        assert!(!build.success && build.stderr.contains(expr), "{expr}: {}", build.stderr);
+    }
+}
+
+#[test]
+fn a_module_preserves_private_field_visibility() {
+    let p = Project::new("private-field");
+    p.write("helper.ag", "struct Vault { private i32 code; }\n");
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    p.write("main.ag", "import helper; i32 read(&Vault v) { return v.code; }\n");
+    let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && stderr.contains("field 'code' on 'Vault' is private"), "{stderr}");
+}
+
+#[test]
+fn compiled_modules_link_private_template_helpers_and_overloads() {
+    let p = Project::new("private-template-helpers");
+    p.write(
+        "helper.ag",
+        "private i32 hidden(i32 n) { return n + 1; }\n\
+         i32 exposed<T>(T _unused, i32 n) { return hidden(n); }\n\
+         i32 pick(i32 x) { return x + 10; }\n\
+         private i32 pick(i64 x) { return i32.low_bits(x) + 100; }\n",
+    );
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "emit module");
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    p.write(
+        "main.ag",
+        "import helper;\n\
+         i32 main() {\n\
+             i32 a = 2;\n\
+             return exposed<i64>(0, 1) + pick(a);\n\
+         }\n",
+    );
+    let (build, bin) = p.link(&["--no-cache"], "program");
+    assert_success(&build, "link agm consumer");
+    assert_exit(&bin, 14, "private template helper and overloaded export");
+
+    p.write("main.ag", "import helper; i32 main() { return hidden(1); }\n");
+    let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+    assert!(!output.status.success(), "direct call to private helper must fail");
+}
+
+#[test]
+fn merged_private_extern_declarations_stay_accessible_in_each_file() {
+    let p = Project::new("merged-private-extern");
+    p.write(
+        "left.ag",
+        "private extern \"C\" i32 shared_c_helper(i32 x);\n\
+         i32 left_call(i32 x) { return shared_c_helper(x); }\n",
+    );
+    p.write(
+        "right.ag",
+        "private extern \"C\" i32 shared_c_helper(i32 x);\n\
+         i32 right_call(i32 x) { return shared_c_helper(x); }\n",
+    );
+    p.write(
+        "main.ag",
+        "import left;\n\
+         import right;\n\
+         #[link_name(\"shared_c_helper\")]\n\
+         i32 provide_helper(i32 x) { return x + 1; }\n\
+         i32 main() { return left_call(2) + right_call(3); }\n",
+    );
+    for flags in [&["--no-cache"][..], &["--cache-dir", "cache"]] {
+        let (build, bin) = p.link(flags, "program");
+        assert_success(&build, "merged private extern");
+        assert_exit(&bin, 7, "both wrappers call their own private extern");
+    }
+    p.write("main.ag", "import left; import right; i32 main() { return shared_c_helper(1); }\n");
+    let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && stderr.contains("function 'shared_c_helper' is private"), "{stderr}");
+}
+
+#[test]
 fn a_module_publishes_only_what_its_source_declares() {
     // The module makes an instance of its own impl and lowers a lambda, both
     // with spans inside its source.

@@ -388,7 +388,7 @@ pub fn analyze(
         text: source_file(file).map(|source| source.text).unwrap_or_default(),
     };
     for module in modules {
-        for export in module.exports.iter().filter(|export| export.kind == ExportKind::Function) {
+        for export in module.link_exports().filter(|export| export.kind == ExportKind::Function) {
             if export.abi.is_some_and(|abi| abi != ModuleAbi::Silver) {
                 program.externs.insert(&export.name);
             }

@@ -21,9 +21,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
 ## Deviations
 
-**`D3`** `decl.visibility`: `private` has no effect. Another file can read a private
-field and call a private function.
-
 **`D5`** `type.size`: `@size` of an array variable gives the size of a pointer. The size
 in this example is 20. `@size` of a call also makes the call.
 

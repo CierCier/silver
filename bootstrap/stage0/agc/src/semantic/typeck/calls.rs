@@ -180,6 +180,7 @@ impl TypeChecker {
         for (i, (param_ty, arg_ty)) in params.iter().zip(&arg_types).enumerate() {
             self.capture_argument(&arguments[i], param_ty);
             self.reject_pointer_argument(&arguments[i], param_ty);
+            self.check_initializer_argument_visibility(&arguments[i], param_ty);
             // A literal argument fills the parameter when its value fits, as
             // in a named call (#214).
             if !self.is_assignable(param_ty, arg_ty)
@@ -271,6 +272,7 @@ impl TypeChecker {
         for (i, (param_ty, arg_ty)) in params.iter().zip(&arg_types).enumerate() {
             self.capture_argument(&arguments[i], param_ty);
             self.reject_pointer_argument(&arguments[i], param_ty);
+            self.check_initializer_argument_visibility(&arguments[i], param_ty);
             let literal_ok = Self::literal_integer_value(&arguments[i]).is_some_and(|value| {
                 matches!(param_ty, Type::Primitive(prim) if Self::integer_value_fits(value, prim))
             });

@@ -52,7 +52,7 @@ impl TypePropertiesContext {
         let parse = |key: &String| {
             crate::types::Type::from_canonical_key(key).ok().map(|ty| ty.to_ast())
         };
-        for export in modules.iter().flat_map(|module| &module.exports) {
+        for export in modules.iter().flat_map(crate::module_artifact::ModuleArtifact::link_exports) {
             match export.kind {
                 ExportKind::Struct => {
                     let fields: Option<Vec<_>> =

@@ -384,7 +384,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.linked_symbol(mangled)
             }
             Some(_) => self.linked_symbol(fn_name.clone()),
-            None => self.resolve_free_function_symbol(&fn_name, arguments)?,
+            None => self.resolve_free_function_symbol(&fn_name, arguments, function_expr.span)?,
         };
         let function = self.module.get_function(&llvm_name).ok_or_else(|| {
             CodegenError::with_span(
@@ -929,6 +929,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .collect()
     }
 
+    fn is_symbol_accessible(&self, llvm_name: &str, usage_file: u32) -> bool {
+        self.private_symbols
+            .get(llvm_name)
+            .is_none_or(|scope| scope.is_accessible_from(usage_file))
+    }
+
     /// Resolve the LLVM symbol for a direct call to a (non-generic) free
     /// function. Single-signature names resolve through the plain-name
     /// fallback (extern, #[link_name], imported, and un-overloaded functions
@@ -938,6 +944,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         name: &str,
         arguments: &[ast::Expression],
+        call_span: Span,
     ) -> CodegenResult<String> {
         // Overloaded names enumerate their hashed symbols from
         // source_function_symbols. Use the 1:1 effective-symbol mapping only
@@ -954,7 +961,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or_else(|| name.to_string()));
         }
         let argument_types = self.overload_argument_types(arguments);
-        let mut best: Option<(OverloadRank, &String)> = None;
+        let mut best_public: Option<(OverloadRank, &String)> = None;
+        let mut best_private: Option<(OverloadRank, &String)> = None;
         for candidate in &candidates {
             let signature = self.signature_for_name(candidate);
             let declared = signature
@@ -976,10 +984,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 continue;
             }
             let rank = self.overload_rank(signature.as_ref(), arguments, &argument_types, 0);
+            let best = if self.is_symbol_accessible(candidate, call_span.file) {
+                &mut best_public
+            } else {
+                &mut best_private
+            };
             if best.as_ref().is_none_or(|(known, _)| rank < *known) {
-                best = Some((rank, candidate));
+                *best = Some((rank, candidate));
             }
         }
+        let best = best_public.or(best_private);
         Ok(best.map_or_else(|| name.to_string(), |(_, candidate)| candidate.clone()))
     }
 
@@ -1075,10 +1089,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // receiver_owner_candidates); imported/unknown types stay static.
         let receiver_is_type = self.receiver_names_type(receiver);
         let argument_types = self.overload_argument_types(arguments);
-        let mut best: Option<(OverloadRank, (String, Option<FunctionValue<'ctx>>))> = None;
+        let mut best_public: Option<(OverloadRank, (String, Option<FunctionValue<'ctx>>))> = None;
+        let mut best_private: Option<(OverloadRank, (String, Option<FunctionValue<'ctx>>))> = None;
         for name in &candidates {
             // The bare name can be an unrelated function, such as C `send`.
-            if best.is_some() && *name == method.name {
+            if (best_public.is_some() || best_private.is_some()) && *name == method.name {
                 continue;
             }
             let mut signature = self.signature_for_name(name);
@@ -1130,12 +1145,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ignores_receiver,
                     ..self.overload_rank(signature.as_ref(), arguments, &argument_types, offset)
                 };
+                let best = if self.is_symbol_accessible(name, method.span.file) {
+                    &mut best_public
+                } else {
+                    &mut best_private
+                };
                 if best.as_ref().is_none_or(|(known, _)| rank < *known) {
-                    best = Some((rank, (name.clone(), function)));
+                    *best = Some((rank, (name.clone(), function)));
                 }
             }
         }
-        let Some((_, (name, function))) = best.filter(|(rank, _)| !rank.misfit) else {
+        let best = best_public
+            .filter(|(rank, _)| !rank.misfit)
+            .or_else(|| best_private.filter(|(rank, _)| !rank.misfit));
+        let Some((_, (name, function))) = best else {
             return Ok(None);
         };
         if let Some(function) = function {

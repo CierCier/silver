@@ -99,7 +99,7 @@ These are hard keywords — they cannot be used as identifiers:
 | `comptime` | Compile-time evaluation | `launch` | Spawn a thread, returning a `Task<T>` |
 | `wait` | Join a `Task`, moving out its result | `cast` | Type cast declaration/expr |
 | `move` | Ownership transfer | `extern` | External symbol binding |
-| `private` | Private visibility modifier (not enforced yet) | `asm` | Inline assembly block |
+| `private` | Private visibility modifier (file-scoped) | `asm` | Inline assembly block |
 | `macro` | Macro declaration | `true` / `false` | Boolean literals |
 | `null` | Context-typed null pointer literal | `void` | Empty/unit return type |
 | `match` | Match expression | `type` | Type alias / associated type |
@@ -557,8 +557,7 @@ constants are rejected.
 
 Silver uses **C-style syntax** for top-level functions: the return type precedes
 the function name.  There is no `fn` keyword for top-level functions. Items are
-public by default; `private` restricts visibility to the file. The compiler does not
-enforce it yet ([`D3`](docs/spec/open-questions.md#deviations)).
+public by default. `private` restricts visibility to the declaring file.
 
 ```silver
 // Standard function with generics and where clause

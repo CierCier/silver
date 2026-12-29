@@ -241,6 +241,7 @@ pub fn build_artifact(
         module_deps: Vec::new(),
         transitive_deps: Vec::new(),
         exports,
+        internal_exports: Vec::new(),
         native_libs: config.libs.clone(),
         native_lib_paths: config
             .lib_paths
@@ -489,6 +490,7 @@ fn module_field(name: String, type_key: String) -> ModuleField {
         name,
         type_key,
         tags: Default::default(),
+        is_private: false,
     }
 }
 

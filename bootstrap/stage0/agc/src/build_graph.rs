@@ -879,7 +879,6 @@ fn compile_module(
     for module in &unit.imported_modules {
         crate::attributes::extend_unique_libs(&mut native_libs, &module.native_libs);
     }
-    unit.export_own_items(true);
     let mut artifact = unit.publish(
         (node.module_path.clone(), node.module_path.clone()),
         (path, &src),
@@ -888,6 +887,8 @@ fn compile_module(
         native_libs,
     );
 
+    // Publish source visibility before widening linkage for code generation.
+    unit.export_own_items(true);
     let temp_o = std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
     let methods = LateMethods::new(&unit.program, &unit.imported_templates.items, std::mem::take(&mut unit.checker));
     let input = CodegenInput {

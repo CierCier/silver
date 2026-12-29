@@ -1,0 +1,12 @@
+// safety: compile-fail
+// flags: --no-cache
+// error: type 'HiddenNumber' is private
+// error: type 'HiddenState' is private
+// error: global 'secret_number' is private
+import tests.safety.modules.visibility;
+
+i32 main() {
+    HiddenNumber n = secret_number;
+    HiddenState state = { n };
+    return state.value;
+}

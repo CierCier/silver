@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: constant 'secret_number' is private
+import tests.safety.modules.visibility;
+
+i32 main() {
+    PublicBuffer<secret_number> b;
+    return b.data[0];
+}

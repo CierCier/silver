@@ -1,0 +1,6 @@
+// safety: compile-fail
+// flags: --no-cache
+// error: macro 'hidden_value' is private
+import tests.safety.modules.visibility;
+
+i32 main() { return @hidden_value(42); }

@@ -147,6 +147,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             variables: vec![HashMap::default()],
             argument_type_scopes: Vec::new(),
             function_sigs: HashMap::default(),
+            private_symbols: HashMap::default(),
             function_name_to_symbol: HashMap::default(),
             imported_function_links: HashMap::default(),
             extern_globals: HashMap::default(),
@@ -456,7 +457,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         imported_modules: &[ModuleArtifact],
     ) -> CodegenResult<()> {
         for module in imported_modules {
-            for export in &module.exports {
+            for export in module.link_exports() {
                 if export.is_struct() {
                     self.struct_types
                         .entry(export.name.clone())
@@ -512,7 +513,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // reachable while direct `S::m` exports keep precedence.
         let mut pointer_owner_aliases: Vec<(String, String)> = Vec::new();
         for module in imported_modules {
-            for export in &module.exports {
+            for (export, is_internal) in module
+                .exports
+                .iter()
+                .map(|export| (export, false))
+                .chain(module.internal_exports.iter().map(|export| (export, true)))
+            {
                 match export.kind {
                     crate::module_artifact::ExportKind::Function => {
                         // Generic function exports have no concrete signature
@@ -526,6 +532,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .link_name
                             .clone()
                             .unwrap_or_else(|| export.name.clone());
+                        if is_internal {
+                            self.private_symbols.insert(
+                                llvm_name.clone(),
+                                super::PrivateScope::Module(module.source_path.clone()),
+                            );
+                        }
                         let (params, return_type) =
                             crate::types::parse_canonical_function_signature(&export.signature)
                                 .map_err(CodegenError::new)?;
@@ -733,7 +745,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Enums whose variants carry payloads (payload layouts required).
         let mut payload_enums: HashSet<String> = HashSet::default();
         for module in imported_modules {
-            for export in &module.exports {
+            for export in module.link_exports() {
                 if export.kind == crate::module_artifact::ExportKind::Enum
                     && export.type_params.is_empty()
                     && export
@@ -753,7 +765,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for _ in 0..rounds {
             let mut progress = false;
             for module in imported_modules {
-                for export in &module.exports {
+                for export in module.link_exports() {
                     match export.kind {
                         crate::module_artifact::ExportKind::Struct => {
                             if bodied.contains(&export.name) || !export.type_params.is_empty() {

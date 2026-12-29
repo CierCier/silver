@@ -296,6 +296,7 @@ impl TypeChecker {
             self.error(msg::unknown_field(&field.name, &object_ty, &suggestion), field.span);
             return Type::Unknown;
         };
+        self.check_struct_field_visibility(&object_ty, &field.name, field.span);
         if let Type::Named { path, generics } = &mut field_ty
             && generics.is_empty()
             && let Some(Type::Named { path: expected_path, generics: expected_generics }) = expected

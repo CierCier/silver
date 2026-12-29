@@ -1,12 +1,12 @@
 # AGM module artifact format
 
-The compiler reads and writes **v27**. Rebuild modules and their compiled
+The compiler reads and writes **v28**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 
 ## Layout
 
-1. Six bytes `41 47 4d 00 00 1b` in hex. The last one is the version.
+1. Six bytes `41 47 4d 00 00 1c` in hex. The last one is the version.
 2. One JSON object, UTF-8, up to the end of the file. Bytes after it are an error.
 
 The object is the `ModuleArtifact` struct in the
@@ -22,7 +22,8 @@ Rust name, such as `"Function"`.
 | `compiler_version`, `target_triple` | What built the module, and for which target |
 | `code_artifacts` | Whether a static and a shared library were built beside it |
 | `module_deps`, `transitive_deps` | Imported modules |
-| `exports` | Every exported declaration, in source order |
+| `exports` | Every public exported declaration, in source order |
+| `internal_exports` | Private declarations needed to compile and link instantiations of published templates; excluded from source-level name lookup |
 | `native_libs`, `native_lib_paths` | Libraries to link and where to look for them |
 | `generic_templates`, `const_templates` | Source text of declarations that importers specialize |
 | `trait_defaults` | Which default methods the implementations in `generic_templates` take from their traits, and the traits and macros of other modules that the templates need |
@@ -30,6 +31,10 @@ Rust name, such as `"Function"`.
 | `type_names` | The names that are types everywhere in the module's source |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
 | `view_flows` | Link name and stores of each function whose arguments can lead to a view: what one argument holds that a call may leave in another place |
+
+An exported struct includes every field in declaration order so importers can
+compute its layout. Each field records `is_private`. Importers cannot read,
+write or initialize a private field directly.
 
 Change the version byte with any change to these types or to what their strings mean.
 

@@ -881,6 +881,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             func.return_type.as_ref(),
             func.is_variadic,
         );
+        if *visibility == ast::Visibility::Private {
+            self.private_symbols.insert(
+                llvm_name.to_string(),
+                super::PrivateScope::File(func.name.span.file),
+            );
+        }
         self.register_function_signature(llvm_name, signature.clone());
 
         if link_name.is_some() {
@@ -1122,6 +1128,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     function_item.return_type.as_ref(),
                     function_item.is_variadic,
                 );
+                if item.visibility == ast::Visibility::Private {
+                    self.private_symbols.insert(
+                        symbol_name.clone(),
+                        super::PrivateScope::File(function_item.name.span.file),
+                    );
+                }
                 self.register_function_signature(&symbol_name, signature.clone());
                 self.register_source_function_symbol(&function_item.name.name, &symbol_name);
                 let fn_ty = self.lower_function_type(

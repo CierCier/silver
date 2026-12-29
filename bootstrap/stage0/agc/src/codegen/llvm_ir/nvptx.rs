@@ -493,7 +493,7 @@ fn module_exports_unresolved(
     if module.device_bitcode.is_empty() {
         return false;
     }
-    module.exports.iter().any(|export| {
+    module.link_exports().any(|export| {
         if export.abi != Some(ModuleAbi::Silver) {
             return false;
         }
