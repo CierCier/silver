@@ -1,0 +1,11 @@
+// safety: run-pass
+import tests.safety.modules.lifetimes;
+
+i32 main() {
+    i32 a = 37;
+    i32 b = 5;
+    View v = { .value = same(&a) };
+    if (v.plus(&b) != 42 || v.add(&b) != 42) { return 1; }
+    Reading r = Reading.Found(v.get());
+    return match r { Found(n): *n - 37, Missing: 2 };
+}

@@ -334,7 +334,19 @@ Tests: `call_stores_view*`
 
 **`borrow.lifetime`** A lifetime such as `'a` can be written in a parameter list
 (`<'a, T>`) and in a reference (`&'a T`). It documents intent and is not checked:
-`borrow.result` decides what a call borrows.
+`borrow.result` decides what a call borrows. A call supplies no argument for a
+lifetime, even when all the parameters in `<...>` are lifetimes.
+
+```silver prints="7"
+&i32 same<'a>(&'a i32 x) { return x; }
+i32 main() {
+    i32 a = 7;
+    @println("{}", *same(&a));
+    return 0;
+}
+```
+
+Tests: `lifetime_only_*`
 
 **`borrow.raw`** Raw pointers do not borrow. The compiler does not check that the
 value they point to is alive (`safe.ops`).

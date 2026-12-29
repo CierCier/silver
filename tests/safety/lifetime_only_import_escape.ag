@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+import tests.safety.modules.lifetimes;
+
+&i32 leak() {
+    i32 local = 7;
+    View v = { .value = same(&local) };
+    return v.get();
+}
+
+i32 main() { return *leak(); }

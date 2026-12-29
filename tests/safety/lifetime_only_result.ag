@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: cannot assign to 'b' because it is borrowed
+//
+// Naming 'a in the result cannot exclude a borrow of the second argument.
+&'a i32 choose<'a, 'b>(&'a i32 x, &'b i32 y) {
+    if (*x > *y) { return x; }
+    return y;
+}
+
+i32 main() {
+    i32 a = 1;
+    i32 b = 2;
+    &i32 r = choose(&a, &b);
+    b = 3;
+    return *r;
+}

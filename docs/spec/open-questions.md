@@ -28,18 +28,6 @@ arbitrary status, and parameters hold arbitrary values.
 i32 main(str first) { return 0; }
 ```
 
-**`D9`** `borrow.lifetime`: a function whose only generic parameters are lifetimes
-cannot be called. [#225](https://github.com/CierCier/silver/issues/225) reported
-it for the archived compiler, and this one has it too.
-
-```silver rejected="unknown function"
-&i32 same<'a>(&'a i32 x) { return x; }
-i32 main() {
-    i32 a = 0;
-    return *same(&a);
-}
-```
-
 **`D13`** `type.scalar`: `c32`, `c64`, `c80` and literals such as `3.5i` are reserved for
 complex numbers, but no program can use them.
 

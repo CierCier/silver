@@ -752,7 +752,7 @@ impl<'t> Parser<'t> {
         if generics.is_none() {
             generics = self.generics()?;
         }
-        generics = self.where_clause(generics)?;
+        generics = self.finish_generics(generics)?;
         if !self.eat(&Token::LeftParen) {
             return self.error_at(name.span, "expected '(' after macro name");
         }
@@ -950,7 +950,7 @@ impl<'t> Parser<'t> {
                 }
             }
         }
-        let generics = self.where_clause(generics)?;
+        let generics = self.finish_generics(generics)?;
         // `trait X = A + B;` is an alias: every type that implements all of its
         // supertraits implements it.
         if self.at(&Token::Semicolon) {
@@ -1036,7 +1036,7 @@ impl<'t> Parser<'t> {
         let generics = self.generics()?;
         self.expect(&Token::LeftParen, "expected '(' after trait method name")?;
         let (parameters, _) = self.parameters(true)?;
-        let generics = self.where_clause(generics)?;
+        let generics = self.finish_generics(generics)?;
         let default_body = if self.eat(&Token::Semicolon) {
             None
         } else {
@@ -1164,7 +1164,7 @@ impl<'t> Parser<'t> {
         self.bracket(&Token::LeftParen, "unterminated function parameter list")?;
         self.pos += 1;
         let (parameters, is_variadic) = self.parameters(false)?;
-        let generics = self.where_clause(generics)?;
+        let generics = self.finish_generics(generics)?;
         if !self.at(&Token::LeftBrace) {
             return self.error("expected function block");
         }
@@ -1203,16 +1203,15 @@ impl<'t> Parser<'t> {
             self.pos += 1;
         }
         let self_type = self.require_ty("invalid impl self type")?;
-        let generics = self.where_clause(generics)?;
+        let generics = self.finish_generics(generics)?;
         if !self.at(&Token::LeftBrace) {
             return self.error("unexpected tokens before impl body");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated impl body")?;
         // Implicit parameters are decided now, from this file's types: a type
         // declared elsewhere must not steal a parameter's name.
-        let mut explicit = generics.iter().flat_map(|generics| &generics.params);
         let mut implicit_type_params = Vec::new();
-        if explicit.all(|param| matches!(param, ast::GenericParam::Lifetime(_))) {
+        if generics.as_ref().is_none_or(|g| g.params.is_empty()) {
             implicit_params(&self_type, &self.names, &mut implicit_type_params);
         }
         let params = type_params(generics.as_ref()).into_iter().chain(implicit_type_params.clone()).collect();
