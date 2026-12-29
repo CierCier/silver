@@ -1,4 +1,5 @@
 // safety: compile-fail
+// syntax-error
 // error: unexpected character 'é'; names use only ASCII letters, digits and `_`
 
 // The first UTF-8 byte of `é` is a letter in Latin-1, but the second is not.

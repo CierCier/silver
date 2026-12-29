@@ -32,6 +32,15 @@ step "tree-sitter: every .ag file in the repository parses without errors"
 list="$(mktemp)"
 trap 'rm -f "$list"' EXIT
 git -C "$repo" ls-files -z '*.ag' | while IFS= read -r -d '' file; do
+  # Skip safety cases that intentionally test lexer or parser errors.
+  case "$file" in
+    tests/safety/*.ag)
+      if head -n 5 "$repo/$file" | grep -q '^// safety: compile-fail$' \
+        && head -n 5 "$repo/$file" | grep -q '^// syntax-error$'; then
+        continue
+      fi
+      ;;
+  esac
   printf '%s\n' "$repo/$file"
 done > "$list"
 # `tree-sitter parse` exits non-zero when any file has an ERROR or MISSING node.

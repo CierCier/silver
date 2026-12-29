@@ -1,4 +1,5 @@
 // safety: compile-fail
+// syntax-error
 // error: unexpected character 'é'; names use only ASCII letters, digits and `_`
 
 i32 main() {

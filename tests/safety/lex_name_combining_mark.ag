@@ -1,4 +1,5 @@
 // safety: compile-fail
+// syntax-error
 // error: unexpected character '\u{301}'; names use only ASCII letters, digits and `_`
 
 // `é` written as `e` and a combining accent, which would not show in the error.
