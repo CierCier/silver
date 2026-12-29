@@ -6,7 +6,8 @@
 
 import std.mem.alloc;
 
-void main() {
+i32 main() {
     i32* p = alloc<i32>(16);
     *p = 42;
+    return 0;
 }

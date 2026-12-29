@@ -72,9 +72,8 @@ Files: `codegen/llvm_ir/{mod,generate,entry}.rs`.
 1. **`main` renaming.** Codegen emits a user `main`
    that has no `#[link_name]` as `__silver_main`. `std.sys.entry` then owns the
    C `main` symbol.
-2. **Entry thunk.** `emit_sanitize_entry_thunk` emits `i32 __silver_invoke_main()`. It returns
-   0 for a `void` `main`, returns an `i32` result directly, and casts any other
-   integer width to `i32`. If the module has no C `main` (a program built
+2. **Entry thunk.** `emit_sanitize_entry_thunk` emits `i32 __silver_invoke_main()`. It calls
+   `__silver_main` and returns its `i32` exit status. If the module has no C `main` (a program built
    without std's entry), the compiler also emits a `main` that calls the thunk.
 3. **Attributes.** `apply_sanitize_attributes` runs over every defined function after
    generation, so monomorphized generics are covered. It adds

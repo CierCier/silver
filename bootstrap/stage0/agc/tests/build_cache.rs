@@ -192,6 +192,22 @@ impl Drop for Project {
 }
 
 #[test]
+fn imported_main_is_checked_from_source_and_module() {
+    let p = Project::new("imported-main");
+    p.write("helper.ag", "void main() {}\n");
+    p.write("main.ag", "import helper;\n");
+    let check = || {
+        let build = p.compile(&p.compiler, &["--no-cache"], &[]);
+        assert!(!build.success && build.stderr.contains("defined as `i32 main()`"), "{}", build.stderr);
+    };
+    check();
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    check();
+}
+
+#[test]
 fn const_templates_survive_source_removal_and_cache_reuse() {
     let p = Project::new("const-templates");
     p.write("helper.ag", r#"

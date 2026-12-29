@@ -87,7 +87,7 @@ Task<void> start_background(&Arc<Mutex<i64>> state) {
 
 // --- main -----------------------------------------------------------------
 
-i64 main() {
+i32 main() {
     // 1. Four tasks borrow one local counter.
     shared i64 counter = 0;
     Task<void> t0 = launch add_many(&counter, 2500);

@@ -142,7 +142,7 @@ note: previously freed at uaf.ag:8
       |     ^~~~~~~~ memory freed here
     9 |     i32 x = read_at(p);
 note: allocated at uaf.ag:6
-    5 | void main() {
+    5 | i32 main() {
   > 6 |     i32* p = alloc<i32>(1);
       |     ^~~~~~~~~~~~~~~~~~~~~~~ memory allocated here
     7 |     *p = 123;

@@ -30,13 +30,13 @@ i64 peek(&i64 value) {
     return *value;
 }
 
-i64 main() {
+i32 main() {
     Task<i64> holder = launch hold_slot(7);
     if (!holder.started()) { return 1; }
 
     // Failures are collected so the slot is always released before
     // returning: an unjoined holder would hang the exit-time join.
-    i64 status = 0;
+    i32 status = 0;
     i64 local = 3;
     {
         Task<i64> borrowing = launch peek(&local);
@@ -54,5 +54,5 @@ i64 main() {
     // regression that started it reaches the returns below.
     i64 never = wait failed;
     if (status != 0) { return status; }
-    return never + 5;
+    return (i32)never + 5;
 }

@@ -2,8 +2,10 @@
 // error: integer literal 256 does not fit in type u8
 //
 // Each branch of a literal ternary must fit the destination (#214).
-i32 main(i32 argc) {
+i32 narrow(i32 argc) {
     bool flag = argc > 1;
     u8 byte = flag ? 256 : 1;
     return (i32)byte;
 }
+
+i32 main() { return narrow(1); }

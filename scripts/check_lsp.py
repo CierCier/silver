@@ -673,7 +673,7 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(self.session.query("definition", uri,
             position=position(updated, updated.index("value,", updated.index("Second(other)")))),
                          {"uri": uri, "range": location(updated, "value", updated.index("i32 value"))})
-        call = ('enum Choice { First(i32); }\nChoice main() { i32 value = 3; return match value {\n'
+        call = ('enum Choice { First(i32); }\nChoice demo() { i32 value = 3; return match value {\n'
                 ' 0: Choice.First(value), _: Choice.First(value), }; }')
         uri = self.open(call, "payload-call.ag")
         for at in (call.index("value)", call.index("0:")), call.index("value)", call.index("_:"))):
@@ -880,6 +880,9 @@ class NativeLsp(unittest.TestCase):
             report = session.query("diagnostic", uri)
             self.assertEqual([item["message"] for item in report["items"]], expected, name)
 
+    def test_main_signature(self):
+        self.assert_reports("i64 main() { return 0; }", [(0, "the entry point must be defined as `i32 main()`")])
+
     def test_cast_block_bodies_are_checked_like_methods(self):
         text = ("struct Point { f64 x; f64 y; }\nimpl Point {\n"
                 " cast f64(Point self) {\n  return \"far\";\n }\n"
@@ -897,7 +900,7 @@ class NativeLsp(unittest.TestCase):
                 "i64 unused<T>(T value) {\n return value.missing();\n}\n"
                 "i64 outer<U{Getter}>(U value) {\n return call_get(&value);\n}\n"
                 "i64 shadowed<T>(T value) {\n {\n  Bag value = { .v = 3 };\n  return value.get();\n }\n}\n"
-                "i64 main() {\n Box b = { .v = 1 };\n Bag g = { .v = 2 };\n"
+                "i64 demo() {\n Box b = { .v = 1 };\n Bag g = { .v = 2 };\n"
                 " i64 direct = call_get(&b) + call_get(&g);\n"
                 " return direct + outer(b) + outer(g) + shadowed(b);\n}\n")
         self.assert_reports(text, [(10, "cannot call method `missing` on type parameter `T`: `T` has no bounds"),
@@ -907,7 +910,7 @@ class NativeLsp(unittest.TestCase):
     def test_generic_method_calls_check_arity_and_concrete_parameters(self):
         text = ("struct Box { i64 v; }\nimpl Box {\n"
                 " i64 put<U>(&self, U value, i64 extra) { return self.v + extra; }\n}\n"
-                "i64 main() {\n Box b = { .v = 1 };\n"
+                "i64 demo() {\n Box b = { .v = 1 };\n"
                 " i64 fits = b.put(3, 2) + b.put(\"x\", 4);\n"
                 " return fits + b.put(3);\n}\n")
         self.assert_reports(text,
@@ -925,7 +928,7 @@ class NativeLsp(unittest.TestCase):
                 "P ordered = { 1, 2, 3 };\n"
                 "i32 grid[4] = { 1, [2] = 5, 6 };\n"
                 "i64 calls() { return 1; }\n"
-                "i64 main() {\n"
+                "i64 demo() {\n"
                 " i32 past[2] = { [1] = 7, 8 };\n"
                 " return first + sum + ordered.x + (i64)grid[2] + (i64)past[1];\n}\n"
                 "i64 dynamic() {\n i32 slots[4] = { [calls()] = 7 };\n return (i64)slots[1];\n}\n")
@@ -939,10 +942,10 @@ class NativeLsp(unittest.TestCase):
         text = ("struct Record { i64 v; }\nimpl Record* {\n"
                 " Self pick(Self self, Self other) { return other; }\n"
                 " i64 get(Self self) { return self.v; }\n}\n"
-                "i64 main() {\n Record r = { .v = 3 };\n Record s = { .v = 5 };\n"
+                "i64 demo() {\n Record r = { .v = 3 };\n Record s = { .v = 5 };\n"
                 " Record* p = &r;\n Record* q = p.pick(&s);\n return q.v + p.get();\n}\n")
         uri = self.open(text)
-        # `self.v` through the receiver is safe; `q.v` in main is the one
+        # `self.v` through the receiver is safe; `q.v` in demo is the one
         # inferred unsafe operation (#118).
         self.assertEqual([item["message"].split("\n")[0] for item in self.session.published(uri, 1)["diagnostics"]],
                          ["unsafe operation: accesses field `v` through raw pointer `Record*`"])
@@ -950,7 +953,7 @@ class NativeLsp(unittest.TestCase):
     def test_positional_and_self_struct_literals_are_checked(self):
         text = ("struct P { i64 x; str y; }\nimpl P {\n"
                 " Self make(i64 v) {\n  Self r = { .x = v, .y = 1 };\n  return r;\n }\n}\n"
-                "i64 main() {\n P ok = { 1, \"a\" };\n P bad = { 1, 2 };\n return ok.x + bad.x;\n}\n")
+                "i64 demo() {\n P ok = { 1, \"a\" };\n P bad = { 1, 2 };\n return ok.x + bad.x;\n}\n")
         self.assert_reports(text, [(3, "type mismatch: expected str, found i32"),
             (9, "type mismatch: expected str, found i32")])
 
@@ -1134,7 +1137,7 @@ class NativeLsp(unittest.TestCase):
                 "i64 shadowed(bool flag, void() abort) {\n Tok t = { .id = 1 };\n"
                 " if (flag) { take(move t); abort(); }\n return peek(&t);\n}\n"
                 "void quiet() { }\n"
-                "i64 main() { return stops(false) + falls(false) + shadowed(false, quiet); }\n"
+                "i64 demo() { return stops(false) + falls(false) + shadowed(false, quiet); }\n"
                 "void abort() { while (true) { } }\n")
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
@@ -1163,7 +1166,7 @@ class NativeLsp(unittest.TestCase):
                 "i64 run(void(str) f, i64([i64, i64]) g) {\n f(\"ok\");\n f();\n f(true);\n"
                 " return g([1, 2]);\n}\n"
                 "void print_it(str s) { }\ni64 add([i64, i64] p) { return p[0] + p[1]; }\n"
-                "i64 main() { return run(print_it, add); }\n")
+                "i64 demo() { return run(print_it, add); }\n")
         self.assert_reports(text, [(3, "function 'f' expected 1 arguments, got 0"),
             (4, "mismatched argument type for parameter 1: expected str, got bool")])
 
@@ -1192,7 +1195,7 @@ class NativeLsp(unittest.TestCase):
                 "struct D4 { D5 x; } struct D3 { D4 x; } struct D2 { D3 x; } struct D1 { D2 x; }\n"
                 "struct Tower { i64 n; D1 base; }\n"
                 "i64 deep() {\n Tower t;\n t.n = 1;\n Tower u = move t;\n return u.n;\n}\n"
-                "i64 main() { return built() + empty() + element() + whole() + full() + fields() + holder() + nested()\n"
+                "i64 demo() { return built() + empty() + element() + whole() + full() + fields() + holder() + nested()\n"
                 "  + sibling() + inner() + deep(); }\n")
         self.assert_reports(text, [(12, "use of uninitialized value 'o'"),
             (17, "use of uninitialized value 'a[1]'"),
@@ -1217,7 +1220,7 @@ class NativeLsp(unittest.TestCase):
                 "i64 moved() {\n Pair pairs[2];\n pairs[0].left = mk(1); pairs[0].right = mk(2);\n"
                 " pairs[1].left = mk(3); pairs[1].right = mk(4);\n Text taken = move pairs[0].left;\n"
                 " return pairs[pick()].left.inspect();\n}\n"
-                "i64 main() { return sibling() + moved(); }\n")
+                "i64 demo() { return sibling() + moved(); }\n")
         self.assert_reports(text, [(19, "use of partially moved value 'pairs': 'pairs[0].left' was moved")])
 
     def test_returned_pointee_places_and_unrelated_c_results_are_not_local_escapes(self):
@@ -1341,7 +1344,7 @@ class NativeLsp(unittest.TestCase):
         text = ("import std.sync;\n"
                 "void add(&shared i64 total, i64 amount) {\n"
                 " lock total { total += amount; }\n}\n"
-                "i64 main() {\n shared i64 count = 0;\n add(&count, 2);\n"
+                "i64 demo() {\n shared i64 count = 0;\n add(&count, 2);\n"
                 " i64 seen = 0;\n lock count { seen = count; }\n return seen;\n}\n")
         session = self.start({
             "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}}, env=repo_env())
@@ -1387,7 +1390,7 @@ class NativeLsp(unittest.TestCase):
         # An `as` alias is its own declaration, apart from an outer local with
         # its name; a locked name right after `{` is still highlighted.
         alias = ("import std.sync;\n"
-                 "i64 main() {\n i64 x = 0;\n shared i64 m = 1;\n lock m as x { x += 1; }\n"
+                 "i64 demo() {\n i64 x = 0;\n shared i64 m = 1;\n lock m as x { x += 1; }\n"
                  " lock m /* again */{m += x;}\n return x;\n}\n")
         alias_uri = self.uri("alias.ag")
         alias_document = {"textDocument": {"uri": alias_uri}}
@@ -1429,7 +1432,7 @@ class NativeLsp(unittest.TestCase):
                    "struct Pool { shared Vec<String> items; }\nvoid drain(&Pool pool) {\n"
                    " lock pool.items as items { String first = move items[0]; }\n}\n")
         # The guard of `lock state.get()` points into `state` until the block ends.
-        owner = ("import std.sync;\nimport std.mem.arc;\ni64 main() {\n"
+        owner = ("import std.sync;\nimport std.mem.arc;\ni64 demo() {\n"
                  " Arc<Mutex<i64>> state = Arc<Mutex<i64>>.new(Mutex<i64>.new(1));\n"
                  " lock state.get() as count { state.drop(); count = 2; }\n return 0;\n}\n")
         # A match arm cannot take a locked enum's payload out of the block.
@@ -1441,17 +1444,17 @@ class NativeLsp(unittest.TestCase):
         # `lock get(&owner)` and `lock view` (with `view = &owner`) keep `owner` borrowed.
         through_call = ("import std.sync;\nstruct Owner { Mutex<i64> cell; }\n"
                         "&Mutex<i64> get(&Owner owner) { return &owner.cell; }\nvoid consume(Owner _o) { }\n"
-                        "i64 main() { Owner owner = { .cell = Mutex<i64>.new(1) };"
+                        "i64 demo() { Owner owner = { .cell = Mutex<i64>.new(1) };"
                         " lock get(&owner) as value { consume(move owner); value = 2; } return 0; }\n")
         through_view = through_call.replace("lock get(&owner) as value",
                                             "&Mutex<i64> view = &owner.cell; lock view as value")
         # Only a `Vec<Task<T>>` joins the tasks pushed into it when it drops.
         forgetful = ("struct Forgetful { i64 count; }\nimpl Forgetful { void push(&mut self, Task<void> _t) { } }\n"
                      "void read(&i64 _v) { }\n"
-                     "i64 main() {\n i64 value = 1; Forgetful bag; bag.push(launch read(&value)); return 0;\n}\n")
+                     "i64 demo() {\n i64 value = 1; Forgetful bag; bag.push(launch read(&value)); return 0;\n}\n")
         # A generic body that uses its `T` directly is wrong for a shared `T`.
         generic = ("import std.sync;\n\n\nT twice<T>(T a) {\n return a + a;\n}\n"
-                   "i64 main() {\n shared i64 total = 1;\n Mutex<i64> other = twice(move total);\n return 0;\n}\n")
+                   "i64 demo() {\n shared i64 total = 1;\n Mutex<i64> other = twice(move total);\n return 0;\n}\n")
         # A field a task borrows cannot be moved or dropped before the task joins.
         field = ("import std.mem.vec;\nstruct Holder { Vec<i64> items; }\ni64 size(&Vec<i64> values) { return values.len(); }\n"
                  "i64 keep(Vec<i64> values) { return values.len(); }\n"
@@ -1494,7 +1497,7 @@ class NativeLsp(unittest.TestCase):
         # A `#[safe]` struct is Send only when every type argument is.
         session.change(alias_uri, 20, "import std.mem.rc;\n#[safe]\nstruct Triple<A, B, C> { A a; B b; C* c; }\n"
             "void take(Triple<i64, i64, Rc<i64>> _t) {}\n"
-            "i64 main() {\n Triple<i64, i64, Rc<i64>> t;\n"
+            "i64 demo() {\n Triple<i64, i64, Rc<i64>> t;\n"
             " Task<void> worker = launch take(move t);\n wait worker;\n return 0;\n}\n")
         messages = [item["message"] for item in session.result("textDocument/diagnostic", alias_document)["items"]]
         self.assertIn("launch argument of type Triple<i64, i64, Rc<i64>> is not Send: "
@@ -1503,7 +1506,7 @@ class NativeLsp(unittest.TestCase):
         # first one with its name and arity.
         overloads = ("import std.mem.rc;\ni64 f(&i64 v) { return *v; }\ni64 f(&Rc<i64> _v) { return 0; }\n"
                      "i64 work(i64 v) { return v; }\ni64 work(&i64 v) { return *v; }\n"
-                     "i64 main() {\n i64 x = 1;\n Rc<i64> r = Rc<i64>.new(1);\n"
+                     "i64 demo() {\n i64 x = 1;\n Rc<i64> r = Rc<i64>.new(1);\n"
                      " Task<i64> plain = launch work(21);\n Task<i64> fine = launch f(&x);\n"
                      " Task<i64> bad = launch f(&r);\n return wait plain + wait fine + wait bad;\n}\n")
         session.change(alias_uri, 21, overloads)
@@ -1524,7 +1527,7 @@ class NativeLsp(unittest.TestCase):
                                    "Rc<T> carries a shared non-atomic reference count", 5)])
         # A reference parameter takes only an explicit borrow.
         bare = ("i64 read(&i64 v) { return *v; }\n&i64 pick(&i64 v) { return v; }\n"
-                "i64 main() {\n i64 x = 1;\n Task<i64> a = launch read(x);\n"
+                "i64 demo() {\n i64 x = 1;\n Task<i64> a = launch read(x);\n"
                 " Task<i64> b = launch read(pick(&x));\n return wait a + wait b;\n}\n")
         session.change(alias_uri, 23, bare)
         errors = [(item["message"], item["range"]["start"]["line"])
@@ -1536,51 +1539,51 @@ class NativeLsp(unittest.TestCase):
         # Each source and the (message, line) errors it must report, exactly.
         for version, (source, expected) in enumerate([
                 # A worker pool declared with `let` is a Vec<Task<T>> too.
-                ("import std.mem.vec;\ni64 read(&i64 v) { return *v; }\ni64 main() {\n i64 value = 3;\n"
+                ("import std.mem.vec;\ni64 read(&i64 v) { return *v; }\ni64 demo() {\n i64 value = 3;\n"
                  " let pool = Vec<Task<i64>>.new();\n pool.push(launch read(&value));\n return 0;\n}\n", []),
                 # Writing a field a task reads is a conflict.
-                ("struct Owner { i64 field; }\ni64 read(&i64 v) { return *v; }\ni64 main() {\n"
+                ("struct Owner { i64 field; }\ni64 read(&i64 v) { return *v; }\ni64 demo() {\n"
                  " Owner owner; owner.field = 1; Task<i64> t = launch read(&owner.field);\n"
                  " owner.field = 2;\n return wait t;\n}\n",
                  [("cannot assign to 'owner.field' because it is borrowed", 4)]),
                 # A borrowed global's own type decides Send for a generic `&T`.
-                ("import std.mem.rc;\nRc<i64> counter;\nvoid peek<T>(&T _v) { }\ni64 main() {\n"
+                ("import std.mem.rc;\nRc<i64> counter;\nvoid peek<T>(&T _v) { }\ni64 demo() {\n"
                  " Task<void> t = launch peek(&counter);\n wait t;\n return 0;\n}\n",
                  [("launch argument of type &Rc<i64> is not Send: Rc<T> carries a shared non-atomic reference count", 4)]),
                 # Only the borrowed field crosses into the task, not its whole owner.
-                ("struct State { i64 count; i64* data; }\nState state;\nvoid peek<T>(&T _v) { }\ni64 main() {\n"
+                ("struct State { i64 count; i64* data; }\nState state;\nvoid peek<T>(&T _v) { }\ni64 demo() {\n"
                  " wait launch peek(&state.count);\n wait launch peek(&state.data);\n return 0;\n}\n",
                  [("launch argument of type &i64* is not Send: raw pointer types are not Send: move owned "
                    "values (Box/Vec) or pass a Channel across threads", 5)]),
                 # A generic body that locks its `T` needs a bound and a shared argument.
-                ("import std.sync;\nvoid touch<T>(&T value) { lock value { } }\ni64 main() {\n i64 plain = 1;\n"
+                ("import std.sync;\nvoid touch<T>(&T value) { lock value { } }\ni64 demo() {\n i64 plain = 1;\n"
                  " touch(&plain);\n return 0;\n}\n",
                  [("`value` is `T`, not shared: declare it `shared T` to lock it", 1)]),
                 # A reference parameter takes only its own pointee type.
-                ("import std.sync;\nvoid bump(&shared i64 c) { lock c { c += 1; } }\ni64 main() {\n i64 plain = 0;\n"
+                ("import std.sync;\nvoid bump(&shared i64 c) { lock c { c += 1; } }\ni64 demo() {\n i64 plain = 0;\n"
                  " bump(&plain);\n return 0;\n}\n",
                  [("no matching overload for 'bump', given i64*, expected one of: bump(&Mutex<i64>)", 4)]),
                 # A reference to a narrower number cannot stand in for a wider one.
-                ("void put(&mut i64 out) { *out = 1; }\ni64 main() {\n i32 small = 0;\n put(&mut small);\n"
+                ("void put(&mut i64 out) { *out = 1; }\ni64 demo() {\n i32 small = 0;\n put(&mut small);\n"
                  " return 0;\n}\n",
                  [("no matching overload for 'put', given i32*, expected one of: put(&mut i64)", 3)]),
                 # A `let` value needs `&` like any other local.
-                ("void mutate(&mut i64 v) { *v += 1; }\ni64 start() { return 0; }\ni64 main() {\n"
+                ("void mutate(&mut i64 v) { *v += 1; }\ni64 start() { return 0; }\ni64 demo() {\n"
                  " let value = start();\n Task<void> task = launch mutate(value);\n wait task;\n return 0;\n}\n",
                  [("no matching overload for 'mutate', given i64, expected one of: mutate(&mut i64)", 4)]),
                 # A borrowed call result is not a place the launch can track.
-                ("i64 read(&i64 v) { return *v; }\ni64 pick(&i64 v) { return *v; }\ni64 main() {\n i64 x = 1;\n"
+                ("i64 read(&i64 v) { return *v; }\ni64 pick(&i64 v) { return *v; }\ni64 demo() {\n i64 x = 1;\n"
                  " Task<i64> t = launch read(&pick(&x));\n return wait t;\n}\n",
                  [("a borrowed launch argument must be `&place`, `&mut place`, or a reference variable", 4)]),
                 # A generic `&Vec<T>` is judged by its concrete `T`.
                 ("import std.mem.vec;\nimport std.mem.rc;\ni64 count<T>(&Vec<T> values) { return values.len(); }\n"
-                 "i64 main() {\n Vec<Rc<i64>> values = Vec<Rc<i64>>.new();\n Task<i64> t = launch count(&values);\n"
+                 "i64 demo() {\n Vec<Rc<i64>> values = Vec<Rc<i64>>.new();\n Task<i64> t = launch count(&values);\n"
                  " return wait t;\n}\n",
                  [("launch argument of type &Vec<Rc<i64>> is not Send: Rc<T> carries a shared non-atomic "
                    "reference count", 5)]),
                 # A generic body cannot move its locked `T` out either.
                 ("import std.sync;\nimport std.mem.vec;\nvoid take<T>(&Mutex<T> m) { lock m as value { T mine = value; } }\n"
-                 "i64 main() {\n Mutex<Vec<i64>> state = Mutex<Vec<i64>>.new(Vec<i64>.new());\n take(&state);\n"
+                 "i64 demo() {\n Mutex<Vec<i64>> state = Mutex<Vec<i64>>.new(Vec<i64>.new());\n take(&state);\n"
                  " return 0;\n}\n",
                  [("cannot move 'value' out of its lock block: the shared value still owns it; clone it instead", 2)]),
                 # Launches in methods are checked like launches in functions.
@@ -1594,14 +1597,14 @@ class NativeLsp(unittest.TestCase):
                  "  return value;\n }\n}\n",
                  [("cannot assign to 'value' because it is borrowed", 6)]),
                 # Explicit type arguments do not hide a launch's borrows.
-                ("void worker<T>(&mut T value, T add) { *value = *value + add; }\ni64 main() {\n i64 value = 1;\n"
+                ("void worker<T>(&mut T value, T add) { *value = *value + add; }\ni64 demo() {\n i64 value = 1;\n"
                  " Task<void> t = launch worker<i64>(&mut value, 1);\n value = 2;\n wait t;\n return 0;\n}\n",
                  [("cannot assign to 'value' because it is borrowed", 4)]),
                 # An inferred `let` is judged by its initializer's type.
-                ("import std.mem.vec;\ni64 count<T>(&Vec<T> values) { return values.len(); }\ni64 main() {\n"
+                ("import std.mem.vec;\ni64 count<T>(&Vec<T> values) { return values.len(); }\ni64 demo() {\n"
                  " let values = Vec<i64>.new();\n Task<i64> t = launch count(&values);\n return wait t;\n}\n", []),
                 ("import std.mem.vec;\nimport std.mem.rc;\ni64 count<T>(&Vec<T> values) { return values.len(); }\n"
-                 "i64 main() {\n let values = Vec<Rc<i64>>.new();\n Task<i64> t = launch count(&values);\n"
+                 "i64 demo() {\n let values = Vec<Rc<i64>>.new();\n Task<i64> t = launch count(&values);\n"
                  " return wait t;\n}\n",
                  [("launch argument of type &Vec<Rc<i64>> is not Send: Rc<T> carries a shared non-atomic "
                    "reference count", 5)]),
@@ -1616,55 +1619,55 @@ class NativeLsp(unittest.TestCase):
                 # A field of an inferred `let` is judged by the initializer's type.
                 ("import std.mem.rc;\nstruct Holder { Rc<i64> r; i64 n; }\n"
                  "Holder make_holder() { Holder h; h.r = Rc<i64>.new(1); h.n = 2; return h; }\n"
-                 "i64 take(Rc<i64> _r) { return 0; }\ni64 main() {\n let holder = make_holder();\n"
+                 "i64 take(Rc<i64> _r) { return 0; }\ni64 demo() {\n let holder = make_holder();\n"
                  " Task<i64> t = launch take(holder.r);\n return wait t;\n}\n",
                  [("launch argument of type Rc<i64> is not Send: Rc<T> carries a shared non-atomic "
                    "reference count", 6)]),
                 # A field read through an inferred reference passes only that field.
                 ("import std.mem.rc;\nstruct Holder { Rc<i64> r; i64 n; }\nHolder g_holder;\n"
                  "&Holder get_holder() { return &g_holder; }\ni64 twice(i64 x) { return x * 2; }\n"
-                 "i64 main() {\n let h = get_holder();\n Task<i64> t = launch twice(h.n);\n return wait t;\n}\n", []),
+                 "i64 demo() {\n let h = get_holder();\n Task<i64> t = launch twice(h.n);\n return wait t;\n}\n", []),
                 # A task that writes through `&mut` needs a mutable loan.
-                ("void bump(&mut i64 v) { *v += 1; }\ni64 main() {\n i64 x = 0;\n Task<void> t = launch bump(&x);\n"
+                ("void bump(&mut i64 v) { *v += 1; }\ni64 demo() {\n i64 x = 0;\n Task<void> t = launch bump(&x);\n"
                  " wait t;\n return x;\n}\n",
                  [("a launch argument for a `&mut` parameter must be `&mut place` or a `&mut` reference "
                    "variable", 3)]),
                 # Passing a borrowed local to a `&T` parameter reads it; it does not move it.
-                ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\ni64 main() {\n"
+                ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\ni64 demo() {\n"
                  " Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch inspect(&data);\n"
                  " i64 n = inspect(data);\n return wait t + n;\n}\n", []),
                 # A plain call names no overload, so a by-value overload still counts as a move.
                 ("import std.mem.vec;\ni64 consume(Vec<i64> value) { i64 n = value.len(); value.drop(); return n; }\n"
                  "i64 consume(&Vec<i64> value) { return value.len(); }\ni64 inspect(&Vec<i64> data) { return data.len(); }\n"
-                 "i64 main() {\n Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch inspect(&data);\n"
+                 "i64 demo() {\n Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch inspect(&data);\n"
                  " i64 n = consume(data);\n return wait t + n;\n}\n",
                  [("cannot move out of 'data' because it is borrowed", 7)]),
                 # A `&mut` parameter needs `&mut place`; a plain argument is
                 # rejected before it could write through a task's loan.
                 ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\n"
-                 "void mutate(&mut Vec<i64> data) { data.push(1); }\ni64 main() {\n Vec<i64> data = Vec<i64>.new();\n"
+                 "void mutate(&mut Vec<i64> data) { data.push(1); }\ni64 demo() {\n Vec<i64> data = Vec<i64>.new();\n"
                  " Task<i64> t = launch inspect(&data);\n mutate(data);\n return wait t;\n}\n",
                  [("no matching overload for 'mutate', given Vec<i64>, expected one of: mutate(&mut Vec<i64>)", 6)]),
                 ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\n"
-                 "void mutate(&mut Vec<i64> data) { data.push(1); }\ni64 main() {\n Vec<i64> data = Vec<i64>.new();\n"
+                 "void mutate(&mut Vec<i64> data) { data.push(1); }\ni64 demo() {\n Vec<i64> data = Vec<i64>.new();\n"
                  " Task<i64> t = launch inspect(&data);\n mutate(&mut data);\n return wait t;\n}\n",
                  [("cannot borrow 'data' as mutable because it is already borrowed as shared", 6)]),
                 # A method's `&T` parameter borrows a plain argument too.
                 ("import std.mem.vec;\nstruct Reader { i64 base; }\nimpl Reader {\n"
                  " i64 read(&self, &Vec<i64> data) { return self.base + data.len(); }\n}\n"
-                 "i64 inspect(&Vec<i64> data) { return data.len(); }\ni64 main() {\n Reader r;\n r.base = 1;\n"
+                 "i64 inspect(&Vec<i64> data) { return data.len(); }\ni64 demo() {\n Reader r;\n r.base = 1;\n"
                  " Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch inspect(&data);\n"
                  " i64 n = r.read(data);\n return wait t + n;\n}\n", []),
                 # The call is judged by the function type checking calls, the first `&` one here.
                 ("import std.mem.vec;\ni64 peek(&Vec<i64> data) { return data.len(); }\n"
                  "i64 inspect(&Vec<i64> _data) { return 1; }\ni64 inspect(&mut Vec<i64> _data) { return 2; }\n"
-                 "i64 main() {\n Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch peek(&data);\n"
+                 "i64 demo() {\n Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch peek(&data);\n"
                  " i64 n = inspect(data);\n return wait t + n;\n}\n", []),
                 # A method is judged by its receiver's type, not another type's method of that name.
                 ("import std.mem.vec;\nstruct Reader { i64 base; }\nstruct Taker { i64 base; }\nimpl Reader {\n"
                  " i64 read(&self, &Vec<i64> data) { return self.base + data.len(); }\n}\nimpl Taker {\n"
                  " i64 read(&self, Vec<i64> data) { i64 n = data.len(); data.drop(); return n; }\n}\n"
-                 "i64 inspect(&Vec<i64> data) { return data.len(); }\ni64 main() {\n Reader r;\n r.base = 1;\n"
+                 "i64 inspect(&Vec<i64> data) { return data.len(); }\ni64 demo() {\n Reader r;\n r.base = 1;\n"
                  " Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch inspect(&data);\n"
                  " i64 n = r.read(data);\n return wait t + n;\n}\n", []),
                 # A method's lock guard is checked too.
@@ -1674,69 +1677,69 @@ class NativeLsp(unittest.TestCase):
                  [("cannot move out of 'state' because it is borrowed", 6)]),
                 # A locked enum's payload cannot be passed on by value.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
+                 "i64 demo() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value { Full(text): consume(text), Empty: consume(String.new()) }; }\n"
                  " return 0;\n}\n",
                  [("cannot move 'text' out of its lock block: the shared value still owns it; clone it instead", 7)]),
                 # A local named like a locked payload owns its own value.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
+                 "i64 demo() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n  Full(text): { String text = String.from_str(\"b\"); consume(move text); },\n"
                  "  Empty: consume(String.new()) }; }\n return 0;\n}\n", []),
                 # The shadow ends with its block.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
+                 "i64 demo() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n"
                  "  Full(text): { { String text = String.from_str(\"b\"); text.drop(); } consume(text); },\n"
                  "  Empty: consume(String.new()) }; }\n return 0;\n}\n",
                  [("cannot move 'text' out of its lock block: the shared value still owns it; clone it instead", 8)]),
                 # A match on a locked payload binds locked payloads too.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "enum Outer { Wrap(Bin); Nothing; }\ni64 main() {\n String s = String.from_str(\"a\");\n"
+                 "enum Outer { Wrap(Bin); Nothing; }\ni64 demo() {\n String s = String.from_str(\"a\");\n"
                  " shared Outer state = Outer.Wrap(Bin.Full(move s));\n lock state as value { match value {\n"
                  "  Wrap(inner): match inner { Full(text): consume(text), Empty: consume(String.new()) },\n"
                  "  Nothing: consume(String.new()) }; }\n return 0;\n}\n",
                  [("cannot move 'text' out of its lock block: the shared value still owns it; clone it instead", 9)]),
                 # A consumed match result holds its arms' payloads.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
+                 "i64 demo() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value {\n"
                  "  [String, i64] r = match value { Full(text): [text, 0], Empty: [String.new(), 1] };\n"
                  "  r[0].drop();\n }\n return 0;\n}\n",
                  [("cannot move 'text' out of its lock block: the shared value still owns it; clone it instead", 8)]),
                 # So is a statement match's result, which is dropped.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
+                 "i64 demo() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value {\n  match value { Full(text): [text, 0], Empty: [String.new(), 1] };\n }\n"
                  " return 0;\n}\n",
                  [("cannot move 'text' out of its lock block: the shared value still owns it; clone it instead", 8)]),
                 # A macro's local shadows a locked name only inside the macro.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "macro i64 scratch() { String text = String.new(); text.drop(); return 0; }\ni64 main() {\n"
+                 "macro i64 scratch() { String text = String.new(); text.drop(); return 0; }\ni64 demo() {\n"
                  " String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n  Full(text): { i64 _z = @scratch(); consume(text); },\n"
                  "  Empty: consume(String.new()) }; }\n return 0;\n}\n",
                  [("cannot move 'text' out of its lock block: the shared value still owns it; clone it instead", 9)]),
                 # A nested match's own binding is not the locked payload it shadows.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
-                 "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
+                 "i64 demo() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n  Full(text): { String c = String.from_str(\"c\");"
                  " Bin other = Bin.Full(move c);\n   String r = match other { Full(move text): move text, Empty: String.new() };"
                  " r.drop(); },\n  Empty: consume(String.new()) }; }\n return 0;\n}\n", []),
                 # An inner integer match's binding shadows the locked payload.
-                ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\ni64 main() {\n"
+                ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\ni64 demo() {\n"
                  " String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n  Full(payload): match 0 { payload: payload },\n"
                  "  Empty: 0 }; }\n return 0;\n}\n", []),
                 # A block's own local leaves the locked payload's type intact after it.
-                ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\ni64 main() {\n"
+                ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\ni64 demo() {\n"
                  " String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n  Full(text): { { i64 text = 0; }\n"
                  "   let moved = text; },\n  Empty: {} }; }\n return 0;\n}\n",
                  [("cannot move 'text' out of its lock block: the shared value still owns it; clone it instead", 8)]),
                 # A by-value method consumes a locked payload.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\n"
-                 "void eat(String s) { s.drop(); }\nimpl String { void consume(self) { eat(move self); } }\ni64 main() {\n"
+                 "void eat(String s) { s.drop(); }\nimpl String { void consume(self) { eat(move self); } }\ni64 demo() {\n"
                  " String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n  Full(payload): payload.consume(),\n"
                  "  Empty: {} }; }\n return 0;\n}\n",
@@ -1744,7 +1747,7 @@ class NativeLsp(unittest.TestCase):
                 # A borrowing overload keeps a locked payload in place; the by-value one moves it.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nimpl String {\n"
                  " i64 inspect(&self) { return self.len(); }\n"
-                 " i64 inspect(self, i64 tag) { i64 n = self.len() + tag; self.drop(); return n; }\n}\ni64 main() {\n"
+                 " i64 inspect(self, i64 tag) { i64 n = self.len() + tag; self.drop(); return n; }\n}\ni64 demo() {\n"
                  " String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n i64 seen = 0;\n"
                  " lock state as value { match value {\n  Full(payload): { seen = payload.inspect(); },\n"
                  "  Empty: { seen = 0; } }; }\n lock state as value { match value {\n"
@@ -1753,37 +1756,37 @@ class NativeLsp(unittest.TestCase):
                 # Between overloads of one arity, the argument types choose the receiver mode.
                 ("import std.sync;\nimport std.string;\nstruct Tag { i64 t; }\nimpl String {\n"
                  " i64 inspect(&self, Tag tag) { return tag.t; }\n"
-                 " i64 inspect(self, i64 n) { self.drop(); return n; }\n}\ni64 main() {\n"
+                 " i64 inspect(self, i64 n) { self.drop(); return n; }\n}\ni64 demo() {\n"
                  " shared String state = String.from_str(\"a\");\n Tag tag = { .t = 0 };\n i64 r = 0;\n"
                  " lock state as value { r = value.inspect(tag); }\n"
                  " lock state as value { r = value.inspect(1); }\n return r;\n}\n",
                  [("cannot move 'value' out of its lock block: the shared value still owns it; clone it instead", 12)]),
                 # A conditional's result can be the locked value.
-                ("import std.sync;\nimport std.string;\ni64 main() {\n shared String state = String.from_str(\"a\");\n"
+                ("import std.sync;\nimport std.string;\ni64 demo() {\n shared String state = String.from_str(\"a\");\n"
                  " bool choose = true;\n lock state as value {\n  String out = choose ? value : String.new();\n"
                  "  out.drop();\n }\n return 0;\n}\n",
                  [("cannot move 'value' out of its lock block: the shared value still owns it; clone it instead", 6)]),
                 # A loop header's local shadows the locked payload only inside the loop.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid eat(String s) { s.drop(); }\n"
-                 "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
+                 "i64 demo() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n"
                  "  Full(payload): { for (i64 payload = 0; payload < 1; payload += 1) { } eat(payload); },\n"
                  "  Empty: {} }; }\n return 0;\n}\n",
                  [("cannot move 'payload' out of its lock block: the shared value still owns it; clone it instead", 8)]),
                 # Writing through an index changes a value a task borrows.
-                ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\ni64 main() {\n"
+                ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\ni64 demo() {\n"
                  " Vec<i64> data = Vec<i64>.new();\n data.push(1);\n Task<i64> t = launch inspect(&data);\n"
                  " data[0] = 2;\n data[0] += 1;\n return wait t;\n}\n",
                  [("cannot assign to 'data' because it is borrowed", 6),
                   ("cannot assign to 'data' because it is borrowed", 7)]),
                 # An inferred tuple's elements must be Send to borrow it into a task.
                 ("struct Bad { i64* p; }\n[Bad, i64] make_pair() { Bad b; return [b, 1]; }\n"
-                 "[i64, i64] make_plain() { return [1, 2]; }\ni64 peek<T>(&T value) { return 0; }\ni64 main() {\n"
+                 "[i64, i64] make_plain() { return [1, 2]; }\ni64 peek<T>(&T value) { return 0; }\ni64 demo() {\n"
                  " let pair = make_pair();\n let plain = make_plain();\n Task<i64> t = launch peek(&pair);\n"
                  " Task<i64> u = launch peek(&plain);\n return wait t + wait u;\n}\n",
                  [("launch argument of type &[Bad, i64] is not Send: field 'p' of 'Bad': raw pointer types are not Send: move owned values (Box/Vec) or pass a Channel across threads", 7)]),
                 # A reference to a shared value borrows it; its initializer is not a value to wrap.
-                ("import std.sync;\ni64 main() {\n shared i64 m = 0;\n &shared i64 r = &m;\n lock r { r += 1; }\n"
+                ("import std.sync;\ni64 demo() {\n shared i64 m = 0;\n &shared i64 r = &m;\n lock r { r += 1; }\n"
                  " return 0;\n}\n", [])], 24):
             session.change(alias_uri, version, source)
             errors = [(item["message"].split("\n")[0].split(" (help:")[0], item["range"]["start"]["line"])
@@ -1924,7 +1927,7 @@ class NativeLsp(unittest.TestCase):
         helper_path = self.root / "gauge.ag"
         helper_path.write_text(disk)
         helper_uri = helper_path.as_uri()
-        text = ('import gauge;\ni64 main() {\n Gauge gauge;\n'
+        text = ('import gauge;\ni64 demo() {\n Gauge gauge;\n'
                 ' let read = (&Gauge item) => item.read();\n return read(&gauge);\n}\n')
         uri = self.uri("imported-lambda.ag")
         document = {"textDocument": {"uri": uri}}
@@ -2446,7 +2449,7 @@ class NativeLsp(unittest.TestCase):
 
         for index, source in enumerate(("i32 main() { // ca\n return 0; }",
                                         'i32 main() { str value = "ca"; return 0; }',
-                                        "struct Point { i32 field; } i32 main(Point p) { return p.ca; }",
+                                        "struct Point { i32 field; } i32 demo(Point p) { return p.ca; }",
                                         "import ca;")):
             with self.subTest(source=source):
                 context_uri = self.open(source, f"keyword-context-{index}.ag")
@@ -2609,7 +2612,7 @@ class NativeLsp(unittest.TestCase):
         self.session.send("workspace/didChangeWatchedFiles", {"changes": [
             {"uri": self.uri(name), "type": 1} for name in ("alpha.ag", "beta.ag")]})
         text = ("struct Box { i32 answer; }\n"
-                "i32 main(Box box, i32 local) { return ans + local + box.answer; }\n")
+                "i32 demo(Box box, i32 local) { return ans + local + box.answer; }\n")
         uri = self.open(text)
         items = self.session.completions(uri, text, text.index("ans +") + 3)
         answers = [item for item in items if item["label"] == "answer" and item["data"].get("module") in ("alpha", "beta")]
@@ -3137,7 +3140,7 @@ class NativeLsp(unittest.TestCase):
             {"uri": path.as_uri(), "type": 1} for path in (raw, provider)]})
 
         text = ("import integer_overloads.raw;\n"
-                "u32 main() { open_at(1); return want() + missing(); }\n")
+                "u32 demo() { open_at(1); return want() + missing(); }\n")
         uri = self.open(text, "unsafe-callable-overlap.ag")
         resolved = self.session.query("definition", uri,
             position=position(text, text.index("open_at(1)") + len("open_at")))
@@ -3151,7 +3154,7 @@ class NativeLsp(unittest.TestCase):
                              for action in actions), actions)
 
         control = ("import integer_overloads.raw;\nimport integer_overloads.provider;\n"
-                   "u32 main() { open_at(1); return wanted(); }\n")
+                   "u32 demo() { open_at(1); return wanted(); }\n")
         control_uri = self.open(control, "manual-callable-import-control.ag", version=1)
         report = self.session.published(control_uri, 1)
         self.assertEqual(report["version"], 1)
@@ -3160,7 +3163,7 @@ class NativeLsp(unittest.TestCase):
                             for item in errors), errors)
 
         unresolved = ("import integer_overloads.raw;\nimport integer_overloads.provider;\n"
-                      "u32 main() { open_at(1); return wanted() + missing(); }\n")
+                      "u32 demo() { open_at(1); return wanted() + missing(); }\n")
         unresolved_uri = self.open(unresolved, "unresolved-callable-import-control.ag")
         unresolved_errors = [item for item in self.session.published(unresolved_uri, 1)["diagnostics"]
                              if item["severity"] == 1]
@@ -5147,7 +5150,7 @@ class NativeLsp(unittest.TestCase):
                 "struct Holder<T{Named}> { T value; }\n"
                 "struct Pair<T{Named, Aged}, U> { T first; U second; }\n"
                 "i64 second_of(Pair<i64, bool> pair) { return pair.second ? 1 : 0; }\n"
-                "i64 main() { return both(0, 0); }\n")
+                "i64 demo() { return both(0, 0); }\n")
         uri = self.open(text, "bound-set-hover.ag")
         hover = self.session.result("textDocument/hover", self.at(uri, text, "both"))["contents"]["value"]
         self.assertIn("i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>}", hover)
@@ -5535,7 +5538,7 @@ class NativeLsp(unittest.TestCase):
             "    *tp = 1; i32 extra = 2;\n"
             "    i32 again = extra;\n"
             "}\n"
-            "void main() {\n"
+            "i32 main() {\n"
             "    i32 arr[3] = { 1, 2, 3 };\n"
             "    i32 oob = arr[5];\n"
             "    i32* np = (i32*)0;\n"
@@ -5549,6 +5552,7 @@ class NativeLsp(unittest.TestCase):
             "    free(d); important();\n"
             "    i32* leaked = alloc<i32>(4);\n"
             "    *leaked = 1;\n"
+            "    return 0;\n"
             "}\n"
         )
         uri = self.open_in(session, text)
@@ -5680,7 +5684,7 @@ class NativeLsp(unittest.TestCase):
             "import std.sys.os;\n"
             "import std.mem.alloc;\n"
             "i32 read_at(i32* p) { return *p; }\n"
-            "void main() {\n"
+            "i32 main() {\n"
             "    sys_write(1, (i64)\"program stdout must not break LSP framing\\n\", 40);\n"
             "    u8 nul[1];\n"
             "    nul[0] = (u8)0;\n"
@@ -5689,6 +5693,7 @@ class NativeLsp(unittest.TestCase):
             "    *p = 7;\n"
             "    free(p);\n"
             "    i32 _x = read_at(p);\n"
+            "    return 0;\n"
             "}\n"
         )
         uri = buggy.as_uri()
@@ -5782,10 +5787,11 @@ class NativeLsp(unittest.TestCase):
         main.write_text(
             "import asan_cell;\n"
             "i32 read_at(i32* p) { return *p; }\n"
-            "void main() {\n"
+            "i32 main() {\n"
             "    i32* p = make_cell();\n"
             "    drop_cell(p);\n"
             "    i32 _x = read_at(p);\n"
+            "    return 0;\n"
             "}\n"
         )
         uri = main.as_uri()
@@ -5830,7 +5836,7 @@ class NativeLsp(unittest.TestCase):
         env["SILVER_AGC"] = str(not_executable)
         session = self.start(env=env)
         source = self.root / "exec_failure.ag"
-        source.write_text("void main() {}\n")
+        source.write_text("i32 main() { return 0; }\n")
         response = session.request("workspace/executeCommand", {
             "command": "silver.runSanitizer",
             "arguments": [source.as_uri()],

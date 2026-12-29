@@ -41,7 +41,7 @@ fn a_borrowed_call_result_lives_in_its_block() {
         &format!(
             "{TOK}&Tok ident(&Tok t) {{ return t; }}\n\
              &Tok reborrowed() {{ Tok x = mk(1); return &ident(&x); }}\n\
-             i64 main() {{ &Tok r = &mk(6); return peek(&mk(5)) + r.id; }}"
+             i64 demo() {{ &Tok r = &mk(6); return peek(&mk(5)) + r.id; }}"
         ),
         &[(3, ESCAPES)],
     );
@@ -51,7 +51,7 @@ fn a_borrowed_call_result_lives_in_its_block() {
             "{TOK}i64 make(i64 id) {{ return id; }}\n\
              Tok make(i64 id, i64 extra) {{ return mk(id + extra); }}\n\
              &Tok bad() {{ return &make(1, 2); }}\n\
-             i64 main() {{ &Tok r = &make(1, 2); i64 n = 0;\n\
+             i64 demo() {{ &Tok r = &make(1, 2); i64 n = 0;\n\
              while (peek(&make(n, 1)) < 3) {{ n += 1; }}\n\
              return peek(r) + make(4) + n; }}"
         ),
@@ -145,7 +145,7 @@ fn a_container_uses_its_references_only_where_it_reads_them() {
         ),
         &[(6, EXPIRED)],
     );
-    let destroyed = "i64 main() { Bag<&Tok> bag; { Tok t;\nbag.put(&t); } return 0; }";
+    let destroyed = "i64 demo() { Bag<&Tok> bag; { Tok t;\nbag.put(&t); } return 0; }";
     // A destructor cannot use a value of an unbounded type parameter.
     check(&format!("{bag}impl<T> Drop for Bag<T> {{ void drop(&mut self) {{ }} }}\n{destroyed}"), &[]);
     check(
@@ -285,7 +285,7 @@ fn a_lock_block_keeps_the_place_it_locks_borrowed() {
              impl Mutex {{ i64 lock(&self) {{ return self.value; }} }}\n\
              impl Owner {{ &Mutex get(&self) {{ return &self.inner; }} }}\n\
              impl Drop for Owner {{ void drop(*self) {{ }} }}\n\
-             i64 main() {{ Owner owner; owner.inner.value = 1; {{ let __lock_0__n_guard = owner.get().lock();\n\
+             i64 demo() {{ Owner owner; owner.inner.value = 1; {{ let __lock_0__n_guard = owner.get().lock();\n\
              {body} }}\n\
              owner.drop(); return 0; }}"
         )
@@ -299,7 +299,7 @@ fn a_lock_block_keeps_the_place_it_locks_borrowed() {
             "struct Mutex {{ i64 value; }} struct Owner {{ Mutex inner; }}\n\
              impl Mutex {{ i64 lock(&self) {{ return self.value; }} }} void take(Owner owner) {{}}\n\
              &Mutex get(&Owner owner) {{ return &owner.inner; }}\n\
-             i64 main() {{ Owner owner; owner.inner.value = 1;\n\
+             i64 demo() {{ Owner owner; owner.inner.value = 1;\n\
              {lock} take(move owner); return 0; }}"
         )
     };

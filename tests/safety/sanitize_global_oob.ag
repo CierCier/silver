@@ -11,6 +11,7 @@ i32 read_at(i32* p, i64 idx) {
     return p[idx];
 }
 
-void main() {
+i32 main() {
     i32 x = read_at(&G_BUF[0], 6);
+    return 0;
 }

@@ -71,9 +71,8 @@ Windows path).
 
 Entry (`std/sys/entry.ag`): the `_start` blob is x86 asm, so wasm gets a
 portable `_start` built from `args_sizes_get`/`args_get` (+ `environ_*`) and
-`proc_exit`, reaching `main` through the `@call_main()` builtin, which
-normalizes any declared return type (`void`→0, `i64`→trunc) to the i32 exit
-code. `__silver_cpu_init` is an empty stub on wasm (no cpuid; probe globals
+`proc_exit`, using `@call_main()` to call `i32 main()` and get the exit code.
+`__silver_cpu_init` is an empty stub on wasm (no cpuid; probe globals
 stay zero-initialized, which is exactly what portable fallbacks want).
 Backtrace (`std/rt/backtrace.ag`): rbp reader is Linux-only; wasm gets
 plain-load/store lock helpers plus a stub printer (the host unwinds via the

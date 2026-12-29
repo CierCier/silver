@@ -19,7 +19,7 @@ i64 spin_unlock(AtomicI32* lock) {
     return 0;
 }
 
-i64 main() {
+i32 main() {
     // --- AtomicI32 ---
     {
         AtomicI32 c = AtomicI32.new(0);

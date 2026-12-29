@@ -118,7 +118,7 @@ i64 leave_early(bool early) {
     return slot;
 }
 
-i64 main() {
+i32 main() {
     Vec<i64> values = Vec<i64>.new();
     fill(&mut values, 10);
 

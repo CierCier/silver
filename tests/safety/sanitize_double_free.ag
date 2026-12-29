@@ -11,8 +11,9 @@ void release(i32* p) {
     free(p);
 }
 
-void main() {
+i32 main() {
     i32* p = alloc<i32>(2);
     release(p);
     release(p);
+    return 0;
 }

@@ -55,7 +55,7 @@ impl Doubler {
     }
 }
 
-i64 main() {
+i32 main() {
     // Round 1: launch all, wait all. Expected counter = 1+2+3+4 = 10.
     @assert(run_round(), "round 1 launches");
     @assert(__atomic_load_i64(&g_counter, ATOMIC_ACQUIRE) == 10, "round 1 total");

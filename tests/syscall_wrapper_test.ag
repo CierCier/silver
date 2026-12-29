@@ -3,7 +3,8 @@
 import std.sys.syscall;
 import std.sys.raw.numbers;
 
-void main() {
+i32 main() {
     // The first argument register carries the exit code.
     syscall1((i64)SYSCALL.EXIT, 42);
+    return 1;
 }
