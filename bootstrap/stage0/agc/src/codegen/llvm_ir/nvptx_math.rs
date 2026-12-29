@@ -43,6 +43,12 @@ const DEVICE_MATH_TABLE: &[(&str, MathSig, EmitFn)] = &[
     ("fmodf", MathSig::F32Binary, |e| {
         e.emit_remainder("fmodf", MathSig::F32Binary, false)
     }),
+    ("__silver_fmod", MathSig::F64Binary, |e| {
+        e.emit_remainder("__silver_fmod", MathSig::F64Binary, false)
+    }),
+    ("__silver_fmodf", MathSig::F32Binary, |e| {
+        e.emit_remainder("__silver_fmodf", MathSig::F32Binary, false)
+    }),
     ("remainder", MathSig::F64Binary, |e| {
         e.emit_remainder("remainder", MathSig::F64Binary, true)
     }),

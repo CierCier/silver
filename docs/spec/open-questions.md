@@ -40,14 +40,6 @@ i32 main() {
 }
 ```
 
-**`D11`** `expr.arith`: `%` on floating-point numbers does not link.
-
-```silver rejected="fmod"
-f64 a = 5.5;
-f64 b = 2.0;
-@println("{}", a % b);
-```
-
 **`D13`** `type.scalar`: `c32`, `c64`, `c80` and literals such as `3.5i` are reserved for
 complex numbers, but no program can use them.
 

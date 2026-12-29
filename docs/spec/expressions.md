@@ -60,6 +60,17 @@ u8 x = 255;
 @println("{} {} {} {}", a / 2, a % 2, x + 1, x + 1 > 255);
 ```
 
+Floating-point `%` computes the IEEE-754 remainder (`fmod`), keeping the sign of
+the left operand, without requiring `libm`.
+
+```silver prints="1.5 -1.5"
+f64 a = 5.5;
+f64 b = 2.0;
+@println("{} {}", a % b, (-a) % b);
+```
+
+Tests: `float_remainder_ok`
+
 **`expr.divide`** An integer `/` or `%` by zero stops the program in every build,
 with the file, the line and the operands on stderr, a backtrace, and the status of
 `abort`. WebAssembly has no backtrace, and code on a GPU stops without a message.
