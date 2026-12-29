@@ -1306,9 +1306,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) {
         let name = item.name.name.clone();
         if let Ok(attrs) = crate::types::parse_struct_attributes(attributes) {
-            if attrs.packed {
-                self.struct_packed.insert(name.clone());
-            }
+            self.struct_attributes.insert(name.clone(), attrs);
         }
         self.struct_fields.insert(
             name.clone(),
@@ -1353,14 +1351,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
 
-        let is_packed = self.struct_packed.contains(&name);
         let mut field_types = Vec::with_capacity(item.fields.len());
         for field in &item.fields {
             field_types.push(self.lower_basic_type(&field.field_type)?);
         }
-        struct_ty.set_body(&field_types, is_packed);
-
-        Ok(())
+        let fields = item.fields.iter().map(|field| &field.field_type);
+        self.set_struct_layout(struct_ty, &name, fields, field_types)
     }
 
     fn generate_enum_item(&mut self, item: &ast::EnumItem) -> CodegenResult<()> {

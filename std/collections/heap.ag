@@ -33,7 +33,7 @@ impl BinaryHeap<T> {
     BinaryHeap<T> with_capacity(i64 capacity) {
         BinaryHeap<T> h;
         if (capacity != 0) {
-            h.data = (T*)(malloc(@size(T) * capacity));
+            h.data = (T*)silver_rt_alloc(@size(T) * capacity, @align(T));
         } else {
             h.data = null;
         }
@@ -99,7 +99,7 @@ impl BinaryHeap<T> {
             if (self.cap != 0) {
                 new_cap = self.cap * 2;
             }
-            self.data = (T*)(realloc_bytes(self.data, @size(T) * new_cap));
+            self.data = (T*)mem_realloc_impl((u8*)self.data, @size(T) * new_cap, @align(T));
             self.cap = new_cap;
         }
         self.data[self.len] = move value;

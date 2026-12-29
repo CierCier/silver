@@ -104,6 +104,10 @@ allocator's non-null dangling-pointer convention. Allocation does not construct
 elements or run their destructors. Raw allocation requires a positive power-of-two
 alignment, and realloc honors a stronger alignment even when capacity suffices.
 
+`Box`, `Rc`, `Arc`, `Vec`, `Deque`, `BinaryHeap`, the maps and sets, and arenas
+place elements at `@align(T)`. An alignment above 16 takes a separate mapping for
+each allocation. `malloc`, `calloc` and `realloc_bytes` give 16 bytes only.
+
 ## Linux hardware DMA
 
 `std.dma` exposes `DmaBuffer` on Linux. It owns a DMA-BUF fd and closes it on

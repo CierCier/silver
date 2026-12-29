@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: packed struct 'Tagged' cannot hold Aligned
+//
+// The type argument decides whether a packed generic struct can keep the
+// alignment of its fields: `Tagged<i64>` is fine and `Tagged<Aligned>` is not.
+#[align(16)]
+struct Aligned { u8 a; i32 b; }
+
+#[packed]
+struct Tagged<T> { u8 tag; T value; }
+
+i32 main() {
+    Tagged<i64> fine = { .tag = 1, .value = 2 };
+    Tagged<Aligned> bad = { .tag = 1, .value = { .a = 1, .b = 2 } };
+    return bad.value.b - (i32)fine.value;
+}

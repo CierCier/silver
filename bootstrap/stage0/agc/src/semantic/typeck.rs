@@ -515,6 +515,8 @@ struct StructDef {
     thread_safe: bool,
     /// Marked `#[packed]`: its fields may be unaligned.
     packed: bool,
+    /// Marked `#[align(n)]`.
+    aligned: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -679,6 +681,7 @@ impl TypeChecker {
         }
         self.collect_struct_layouts(program);
         self.check_recursive_value_types(program);
+        self.check_packed_fields(program);
         self.check_global_attributes(&program.attributes);
         self.lambdas.symbols = std::mem::take(table);
         for item in &program.items {
@@ -1002,6 +1005,9 @@ impl TypeChecker {
                     private_fields,
                     thread_safe: export.thread_safe,
                     packed: export.layout.is_some_and(|layout| layout.packed),
+                    aligned: export
+                        .layout
+                        .is_some_and(|layout| layout.declared_align.is_some()),
                 },
             );
         }
@@ -1117,6 +1123,7 @@ impl TypeChecker {
                             private_fields,
                             thread_safe: has(|attributes| attributes.safe),
                             packed: has(|attributes| attributes.packed),
+                            aligned: has(|attributes| attributes.align.is_some()),
                         },
                     );
                 }
@@ -6418,45 +6425,75 @@ impl TypeChecker {
     /// arguments. Such a type has no finite size, and later passes would
     /// recurse through it forever.
     fn check_recursive_value_types(&mut self, program: &ast::Program) {
-        // Bounds the search through generic instantiations that keep growing,
-        // such as `G<G<T>>`; the type that grows is itself reported.
-        const MAX_VISITED: usize = 4096;
         for item in &program.items {
             let (kind, name) = match &item.kind {
                 ast::ItemKind::Struct(item) => ("struct", &item.name),
                 ast::ItemKind::Enum(item) => ("enum", &item.name),
                 _ => continue,
             };
-            let mut pending = self.value_field_types(&name.name, &[]);
-            let mut visited = HashSet::default();
-            while let Some(ty) = pending.pop() {
-                if visited.len() >= MAX_VISITED {
-                    break;
-                }
-                match ty {
-                    Type::Named { path, generics } => {
-                        let Some(last) = path.last() else { continue };
-                        if *last == name.name {
-                            self.error(msg::type_contains_itself(kind, &name.name), name.span);
-                            break;
-                        }
-                        let key = Type::Named {
-                            path: path.clone(),
-                            generics: generics.clone(),
-                        }
-                        .to_string();
-                        if visited.insert(key) {
-                            pending.extend(self.value_field_types(last, &generics));
-                        }
-                    }
-                    Type::Array { element, .. } | Type::Optional { inner: element } => {
-                        pending.push(*element);
-                    }
-                    Type::Tuple(items) => pending.extend(items),
-                    _ => {}
+            let fields = self.value_field_types(&name.name, &[]);
+            if self.holds_in_place(fields, |inner| inner == name.name) {
+                self.error(msg::type_contains_itself(kind, &name.name), name.span);
+            }
+        }
+    }
+
+    /// Reports each field of a packed struct that holds a struct with
+    /// `#[align]`: a packed field can be at any address, so its alignment
+    /// would not hold.
+    fn check_packed_fields(&mut self, program: &ast::Program) {
+        let is_aligned = |checker: &Self, name: &str| {
+            checker.struct_defs.get(name).is_some_and(|def| def.aligned)
+        };
+        for item in &program.items {
+            let ast::ItemKind::Struct(definition) = &item.kind else { continue };
+            let name = &definition.name.name;
+            if !self.struct_defs.get(name).is_some_and(|def| def.packed) {
+                continue;
+            }
+            for field in &definition.fields {
+                let ty = Type::from_ast(&field.field_type);
+                if self.holds_in_place(vec![ty.clone()], |inner| is_aligned(self, inner)) {
+                    self.error(msg::packed_holds_aligned(name, &ty), field.name.span);
                 }
             }
         }
+    }
+
+    /// Whether a value of one of the types in `pending` holds, in place, a
+    /// struct or enum whose name `matches`.
+    fn holds_in_place(&self, mut pending: Vec<Type>, matches: impl Fn(&str) -> bool) -> bool {
+        // Bounds the search through generic instantiations that keep growing,
+        // such as `G<G<T>>`; the type that grows is itself reported.
+        const MAX_VISITED: usize = 4096;
+        let mut visited = HashSet::default();
+        while let Some(ty) = pending.pop() {
+            if visited.len() >= MAX_VISITED {
+                break;
+            }
+            match ty {
+                Type::Named { path, generics } => {
+                    let Some(last) = path.last() else { continue };
+                    if matches(last) {
+                        return true;
+                    }
+                    let key = Type::Named {
+                        path: path.clone(),
+                        generics: generics.clone(),
+                    }
+                    .to_string();
+                    if visited.insert(key) {
+                        pending.extend(self.value_field_types(last, &generics));
+                    }
+                }
+                Type::Array { element, .. } | Type::Optional { inner: element } => {
+                    pending.push(*element);
+                }
+                Type::Tuple(items) => pending.extend(items),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Returns the field or payload types that struct or enum `name`

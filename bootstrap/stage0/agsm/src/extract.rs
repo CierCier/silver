@@ -562,13 +562,22 @@ fn export_record(
         .get_type()
         .ok_or_else(|| ExtractError::Unsupported(format!("record `{name}` has no type")))?;
     let fields = collect_record_fields(entity, name, extra_exports)?;
+    let align = record_type
+        .get_alignof()
+        .map_err(|error| ExtractError::Unsupported(format!("record `{name}` alignment: {error}")))?;
+    let field_align = record_type
+        .get_fields()
+        .into_iter()
+        .flatten()
+        .filter_map(|field| field.get_type()?.get_alignof().ok())
+        .max();
     let layout = ModuleTypeLayout {
         size: Some(record_type.get_sizeof().map_err(|error| {
             ExtractError::Unsupported(format!("record `{name}` size: {error}"))
         })? as u64),
-        align: Some(record_type.get_alignof().map_err(|error| {
-            ExtractError::Unsupported(format!("record `{name}` alignment: {error}"))
-        })? as u64),
+        align: Some(align as u64),
+        // More than its fields need comes from an attribute, as in Silver.
+        declared_align: (Some(align) > field_align).then_some(align as u64),
         // C records carry no Silver packed attribute; size/align above
         // already reflect the true ABI.
         packed: false,

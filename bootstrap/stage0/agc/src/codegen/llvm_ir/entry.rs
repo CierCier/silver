@@ -25,7 +25,7 @@ use crate::debug_info::DebugContext;
 use crate::lexer::Span;
 use crate::module_artifact::{ModuleArtifact, ModuleExport, ast_type_from_canonical_key};
 use crate::parser::ast;
-use crate::types::Type;
+use crate::types::{StructAttributes, Type};
 impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn is_private(visibility: &ast::Visibility) -> bool {
         matches!(visibility, ast::Visibility::Private)
@@ -162,7 +162,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             struct_types: HashMap::default(),
             struct_fields: HashMap::default(),
             union_types: HashSet::default(),
-            struct_packed: HashSet::default(),
+            struct_attributes: HashMap::default(),
             enum_variant_payload_types: HashMap::default(),
             enum_backing_types: HashMap::default(),
             enum_variants: HashMap::default(),
@@ -468,6 +468,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let names = export.fields.iter().map(|field| field.name.clone());
                     let fields = names.zip(types).collect();
                     self.struct_fields.insert(export.name.clone(), fields);
+                    if let Some(layout) = export.layout {
+                        let attributes = StructAttributes {
+                            packed: layout.packed,
+                            align: layout.declared_align.map(|align| align as usize),
+                            ..StructAttributes::default()
+                        };
+                        self.struct_attributes
+                            .insert(export.name.clone(), attributes);
+                    }
                     if !export.type_params.is_empty() {
                         self.struct_generics
                             .insert(export.name.clone(), export.type_params.clone());
@@ -875,7 +884,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .collect::<CodegenResult<Vec<_>>>()?;
         let opaque = struct_ty.count_fields() == 0;
         if opaque {
-            struct_ty.set_body(&llvm_fields, export.layout.is_some_and(|l| l.packed));
+            self.set_struct_layout(struct_ty, &export.name, field_types, llvm_fields)?;
         }
         Ok(opaque)
     }

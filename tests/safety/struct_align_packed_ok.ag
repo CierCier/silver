@@ -1,0 +1,25 @@
+// safety: run-pass
+//
+// The near miss of `struct_align_packed`: a packed struct can hold a pointer
+// to an aligned struct, and an aligned struct can hold a packed one.
+#[align(16)]
+struct Aligned { u8 a; i32 b; }
+
+#[packed]
+struct Pointing { u8 tag; Aligned* value; }
+
+#[packed]
+struct Header { u8 tag; i64 id; }
+
+#[align(16)]
+struct Framed { Header header; u8 end; }
+
+i32 main() {
+    Aligned aligned = { .a = 1, .b = 2 };
+    Pointing pointing = { .tag = 1, .value = &aligned };
+    Framed framed = { .header = { .tag = 3, .id = 4 }, .end = 5 };
+    if (@size(Pointing) != 9 || @align(Pointing) != 1) { return 1; }
+    if (@size(Framed) != 16 || @align(Framed) != 16) { return 2; }
+    if (pointing.value.b != 2 || framed.header.id != 4 || framed.end != 5) { return 3; }
+    return 0;
+}

@@ -2293,3 +2293,55 @@ i32 main() {
         assert_exit(&program, 0, &format!("{cache:?}"));
     }
 }
+
+/// The module and its importer each lay out the struct, so a value that one
+/// makes and the other reads shows whether the two layouts agree.
+#[test]
+fn an_imported_struct_keeps_its_alignment() {
+    let project = Project::new("struct-align");
+    project.write(
+        "shapes.ag",
+        "struct Point { i32 x; i32 y; }\n\
+         #[align(16)]\nstruct Aligned { u8 a; Point b; }\n\
+         #[align(32)]\nstruct Cell<T> { T held; }\n\
+         struct Outer { u8 tag; Aligned inner; Cell<u8> cell; u8 end; }\n\
+         enum Shape { Dot; At(u8, Aligned); }\n\
+         Aligned shared[2] = { { .a = 1, .b = { .x = 2, .y = 3 } }, { .a = 4, .b = { .x = 5, .y = 6 } } };\n\
+         Outer make(i32 n) {\n    \
+         return { .tag = 1, .inner = { .a = 2, .b = { .x = n, .y = 4 } }, .cell = { .held = 5 }, .end = 6 };\n}\n\
+         i64 end_of(Outer outer) { return (i64)outer.end + (i64)outer.cell.held + (i64)outer.inner.b.x; }\n\
+         Shape shape(i32 n) { return Shape.At(7, make(n).inner); }\n\
+         i64 sizes() { return @size(Aligned) * 1000 + @size(Outer) + @align(Outer) + @size(Shape); }\n",
+    );
+    project.write(
+        "main.ag",
+        "import shapes;\n\
+         i64 size_of<T>() { return @size(T); }\n\
+         i64 align_of<T>() { return @align(T); }\n\
+         i32 main() {\n    \
+         u8 before = 1;\n    Outer outer = make(9);\n    u8 between = 2;\n    Aligned local = shared[1];\n    \
+         i64 base = (i64)&outer;\n    \
+         @println(\"{} {} {} {}\", @size(Aligned), @align(Aligned), size_of<Cell<u8>>(), align_of<Cell<u8>>());\n    \
+         @println(\"{} {}\", @size(Outer), @align(Outer));\n    \
+         @println(\"{}\", sizes() == @size(Aligned) * 1000 + @size(Outer) + @align(Outer) + @size(Shape));\n    \
+         @println(\"{} {} {}\", (i64)&outer.inner - base, (i64)&outer.cell - base, (i64)&outer.end - base);\n    \
+         @println(\"{} {} {}\", base % 32, (i64)&local % 16, (i64)&shared[1] % 16);\n    \
+         @println(\"{} {} {}\", outer.inner.b.x, end_of(outer), local.b.y);\n    \
+         match (shape(8)) { Dot : @println(\"dot\"), At(n, inner) : @println(\"{} {}\", n, inner.b.x), }\n    \
+         return (i32)(before + between) - 3;\n}\n",
+    );
+    for args in [&["--cache-dir", "cache"][..], &["--cache-dir", "cache", "-O2"], &["--no-cache"]] {
+        // The second build reads the published interface.
+        for _ in 0..2 {
+            let (build, bin) = project.link(args, "main");
+            assert_success(&build, &format!("{args:?}"));
+            let run = Command::new(&bin).output().unwrap();
+            assert_success(&run, &format!("{args:?}"));
+            assert_eq!(
+                text(&run.stdout).lines().collect::<Vec<_>>(),
+                ["16 16 32 32", "96 32", "true", "16 32 64", "0 0 0", "9 20 6", "7 8"],
+                "{args:?}"
+            );
+        }
+    }
+}

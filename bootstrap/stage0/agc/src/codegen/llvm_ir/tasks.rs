@@ -181,7 +181,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )
             })?;
         let size_val = self.context.i64_type().const_int(pack_size, false);
-        let align_val = self.context.i64_type().const_int(16, false);
+        let pack_align = target_data.get_abi_alignment(&pack_struct).max(16);
+        let align_val = self
+            .context
+            .i64_type()
+            .const_int(u64::from(pack_align), false);
         let raw_pack = self
             .builder
             .build_call(alloc_fn, &[size_val.into(), align_val.into()], "pack.alloc")?

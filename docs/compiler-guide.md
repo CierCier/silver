@@ -159,7 +159,10 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 - Performs static checks (checking for duplicate symbols and validating declaration formats).
 
 #### 5. Type Checker (`semantic/typeck.rs`)
-- Calculates struct memory layouts (System V / C structure alignment).
+- Calculates struct memory layouts (System V / C structure alignment). LLVM has no
+  alignment on a struct type, so code generation ends a struct with `#[align(n)]`
+  with a field of no size and alignment `n` (`set_struct_layout`). A pass that walks
+  the fields of an LLVM struct can meet it.
 - Enforces trait bounds and matches type signatures.
 - Maps arithmetic/logical expressions to overloaded methods (traits like `Add`, `Eq`, `IndexedAccess` in `std.ops`) by searching for double-underscored matching functions (e.g., `__add`, `__index_get`).
 - Generates type error reports and compiles `MonomorphRequest` generics requests.

@@ -1,0 +1,24 @@
+// safety: compile-fail
+// error: packed struct 'Direct' cannot hold Aligned
+// error: packed struct 'Nested' cannot hold [Outer, u8]
+// error: packed struct 'Payload' cannot hold Shape
+//
+// A packed field can be at any address, so an `#[align]` struct in one would
+// not have its alignment. struct_align_packed_ok pins what stays valid.
+#[align(16)]
+struct Aligned { u8 a; i32 b; }
+
+struct Outer { Aligned items[2]; }
+
+enum Shape { Dot; At(Aligned); }
+
+#[packed]
+struct Direct { u8 tag; Aligned value; }
+
+#[packed]
+struct Nested { u8 tag; [Outer, u8] value; }
+
+#[packed]
+struct Payload { u8 tag; Shape value; }
+
+i32 main() { return 0; }
