@@ -3138,7 +3138,7 @@ impl HttpServer {
             Result<i64, Error> a = listener.accept();
             match a {
                 Ok(fd) : {
-                    TcpStream stream = http_accepted_stream(self, (i32)fd);
+                    TcpStream stream = http_accepted_stream(Ptr<HttpServer>(self), (i32)fd);
                     if (tls) {
                         self.serve_tls_conn(move stream, cert, key);
                     } else {
@@ -3167,7 +3167,7 @@ impl HttpServer {
         i64 spawned = 0;
         while (spawned < self.workers - 1) {
             HttpWorkerContext ctx;
-            ctx.server = self;
+            ctx.server = Ptr<HttpServer>(self);
             ctx.lfd = listener.raw_fd();
             Task<void> worker = launch http_acceptor_worker(ctx);
             if (!worker.started()) { break; }
@@ -3224,7 +3224,7 @@ impl HttpServer {
         i64 spawned = 0;
         while (spawned < self.workers - 1) {
             HttpTlsWorkerContext ctx;
-            ctx.server = self;
+            ctx.server = Ptr<HttpServer>(self);
             ctx.lfd = listener.raw_fd();
             ctx.cert_file = cert_file;
             ctx.key_file = key_file;

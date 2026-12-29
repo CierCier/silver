@@ -349,11 +349,11 @@ impl Bytes {
 }
 
 impl Eq<Bytes> for Bytes {
-    bool __eq(&self, &Bytes other) { return self.equals(other); }
+    bool __eq(&self, &Bytes other) { return self.equals(Ptr<Bytes>(other)); }
 }
 
 impl Ne<Bytes> for Bytes {
-    bool __ne(&self, &Bytes other) { return !self.equals(other); }
+    bool __ne(&self, &Bytes other) { return !self.equals(Ptr<Bytes>(other)); }
 }
 
 impl Compare for Bytes {

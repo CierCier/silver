@@ -81,8 +81,22 @@ Tests: `reference_to_reference_ok`, `raw_pointer_*`
 same type (`Ptr<const T>` is `const T*`, and `Ptr<volatile T>` is `volatile T*`).
 A raw pointer may be null, the compiler does not check what it points to, and it
 owns nothing. `const T*` is a pointer that cannot be used to write. The `const`
-applies to the value pointed to, so the pointer variable can still change. Making
-a `const T*` from a `T*` needs a cast.
+applies to the value pointed to, so the pointer variable can still change. A
+`T*` converts on its own to a `const T*`. A held reference (`&T` or `&mut T`)
+does not become a raw pointer on its own; use `Ptr<T>(r)` to convert it, while
+`T* p = &x` still takes the address of `x`.
+
+```silver error="type mismatch: expected the raw pointer i64*, found the reference &i64"
+void sink(i64* p) {}
+i32 main() {
+    i64 n = 1;
+    &i64 r = &n;
+    sink(r);
+    return 0;
+}
+```
+
+Tests: `reference_as_pointer*`
 
 **`type.null`** `null` is the null-pointer literal. It takes its type from its
 context and fits a raw pointer, a function pointer, or a `str`, and never a

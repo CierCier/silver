@@ -272,6 +272,11 @@ read(&*p);       // the same for a parameter of type `&i64`
 p.get();         // a method that takes `&self` can still be called on `p`
 ```
 
+In the other direction, a held reference (`&T` or `&mut T`) does not convert
+implicitly to a raw pointer either — use `Ptr<T>(r)` to convert it, while
+`i64* p = &x` still takes the address of `x`. A mutable `T*` converts implicitly
+to `const T*`.
+
 A leading `const` on a pointer qualifies the pointee, not the binding: a
 `const i32*` local can be reassigned to point elsewhere.
 

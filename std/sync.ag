@@ -142,7 +142,7 @@ impl<T> Mutex<T> {
     Guard<T> lock(&self) {
         self.mu.lock();
         // The guard outlives this borrow, so it keeps the mutex's address.
-        Mutex<T>* owner = self;
+        Mutex<T>* owner = Ptr<Mutex<T>>(self);
         Guard<T> g;
         g.owner = owner;
         return g;
@@ -410,7 +410,7 @@ impl<T> RwLock<T> {
     /// Acquire a shared read lock and return an RAII ReadGuard. Thread-safe.
     ReadGuard<T> read(&self) {
         self.rw.read_lock();
-        RwLock<T>* owner = self;
+        RwLock<T>* owner = Ptr<RwLock<T>>(self);
         ReadGuard<T> g;
         g.owner = owner;
         return g;
@@ -420,7 +420,7 @@ impl<T> RwLock<T> {
     /// Thread-safe.
     WriteGuard<T> write(&self) {
         self.rw.write_lock();
-        RwLock<T>* owner = self;
+        RwLock<T>* owner = Ptr<RwLock<T>>(self);
         WriteGuard<T> g;
         g.owner = owner;
         return g;

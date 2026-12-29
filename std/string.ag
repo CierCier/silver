@@ -933,25 +933,25 @@ impl Compare for String {
 
 impl Lt<String> for String {
     bool __lt(&self, &String other) {
-        return self.compare(other) < 0;
+        return self.compare(Ptr<String>(other)) < 0;
     }
 }
 
 impl Gt<String> for String {
     bool __gt(&self, &String other) {
-        return self.compare(other) > 0;
+        return self.compare(Ptr<String>(other)) > 0;
     }
 }
 
 impl Le<String> for String {
     bool __le(&self, &String other) {
-        return self.compare(other) <= 0;
+        return self.compare(Ptr<String>(other)) <= 0;
     }
 }
 
 impl Ge<String> for String {
     bool __ge(&self, &String other) {
-        return self.compare(other) >= 0;
+        return self.compare(Ptr<String>(other)) >= 0;
     }
 }
 
