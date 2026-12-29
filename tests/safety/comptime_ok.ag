@@ -1,0 +1,49 @@
+// safety: run-pass
+
+const i32 BASE = comptime (2 * 3);
+const i32 TOTAL = comptime twice(BASE);
+
+i32 twice(i32 n) {
+    i32 sum = n + n;
+    return sum;
+}
+
+i64 bytes<T, const i64 N>() { return comptime (N * @size(T)); }
+i64 alignment<T>() { return comptime @align(T); }
+
+i32 calls = 0;
+i32 bump() {
+    calls += 1;
+    return calls;
+}
+
+i32 main() {
+    const i32 offset = BASE + 1;
+    i32 result = comptime twice(offset);
+    if (TOTAL != 12 || result != 14) { return 1; }
+    i32 truncated = comptime (i32)3.99;
+    i64 wide = comptime (i64)(offset + 3);
+    if (truncated != 3 || wide != 10) { return 2; }
+    if (bytes<i32, 3>() != 12 || alignment<i32>() != 4) { return 3; }
+    i64 size = comptime @size(bump());
+    i64 align = comptime @align(calls);
+    if (size != 4 || align != 4 || calls != 0) { return 4; }
+    bool debug = comptime @cfg(debug);
+    if (debug != @cfg(debug)) { return 5; }
+    const bool skip = true;
+    if (!(comptime (skip || bump() == 0))) { return 6; }
+    if ((comptime (skip ? BASE : bump())) != 6 || calls != 0) { return 7; }
+    const u8 high = 255;
+    i32 wrapped = comptime (high + 1);
+    if (wrapped != 0) { return 8; }
+    const f64 gain = 0.5;
+    f64 scaled = comptime (gain * 3.0);
+    if (scaled != 1.5) { return 9; }
+    const i32 n = 7;
+    {
+        const i32 n = 9;
+        if ((comptime n) != 9) { return 10; }
+    }
+    if ((comptime n) != 7) { return 11; }
+    return 0;
+}

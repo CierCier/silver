@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: cannot evaluate this expression at compile time
+
+i32 read(i32 input) {
+    return comptime input;
+}
+
+i32 main() { return read(5); }

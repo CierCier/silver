@@ -69,16 +69,25 @@ impl Value {
         }
     }
     pub fn expr(&self, span: Span) -> Expression {
+        self.expression(span, false)
+    }
+    pub(super) fn expression(&self, span: Span, typed: bool) -> Expression {
+        let with_ty = |e: Expression, ty: &Type| {
+            if typed {
+                e.ty.set(ty.clone());
+            }
+            e
+        };
         let kind = match &self.data {
             Data::Symbol(name) => {
                 let id = E::Identifier(Identifier {
                     name: name.clone(),
                     span,
                 });
-                if matches!(*self.ty.kind, K::Reference(_)) {
+                if let K::Reference(r) = self.ty.kind.as_ref() {
                     E::Reference {
                         is_mutable: false,
-                        expression: Box::new(expr(id, span)),
+                        expression: Box::new(with_ty(expr(id, span), &r.inner)),
                     }
                 } else {
                     id
@@ -86,20 +95,31 @@ impl Value {
             }
             Data::Scalar(lit) => {
                 let literal = match lit {
-                    L::Integer(n) => *integer(*n, span).kind,
-                    _ => E::Literal(lit.clone()),
+                    L::Integer(n) => {
+                        let e = integer(*n, span);
+                        if typed {
+                            stamp_integer_type(&e, &self.ty);
+                        }
+                        e
+                    }
+                    _ => with_ty(expr(E::Literal(lit.clone()), span), &self.ty),
                 };
                 if matches!(lit, L::Integer(_) | L::Float(_) | L::Complex(..)) {
                     E::Cast {
-                        expression: Box::new(expr(literal, span)),
+                        expression: Box::new(literal),
                         target_type: Box::new(self.ty.clone()),
                     }
                 } else {
-                    literal
+                    *literal.kind
                 }
             }
             Data::Fields(items) => match self.ty.kind.as_ref() {
-                K::Tuple(_) => E::Tuple(items.iter().map(|(_, v)| v.expr(span)).collect()),
+                K::Tuple(_) => E::Tuple(
+                    items
+                        .iter()
+                        .map(|(_, v)| v.expression(span, typed))
+                        .collect(),
+                ),
                 K::Named(_) => E::Initializer {
                     items: items
                         .iter()
@@ -108,19 +128,22 @@ impl Value {
                                 name: name.clone(),
                                 span,
                             },
-                            value: v.expr(span),
+                            value: v.expression(span, typed),
                         })
                         .collect(),
                 },
                 _ => E::Initializer {
                     items: items
                         .iter()
-                        .map(|(_, v)| InitializerItem::Positional(v.expr(span)))
+                        .map(|(_, v)| InitializerItem::Positional(v.expression(span, typed)))
                         .collect(),
                 },
             },
             Data::Variant(path, variant, fields) => {
-                let owner = Box::new(expr(E::Identifier(path[0].clone()), span));
+                let owner = Box::new(with_ty(
+                    expr(E::Identifier(path[0].clone()), span),
+                    &self.ty,
+                ));
                 if fields.is_empty() {
                     E::FieldAccess {
                         object: owner,
@@ -130,12 +153,15 @@ impl Value {
                     E::MethodCall {
                         receiver: owner,
                         method: variant.clone(),
-                        arguments: fields.iter().map(|v| v.expr(span)).collect(),
+                        arguments: fields
+                            .iter()
+                            .map(|v| v.expression(span, typed))
+                            .collect(),
                     }
                 }
             }
         };
-        expr(kind, span)
+        with_ty(expr(kind, span), &self.ty)
     }
     fn convert(mut self, expected: Option<&Type>, explicit: bool, span: Span) -> Result<Self> {
         let Some(target) = expected else {
@@ -207,6 +233,18 @@ impl Value {
             _ => {}
         }
         Ok(self)
+    }
+}
+
+fn stamp_integer_type(e: &Expression, ty: &Type) {
+    e.ty.set(ty.clone());
+    match e.kind.as_ref() {
+        E::Unary { operand, .. } => stamp_integer_type(operand, ty),
+        E::Binary { left, right, .. } => {
+            stamp_integer_type(left, ty);
+            stamp_integer_type(right, ty);
+        }
+        _ => {}
     }
 }
 

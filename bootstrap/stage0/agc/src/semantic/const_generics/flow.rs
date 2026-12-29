@@ -68,7 +68,7 @@ pub(in crate::semantic) fn pattern_names<'a>(p: &'a Pattern, out: &mut Vec<&'a I
 }
 
 /// The outer entry a binding hides, restored when its scope ends.
-type Saved = Vec<(
+pub(super) type Saved = Vec<(
     String,
     Option<Option<Type>>,
     Option<Value>,
@@ -93,7 +93,7 @@ fn mark(set: &mut Set<String>, name: &str, present: bool) {
 }
 
 impl Env {
-    fn save<'a>(&self, names: impl IntoIterator<Item = &'a Identifier>) -> Saved {
+    pub(super) fn save<'a>(&self, names: impl IntoIterator<Item = &'a Identifier>) -> Saved {
         names
             .into_iter()
             .map(|id| {
@@ -109,7 +109,7 @@ impl Env {
             })
             .collect()
     }
-    fn restore(&mut self, saved: Saved) {
+    pub(super) fn restore(&mut self, saved: Saved) {
         for (n, local, value, constant, declaration, escaped) in saved.into_iter().rev() {
             put(&mut self.declarations, &n, declaration);
             put(&mut self.locals, &n, local);
@@ -119,7 +119,7 @@ impl Env {
         }
     }
     /// Bind a local, hiding every fact about an outer entity of that name.
-    fn bind(&mut self, id: &Identifier, ty: Option<Type>, value: Option<Value>) {
+    pub(super) fn bind(&mut self, id: &Identifier, ty: Option<Type>, value: Option<Value>) {
         let n = &id.name;
         self.locals.insert(n.clone(), ty);
         self.declarations.insert(n.clone(), id.span);

@@ -936,6 +936,7 @@ pub const MEMCPY_EXPECTS_THREE: &str = "@memcpy expects exactly 3 arguments (dst
 pub const MEMSET_EXPECTS_THREE: &str = "@memset expects exactly 3 arguments (dst, value, len)";
 pub const MEMMOVE_EXPECTS_THREE: &str = "@memmove expects exactly 3 arguments (dst, src, len)";
 pub const TEST_TAKES_NO_ARGUMENTS: &str = "#[test] attribute takes no arguments";
+pub const COMPTIME_REQUIRED: &str = "cannot evaluate this expression at compile time";
 
 pub const MAIN_SIGNATURE: &str = "the entry point must be defined as `i32 main()`";
 

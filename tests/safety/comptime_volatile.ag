@@ -1,0 +1,5 @@
+// safety: compile-fail
+// error: cannot evaluate this expression at compile time
+
+const volatile i32 status = 4;
+i32 main() { return comptime status; }

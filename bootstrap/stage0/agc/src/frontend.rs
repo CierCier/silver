@@ -15,7 +15,6 @@ use crate::parser::visit::{Visit, walk_expression};
 use crate::semantic::monomorph::ImportedTemplates;
 use crate::semantic::{
     analyzer::Analyzer,
-    comptime_cast_hook::fold_comptime_casts,
     self,
     const_generics::Published,
     init_plan::ProgramInitPlan,
@@ -407,6 +406,13 @@ impl Frontend {
         if options.tooling == Some(Tooling::Facts) {
             return Ok(());
         }
+        let mut const_reads = const_generics.reads;
+        ensure_none(semantic::const_generics::fold_comptime(
+            &mut self.program,
+            &self.imported_modules,
+            pointer_size,
+            &mut const_reads,
+        ))?;
         self.audit_types()?;
         ensure_none(semantic::constant_division::check_program(&self.program))?;
         self.check_sanitizers(&cfg_set, options);
@@ -415,7 +421,7 @@ impl Frontend {
         let warnings = semantic::linter::lint_with_const_reads(
             &self.program,
             &options.warnings,
-            &const_generics.reads,
+            &const_reads,
         );
         self.diagnostics.extend(warnings.into_iter().map(|warning| {
             if options.warnings.warnings_as_errors {
@@ -580,7 +586,6 @@ impl Frontend {
         let mut analyzer = Analyzer::new();
         analyzer.inject_imported_modules(&self.imported_modules);
         let errors = analyzer.analyze_program(&self.program);
-        fold_comptime_casts(&mut self.program);
         profiler::end_phase("semantic");
         ensure_none(
             errors

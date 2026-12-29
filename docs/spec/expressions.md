@@ -234,7 +234,24 @@ that copies keeps its contents.
 Tests: `fallback_*`
 
 **`expr.comptime`** `comptime e` computes `e` while compiling, or is an error if that
-is not possible.
+is not possible. A local's address is known only when the program runs. A
+layout query uses only the type of its operand.
+
+```silver error="cannot evaluate this expression at compile time"
+i32 x = 1;
+i64 address = comptime (i64)&x;
+```
+
+```silver prints="42 4"
+const i32 BASE = 6;
+i32 main() {
+    i32 x = comptime (BASE * 7);
+    @println("{} {}", x, comptime @size(x));
+    return 0;
+}
+```
+
+Tests: `comptime_*`
 
 ## Calls
 
