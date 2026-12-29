@@ -4505,10 +4505,10 @@ mod tests {
         errors_with_items("", body)
     }
 
-    /// Like `errors_in`, with top-level `items` declared before `main`. As in
+    /// Like `errors_in`, with top-level `items` declared before `demo`. As in
     /// the driver, generic instances are appended before move checking.
     fn errors_with_items(items: &str, body: &str) -> Errors {
-        let source = format!("{PRELUDE}{items}i64 main() {{\n{body}\nreturn 0;\n}}\n");
+        let source = format!("{PRELUDE}{items}i64 demo() {{\n{body}\nreturn 0;\n}}\n");
         let tokens = lexer::lex(&source).expect("probe should lex");
         let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);

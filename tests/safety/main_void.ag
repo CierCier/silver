@@ -1,0 +1,4 @@
+// safety: compile-fail
+// error: the entry point must be defined as `i32 main()`
+
+void main() {}

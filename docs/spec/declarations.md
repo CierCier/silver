@@ -49,6 +49,12 @@ be declared inside functions.
 
 **`decl.main`** A program starts at `i32 main()`. Its result is the exit status.
 
+```silver error="the entry point must be defined as"
+i32 main(str first) { return 0; }
+```
+
+Tests: `main_*`
+
 **`decl.extern`** `extern "C" T name(...);` declares a foreign function or variable.
 The ABI is `"C"`, `"system"`, `"cdecl"`, `"stdcall"`, `"fastcall"`, `"Rust"` or
 `"Silver"`. A call has the declared result type, and its arguments follow

@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::attributes::validate_global_attributes;
-use crate::diagnostics::messages as msg;
+use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer::Span;
 use crate::module_artifact::{
     ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
@@ -34,6 +34,55 @@ mod overload;
 use overload::MethodSite;
 
 const MAX_TYPE_CHECK_DEPTH: usize = 32;
+
+/// Check the selected entry point before const specialization can remove a generic `main`.
+pub(crate) fn check_main(program: &ast::Program, modules: &[ModuleArtifact]) -> Vec<Diagnostic> {
+    let returns_i32 = |ty: &ast::Type| {
+        let mut result = ty.clone();
+        if matches!(result.kind.as_ref(), ast::TypeKind::Named(_)) {
+            let aliases = aliases::declared_aliases(program, modules);
+            TypeChecker::resolve_type_aliases_in_type(&mut result, &aliases);
+        }
+        matches!(result.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::I32))
+    };
+    let mut errors = Vec::new();
+    for item in &program.items {
+        let externs = match &item.kind {
+            ast::ItemKind::Function(f) if f.name.name == "main" => {
+                if f.generics.is_some()
+                    || !f.parameters.is_empty()
+                    || f.is_variadic
+                    || !f.return_type.as_ref().is_some_and(returns_i32)
+                {
+                    errors.push(Diagnostic::error(f.name.span, msg::MAIN_SIGNATURE));
+                }
+                continue;
+            }
+            ast::ItemKind::ExternFunction(f) => std::slice::from_ref(f),
+            ast::ItemKind::ExternBlock(block) => &block.functions,
+            _ => continue,
+        };
+        for f in externs {
+            if f.name.name == "main" {
+                errors.push(Diagnostic::error(f.name.span, msg::MAIN_SIGNATURE));
+            }
+        }
+    }
+    // An imported entry can come from an object instead of inlined source.
+    for module in modules {
+        for export in module.exports.iter().filter(|e| e.is_function() && e.name == "main") {
+            let signature = crate::types::parse_canonical_function_signature(&export.signature);
+            if export.abi != Some(ast::ExternLinkage::Silver)
+                || !export.type_params.is_empty()
+                || export.is_variadic
+                || !matches!(signature, Ok((params, Type::Primitive(ast::PrimitiveType::I32))) if params.is_empty())
+            {
+                errors.push(Diagnostic::unlocated(msg::imported_main_signature(&module.module_path)));
+            }
+        }
+    }
+    errors
+}
 
 /// Where an expression or statement is: its file, byte range and expansion tag,
 /// so synthesized nodes at one source span (macro bodies, `lock` blocks) stay

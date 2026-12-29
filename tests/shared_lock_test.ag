@@ -57,7 +57,7 @@ i64 read_early(&shared i64 value) {
     return -1;
 }
 
-i64 main() {
+i32 main() {
     // 1. Two tasks, one shared counter.
     shared i64 total = 0;
     Task<void> first = launch add(&total, 1);

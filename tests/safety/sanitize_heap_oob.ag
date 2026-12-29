@@ -8,8 +8,9 @@
 
 import std.mem.alloc;
 
-void main() {
+i32 main() {
     i32* p = alloc<i32>(4);
     p[5] = 77;
     free(p);
+    return 0;
 }

@@ -54,7 +54,7 @@ void worker(i64 tid) {
     sys_exit(0);
 }
 
-i64 main() {
+i32 main() {
     i64 nthreads = 4;
     for (i64 t = 0; t < nthreads; t = t + 1) {
         u8* stack = mem_sys_alloc(65536);

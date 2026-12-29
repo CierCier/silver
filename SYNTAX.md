@@ -568,6 +568,10 @@ Silver uses **C-style syntax** for top-level functions: the return type precedes
 the function name.  There is no `fn` keyword for top-level functions. Items are
 public by default. `private` restricts visibility to the declaring file.
 
+The entry point is `i32 main()`. It takes no arguments or generic parameters
+and returns the program's exit status. Replace `void main() {}` with
+`i32 main() { return 0; }` for a successful exit.
+
 ```silver
 // Standard function with generics and where clause
 T max<T>(T a, T b) where T{Lt<T>} {
@@ -575,7 +579,7 @@ T max<T>(T a, T b) where T{Lt<T>} {
     return a;
 }
 
-// C-style return type
+// Program entry point
 i32 main() { return 0; }
 
 // Void return (private to module)
@@ -1981,7 +1985,7 @@ void add(&shared i64 total, i64 amount) {
     lock total { total += amount; }
 }
 
-i64 main() {
+i32 main() {
     shared i64 total = 0;
     Task<void> a = launch add(&total, 5);
     Task<void> b = launch add(&total, 7);
@@ -1989,7 +1993,7 @@ i64 main() {
     wait b;
     i64 result = 0;
     lock total { result = total; }
-    return result;   // 12
+    return i32.low_bits(result);   // 12
 }
 ```
 

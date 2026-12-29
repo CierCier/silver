@@ -78,7 +78,7 @@ void producer_count(i64 arg) {
     g_wg.done();
 }
 
-i64 main() {
+i32 main() {
     // Test 4: Mutex + WaitGroup (run first; it stresses contention).
     g_wg.add(4);
     for (i64 t = 0; t < 4; t = t + 1) {

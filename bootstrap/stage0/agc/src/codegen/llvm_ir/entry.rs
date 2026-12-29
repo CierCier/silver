@@ -66,7 +66,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let comdat = self.module.get_or_insert_comdat(fn_name);
             comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
             function.as_global_value().set_comdat(comdat);
-        } else if Self::is_private(visibility) {
+        } else if Self::is_private(visibility)
+            && !(self.emit_bt_tables && matches!(fn_name, "main" | "__silver_main"))
+        {
             function.set_linkage(Linkage::Internal);
         } else {
             function.set_linkage(Linkage::External);

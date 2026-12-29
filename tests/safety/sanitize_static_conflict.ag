@@ -2,4 +2,4 @@
 // flags: --static -fsanitize=address
 // error: -fsanitize cannot be combined with --static
 
-void main() {}
+i32 main() { return 0; }

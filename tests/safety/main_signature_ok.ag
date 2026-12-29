@@ -1,0 +1,15 @@
+// safety: run-pass
+
+#[cfg(disabled)]
+void main() {}
+
+struct Counter { i32 value; }
+impl Counter {
+    i32 main(&self, i32 n) { return self.value - n; }
+}
+
+type Status = i32;
+private Status main() {
+    Counter counter = { .value = 42 };
+    return counter.main(42);
+}

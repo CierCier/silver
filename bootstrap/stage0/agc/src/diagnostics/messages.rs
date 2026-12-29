@@ -937,6 +937,12 @@ pub const MEMSET_EXPECTS_THREE: &str = "@memset expects exactly 3 arguments (dst
 pub const MEMMOVE_EXPECTS_THREE: &str = "@memmove expects exactly 3 arguments (dst, src, len)";
 pub const TEST_TAKES_NO_ARGUMENTS: &str = "#[test] attribute takes no arguments";
 
+pub const MAIN_SIGNATURE: &str = "the entry point must be defined as `i32 main()`";
+
+pub fn imported_main_signature(module: &str) -> String {
+    format!("in module `{module}`, {MAIN_SIGNATURE}")
+}
+
 pub fn test_fn_must_take_no_parameters(name: &str) -> String {
     format!("test function `{name}` must take no parameters")
 }

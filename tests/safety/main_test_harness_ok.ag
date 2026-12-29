@@ -1,0 +1,9 @@
+// safety: run-pass
+// flags: --test-harness
+
+void main() {}
+
+#[test]
+void check_sum() {
+    assert_eq_i32(3, 1 + 2, "sum");
+}

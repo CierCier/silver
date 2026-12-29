@@ -594,7 +594,7 @@ mod tests {
                         &i64 pick(&i64 value) { return value; }\n";
 
     fn launch_errors(body: &str) -> Vec<String> {
-        let source = format!("{POOL}i64 main() {{\n{body}\nreturn 0;\n}}\n");
+        let source = format!("{POOL}i64 demo() {{\n{body}\nreturn 0;\n}}\n");
         let tokens = lexer::lex(&source).expect("probe should lex");
         let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);

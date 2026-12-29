@@ -21,13 +21,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
 ## Deviations
 
-**`D7`** `decl.main`: other signatures are accepted. `void main()` exits with an
-arbitrary status, and parameters hold arbitrary values.
-
-```silver accepted
-i32 main(str first) { return 0; }
-```
-
 **`D13`** `type.scalar`: `c32`, `c64`, `c80` and literals such as `3.5i` are reserved for
 complex numbers, but no program can use them.
 

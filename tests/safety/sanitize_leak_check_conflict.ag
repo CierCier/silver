@@ -2,4 +2,4 @@
 // flags: --leak-check -fsanitize=address
 // error: -fsanitize cannot be combined with --leak-check
 
-void main() {}
+i32 main() { return 0; }

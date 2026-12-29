@@ -136,7 +136,7 @@ str count_and_get_text() {
     return "abc";
 }
 
-i64 main() {
+i32 main() {
     // 1. Guarded increments across launched tasks.
     Task<void> t0 = launch worker_inc(0);
     Task<void> t1 = launch worker_inc(0);

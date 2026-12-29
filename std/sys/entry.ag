@@ -18,9 +18,7 @@ import std.sys.os;
 //     GetCommandLineW/CommandLineToArgvW and exit is ExitProcess.
 //   - WebAssembly (wasi): a portable `_start` built from WASI preview1
 //     imports — args_sizes_get/args_get, proc_exit. No registers, no rbp, no
-//     cpuid, no clone. `main` is reached through the `@call_main()` builtin,
-//     which calls the declared `main` symbol at whatever return type it has
-//     (the x86 blobs are signature-agnostic only because they are asm).
+//     cpuid, no clone. `@call_main()` calls the program's `i32 main()`.
 //
 // Usage:
 //   import std.sys.entry;       // in any Silver program (linking is always static; no libc)
@@ -175,8 +173,7 @@ if (@cfg(os.wasi)) {
     i8** __silver_envp;
 
     extern "C" {
-        /// Compiler-emitted thunk that invokes `__silver_main` and coerces
-        /// `void` / `i32` / `i64` returns cleanly to an `i32` exit code.
+        /// Compiler-emitted thunk that returns the exit status from `__silver_main`.
         i32 __silver_invoke_main();
     }
 
@@ -232,8 +229,7 @@ if (@cfg(os.wasi)) {
     i8** __silver_envp;
 
     extern "C" {
-        /// Compiler-emitted thunk that invokes `__silver_main` and coerces
-        /// `void` / `i32` / `i64` returns cleanly to an `i32` exit code.
+        /// Compiler-emitted thunk that returns the exit status from `__silver_main`.
         i32 __silver_invoke_main();
     }
 
@@ -389,9 +385,6 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
         __silver_win_arg_setup();
         __silver_win_env_setup();
         __silver_cpu_init();
-        // Signature-agnostic call: the user program may define i32/i64/void main.
-        // The 32-byte reservation is the Win64 shadow space; RSP is 16-aligned
-        // inside the function body, and 32 preserves that alignment for the call.
         i32 rc = __silver_call_main();
         __silver_thread_registry_join_all();
         __silver_flush_all();
@@ -402,13 +395,9 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
         sys_exit_group((i64)rc);
     }
 
-    /// Windows argv plumbing: CommandLineToArgvW, then UTF-16 -> UTF-8 for every
-    /// argument. Buffers come from the page allocator and live for the process
-    /// lifetime. Called once from _start before __silver_cpu_init.
-    /// Calls the user program's `main` without naming its type: the Linux entry
-    /// blob reads the return from %rax the same way, so any main signature
-    /// (i32/i64/void) links and runs.
+    /// Calls the program's `i32 main()` and returns its exit status.
     i32 __silver_call_main() {
+        // Reserve the Win64 shadow space while keeping RSP 16-byte aligned.
         return (i32)asm("
         sub $$32, %rsp
         call main

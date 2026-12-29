@@ -29,7 +29,7 @@ void shadowed_free(void(i32*) free, i32* x) {
     free(x);
 }
 
-void main() {
+i32 main() {
     i32 arr[3] = { 1, 2, 3 };
     i32 ok = arr[2];
     i32 wrapped = arr[(u8)256];
@@ -75,6 +75,7 @@ void main() {
 
     // Early return on null-check path does not report a leak.
     i32* checked = alloc<i32>(1);
-    if (checked == (i32*)0) { return; }
+    if (checked == (i32*)0) { return 0; }
     free(checked);
+    return 0;
 }
