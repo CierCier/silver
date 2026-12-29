@@ -1,0 +1,33 @@
+// safety: compile-fail
+// error: tensor elements must be pointer-free `Copy` data, but `i8*` is not
+// error: tensor elements must be pointer-free `Copy` data, but `i16*` is not
+// error: tensor elements must be pointer-free `Copy` data, but `i32*` is not
+// error: tensor elements must be pointer-free `Copy` data, but `i64*` is not
+// error: tensor elements must be pointer-free `Copy` data, but `u8*` is not
+// error: tensor elements must be pointer-free `Copy` data, but `u16*` is not
+// error: tensor elements must be pointer-free `Copy` data, but `u32*` is not
+// error: tensor elements must be pointer-free `Copy` data, but `u64*` is not
+//
+// `kernel.data`: the element is checked wherever the type is named, through
+// aliases and generic arguments too.
+import std.kernel;
+import std.result;
+
+type Bytes8 = i8*;
+
+struct Holder { Tensor<Bytes8, 1> field; }
+struct Wrapper<T{Copy}> { Tensor<T, 1> inner; }
+
+void parameter(&Tensor<i16*, 2> _t) {}
+Tensor<i32*, 1> result() { return Tensor<i32*, 1>.zeros({ 1 }); }
+i64 generic<T{Copy}>(T _seed) { return Tensor<T, 1>.zeros({ 1 }).len(); }
+void wrapped(&Wrapper<u8*> _w) {}
+void nested(&Result<Tensor<u16*, 1>, i32> _t) {}
+void reads(Input<u32*, 1> _v) {}
+void writes(Output<u64*, 1> _v) {}
+
+i32 main() {
+    i64 x = 0;
+    i64* p = &x;
+    return (i32)generic(p);
+}

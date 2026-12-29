@@ -413,7 +413,10 @@ impl Engine {
                     {
                         return fail(s, messages::private_item("type", &name));
                     }
-                    if let Some(rank_idx) = kernel_rank_arg_index(&name, self.data[&name].span.file)
+                    let kernel_rank = kernel_rank_arg_index(&name, self.data[&name].span.file);
+                    // The element type is before the rank.
+                    let kernel_element = kernel_rank.and_then(|rank| Some(args[rank.checked_sub(1)?].span));
+                    if let Some(rank_idx) = kernel_rank
                         && let Some(Arg::Value(rank_val)) = actual.get(rank_idx)
                         && let Some(rank) = rank_val.as_int()
                         && rank < 1
@@ -430,6 +433,7 @@ impl Engine {
                         if let Some(bounds) = self.conditional_bounds.get(&instance) {
                             self.lowered.obligations.push(Obligation {
                                 span: s,
+                                kernel_element,
                                 ..bounds.clone()
                             });
                             if !self.conditioned
@@ -458,7 +462,9 @@ impl Engine {
                             }
                             _ => unreachable!(),
                         };
-                        if let Some(bounds) = self.bound_obligation(&generics, &scope, s) {
+                        if let Some(mut bounds) = self.bound_obligation(&generics, &scope, s) {
+                            // Kernel data is `Copy`, so a type with elements has a bound.
+                            bounds.kernel_element = kernel_element;
                             if self.conditioned {
                                 self.conditional_bounds.insert(instance.clone(), bounds.clone());
                             }

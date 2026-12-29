@@ -677,9 +677,22 @@ impl TypeChecker {
         self.collect_bound_trait_sigs(program);
         self.collect_impl_methods(program, table);
         // Bounds of const specializations, once imported impls are known too.
+        // `std.kernel` names more views of a tensor's element, so each invalid
+        // element is reported once, where the program first uses it.
+        let mut invalid_elements = HashSet::default();
         for obligation in std::mem::take(&mut self.const_obligations) {
             let bounds = self.collect_bounds(Some(&obligation.generics));
-            self.bounds_satisfied(&bounds, &obligation.mapping, None, obligation.span);
+            if self.bounds_satisfied(&bounds, &obligation.mapping, None, obligation.span)
+                && let Some(span) = obligation.kernel_element
+            {
+                for element in obligation.mapping.values() {
+                    if let Err(reason) = self.check_kernel_data_type(element, &mut Vec::new(), 0)
+                        && invalid_elements.insert(element.canonical_key())
+                    {
+                        self.error(msg::kernel_element(element, &reason), span);
+                    }
+                }
+            }
         }
         self.collect_struct_layouts(program);
         self.check_recursive_value_types(program);
@@ -4400,8 +4413,8 @@ impl TypeChecker {
         }
         let _ = self.check_expr(inner, None);
 
-        // Recursively validate every concrete element and uniform type in a
-        // lowered `#[kernel]` argument block after generic specialization.
+        // Validate every concrete uniform type in a lowered `#[kernel]` argument
+        // block. Naming a view already validated its element type.
         if id.name.starts_with("__kernel_entry_")
             && let Some(first_arg) = arguments.first()
             && let Some(ast_ty) = first_arg.ty.get()
@@ -4413,58 +4426,15 @@ impl TypeChecker {
             {
                 let mapping = type_mapping(&def.type_params, generics);
                 for (field_name, field_ty) in &def.fields {
-                    if field_name == "__agk_grid" {
+                    if !field_name.starts_with("__agk_u_") {
                         continue;
                     }
-                    let concrete_field = field_ty.substitute(&mapping);
-                    let check_ty = if field_name.starts_with("__agk_in_")
-                        || field_name.starts_with("__agk_out_")
-                        || field_name.starts_with("__agk_acc_")
-                    {
-                        match self.extract_kernel_view_element(&concrete_field) {
-                            Some(elem) => elem,
-                            None => {
-                                self.error(
-                                    "#[kernel] view parameter did not resolve to Input<T, D>, Output<T, D> or Accum<T, D>",
-                                    span,
-                                );
-                                continue;
-                            }
-                        }
-                    } else {
-                        // Uniform parameter: validate the type directly without
-                        // ever mistaking a user struct for a kernel view.
-                        concrete_field
-                    };
-                    let mut visiting = Vec::new();
-                    if let Err(reason) =
-                        self.check_kernel_data_type(&check_ty, &mut visiting, 0)
-                    {
-                        self.error(
-                            format!("#[kernel] invalid element or uniform type: {reason}"),
-                            span,
-                        );
+                    let uniform = field_ty.substitute(&mapping);
+                    if let Err(reason) = self.check_kernel_data_type(&uniform, &mut Vec::new(), 0) {
+                        self.error(msg::kernel_uniform(&reason), span);
                     }
                 }
             }
-        }
-    }
-
-    fn extract_kernel_view_element(&self, ty: &Type) -> Option<Type> {
-        let Type::Named { path, generics } = ty else {
-            return None;
-        };
-        let name = path.last()?;
-        let base = name.split("__const_").next().unwrap_or(name);
-        let is_view = matches!(base, "Input" | "Output" | "Accum");
-        if !is_view {
-            return None;
-        }
-        let def = self.struct_defs.get(name)?;
-        let data_ty = def.fields.get("data")?;
-        match data_ty.substitute(&type_mapping(&def.type_params, generics)) {
-            Type::Pointer { inner, .. } => Some(*inner),
-            _ => None,
         }
     }
 
@@ -4540,6 +4510,8 @@ impl TypeChecker {
                         })
                         .map(|(variant, payload)| ("variant", variant, Type::from_ast(payload).substitute(&mapping)))
                         .collect()
+                } else if let Some(parts) = self.private_import_parts(name, generics) {
+                    parts
                 } else {
                     visiting.pop();
                     return Err(format!(
@@ -4555,6 +4527,37 @@ impl TypeChecker {
                 res
             }
         }
+    }
+
+    /// What a private struct or enum of an imported module stores, as a public
+    /// type of that module can hold one. Two modules can use the same name, so
+    /// this lists the parts of each. `None` for an owner or an unknown type.
+    fn private_import_parts(&self, name: &str, generics: &[Type]) -> Option<Vec<(&str, &str, Type)>> {
+        let private = || self.imported_modules.iter().flat_map(|module| &module.internal_exports);
+        let drops = |export: &ModuleExport| {
+            export.impl_trait.as_deref() == Some("Drop")
+                && export.name.split("::").next().and_then(|owner| owner.split('<').next()) == Some(name)
+        };
+        if private().any(drops) {
+            return None;
+        }
+        let mut parts = None;
+        for export in private().filter(|export| export.name == name) {
+            if !matches!(export.kind, ExportKind::Struct | ExportKind::Enum) {
+                continue;
+            }
+            let mapping = type_mapping(&export.type_params, generics);
+            let fields = export.fields.iter().map(|field| ("field", field.name.as_str(), &field.type_key));
+            let payloads = export.enum_variants.iter().flat_map(|variant| {
+                variant.payload_types.iter().map(|key| ("variant", variant.name.as_str(), key))
+            });
+            for (kind, part, key) in fields.chain(payloads) {
+                let ty = Type::from_canonical_key(key).ok()?.substitute(&mapping);
+                parts.get_or_insert_with(Vec::new).push((kind, part, ty));
+            }
+            parts.get_or_insert_with(Vec::new);
+        }
+        parts
     }
 
     pub(crate) fn size_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {

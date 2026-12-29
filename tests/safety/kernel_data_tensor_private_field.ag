@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: but `PointerElement` is not: field 'PointerElement.hidden': field 'HiddenPointer.p': raw pointer types
+//
+// `kernel.data`: a private type of another module cannot hide a pointer.
+import std.kernel;
+import tests.safety.modules.kernel_elements;
+
+i32 main() {
+    let t = Tensor<PointerElement, 1>.zeros({ 1 });
+    return 0;
+}

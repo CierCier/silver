@@ -1,0 +1,28 @@
+// safety: run-pass
+//
+// `kernel.data`: scalars and plain structs are tensor elements, generic
+// instances and an imported struct with a private part included.
+import std.kernel;
+import tests.safety.modules.kernel_elements;
+
+struct Point { f32 x; f32 y; }
+struct Pair<A{Copy}, B{Copy}> { A first; B second; }
+struct Row { i32 cell; Pair<Point, bool> tag; }
+
+T first<T{Copy}, const i64 D>(&Tensor<T, D> t) { return t.flat_get(0); }
+
+i32 main() {
+    let scalars = Tensor<f32, 1>.full({ 3 }, 1.5);
+    if (first(&scalars) != 1.5) { return 1; }
+
+    Point p = { .x = 1.0, .y = 2.0 };
+    let points = Tensor<Point, 2>.full({ 2, 2 }, p);
+    if (points[{ 1, 1 }].y != 2.0) { return 2; }
+
+    Row row = { .cell = 3, .tag = { .first = p, .second = true } };
+    let rows = Tensor<Row, 1>.full({ 2 }, row);
+    if (rows[1].cell != 3 || !rows[1].tag.second) { return 3; }
+
+    let imported = Tensor<PlainElement, 1>.zeros({ 5 });
+    return imported.len() == 5 ? 0 : 4;
+}
