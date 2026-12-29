@@ -171,7 +171,18 @@ i64 wide = 1;
 i32 narrow = wide;
 ```
 
-Tests: `cast_implicit_*`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
+A `&T` borrows a value as it is, so a number passed, stored or returned as one must
+already be a `T`. A literal passed to a `&T` parameter takes that type.
+
+```silver error="&i64 borrows a value of type i64, and this one has type i32"
+i64 read(&i64 value) { return *value; }
+i32 main() {
+    i32 n = 5;
+    return i32.low_bits(read(5) + read(n));
+}
+```
+
+Tests: `reference_argument_*`, `cast_implicit_*`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
 
 **`conv.operands`** When an operator has operands of two number types, both
 convert to the type that holds all values of both. If neither type does, it is

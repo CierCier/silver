@@ -1118,6 +1118,18 @@ pub fn argument_value_does_not_fit(position: usize, value: i128, ty: impl Displa
     format!("; argument {position} is {value}, which does not fit in type {ty}")
 }
 
+/// A number passed for a `&T` parameter of another number type.
+pub fn borrowed_argument_type(
+    position: usize,
+    param: impl Display,
+    found: impl Display,
+    inner: impl Display,
+    is_mutable: bool,
+) -> String {
+    let convert = if is_mutable { String::new() } else { format!("; convert it first, as in `{inner}(value)`") };
+    format!("; argument {position}: {param} borrows a value of type {inner}, and this one has type {found}{convert}")
+}
+
 /// `note` is a `lossy_conversion_note`, which starts with "; ".
 pub fn argument_conversion_hint(position: usize, note: &str) -> String {
     format!("; argument {position}: {}", note.trim_start_matches("; "))

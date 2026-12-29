@@ -436,7 +436,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Converts `value` to parameter type `parameter`, preferring a user-defined
     /// cast method (a struct argument that `cast i32`s into an i32 parameter),
     /// then coerces it to the ABI of an extern callee.
-    fn convert_argument(
+    pub(super) fn convert_argument(
         &mut self,
         value: BasicValueEnum<'ctx>,
         argument: &ast::Expression,
@@ -456,7 +456,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Whether a user-defined cast converts `argument` to type `parameter`. A
     /// cast of a type to itself runs only where it is written.
-    fn is_cast_to_parameter(&mut self, argument: &ast::Expression, parameter: &ast::Type) -> bool {
+    pub(super) fn is_cast_to_parameter(&mut self, argument: &ast::Expression, parameter: &ast::Type) -> bool {
         self.user_cast(argument, parameter).is_some()
             && self
                 .resolve_argument_type(argument)

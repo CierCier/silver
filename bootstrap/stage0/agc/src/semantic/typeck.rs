@@ -3565,6 +3565,19 @@ impl TypeChecker {
         }
     }
 
+    /// Whether the numbers in `found` have the types that `expected` has there.
+    /// A `&T` borrows a value as it is, so no number in it is converted.
+    fn lends_same_numbers(found: &Type, expected: &Type) -> bool {
+        match (found, expected) {
+            (Type::Primitive(ast::PrimitiveType::Str), _) | (_, Type::Primitive(ast::PrimitiveType::Str)) => true,
+            (Type::Primitive(found), Type::Primitive(expected)) => found == expected,
+            (Type::Tuple(found), Type::Tuple(expected)) => {
+                found.iter().zip(expected).all(|(found, expected)| Self::lends_same_numbers(found, expected))
+            }
+            _ => true,
+        }
+    }
+
     /// Whether `from` lends a slice to `to`, a slice or a shared pointer or
     /// reference to one.
     fn coerces_to_slice_view(&self, from: &Type, to: &Type) -> bool {
@@ -3592,7 +3605,7 @@ impl TypeChecker {
                 element: f_elem, ..
             } = found
             {
-                if e_inner == f_elem || self.is_assignable(e_inner, f_elem) {
+                if e_inner == f_elem || self.slice_element_matches(e_inner, f_elem) {
                     return true;
                 }
             }
@@ -4678,7 +4691,7 @@ impl TypeChecker {
                 element: from_elem, ..
             } = from
             {
-                if to_inner == from_elem || self.is_implicitly_castable(from_elem, to_inner) {
+                if to_inner == from_elem || self.slice_element_matches(to_inner, from_elem) {
                     return true;
                 }
             }
@@ -4780,7 +4793,8 @@ impl TypeChecker {
                 },
             ) if self.is_concrete_type(from_val)
                 && (from_val == to_inner.as_ref()
-                    || self.is_implicitly_castable(from_val, to_inner)) =>
+                    || (Self::lends_same_numbers(from_val, to_inner)
+                        && self.is_implicitly_castable(from_val, to_inner))) =>
             {
                 true
             }
@@ -4934,6 +4948,15 @@ impl TypeChecker {
         {
             return fits;
         }
+        // A literal passed as a `&T` is a `T`.
+        if let Type::Reference { is_mutable: false, inner } = to
+            && arg.is_some_and(|arg| {
+                Self::is_context_typed_literal(arg)
+                    || matches!(arg.kind.as_ref(), ast::ExpressionKind::Tuple(_))
+            })
+        {
+            return self.is_argument_castable(arg, from, inner);
+        }
         // The literals of a tuple literal take the parameter's element types.
         if let Some(ast::ExpressionKind::Tuple(items)) = arg.map(|arg| arg.kind.as_ref())
             && let (Type::Tuple(from), Type::Tuple(to)) = (from, to)
@@ -5030,6 +5053,11 @@ impl TypeChecker {
                 && let Some(Some(value)) = Self::const_literal_misfit(argument, param_prim)
             {
                 return msg::argument_value_does_not_fit(position_base + index + 1, value, param);
+            }
+            if let Type::Reference { inner, is_mutable } = param
+                && !Self::lends_same_numbers(arg_ty, inner)
+            {
+                return msg::borrowed_argument_type(position_base + index + 1, param, arg_ty, inner, *is_mutable);
             }
             let note = self.lossy_conversion_note(arg_ty, param);
             if !note.is_empty() {

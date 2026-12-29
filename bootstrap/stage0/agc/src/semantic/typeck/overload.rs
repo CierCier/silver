@@ -105,7 +105,7 @@ impl TypeChecker {
         }
         if lends
             && let Type::Reference { is_mutable: false, inner } = param
-            && (inner.as_ref() == found || self.is_assignable(inner, found))
+            && (inner.as_ref() == found || (Self::lends_same_numbers(found, inner) && self.is_assignable(inner, found)))
         {
             return Some(usize::from(inner.as_ref() != found));
         }
