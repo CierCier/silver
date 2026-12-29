@@ -3569,6 +3569,13 @@ impl TypeChecker {
                 Type::Array { element: e, size: es },
                 Type::Array { element: f, size: fs },
             ) => es == fs && self.slice_element_matches(e, f),
+            // Writable slice views are invariant in pointer mutability:
+            // widening `T*` to `const T*` inside a slice would allow storing a
+            // `const T*` into a `T*` slot.
+            (
+                Type::Pointer { is_mutable: false, .. },
+                Type::Pointer { is_mutable: true, .. },
+            ) => false,
             _ => self.is_assignable(expected, found),
         }
     }
@@ -3925,7 +3932,7 @@ impl TypeChecker {
             let message =
                 msg::raw_pointer_as_reference(to, *is_mutable, &found, place.as_deref(), is_argument);
             self.error(message, pointer.span);
-        } else if let Type::Pointer { is_mutable, inner, .. } = to
+        } else if let Type::Pointer { is_mutable, is_volatile, inner } = to
             && !matches!(inner.as_ref(), Type::Unknown)
             && let Some(reference) = self.held_reference(value)
         {
@@ -3935,11 +3942,60 @@ impl TypeChecker {
                 to,
                 inner,
                 !*is_mutable,
+                *is_volatile,
                 &found,
                 place.as_deref(),
                 is_argument,
             );
             self.error(message, reference.span);
+        } else if let Type::Tuple(target_items) = to {
+            if let ast::ExpressionKind::Tuple(exprs) = value.kind.as_ref() {
+                for (expr, target) in exprs.iter().zip(target_items) {
+                    self.reject_raw_pointer_in(expr, target, is_argument);
+                }
+            } else if let Some(found_ty) = value.ty.get().map(|ty| Type::from_ast(&ty)) {
+                self.reject_tuple_pointer_mismatch(&found_ty, to, value.span, is_argument);
+            }
+        }
+    }
+
+    fn reject_tuple_pointer_mismatch(
+        &mut self,
+        found: &Type,
+        target: &Type,
+        span: Span,
+        is_argument: bool,
+    ) {
+        match (found, target) {
+            (Type::Tuple(found_items), Type::Tuple(target_items)) => {
+                for (found_item, target_item) in found_items.iter().zip(target_items) {
+                    self.reject_tuple_pointer_mismatch(found_item, target_item, span, is_argument);
+                }
+            }
+            (
+                Type::Reference { .. },
+                Type::Pointer { is_mutable, is_volatile, inner },
+            ) if !matches!(inner.as_ref(), Type::Unknown) => {
+                let message = msg::reference_as_raw_pointer(
+                    target,
+                    inner,
+                    !*is_mutable,
+                    *is_volatile,
+                    found,
+                    None,
+                    is_argument,
+                );
+                self.error(message, span);
+            }
+            (
+                Type::Pointer { .. },
+                Type::Reference { is_mutable, inner },
+            ) if !matches!(inner.as_ref(), Type::Unknown) => {
+                let message =
+                    msg::raw_pointer_as_reference(target, *is_mutable, found, None, is_argument);
+                self.error(message, span);
+            }
+            _ => {}
         }
     }
 
@@ -3961,6 +4017,7 @@ impl TypeChecker {
             }
             E::Block(block) => return tail(block),
             E::Match { arms, .. } => return arms.iter().find_map(|arm| self.held_reference(&arm.body)),
+            E::UnwrapOr { fallback, .. } => return self.held_reference(fallback),
             E::Move(inner) | E::Comptime(inner) => return self.held_reference(inner),
             _ => {}
         }

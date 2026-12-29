@@ -233,11 +233,17 @@ pub fn reference_as_raw_pointer(
     target: &impl Display,
     inner: &impl Display,
     is_const: bool,
+    is_volatile: bool,
     reference: &impl Display,
     place: Option<&str>,
     is_argument: bool,
 ) -> String {
-    let target_ptr = if is_const { format!("Ptr<const {inner}>") } else { format!("Ptr<{inner}>") };
+    let target_ptr = match (is_const, is_volatile) {
+        (true, true) => format!("Ptr<const volatile {inner}>"),
+        (true, false) => format!("Ptr<const {inner}>"),
+        (false, true) => format!("Ptr<volatile {inner}>"),
+        (false, false) => format!("Ptr<{inner}>"),
+    };
     let written = place.map_or_else(|| format!("{target_ptr}(reference)"), |place| format!("{target_ptr}({place})"));
     let change = if is_argument { "the parameter or the argument" } else { "one of the two types" };
     format!(

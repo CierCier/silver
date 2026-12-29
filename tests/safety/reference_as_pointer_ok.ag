@@ -17,5 +17,8 @@ i32 main() {
     const i64* const_from_ref = Ptr<const i64>(r);
     if (*from_ref != 42 || *const_from_ref != 42) { return 3; }
     if (read_mut(Ptr<i64>(r)) != 42 || read_ptr(Ptr<const i64>(r)) != 42) { return 4; }
+    i64* maybe = null;
+    i64* fallback = maybe ? &n;
+    if (*fallback != 42) { return 5; }
     return 0;
 }
