@@ -57,21 +57,38 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let is_monomorph = (0..=9).any(|d| fn_name.contains(&format!("__{d}_")))
             || crate::semantic::monomorph::is_monomorph_instance(attributes);
         if is_monomorph {
-            function.set_linkage(Linkage::LinkOnceODR);
-            // COFF has no dedup for bare weak symbols: without an explicit COMDAT,
-            // every object keeps its own `.weak.<name>.*` copy and the link fails
-            // with duplicate symbols. An `any` COMDAT deduplicates on COFF exactly
-            // like linkonce_odr does on ELF (this is what Clang emits for C++
-            // inline functions).
-            let comdat = self.module.get_or_insert_comdat(fn_name);
-            comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
-            function.as_global_value().set_comdat(comdat);
+            self.set_shared_linkage(function, Linkage::LinkOnceODR);
         } else if Self::is_private(visibility)
             && !(self.emit_bt_tables && matches!(fn_name, "main" | "__silver_main"))
         {
             function.set_linkage(Linkage::Internal);
         } else {
             function.set_linkage(Linkage::External);
+        }
+    }
+
+    /// Lets the linker keep one of several identical definitions of `function`.
+    fn set_shared_linkage(&self, function: FunctionValue<'ctx>, linkage: Linkage) {
+        function.set_linkage(linkage);
+        // COFF has no dedup for bare weak symbols: without an explicit COMDAT,
+        // every object keeps its own `.weak.<name>.*` copy and the link fails
+        // with duplicate symbols. An `any` COMDAT deduplicates on COFF exactly
+        // like linkonce_odr does on ELF (this is what Clang emits for C++
+        // inline functions).
+        let comdat = self.module.get_or_insert_comdat(function.get_name().to_str().unwrap_or(""));
+        comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
+        function.as_global_value().set_comdat(comdat);
+    }
+
+    /// Shares the exported method `symbol` of an impl such as `impl Box<Item>`.
+    /// Importers get that impl as a template and emit the method too, and COFF
+    /// rejects a strong definition next to theirs. Weak rather than linkonce:
+    /// the module's object must keep a method that the module does not call.
+    pub(crate) fn share_definition(&self, symbol: &str) {
+        if let Some(function) = self.module.get_function(symbol)
+            && function.get_linkage() == Linkage::External
+        {
+            self.set_shared_linkage(function, Linkage::WeakODR);
         }
     }
 

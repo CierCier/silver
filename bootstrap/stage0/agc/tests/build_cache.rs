@@ -15,10 +15,10 @@ fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(bytes)
 }
 
-/// A command for `compiler` run from `project`.
+/// A command for `compiler` run from `project`, with std from this checkout.
 fn agc(project: &Project, args: &[&str]) -> Command {
     let mut command = Command::new(&project.compiler);
-    command.current_dir(&project.root).args(args);
+    command.current_dir(&project.root).env("SILVER_SYSROOT", checkout()).args(args);
     command
 }
 
@@ -1512,6 +1512,56 @@ i32 main() {
         assert_success(&run, &format!("{cache:?}"));
         assert_eq!(String::from_utf8_lossy(&run.stdout), "named Box { value: 1 } pair\n", "{cache:?}");
     }
+}
+
+/// Importers and the module both define these methods, and the linker has to
+/// keep one. `unused` is called by no object, and the module still has it.
+#[test]
+fn methods_of_an_imported_impl_for_a_concrete_type_link_once() {
+    let project = Project::new("concrete-impl");
+    project.write(
+        "helper.ag",
+        r#"import std.mem;
+struct Item { i64 n; }
+struct Box<T> { T value; }
+i64 dropped;
+i64 log() { return dropped; }
+trait Peek { i64 peek(&self); }
+impl Box<Item> {
+    i64 pick(&self, i64 more) { return self.value.n + more; }
+    i64 unused(&self) { return 0; }
+}
+impl Peek for Box<Item> { i64 peek(&self) { return self.value.n + 2; } }
+impl Drop for Box<Item> { void drop(*self) { dropped = dropped + 1; } }
+i64 own() { Box<Item> b = { .value = { .n = 1 } }; return b.pick(1) + b.peek(); }
+"#,
+    );
+    project.write(
+        "other.ag",
+        "import helper;\ni64 other() { Box<Item> b = { .value = { .n = 1 } }; return b.pick(1) + b.peek(); }\n",
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+import other;
+i32 main() {
+    {
+        Box<Item> b = { .value = { .n = 1 } };
+        if (b.pick(1) + b.peek() + other() + own() != 15) { return 1; }
+    }
+    return log() == 3 ? 0 : 2;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+    let emit = ["build", "helper.ag", "--emit=obj", "-O2", "--no-cache", "-o", "helper.o"];
+    assert_success(&agc(&project, &emit).output().unwrap(), "module object");
+    let object = std::fs::read(project.path("helper.o")).unwrap();
+    assert!(object.windows(17).any(|name| name == b"Box__Item__unused"), "the module lost an exported method");
 }
 
 #[test]

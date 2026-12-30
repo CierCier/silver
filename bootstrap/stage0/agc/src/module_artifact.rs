@@ -1123,7 +1123,9 @@ fn array_symbol_owner(ty: &ast::Type) -> Option<String> {
     }
 }
 
-fn is_type_or_named_generic(ty: &ast::Type) -> bool {
+/// Whether an impl of `ty` is published as a template even if it has no type
+/// parameters of its own, as `impl Box<Item>`.
+pub(crate) fn is_type_or_named_generic(ty: &ast::Type) -> bool {
     match ty.kind.as_ref() {
         ast::TypeKind::Named(named) => named.generics.is_some(),
         ast::TypeKind::Pointer(ptr) => is_type_or_named_generic(&ptr.inner),
