@@ -1045,6 +1045,12 @@ pub fn packed_holds_aligned(name: &str, field: &impl Display) -> String {
     )
 }
 
+pub fn packed_field_too_generic(name: &str, field: &impl Display, types: usize, size: usize) -> String {
+    format!(
+        "cannot check that packed struct '{name}' can hold {field}: it holds more than {types} generic types, or one built from more than {size}"
+    )
+}
+
 pub fn aligned_struct_undefined(name: &str) -> String {
     format!("a field type of the aligned struct '{name}' is not fully defined")
 }

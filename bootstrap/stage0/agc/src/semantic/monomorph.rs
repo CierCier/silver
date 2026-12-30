@@ -246,7 +246,7 @@ fn method_instance(owner: &Type, name: &str, declared: Span) -> String {
 }
 
 /// The number of types that `ty` is built from, itself included.
-fn type_size(ty: &Type) -> usize {
+pub(crate) fn type_size(ty: &Type) -> usize {
     let sum = |items: &[Type]| items.iter().map(type_size).sum::<usize>();
     1 + match ty {
         Type::Named { generics: items, .. } | Type::Tuple(items) => sum(items),
@@ -1822,7 +1822,10 @@ fn build_mapping_from_generics(
 ) -> HashMap<String, Type> {
     let mut mapping = HashMap::default();
     if let Some(generics) = generics {
-        for (param, arg) in generics.params.iter().zip(args.iter()) {
+        // A written type leaves lifetimes out, so they take no argument.
+        let is_lifetime = |param: &&ast::GenericParam| matches!(param, ast::GenericParam::Lifetime(_));
+        let params = generics.params.iter().filter(|param| !is_lifetime(param));
+        for (param, arg) in params.zip(args.iter()) {
             if let ast::GenericParam::Type(type_param) = param {
                 mapping.insert(type_param.name.name.clone(), arg.clone());
             }

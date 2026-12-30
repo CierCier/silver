@@ -9,7 +9,7 @@ use crate::module_artifact::{
 use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
 use crate::semantic::methods::{method_declaration, method_type_params};
-use crate::semantic::monomorph::{Lineage, MonomorphRequest};
+use crate::semantic::monomorph::{Lineage, MonomorphRequest, type_size};
 use crate::semantic::send_check::{self, DefView};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::traits::validate_traits_with_imports;
@@ -506,6 +506,15 @@ struct TraitImpl {
     associated: Vec<(String, Type)>,
 }
 
+/// Bounds the search through the types that a type holds in place. Only
+/// generic types can go on without end, such as a `G<T>` that holds a
+/// `G<G<T>>`.
+const MAX_GENERIC_TYPES_IN_PLACE: usize = 4096;
+
+/// The largest generic type in that search. A type that never ends can double
+/// at each step.
+const MAX_IN_PLACE_TYPE_SIZE: usize = 512;
+
 #[derive(Debug, Clone)]
 struct StructDef {
     type_params: Vec<String>,
@@ -521,6 +530,8 @@ struct StructDef {
     packed: bool,
     /// Marked `#[align(n)]`.
     aligned: bool,
+    /// The index in `imported_modules` of the module that this came from.
+    module: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -534,6 +545,8 @@ struct EnumDef {
     backing_type: ast::PrimitiveType,
     variants: HashMap<String, VariantInfo>,
     type_params: Vec<String>,
+    /// The index in `imported_modules` of the module that this came from.
+    module: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,8 +643,8 @@ impl TypeChecker {
 
     pub fn with_imported_modules(mut self, modules: &[ModuleArtifact]) -> Self {
         self.imported_modules = modules.to_vec();
-        for module in modules {
-            self.ingest_module(module);
+        for (index, module) in modules.iter().enumerate() {
+            self.ingest_module(index, module);
         }
         self
     }
@@ -863,7 +876,7 @@ impl TypeChecker {
         &self.scrutinee_types
     }
 
-    fn ingest_module(&mut self, module: &ModuleArtifact) {
+    fn ingest_module(&mut self, index: usize, module: &ModuleArtifact) {
         if !self
             .imported_source_hashes
             .insert(module.source_hash_fnv1a64)
@@ -873,8 +886,8 @@ impl TypeChecker {
         for export in &module.exports {
             match export.kind {
                 ExportKind::Function => self.ingest_function(export),
-                ExportKind::Struct => self.ingest_struct(export),
-                ExportKind::Enum => self.ingest_enum(export),
+                ExportKind::Struct => self.ingest_struct(index, export),
+                ExportKind::Enum => self.ingest_enum(index, export),
                 ExportKind::Trait => {
                     self.imported_traits.insert(export.name.clone());
                 }
@@ -999,7 +1012,7 @@ impl TypeChecker {
         }
     }
 
-    fn ingest_struct(&mut self, export: &ModuleExport) {
+    fn ingest_struct(&mut self, module: usize, export: &ModuleExport) {
         self.imported_types.insert(export.name.clone());
         let fields: HashMap<_, _> = export
             .fields
@@ -1029,6 +1042,7 @@ impl TypeChecker {
                     aligned: export
                         .layout
                         .is_some_and(|layout| layout.declared_align.is_some()),
+                    module: Some(module),
                 },
             );
         }
@@ -1042,7 +1056,7 @@ impl TypeChecker {
         }
     }
 
-    fn ingest_enum(&mut self, export: &ModuleExport) {
+    fn ingest_enum(&mut self, module: usize, export: &ModuleExport) {
         self.imported_types.insert(export.name.clone());
         let backing_type = export
             .enum_backing_type
@@ -1079,6 +1093,7 @@ impl TypeChecker {
                 backing_type,
                 variants,
                 type_params: export.type_params.clone(),
+                module: Some(module),
             },
         );
     }
@@ -1145,6 +1160,7 @@ impl TypeChecker {
                             thread_safe: has(|attributes| attributes.safe),
                             packed: has(|attributes| attributes.packed),
                             aligned: has(|attributes| attributes.align.is_some()),
+                            module: None,
                         },
                     );
                 }
@@ -6554,8 +6570,10 @@ impl TypeChecker {
                 ast::ItemKind::Enum(item) => ("enum", &item.name),
                 _ => continue,
             };
-            let fields = self.value_field_types(&name.name, &[]);
-            if self.holds_in_place(fields, |inner| inner == name.name) {
+            let fields = self.value_field_types(std::slice::from_ref(&name.name), &[]);
+            // The type that never ends is itself reported.
+            let is_same = |path: &[String]| self.private_import(path).is_none() && path.last() == Some(&name.name);
+            if self.holds_in_place(fields, is_same) == Some(true) {
                 self.error(msg::type_contains_itself(kind, &name.name), name.span);
             }
         }
@@ -6584,10 +6602,23 @@ impl TypeChecker {
     /// The error for a field of type `ty` in the struct `name`, if that struct
     /// is packed and the field holds a struct with `#[align]`.
     pub(crate) fn misaligned_field(&self, name: &str, ty: Type) -> Option<String> {
-        let is_aligned = |inner: &str| self.struct_defs.get(inner).is_some_and(|def| def.aligned);
-        let is_packed = self.struct_defs.get(name).is_some_and(|def| def.packed);
-        (is_packed && self.holds_in_place(vec![ty.clone()], is_aligned))
-            .then(|| msg::packed_holds_aligned(name, &ty))
+        if !self.struct_defs.get(name).is_some_and(|def| def.packed) {
+            return None;
+        }
+        let is_aligned = |path: &[String]| match self.private_import(path) {
+            Some((_, export)) => export.layout.is_some_and(|layout| layout.declared_align.is_some()),
+            None => path.last().and_then(|name| self.struct_defs.get(name)).is_some_and(|def| def.aligned),
+        };
+        match self.holds_in_place(vec![ty.clone()], is_aligned) {
+            Some(false) => None,
+            Some(true) => Some(msg::packed_holds_aligned(name, &ty)),
+            None => Some(msg::packed_field_too_generic(
+                name,
+                &ty,
+                MAX_GENERIC_TYPES_IN_PLACE,
+                MAX_IN_PLACE_TYPE_SIZE,
+            )),
+        }
     }
 
     /// Whether a generic struct is packed.
@@ -6596,30 +6627,27 @@ impl TypeChecker {
     }
 
     /// Whether a value of one of the types in `pending` holds, in place, a
-    /// struct or enum whose name `matches`.
-    fn holds_in_place(&self, mut pending: Vec<Type>, matches: impl Fn(&str) -> bool) -> bool {
-        // Bounds the search through generic instantiations that keep growing,
-        // such as `G<G<T>>`; the type that grows is itself reported.
-        const MAX_VISITED: usize = 4096;
+    /// struct or enum whose path `matches`. `None` if the search reached
+    /// `MAX_GENERIC_TYPES_IN_PLACE` or `MAX_IN_PLACE_TYPE_SIZE` before a match.
+    fn holds_in_place(&self, mut pending: Vec<Type>, matches: impl Fn(&[String]) -> bool) -> Option<bool> {
         let mut visited = HashSet::default();
+        let mut generic_types = 0;
         while let Some(ty) = pending.pop() {
-            if visited.len() >= MAX_VISITED {
-                break;
-            }
             match ty {
-                Type::Named { path, generics } => {
-                    let Some(last) = path.last() else { continue };
-                    if matches(last) {
-                        return true;
+                Type::Named { ref path, ref generics } => {
+                    if matches(path) {
+                        return Some(true);
                     }
-                    let key = Type::Named {
-                        path: path.clone(),
-                        generics: generics.clone(),
+                    if !visited.insert(ty.to_string()) {
+                        continue;
                     }
-                    .to_string();
-                    if visited.insert(key) {
-                        pending.extend(self.value_field_types(last, &generics));
+                    generic_types += usize::from(!generics.is_empty());
+                    if generic_types > MAX_GENERIC_TYPES_IN_PLACE
+                        || (!generics.is_empty() && type_size(&ty) > MAX_IN_PLACE_TYPE_SIZE)
+                    {
+                        return None;
                     }
+                    pending.extend(self.value_field_types(path, generics));
                 }
                 Type::Array { element, .. } | Type::Optional { inner: element } => {
                     pending.push(*element);
@@ -6628,16 +6656,58 @@ impl TypeChecker {
                 _ => {}
             }
         }
-        false
+        Some(false)
     }
 
-    /// Returns the field or payload types that struct or enum `name`
+    /// The private struct or enum that `path` names, with the index of its
+    /// module. Only `with_private_types` makes such a path, as source cannot
+    /// name the type.
+    fn private_import(&self, path: &[String]) -> Option<(usize, &ModuleExport)> {
+        let [module, name] = path else { return None };
+        let module = module.parse().ok()?;
+        Some((module, self.private_type_of(module, name)?))
+    }
+
+    fn private_type_of(&self, module: usize, name: &str) -> Option<&ModuleExport> {
+        self.imported_modules.get(module)?.internal_exports.iter().find(|export| {
+            export.name == name && matches!(export.kind, ExportKind::Struct | ExportKind::Enum)
+        })
+    }
+
+    /// `ty` as a declaration in `module` writes it, with the module's index in
+    /// the path of each private type: other modules can use the same name.
+    fn with_private_types(&self, module: usize, params: &[String], ty: &Type) -> Type {
+        ty.rewrite(&mut |part| match part {
+            Type::Named { path, generics } => {
+                let [name] = path.as_slice() else { return None };
+                if params.contains(name) {
+                    return None;
+                }
+                self.private_type_of(module, name)?;
+                let arguments = generics.iter().map(|ty| self.with_private_types(module, params, ty));
+                Some(Type::Named {
+                    path: vec![module.to_string(), name.clone()],
+                    generics: arguments.collect(),
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// Returns the field or payload types that the struct or enum at `path`
     /// instantiated with `arguments` stores inline. Unknown names have none.
     /// Parameters without an argument become `Type::Unknown`, so a parameter
     /// never names an unrelated type that it shadows.
-    fn value_field_types(&self, name: &str, arguments: &[Type]) -> Vec<Type> {
-        let (params, fields) = if let Some(def) = self.struct_defs.get(name) {
+    fn value_field_types(&self, path: &[String], arguments: &[Type]) -> Vec<Type> {
+        let Some(name) = path.last() else { return Vec::new() };
+        let (module, params, mut fields) = if let Some((module, export)) = self.private_import(path) {
+            let fields = export.fields.iter().map(|field| &field.type_key);
+            let payloads = export.enum_variants.iter().flat_map(|variant| &variant.payload_types);
+            let types = fields.chain(payloads).filter_map(|key| Type::from_canonical_key(key).ok());
+            (Some(module), &export.type_params, types.collect())
+        } else if let Some(def) = self.struct_defs.get(name) {
             (
+                def.module,
                 &def.type_params,
                 def.fields.values().cloned().collect::<Vec<_>>(),
             )
@@ -6647,10 +6717,15 @@ impl TypeChecker {
                 .values()
                 .flat_map(|variant| variant.payload.iter().map(Type::from_ast))
                 .collect();
-            (&def.type_params, payloads)
+            (def.module, &def.type_params, payloads)
         } else {
             return Vec::new();
         };
+        if let Some(module) = module {
+            for field in &mut fields {
+                *field = self.with_private_types(module, params, field);
+            }
+        }
         let mapping = params
             .iter()
             .cloned()
@@ -6751,6 +6826,7 @@ impl TypeChecker {
             backing_type: choose_enum_backing_type(min_value, max_value),
             variants,
             type_params: Self::type_param_names(enum_item.generics.as_ref()).collect(),
+            module: None,
         })
     }
 
@@ -7800,6 +7876,32 @@ mod tests {
         assert!(type_errors_in(accepted).is_empty(), "{:?}", type_errors_in(accepted));
         let rejected = "void sink(u8* p) {}\nvoid f(u8* m) { const u8* p = m; sink(p); }\n";
         assert!(!type_errors_in(rejected).is_empty(), "sink(p) should be rejected");
+    }
+
+    #[test]
+    fn a_packed_field_is_checked_to_its_last_type() {
+        // 20,000 types, and only the innermost level holds the aligned one.
+        let mut source = String::from("#[align(16)] struct Aligned { u8 a; }\nstruct W0 { Aligned held; }\n");
+        for level in 1..=20 {
+            let mut fields = format!("W{} inner;", level - 1);
+            for leaf in 0..1000 {
+                source.push_str(&format!("struct L{level}_{leaf} {{ u8 a; }}\n"));
+                fields.push_str(&format!(" L{level}_{leaf} leaf{leaf};"));
+            }
+            source.push_str(&format!("struct W{level} {{ {fields} }}\n"));
+        }
+        source.push_str("#[packed] struct P { W20 held; }\ni32 main() { return 0; }\n");
+        let field = crate::types::Type::Named { path: vec!["W20".to_string()], generics: Vec::new() };
+        assert_eq!(type_errors_in(&source), [msg::packed_holds_aligned("P", &field)]);
+
+        // `G` never ends, which is an error of its own.
+        for next in ["G<G<T>>", "G<[T, T]>"] {
+            let endless = type_errors_in(&format!(
+                "struct G<T> {{ u8 a; {next} next; }}\n#[packed] struct P {{ G<i64> held; }}\ni32 main() {{ return 0; }}\n",
+            ));
+            assert!(endless.iter().any(|error| error.starts_with("cannot check that packed struct 'P'")), "{endless:?}");
+            assert!(endless.contains(&msg::type_contains_itself("struct", "G")), "{endless:?}");
+        }
     }
 
     #[test]

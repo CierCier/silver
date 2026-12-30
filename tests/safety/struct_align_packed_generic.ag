@@ -2,6 +2,7 @@
 // error: packed struct 'Local' cannot hold Aligned
 // error: packed struct 'Global' cannot hold Aligned
 // error: packed struct 'Field' cannot hold Aligned
+// error: packed struct 'Borrowed' cannot hold Aligned
 // error: packed struct 'Body' cannot hold [Aligned, u8]
 //
 // The type arguments decide whether a packed generic struct can keep the
@@ -23,6 +24,10 @@ struct Holder<T> { Field<T> field; }
 #[packed]
 struct Body<T> { u8 tag; [T, u8] value; }
 
+// A lifetime takes no type argument.
+#[packed]
+struct Borrowed<'a, T> { u8 tag; T value; }
+
 Global<Aligned> g_global;
 
 i64 body_size<T>(T value) {
@@ -34,6 +39,7 @@ i32 main() {
     Local<i64> fine = { .tag = 1, .value = 2 };
     Local<Aligned> bad = { .tag = 1, .value = { .a = 1, .b = 2 } };
     Holder<Aligned>* holder = null;
-    if (holder != null || body_size(bad.value) == 0) { return 1; }
+    Borrowed<Aligned>* borrowed = null;
+    if (borrowed != null || holder != null || body_size(bad.value) == 0) { return 1; }
     return bad.value.b - (i32)fine.value;
 }

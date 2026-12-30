@@ -864,6 +864,56 @@ fn cached_modules_keep_private_declarations_out_of_reach() {
     }
 }
 
+/// An importer cannot name `Hidden`, and still has to know what `Wrapper` holds.
+#[test]
+fn a_packed_struct_cannot_hold_a_private_aligned_one() {
+    let p = Project::new("private-align");
+    p.write(
+        "helper.ag",
+        "#[align(16)] private struct Hidden { u8 a; }\n\
+         private struct Middle<T> { T held; }\n\
+         private enum Choice { None; Some(Hidden); }\n\
+         struct Wrapper { private Hidden hidden; }\n\
+         struct Deep { private Middle<Hidden> middle; }\n\
+         struct Chosen { private Choice choice; }\n\
+         struct Plain { private Middle<u8> middle; }\n",
+    );
+    p.write(
+        "main.ag",
+        "import helper;\n\
+         #[packed] struct P { u8 tag; Wrapper value; }\n\
+         #[packed] struct Q { u8 tag; Deep value; }\n\
+         #[packed] struct R { u8 tag; Chosen value; }\n\
+         #[packed] struct Fine { u8 tag; Plain value; }\n\
+         i32 main() { return 0; }\n",
+    );
+    let check = |case: &str| {
+        let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+        let stderr = text(&output.stderr);
+        assert!(!output.status.success(), "{case}: {stderr}");
+        for (packed, field) in [("P", "Wrapper"), ("Q", "Deep"), ("R", "Chosen")] {
+            let message = format!("packed struct '{packed}' cannot hold {field}");
+            assert!(stderr.contains(&message), "{case}: {stderr}");
+        }
+        assert!(!stderr.contains("'Fine"), "{case}: {stderr}");
+    };
+    check("source");
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    check("module");
+
+    // Each module and the importer can have a type called `Hidden`.
+    p.write("other.ag", "private struct Hidden { u8 a; }\nstruct Other { private Hidden hidden; }\n");
+    let emit = ["build", "other.ag", "--emit=module", "--no-cache", "-o", "other.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "other module");
+    std::fs::remove_file(p.path("other.ag")).unwrap();
+    let main = std::fs::read_to_string(p.path("main.ag")).unwrap();
+    let fine = "struct Hidden { u8 a; }\n#[packed] struct Fine2 { u8 tag; Other value; Hidden own; }\n";
+    p.write("main.ag", &format!("import other;\n{main}{fine}"));
+    check("same names");
+}
+
 #[test]
 fn a_module_preserves_private_field_visibility() {
     let p = Project::new("private-field");
