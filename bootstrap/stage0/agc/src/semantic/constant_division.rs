@@ -1,19 +1,23 @@
-//! Integer divisions that a constant divisor makes fail whenever they run.
+//! Integer divisions that a constant divisor makes fail whenever they run, and
+//! `for` ranges whose constant bounds are the wrong way round.
 //!
-//! The generated code stops on these at run time (`expr.divide`). This pass
-//! reports the ones the compiler can see. Code that a constant condition keeps
-//! from running is skipped, so `LIMIT == 0 ? 0 : n / LIMIT` is fine for any `LIMIT`.
+//! The generated code stops on the divisions at run time (`expr.divide`), and
+//! runs such a loop zero times. This pass reports the ones the compiler can
+//! see. Code that a constant condition keeps from running is skipped, so
+//! `LIMIT == 0 ? 0 : n / LIMIT` is fine for any `LIMIT`.
 
 use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, ProgramConsts, fold_const_int};
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::parser::ast::{self, BinaryOperator as Op, ExpressionKind as E, StatementKind};
 use crate::parser::visit::{Visit, walk_expression, walk_function, walk_local};
 use crate::semantic::const_generics::flow::pattern_names;
+use crate::semantic::typeck::TypeChecker;
 
 pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
     let mut finder = Finder {
         constants: ProgramConsts::new(program),
         locals: Vec::new(),
+        reachable: true,
         errors: Vec::new(),
     };
     program.items.iter().for_each(|item| finder.item(item));
@@ -22,6 +26,7 @@ pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
 
 struct Finder<'a> {
     constants: ProgramConsts<'a>,
+    reachable: bool,
     /// The locals in scope, innermost last, each with its value if it is a
     /// constant.
     locals: Vec<(&'a str, Option<ConstOperand>)>,
@@ -66,8 +71,17 @@ impl<'a> Finder<'a> {
     /// Runs `visit`, then forgets the locals it declared.
     fn scoped(&mut self, visit: impl FnOnce(&mut Self)) {
         let outer = self.locals.len();
+        let reachable = self.reachable;
         visit(self);
+        self.reachable = reachable;
         self.locals.truncate(outer);
+    }
+
+    fn branch(&mut self, possible: bool, visit: impl FnOnce(&mut Self)) {
+        self.scoped(|finder| {
+            finder.reachable &= possible;
+            visit(finder);
+        });
     }
 
     /// Whether `statement` stops the rest of its block from running, as
@@ -130,6 +144,88 @@ impl<'a> Finder<'a> {
             ));
         }
     }
+
+    fn check_range_pattern(
+        &mut self,
+        scrutinee_ty: &ast::Type,
+        start: &'a ast::Expression,
+        end: &'a ast::Expression,
+        inclusive: bool,
+        span: crate::lexer::Span,
+    ) {
+        let Some(shape) = ConstIntShape::primitive(scrutinee_ty) else {
+            return;
+        };
+        let (Some(lo), Some(hi)) = (self.value(start, shape), self.value(end, shape)) else {
+            return;
+        };
+        let empty = if shape.unsigned {
+            let lo_u = (lo as u128) & shape.mask();
+            let hi_u = (hi as u128) & shape.mask();
+            if inclusive { lo_u > hi_u } else { lo_u >= hi_u }
+        } else if inclusive {
+            lo > hi
+        } else {
+            lo >= hi
+        };
+        if !empty {
+            return;
+        }
+        let is_char = matches!(
+            scrutinee_ty.kind.as_ref(),
+            ast::TypeKind::Primitive(ast::PrimitiveType::Char)
+        ) || (matches!(
+            start.kind.as_ref(),
+            E::Literal(ast::Literal::Char(_))
+        ) && matches!(
+            end.kind.as_ref(),
+            E::Literal(ast::Literal::Char(_))
+        ));
+        let format_bound = |value: i128| {
+            if is_char
+                && let Ok(code) = u32::try_from((value as u128) & shape.mask())
+                && let Some(ch) = char::from_u32(code)
+            {
+                return format!("'{}'", ch.escape_default());
+            }
+            if shape.unsigned {
+                ((value as u128) & shape.mask()).to_string()
+            } else {
+                value.to_string()
+            }
+        };
+        let lo_text = format_bound(lo);
+        let hi_text = format_bound(hi);
+        self.errors.push(Diagnostic::error(
+            span,
+            msg::empty_range_pattern(&lo_text, &hi_text, inclusive),
+        ));
+    }
+
+    /// Reports `for i in 5..1`. Equal bounds are fine: `0..COUNT` may be empty.
+    fn check_for_range(&mut self, iterable: &ast::Expression) {
+        let E::Binary { left, operator, right } = iterable.kind.as_ref() else {
+            return;
+        };
+        if !operator.is_range() {
+            return;
+        }
+        let Some(shape) = iterable.ty.get().and_then(|ty| ConstIntShape::primitive(&ty)) else {
+            return;
+        };
+        let (Some(start), Some(end)) = (self.value(left, shape), self.value(right, shape)) else {
+            return;
+        };
+        let reversed = if shape.unsigned { start as u128 > end as u128 } else { start > end };
+        if reversed {
+            let source = |bound: &ast::Expression, value: i128| {
+                crate::lexer::slice_span(bound.span).unwrap_or_else(|| value.to_string())
+            };
+            let message =
+                msg::reversed_range(&source(left, start), TypeChecker::binary_operator_symbol(operator), &source(right, end));
+            self.errors.push(Diagnostic::error(iterable.span, message));
+        }
+    }
 }
 
 /// Whether `expr` holds a number that replaced the name of a const parameter.
@@ -187,8 +283,8 @@ impl<'a> Visit<'a> for Finder<'a> {
         self.scoped(|finder| {
             for statement in &block.statements {
                 finder.statement(statement);
-                if finder.ends_block(statement) {
-                    return;
+                if finder.reachable && finder.ends_block(statement) {
+                    finder.reachable = false;
                 }
             }
         });
@@ -212,41 +308,32 @@ impl<'a> Visit<'a> for Finder<'a> {
             E::If { condition, then_branch, else_branch } => {
                 self.expression(condition);
                 let known = self.condition(condition);
-                if known != Some(false) {
-                    self.block(then_branch);
-                }
-                if let Some(block) = else_branch
-                    && known != Some(true)
-                {
-                    self.block(block);
+                self.branch(known != Some(false), |f| f.block(then_branch));
+                if let Some(block) = else_branch {
+                    self.branch(known != Some(true), |f| f.block(block));
                 }
             }
             E::Ternary { condition, then_expr, else_expr } => {
                 self.expression(condition);
                 let known = self.condition(condition);
-                if known != Some(false) {
-                    self.expression(then_expr);
-                }
-                if known != Some(true) {
-                    self.expression(else_expr);
-                }
+                self.branch(known != Some(false), |f| f.expression(then_expr));
+                self.branch(known != Some(true), |f| f.expression(else_expr));
             }
             E::While { condition, body } => {
                 self.expression(condition);
-                if self.condition(condition) != Some(false) {
-                    self.block(body);
-                }
+                let possible = self.condition(condition) != Some(false);
+                self.branch(possible, |f| f.block(body));
             }
             E::For { init, condition, increment, body } => self.scoped(|finder| {
                 finder.local(init);
                 finder.expression(condition);
-                if finder.condition(condition) != Some(false) {
-                    finder.expression(increment);
-                    finder.block(body);
-                }
+                finder.reachable &= finder.condition(condition) != Some(false);
+                finder.expression(increment);
+                finder.block(body);
             }),
             E::ForIn { binding, iterable, body, .. } => {
                 self.expression(iterable);
+                self.check_for_range(iterable);
                 self.scoped(|finder| {
                     finder.declare(&binding.name, None);
                     finder.block(body);
@@ -254,7 +341,15 @@ impl<'a> Visit<'a> for Finder<'a> {
             }
             E::Match { expression, arms } => {
                 self.expression(expression);
+                let scrutinee_ty = expression.ty.get();
                 for arm in arms {
+                    if let ast::PatternKind::Range { start, end, inclusive } = &arm.pattern.kind {
+                        self.expression(start);
+                        self.expression(end);
+                        if let Some(ty) = scrutinee_ty.as_ref() {
+                            self.check_range_pattern(ty, start, end, *inclusive, arm.pattern.span);
+                        }
+                    }
                     self.scoped(|finder| {
                         finder.declare_pattern(&arm.pattern);
                         if let Some(guard) = &arm.guard {
@@ -270,29 +365,28 @@ impl<'a> Visit<'a> for Finder<'a> {
             }),
             E::Binary { left, operator: operator @ (Op::LogicalAnd | Op::LogicalOr), right } => {
                 self.expression(left);
-                if self.condition(left) != Some(*operator == Op::LogicalOr) {
-                    self.expression(right);
-                }
+                let possible = self.condition(left) != Some(*operator == Op::LogicalOr);
+                self.branch(possible, |f| f.expression(right));
             }
-            E::Binary { left, operator: Op::Divide | Op::Modulo, right } => {
+            E::Binary { left, operator: Op::Divide | Op::Modulo, right } if self.reachable => {
                 walk_expression(self, expression);
                 if let Some(ty) = expression.ty.get() {
                     self.check_division(left, right, &ty);
                 }
             }
-            E::Binary { left, operator: Op::DivideAssign | Op::ModuloAssign, right } => {
+            E::Binary { left, operator: Op::DivideAssign | Op::ModuloAssign, right } if self.reachable => {
                 walk_expression(self, expression);
                 if let Some(ty) = left.ty.get() {
                     self.check_division(left, right, &ty);
                 }
             }
-            E::Binary { operator: Op::LeftShift | Op::RightShift, right, .. } => {
+            E::Binary { operator: Op::LeftShift | Op::RightShift, right, .. } if self.reachable => {
                 walk_expression(self, expression);
                 if let Some(ty) = expression.ty.get() {
                     self.check_shift(right, &ty);
                 }
             }
-            E::Binary { left, operator: Op::LeftShiftAssign | Op::RightShiftAssign, right } => {
+            E::Binary { left, operator: Op::LeftShiftAssign | Op::RightShiftAssign, right } if self.reachable => {
                 walk_expression(self, expression);
                 if let Some(ty) = left.ty.get() {
                     self.check_shift(right, &ty);

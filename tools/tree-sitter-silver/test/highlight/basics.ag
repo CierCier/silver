@@ -76,3 +76,8 @@ Ptr<const u8> ptr_demo(Ptr<void> raw) {
 //           ^ constant.builtin
     return Ptr<const u8>(p);
 }
+
+bool in_range(i32 x) {
+    return match x { 1..=9: true, _: false };
+//                    ^^^ operator
+}

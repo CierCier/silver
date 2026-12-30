@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: use of uninitialized value 'lo'
+
+i32 main() {
+    i32 lo;
+    i32 hi = 10;
+    i32 x = 5;
+    return match x { lo..=hi: 1, _: 0 };
+}

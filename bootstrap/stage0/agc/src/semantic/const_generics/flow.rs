@@ -221,7 +221,12 @@ impl Engine {
                     self.tag_pattern(p, tag);
                 }
             }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+            PatternKind::Literal(_)
+            | PatternKind::Wildcard
+            | PatternKind::NegativeInteger(_)
+            | PatternKind::Nan
+            | PatternKind::Inf { .. }
+            | PatternKind::Range { .. } => {}
         }
     }
 
@@ -686,6 +691,11 @@ impl Engine {
                 for arm in arms {
                     self.tag_pattern(&mut arm.pattern, env.expansion);
                     let mut branch = prior.clone();
+                    if let PatternKind::Range { start, end, .. } = &mut arm.pattern.kind {
+                        self.expression(start, &mut branch)?;
+                        self.expression(end, &mut branch)?;
+                        prior.forget(&writes([], [start.as_ref(), end.as_ref()]));
+                    }
                     let mut names = vec![];
                     pattern_names(&arm.pattern, &mut names);
                     let saved = branch.save(names.iter().copied());

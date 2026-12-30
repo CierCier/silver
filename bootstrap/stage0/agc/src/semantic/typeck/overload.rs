@@ -819,7 +819,8 @@ impl TypeChecker {
 
     /// Whether `expr` contains a bare enum constructor (`Some`, `None`, `Ok`,
     /// `Err`) or an unspecialized `Optional.None` / `Result.Ok(...)` /
-    /// `Result.Err(...)` that needs the parameter's type to resolve.
+    /// `Result.Err(...)` that needs the parameter's type to resolve, or a
+    /// range of literals, which take their type from a `Range<T>` parameter.
     pub(super) fn needs_expected_type(expr: &ast::Expression) -> bool {
         use ast::ExpressionKind as E;
         let tail = |block: &ast::Block| match block.statements.last().map(|s| &s.kind) {
@@ -828,6 +829,9 @@ impl TypeChecker {
         };
         match expr.kind.as_ref() {
             E::Identifier(ident) => ident.name == "None",
+            E::Binary { left, operator, right } if operator.is_range() => {
+                Self::is_context_typed_literal(left) && Self::is_context_typed_literal(right)
+            }
             E::Call { function, .. } => matches!(
                 function.kind.as_ref(),
                 E::Identifier(ident) if matches!(ident.name.as_str(), "Some" | "Ok" | "Err")

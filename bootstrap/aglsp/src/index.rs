@@ -1037,6 +1037,10 @@ impl Walker<'_> {
                     self.pattern(data, from, None);
                 }
             }
+            PatternKind::Range { start, end, .. } => {
+                self.expression(start);
+                self.expression(end);
+            }
             PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
         }
     }

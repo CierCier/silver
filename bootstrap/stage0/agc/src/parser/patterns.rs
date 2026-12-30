@@ -140,6 +140,51 @@ impl<'t> Parser<'t> {
         self.nested(|p| p.pattern_parts(binds, true))
     }
 
+    /// Scans to the next arm/pattern separator, skipping balanced brackets, to
+    /// detect `..`, `..=`, or `...` without speculatively parsing a non-range
+    /// pattern as an expression.
+    fn has_range_operator(&self) -> bool {
+        let mut i = self.pos;
+        while i < self.end {
+            match self.tokens[i].kind {
+                Token::DotDot | Token::DotDotEq | Token::DotDotDot => return true,
+                Token::Comma | Token::Colon | Token::RightParen | Token::RightBrace | Token::Semicolon => break,
+                _ => i = self.close_of(i).unwrap_or(i) + 1,
+            }
+        }
+        false
+    }
+
+    fn range_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let first = self.pos;
+        let start_expr = self.nested(Self::unary)?;
+        if self.at(&Token::DotDotDot) {
+            return self.error(
+                "use '..' for an exclusive range or '..=' for an inclusive range, not '...'",
+            );
+        }
+        let inclusive = self.eat(&Token::DotDotEq);
+        if !inclusive {
+            self.expect(&Token::DotDot, "expected '..' or '..=' in range pattern")?;
+        }
+        if matches!(
+            self.peek(),
+            None | Some(Token::Colon | Token::Comma | Token::RightParen | Token::RightBrace)
+        ) {
+            let op = if inclusive { "..=" } else { ".." };
+            return self.error(format!("expected upper bound after '{op}' in range pattern"));
+        }
+        let end_expr = self.nested(Self::unary)?;
+        Ok(Pattern {
+            kind: PatternKind::Range {
+                start: Box::new(start_expr),
+                end: Box::new(end_expr),
+                inclusive,
+            },
+            span: self.span_from(first),
+        })
+    }
+
     fn pattern_parts(
         &mut self,
         binds: &mut Vec<TupleBind>,
@@ -148,6 +193,9 @@ impl<'t> Parser<'t> {
         let Some(token) = self.peek() else {
             return self.error("expected match pattern");
         };
+        if self.has_range_operator() {
+            return self.range_pattern();
+        }
         if *token == Token::LeftBracket {
             return self.tuple_bind(false, binds);
         }
@@ -189,11 +237,6 @@ impl<'t> Parser<'t> {
                     "expected numeric literal or 'inf' after '-' in match pattern",
                 ),
             };
-        }
-        if let Token::IntLiteral(_) = *token
-            && matches!(self.peek(), Some(Token::DotDot | Token::DotDotDot))
-        {
-            return self.error("range patterns are not supported yet; use a match guard");
         }
         if let Some(literal) = Self::literal(token) {
             return Ok(Pattern {

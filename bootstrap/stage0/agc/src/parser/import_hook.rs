@@ -24,6 +24,9 @@ const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
     ("Error", &["Err"], &["std", "error"]),
 ];
 
+/// The types of `std.range`, which range values and these names import.
+const RANGE_TYPES: [&str; 4] = ["Range", "RangeInclusive", "RangeRev", "RangeInclusiveRev"];
+
 /// The std module each builtin macro expands into.
 const MACRO_MODULES: [(&[&str], &[&str]); 5] = [
     (&["print", "println", "eprint", "eprintln", "fprint", "sprint", "format", "dbg"], &["std", "io"]),
@@ -166,6 +169,13 @@ impl<'a> FileImportResolverHook<'a> {
 
         self.lower_program_recursive(program, base_dir)?;
 
+        // Before the casts below, so that they see what `std.range` uses.
+        let defines_range = RANGE_TYPES.iter().any(|name| defines_type(&program.items, name) || self.module_defines_type(name));
+        if !defines_range && uses_range(&program.items) {
+            let lowered = self.lower_synthesized_import(synthesized_import(&["std", "range"]), base_dir)?;
+            program.items.splice(0..0, lowered.items);
+        }
+
         // Collect cast calls after conditional expansion and source-inlined
         // imports so active `@cfg` blocks and source-imported items pull in
         // their text/float/String helpers and `Result`/`CastError` too.
@@ -210,12 +220,7 @@ impl<'a> FileImportResolverHook<'a> {
         let checked_math = calls.1;
         let mut post_auto_modules: Vec<&[&str]> = Vec::new();
         for ((enum_name, _, module), used) in CONSTRUCTOR_MODULES.iter().zip(used_types) {
-            let imports_define_it = self.module_imports.iter().any(|(_, artifact)| {
-                artifact.exports.iter().any(|export| {
-                    export.name == *enum_name
-                        && matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
-                })
-            });
+            let imports_define_it = self.module_defines_type(enum_name);
             let imports_use_it = *enum_name != "Error" && self.module_imports.iter().any(|(_, artifact)| {
                 artifact.exports.iter().any(|export| {
                     export.signature.contains(enum_name)
@@ -289,6 +294,17 @@ impl<'a> FileImportResolverHook<'a> {
             diagnostics: self.diagnostics,
         })
     }
+
+    /// Whether a precompiled module that was imported exports a type `name`.
+    fn module_defines_type(&self, name: &str) -> bool {
+        self.module_imports.iter().any(|(_, artifact)| {
+            artifact.exports.iter().any(|export| {
+                export.name == name
+                    && matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+            })
+        })
+    }
+
     /// Close the dependency cone: every transitive dependency named by a
     /// collected artifact must itself be present, either as source (inlined
     /// items) or as an artifact (signatures). Without this, a unit that
@@ -802,6 +818,13 @@ fn uses_type_or_constructor(items: &[ast::Item], names: &[&str]) -> bool {
     })
 }
 
+/// True when `items` hold a range value or name one of its types.
+fn uses_range(items: &[ast::Item]) -> bool {
+    uses(items, &RANGE_TYPES, true, |_, expression| {
+        matches!(expression, ast::ExpressionKind::Binary { operator, .. } if operator.is_range())
+    })
+}
+
 fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
     uses(items, macro_names, false, |names, expression| {
         matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
@@ -880,6 +903,16 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 
     fn expression(&mut self, expression: &'a ast::Expression) {
+        // The range of `for x in a..b` is no value: the loop counts by itself.
+        if let ast::ExpressionKind::ForIn { iterable, body, .. } = expression.kind.as_ref()
+            && let ast::ExpressionKind::Binary { left, operator, right } = iterable.kind.as_ref()
+            && operator.is_range()
+        {
+            self.expression(left);
+            self.expression(right);
+            self.block(body);
+            return;
+        }
         self.found |= (self.hit)(self.names, expression.kind.as_ref());
         if !self.found {
             walk_expression(self, expression);
@@ -921,6 +954,25 @@ mod tests {
         let local = items("struct vec { i64 n; }\ni64 f(vec v) { vec w = v; return @size(vec) + w.n; }");
         assert!(!uses_macro(&local, &["vec"]));
         assert!(uses_macro(&items("void f() { let v = @vec(1); }"), &["vec"]));
+    }
+
+    #[test]
+    fn only_a_range_value_or_type_uses_std_range() {
+        for source in [
+            "void f() { let r = 0..10; }",
+            "void f() { let n = (0..=10).contains(3); }",
+            "void f() { for i in (0..10).reverse() {} }",
+            "void f() { for i in 0..3 { g(1..=5); } }",
+            "void f(RangeInclusive<i32> r) {}",
+        ] {
+            assert!(uses_range(&items(source)), "{source}");
+        }
+        for source in [
+            "void f() { for i in 0..10 {} for c in 'a'..='z' {} }",
+            "void f() { let e = Failure.Range(1, 9); }",
+        ] {
+            assert!(!uses_range(&items(source)), "{source}");
+        }
     }
 
     #[test]

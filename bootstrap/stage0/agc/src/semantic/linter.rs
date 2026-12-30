@@ -263,6 +263,10 @@ impl<'ast> Visit<'ast> for Linter<'_> {
             ast::ExpressionKind::Match { expression, arms } => {
                 self.expression(expression);
                 for arm in arms {
+                    if let ast::PatternKind::Range { start, end, .. } = &arm.pattern.kind {
+                        self.expression(start);
+                        self.expression(end);
+                    }
                     self.push_scope();
                     if let ast::PatternKind::Identifier(ident) = &arm.pattern.kind {
                         self.add_binding(&ident.name, ident.span, false);

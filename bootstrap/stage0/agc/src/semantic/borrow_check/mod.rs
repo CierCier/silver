@@ -2439,6 +2439,9 @@ impl<'a> Walker<'a> {
         let ty = self.ty(scrutinee);
         let mut merged = State::default();
         for arm in arms {
+            for bound in arm.pattern.bounds() {
+                self.effects(state, bound);
+            }
             let mut branch = state.clone();
             self.push_scope();
             self.bind_pattern(&mut branch, &arm.pattern, &ty, &roots);

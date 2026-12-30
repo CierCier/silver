@@ -2369,19 +2369,12 @@ impl TypeChecker {
             } => {
                 self.push_scope();
                 let item_ty = match iterable.kind.as_ref() {
-                    ast::ExpressionKind::Binary {
-                        left,
-                        operator: ast::BinaryOperator::Range,
-                        right,
-                    } => {
-                        let (left_ty, right_ty) = self.check_range_bounds(left, right);
-                        if self.range_bounds_agree(&left_ty, &right_ty, expr.span) {
-                            // A for-in range is typed by its bounds.
-                            set_expression_type(iterable, left_ty.clone());
-                            left_ty
-                        } else {
-                            Type::Unknown
-                        }
+                    ast::ExpressionKind::Binary { left, operator, right } if operator.is_range() => {
+                        // Code generation counts from bound to bound, without
+                        // a `Range`, so the range has the type of its bounds.
+                        let element = self.check_range_bounds(left, right, None, iterable.span);
+                        set_expression_type(iterable, element.clone());
+                        element
                     }
                     _ => {
                         let method_name = match mode {

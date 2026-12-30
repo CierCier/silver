@@ -562,8 +562,8 @@ impl<'a> Analysis<'a, '_> {
                 let mut value = Origins::new();
                 for arm in arms {
                     self.bind(&arm.pattern, &scrutinee);
-                    if let Some(guard) = &arm.guard {
-                        self.eval(guard);
+                    for test in arm.tests() {
+                        self.eval(test);
                     }
                     let result = self.eval(&arm.body);
                     union(&mut value, result);

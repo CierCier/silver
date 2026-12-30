@@ -763,6 +763,10 @@ impl VisitMut for IndexSugar<'_> {
             ExpressionKind::Match { expression, arms } => {
                 self.expression(expression);
                 for arm in arms {
+                    if let PatternKind::Range { start, end, .. } = &mut arm.pattern.kind {
+                        self.expression(start);
+                        self.expression(end);
+                    }
                     let scope = self.locals.len();
                     self.bind_pattern(&arm.pattern);
                     arm.guard.iter_mut().for_each(|guard| self.expression(guard));
@@ -1052,6 +1056,10 @@ impl BodyCheck<'_> {
             ExpressionKind::Match { expression, arms } => {
                 self.expression(expression);
                 for arm in arms {
+                    if let PatternKind::Range { start, end, .. } = &arm.pattern.kind {
+                        self.expression(start);
+                        self.expression(end);
+                    }
                     self.check_pattern_shadow(&arm.pattern)?;
                     arm.guard.iter().for_each(|guard| self.expression(guard));
                     self.expression(&arm.body);
@@ -1233,6 +1241,9 @@ fn expr_write_flow(expr: &Expression, grid_param: &str, output: &str, written: b
             let mut falls_through = false;
             let mut all_written = true;
             for arm in arms {
+                if let PatternKind::Range { start, end, .. } = &arm.pattern.kind {
+                    returned_unwritten |= !written && (expr_may_return(start) || expr_may_return(end));
+                }
                 if let Some(guard) = &arm.guard {
                     returned_unwritten |= !written && expr_may_return(guard);
                 }

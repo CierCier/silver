@@ -1238,6 +1238,27 @@ pub fn float_pattern_overflows(ty: impl Display) -> String {
     format!("floating-point pattern literal overflows '{ty}'; use 'inf' or '-inf' to match infinity")
 }
 
+pub fn range_pattern_non_ordered_scrutinee(ty: impl Display) -> String {
+    format!("range pattern requires an integer or char scrutinee, found '{ty}'")
+}
+
+pub fn range_pattern_bound_mismatch(found: impl Display, expected: impl Display) -> String {
+    format!("range pattern bound type '{found}' does not match scrutinee type '{expected}'")
+}
+
+pub const RANGE_PATTERN_MIXED_CHAR: &str =
+    "range pattern bounds cannot mix char and integer values";
+
+pub fn empty_range_pattern(lo: &str, hi: &str, inclusive: bool) -> String {
+    if !inclusive && lo == hi {
+        format!("empty range pattern `{lo}..{hi}` matches nothing; use `{lo}..={hi}` or `{lo}`")
+    } else if inclusive {
+        format!("empty range pattern `{lo}..={hi}`: start is greater than end; swap the bounds to `{hi}..={lo}`")
+    } else {
+        format!("empty range pattern `{lo}..{hi}`: start is greater than end; swap the bounds to `{hi}..{lo}`")
+    }
+}
+
 pub fn integer_literal_does_not_fit(negated: bool, magnitude: u128, ty: impl Display) -> String {
     let sign = if negated { "-" } else { "" };
     format!("integer literal {sign}{magnitude} does not fit in type {ty}")
@@ -1276,6 +1297,20 @@ pub fn quotient_overflows(value: i128, ty: impl Display) -> String {
 /// A shift by a negative count or by the width of the type or more.
 pub fn shift_count_out_of_range(count: impl Display, ty: impl Display, bits: u32) -> String {
     format!("shift count {count} is out of range for type {ty} (expected 0..{bits})")
+}
+
+pub fn range_bounds_mismatch(requirement: &str, left: impl Display, right: impl Display) -> String {
+    format!("range bounds must be {requirement}, got {left} and {right}")
+}
+
+/// A range value in a program whose own type hides the one of `std.range`.
+pub fn range_type_missing(name: &str) -> String {
+    format!("a range value is a `{name}` of `std.range`, which this program does not import or replaces with a type of its own")
+}
+
+/// `for i in 5..1`: `start`, `operator` and `end` are the source text.
+pub fn reversed_range(start: &str, operator: &str, end: &str) -> String {
+    format!("range `{start}{operator}{end}` is empty: its start is greater than its end; to count down, use `({end}{operator}{start}).reverse()`")
 }
 
 pub fn constant_too_many_branches(ty: impl Display) -> String {

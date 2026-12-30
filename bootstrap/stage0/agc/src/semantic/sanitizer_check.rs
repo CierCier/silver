@@ -747,7 +747,7 @@ impl<'a> Checker<'a> {
                     self.enter(before.clone());
                     self.scope(arm.span, |checker| {
                         checker.declare_pattern(&arm.pattern, false);
-                        arm.guard.iter().for_each(|guard| checker.consume(guard));
+                        arm.tests().for_each(|test| checker.consume(test));
                         checker.consume(&arm.body);
                     });
                     joined = self.join(joined, self.exit(len));

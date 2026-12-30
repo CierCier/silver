@@ -1,0 +1,211 @@
+// safety: run-pass
+//
+// `for x in a..b` and `a..=b` count over every integer type and `char` without
+// wrapping at the ends of the type, and the same ranges work as values.
+
+const i32 COUNT = 0;
+// Around the surrogates, which are not chars, and the ends of `char`.
+const char BEFORE = 0xD7FE;
+const char AFTER = 0xE001;
+const char TOP = 0x10FFFF;
+
+i32 loops() {
+    i64 n = 0;
+    for i in 0..5 { n = n * 10 + i; }
+    if (n != 1234) { return 1; }
+    n = 0;
+    for i in 1..=5 { n = n * 10 + i; }
+    if (n != 12345) { return 2; }
+
+    // The last value is the highest of its type.
+    n = 0;
+    i64 sum = 0;
+    for i in i8.min..=i8.max { n += 1; sum = sum + i; }
+    if (n != 256 || sum != -128) { return 3; }
+    n = 0;
+    sum = 0;
+    for b in (u8)0..=255 { n += 1; sum = sum + b; }
+    if (n != 256 || sum != 32640) { return 4; }
+    n = 0;
+    for _i in i64.max - 2..=i64.max { n += 1; }
+    if (n != 3) { return 5; }
+    n = 0;
+    for _i in u64.max - 2..=u64.max { n += 1; }
+    if (n != 3) { return 6; }
+    n = 0;
+    for _i in u128.max - 2..=u128.max { n += 1; }
+    if (n != 3) { return 7; }
+    n = 0;
+    for _i in i128.max - 2..=i128.max { n += 1; }
+    if (n != 3) { return 8; }
+    n = 0;
+    for i in (u128)1..4 { n += (i64)i; }
+    if (n != 6) { return 9; }
+
+    // Equal bounds, and bounds that turn out to be reversed.
+    n = 0;
+    for i in 7..=7 { n += i; }
+    if (n != 7) { return 10; }
+    for _i in 7..7 { return 11; }
+    for _i in 0..COUNT { return 12; }
+    u8 high = 200;
+    u8 low = 100;
+    for _b in high..low { return 13; }
+    for _b in high..=low { return 14; }
+    i32 minus = -1;
+    for _i in 0..=minus { return 15; }
+
+    n = 0;
+    for i in 0..=10 {
+        if (i % 2 == 0) { continue; }
+        if (i > 7) { break; }
+        n = n * 10 + i;
+    }
+    if (n != 1357) { return 16; }
+
+    // The body may move its variable, also past the end.
+    n = 0;
+    for i in 0..=9 { n += 1; i += 3; }
+    if (n != 3) { return 17; }
+    n = 0;
+    for b in (u8)0..=255 { n += 1; b = 255; }
+    if (n != 1) { return 18; }
+
+    // Bounds are evaluated once.
+    i32 end = 3;
+    n = 0;
+    for _i in 0..end { end = 10; n += 1; }
+    if (n != 3) { return 19; }
+    return 0;
+}
+
+i32 chars() {
+    u32 sum = 0;
+    char last = 'a';
+    for c in 'a'..='z' { sum += (u32)c - (u32)'a'; last = c; }
+    if (sum != 325 || last != 'z') { return 30; }
+    i32 n = 0;
+    for c in 'a'..'e' { n += 1; last = c; }
+    if (n != 4 || last != 'd') { return 31; }
+
+    // The surrogates are not chars.
+    n = 0;
+    for c in BEFORE..=AFTER {
+        if ((u32)c >= 0xD800 && (u32)c <= 0xDFFF) { return 32; }
+        n += 1;
+        last = c;
+    }
+    if (n != 4 || last != AFTER) { return 33; }
+    n = 0;
+    for c in BEFORE..AFTER { n += 1; }
+    if (n != 3) { return 34; }
+    n = 0;
+    for c in TOP - 2..=TOP { n += 1; }
+    if (n != 3) { return 35; }
+    return 0;
+}
+
+i64 digits(Range<i32> r) {
+    i64 n = 0;
+    for i in r { n = n * 10 + i; }
+    return n;
+}
+
+i64 total(RangeInclusive<i64> r) { return r.sum(); }
+
+i64 count_of<I{Iterator}>(I values) { return values.count(); }
+
+i64 inside_generic<T{Copy}>(T unused) {
+    Range<u8> bytes = 0..4;
+    i64 n = 0;
+    for b in (2..=5).reverse() { n = n * 10 + b; }
+    return n * 10 + bytes.count();
+}
+
+struct Window { Range<u16> span; i32 id; }
+
+i32 values() {
+    let r = 0..10;
+    i64 n = 0;
+    for i in r { n += i; }
+    // A range is copied, so it is still there.
+    for i in r { n += i; }
+    if (n != 90 || r.start != 0 || r.end != 10) { return 40; }
+
+    n = 0;
+    for i in (0..5).reverse() { n = n * 10 + i; }
+    if (n != 43210) { return 41; }
+    n = 0;
+    for i in (1..=5).reverse() { n = n * 10 + i; }
+    if (n != 54321) { return 42; }
+    n = 0;
+    for i in (1..=5).reverse().reverse() { n = n * 10 + i; }
+    if (n != 12345) { return 43; }
+    n = 0;
+    for i in (1..5).reverse().reverse() { n = n * 10 + i; }
+    if (n != 1234) { return 44; }
+
+    // Both ends of the type.
+    if (((u8)0..=(u8)255).reverse().count() != 256) { return 45; }
+    if (((u8)0..=(u8)255).count() != 256) { return 46; }
+    if ((i8.min..=i8.max).reverse().count() != 256) { return 47; }
+    if ((u128.max - 1..=u128.max).count() != 2) { return 48; }
+    if ((i128.min..=i128.min + 1).reverse().count() != 2) { return 49; }
+
+    if (!(0..10).contains(0) || !(0..10).contains(9) || (0..10).contains(10) || (0..10).contains(-1)) { return 50; }
+    if (!(0..=10).contains(10) || (0..=10).contains(11)) { return 51; }
+    if (!(0..=10).reverse().contains(10) || (0..10).reverse().contains(10)) { return 52; }
+    if (!('a'..='z').contains('q') || ('a'..='z').contains('Q')) { return 53; }
+    u8 high = 200;
+    if (((u8)100..high).contains(50) || !((u8)100..high).contains(150)) { return 54; }
+
+    // A reversed range is an empty value.
+    if ((0..1).is_empty() || !(0..0).is_empty() || !(5..1).is_empty()) { return 55; }
+    if ((0..=0).is_empty() || !(1..=0).is_empty() || !(high..=(u8)100).is_empty()) { return 56; }
+    if (!(1..=0).reverse().is_empty() || (1..=0).count() != 0 || (5..1).reverse().count() != 0) { return 57; }
+
+    // What is left of a range that was partly read.
+    let left = 0..=2;
+    if (left.next().unwrap() != 0 || left.contains(0) || !left.contains(2)) { return 58; }
+    left.next();
+    left.next();
+    if (!left.next().is_none() || !left.is_empty() || left.contains(2)) { return 59; }
+
+    if ((0..10).map((i32 x) => x * x).filter((&i32 x) => x % 2 == 0).sum() != 120) { return 60; }
+    if ((1..=5).product() != 120) { return 61; }
+
+    // Literal bounds take their type from the context.
+    Range<u8> bytes = 0..10;
+    u8 first = bytes.next().unwrap();
+    if (first != 0 || bytes.end != 10) { return 62; }
+    if (digits(1..4) != 123 || total(1..=4) != 10) { return 63; }
+    if (count_of(0..7) != 7 || count_of((0..=7).reverse()) != 8) { return 64; }
+    if (inside_generic(true) != 54324) { return 65; }
+    Window w = { .span = 3..6, .id = 1 };
+    if (w.span.count() != 3) { return 66; }
+    return 0;
+}
+
+i32 char_values() {
+    u32 letters = 0;
+    for c in ('a'..='d').reverse() { letters = letters * 10 + (u32)c - (u32)'a'; }
+    for c in ('a'..'d').reverse() { letters = letters * 10 + (u32)c - (u32)'a'; }
+    if (letters != 3210210) { return 70; }
+    u32 sum = 0;
+    i32 n = 0;
+    for c in (BEFORE..=AFTER).reverse() { sum = sum * 3 + ((u32)c & 3); n += 1; }
+    if (n != 4 || sum != ((1 * 3 + 0) * 3 + 3) * 3 + 2) { return 71; }
+    if ((BEFORE..AFTER).count() != 3) { return 72; }
+    RangeInclusive<char> lowest = 0..=2;
+    if (lowest.reverse().count() != 3) { return 73; }
+    if ((TOP - 1..=TOP).count() != 2) { return 74; }
+    return 0;
+}
+
+i32 main() {
+    i32 failed = loops();
+    if (failed == 0) { failed = chars(); }
+    if (failed == 0) { failed = values(); }
+    if (failed == 0) { failed = char_values(); }
+    return failed;
+}

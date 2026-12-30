@@ -127,25 +127,43 @@ impl TypeChecker {
                 self.check_bitwise(expr, left, operator, right, expected)
             }
             Op::Assign => self.check_assignment(expr, left, right),
-            Op::Range => {
-                let (left_ty, right_ty) = self.check_range_bounds(left, right);
-                self.range_bounds_agree(&left_ty, &right_ty, expr.span);
-                left_ty
-            }
+            Op::Range | Op::RangeInclusive => self.check_range_value(expr, left, operator, right, expected),
             _ => self.check_compound_assignment(expr, left, operator, right),
         }
     }
 
-    pub(super) fn range_bounds_agree(&mut self, left: &Type, right: &Type, span: Span) -> bool {
-        let problem = if !self.is_integer_type(left) || !self.is_integer_type(right) {
-            "integers"
-        } else if left != right {
-            "the same type"
-        } else {
-            return true;
+    /// A range that is not the iterable of a `for`: a `Range<T>` or
+    /// `RangeInclusive<T>` of `std.range`, which code generation builds from
+    /// the fields named here.
+    fn check_range_value(
+        &mut self,
+        expr: &ast::Expression,
+        left: &ast::Expression,
+        operator: &ast::BinaryOperator,
+        right: &ast::Expression,
+        expected: Option<&Type>,
+    ) -> Type {
+        let (name, fields): (_, &[&str]) = match operator {
+            ast::BinaryOperator::Range => ("Range", &["start", "end"]),
+            _ => ("RangeInclusive", &["start", "end", "exhausted"]),
         };
-        self.error(format!("range bounds must be {problem}, got {left} and {right}"), span);
-        false
+        let expected = match expected {
+            Some(Type::Named { path, generics })
+                if path.last().is_some_and(|path| matches!(path.as_str(), "Range" | "RangeInclusive")) =>
+            {
+                generics.first()
+            }
+            _ => None,
+        };
+        let element = self.check_range_bounds(left, right, expected, expr.span);
+        if element == Type::Unknown {
+            return Type::Unknown;
+        }
+        if !self.struct_defs.get(name).is_some_and(|def| def.type_params.len() == 1 && def.field_order == fields) {
+            self.error(msg::range_type_missing(name), expr.span);
+            return Type::Unknown;
+        }
+        Type::Named { path: vec![name.to_string()], generics: vec![element] }
     }
 
     /// The operands of an arithmetic or bitwise operator, references to
@@ -709,14 +727,17 @@ impl TypeChecker {
         msg::mixed_numeric_operands(left, right)
     }
 
-    /// Checks the bounds of `lo..hi`. A literal bound takes the other
-    /// bound's type; two literals take their natural type (i32, then i64),
-    /// not the i128 literal default (#214).
+    /// The type of the bounds of `lo..hi` or `lo..=hi`, `Unknown` after an
+    /// error. A literal bound takes the other bound's type; two literals take
+    /// `expected`, or their natural type (i32, then i64), not the i128 literal
+    /// default (#214).
     pub(super) fn check_range_bounds(
         &mut self,
         left: &ast::Expression,
         right: &ast::Expression,
-    ) -> (Type, Type) {
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Type {
         let natural = Self::literal_integer_value(left)
             .zip(Self::literal_integer_value(right))
             .map(|(lo, hi)| {
@@ -728,7 +749,21 @@ impl TypeChecker {
                     hi
                 })
             });
-        self.check_binary_operands(left, right, natural.as_ref())
+        let expected = expected.filter(|ty| is_integer(ty)).or(natural.as_ref());
+        let (left_ty, right_ty) = self.check_binary_operands(left, right, expected);
+        if left_ty == Type::Unknown || right_ty == Type::Unknown {
+            return Type::Unknown;
+        }
+        // `is_integer` holds for `char`, and not for an enum.
+        let requirement = if !is_integer(&left_ty) || !is_integer(&right_ty) {
+            "integers or chars"
+        } else if left_ty != right_ty {
+            "the same type"
+        } else {
+            return left_ty;
+        };
+        self.error(msg::range_bounds_mismatch(requirement, &left_ty, &right_ty), span);
+        Type::Unknown
     }
 
     /// Checks the operands of a binary operator. A literal operand takes the
@@ -923,6 +958,7 @@ impl TypeChecker {
             LogicalOr => "||",
             Assign => "=",
             Range => "..",
+            RangeInclusive => "..=",
         }
     }
 

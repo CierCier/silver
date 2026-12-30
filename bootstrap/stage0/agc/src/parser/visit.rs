@@ -239,6 +239,10 @@ macro_rules! visitor {
                 ExpressionKind::Match { expression, arms } => {
                     v.expression(expression);
                     for arm in arms {
+                        if let PatternKind::Range { start, end, .. } = & $($mut)? arm.pattern.kind {
+                            v.expression(start);
+                            v.expression(end);
+                        }
                         if let Some(guard) = & $($mut)? arm.guard {
                             v.expression(guard);
                         }

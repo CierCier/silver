@@ -718,6 +718,21 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(definition("b;", "return b;")["range"]["start"],
                          position(text, text.index("b)", text.index("if let Some(b)"))))
 
+    def test_range_pattern_bounds_reference_the_enclosing_scope(self):
+        text = ('const i32 HIGH = 8;\n'
+                'i32 classify(i32 x, i32 low) {\n'
+                ' if let low..HIGH = x { return 1; }\n'
+                ' return match x { low..=HIGH: 2, _: 0 };\n}\n')
+        uri = self.open(text)
+        for name in ("low", "HIGH"):
+            params = self.at(uri, text, name, text.index("return match"))
+            self.assertEqual(self.session.result("textDocument/definition", params),
+                             {"uri": uri, "range": location(text, name)})
+            refs = self.session.result("textDocument/references", {**params, "context": {"includeDeclaration": False}})
+            self.assertEqual([ref["range"] for ref in refs],
+                             [location(text, name, text.index(head)) for head in ("if let", "return match")])
+            self.assertIn("i32", self.session.result("textDocument/hover", params)["contents"]["value"])
+
     def test_nested_match_and_guard_occurrences_keep_distinct_binding_identities(self):
         text = ('i32 classify(i32 input) { i32 value = 5; return match input {\n'
                 ' value, value > 0: match input {\n'

@@ -499,7 +499,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .collect()
     }
 
-    fn declared_struct_fields(
+    pub(crate) fn declared_struct_fields(
         &self,
         struct_name: &str,
         span: Span,

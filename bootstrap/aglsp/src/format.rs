@@ -91,6 +91,7 @@ fn keeps_spacing(token: &Token) -> bool {
             | Token::Minus
             | Token::Question
             | Token::DotDot
+            | Token::DotDotEq
             | Token::DotDotDot
     )
 }

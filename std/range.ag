@@ -1,0 +1,247 @@
+// std/range.ag - the values of `a..b` and `a..=b`.
+//
+// A range is two bounds of one integer type or `char`, and a copy of it counts
+// on its own. A program that uses a range as a value, or names one of these
+// types, imports this module by itself. `for x in a..b` needs none of it: the
+// compiler counts from bound to bound.
+//
+// Every method is inlined, so a loop over a range value is a loop over scalars.
+import std.iter;
+import std.optional;
+
+/// A type that ranges count over: the integers and `char`.
+trait RangeStep {
+    /// The value after `self`, which must not be the highest of its type.
+    Self range_next(self);
+    /// The value before `self`, which must not be the lowest of its type.
+    Self range_previous(self);
+}
+
+impl RangeStep for i8 {
+    #[inline(always)]
+    i8 range_next(self) { return self + 1; }
+    #[inline(always)]
+    i8 range_previous(self) { return self - 1; }
+}
+impl RangeStep for i16 {
+    #[inline(always)]
+    i16 range_next(self) { return self + 1; }
+    #[inline(always)]
+    i16 range_previous(self) { return self - 1; }
+}
+impl RangeStep for i32 {
+    #[inline(always)]
+    i32 range_next(self) { return self + 1; }
+    #[inline(always)]
+    i32 range_previous(self) { return self - 1; }
+}
+impl RangeStep for i64 {
+    #[inline(always)]
+    i64 range_next(self) { return self + 1; }
+    #[inline(always)]
+    i64 range_previous(self) { return self - 1; }
+}
+impl RangeStep for i128 {
+    #[inline(always)]
+    i128 range_next(self) { return self + 1; }
+    #[inline(always)]
+    i128 range_previous(self) { return self - 1; }
+}
+impl RangeStep for u8 {
+    #[inline(always)]
+    u8 range_next(self) { return self + 1; }
+    #[inline(always)]
+    u8 range_previous(self) { return self - 1; }
+}
+impl RangeStep for u16 {
+    #[inline(always)]
+    u16 range_next(self) { return self + 1; }
+    #[inline(always)]
+    u16 range_previous(self) { return self - 1; }
+}
+impl RangeStep for u32 {
+    #[inline(always)]
+    u32 range_next(self) { return self + 1; }
+    #[inline(always)]
+    u32 range_previous(self) { return self - 1; }
+}
+impl RangeStep for u64 {
+    #[inline(always)]
+    u64 range_next(self) { return self + 1; }
+    #[inline(always)]
+    u64 range_previous(self) { return self - 1; }
+}
+impl RangeStep for u128 {
+    #[inline(always)]
+    u128 range_next(self) { return self + 1; }
+    #[inline(always)]
+    u128 range_previous(self) { return self - 1; }
+}
+// The surrogates, U+D800 to U+DFFF, are not chars.
+impl RangeStep for char {
+    #[inline(always)]
+    char range_next(self) { return self == 0xD7FF ? 0xE000 : self + 1; }
+    #[inline(always)]
+    char range_previous(self) { return self == 0xE000 ? 0xD7FF : self - 1; }
+}
+
+/// `start..end`: the values from `start` up to, but not including, `end`.
+struct Range<T> {
+    T start;
+    T end;
+}
+
+impl<T{Copy, RangeStep}> Range<T> {
+    /// Whether `value` is still to come.
+    #[inline(always)]
+    bool contains(&self, T value) { return self.start <= value && value < self.end; }
+    /// Whether no value is left.
+    #[inline(always)]
+    bool is_empty(&self) { return self.start >= self.end; }
+    /// The same values, from the last to the first.
+    #[inline(always)]
+    RangeRev<T> reverse(self) {
+        RangeRev<T> reversed = { .start = self.start, .end = self.end };
+        return reversed;
+    }
+}
+
+impl<T{Copy, RangeStep}> Iterator for Range<T> {
+    type Item = T;
+    #[inline(always)]
+    Optional<T> next(*self) {
+        if (self.start >= self.end) { return None; }
+        T value = self.start;
+        self.start = value.range_next();
+        return Some(value);
+    }
+}
+
+impl<T{Copy, RangeStep}> IntoIterator for Range<T> {
+    type Item = T;
+    type IntoIter = Range<T>;
+    #[inline(always)]
+    Range<T> into_iter(self) { return self; }
+}
+
+/// A `Range` that counts down, from the value before `end` to `start`.
+struct RangeRev<T> {
+    T start;
+    T end;
+}
+
+impl<T{Copy, RangeStep}> RangeRev<T> {
+    /// Whether `value` is still to come.
+    #[inline(always)]
+    bool contains(&self, T value) { return self.start <= value && value < self.end; }
+    /// Whether no value is left.
+    #[inline(always)]
+    bool is_empty(&self) { return self.start >= self.end; }
+    /// The same values, from the first to the last.
+    #[inline(always)]
+    Range<T> reverse(self) {
+        Range<T> reversed = { .start = self.start, .end = self.end };
+        return reversed;
+    }
+}
+
+impl<T{Copy, RangeStep}> Iterator for RangeRev<T> {
+    type Item = T;
+    #[inline(always)]
+    Optional<T> next(*self) {
+        if (self.start >= self.end) { return None; }
+        self.end = self.end.range_previous();
+        return Some(self.end);
+    }
+}
+
+impl<T{Copy, RangeStep}> IntoIterator for RangeRev<T> {
+    type Item = T;
+    type IntoIter = RangeRev<T>;
+    #[inline(always)]
+    RangeRev<T> into_iter(self) { return self; }
+}
+
+/// `start..=end`: the values from `start` to `end`.
+struct RangeInclusive<T> {
+    T start;
+    T end;
+    /// Whether no value is left. The bounds alone cannot say so: a step past
+    /// the last value may not fit in `T`.
+    bool exhausted;
+}
+
+impl<T{Copy, RangeStep}> RangeInclusive<T> {
+    /// Whether `value` is still to come.
+    #[inline(always)]
+    bool contains(&self, T value) { return !self.exhausted && self.start <= value && value <= self.end; }
+    /// Whether no value is left.
+    #[inline(always)]
+    bool is_empty(&self) { return self.exhausted; }
+    /// The same values, from the last to the first.
+    #[inline(always)]
+    RangeInclusiveRev<T> reverse(self) {
+        RangeInclusiveRev<T> reversed = { .start = self.start, .end = self.end, .exhausted = self.exhausted };
+        return reversed;
+    }
+}
+
+impl<T{Copy, RangeStep}> Iterator for RangeInclusive<T> {
+    type Item = T;
+    #[inline(always)]
+    Optional<T> next(*self) {
+        if (self.exhausted) { return None; }
+        T value = self.start;
+        if (self.start < self.end) { self.start = value.range_next(); } else { self.exhausted = true; }
+        return Some(value);
+    }
+}
+
+impl<T{Copy, RangeStep}> IntoIterator for RangeInclusive<T> {
+    type Item = T;
+    type IntoIter = RangeInclusive<T>;
+    #[inline(always)]
+    RangeInclusive<T> into_iter(self) { return self; }
+}
+
+/// A `RangeInclusive` that counts down, from `end` to `start`.
+struct RangeInclusiveRev<T> {
+    T start;
+    T end;
+    /// Whether no value is left. The bounds alone cannot say so: a step past
+    /// the last value may not fit in `T`.
+    bool exhausted;
+}
+
+impl<T{Copy, RangeStep}> RangeInclusiveRev<T> {
+    /// Whether `value` is still to come.
+    #[inline(always)]
+    bool contains(&self, T value) { return !self.exhausted && self.start <= value && value <= self.end; }
+    /// Whether no value is left.
+    #[inline(always)]
+    bool is_empty(&self) { return self.exhausted; }
+    /// The same values, from the first to the last.
+    #[inline(always)]
+    RangeInclusive<T> reverse(self) {
+        RangeInclusive<T> reversed = { .start = self.start, .end = self.end, .exhausted = self.exhausted };
+        return reversed;
+    }
+}
+
+impl<T{Copy, RangeStep}> Iterator for RangeInclusiveRev<T> {
+    type Item = T;
+    #[inline(always)]
+    Optional<T> next(*self) {
+        if (self.exhausted) { return None; }
+        T value = self.end;
+        if (self.start < self.end) { self.end = value.range_previous(); } else { self.exhausted = true; }
+        return Some(value);
+    }
+}
+
+impl<T{Copy, RangeStep}> IntoIterator for RangeInclusiveRev<T> {
+    type Item = T;
+    type IntoIter = RangeInclusiveRev<T>;
+    #[inline(always)]
+    RangeInclusiveRev<T> into_iter(self) { return self; }
+}

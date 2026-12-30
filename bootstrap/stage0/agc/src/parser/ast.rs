@@ -793,6 +793,12 @@ pub enum PatternKind {
     Inf {
         negative: bool,
     },
+    /// Exclusive (`start..end`) or inclusive (`start..=end`) range pattern.
+    Range {
+        start: Box<Expression>,
+        end: Box<Expression>,
+        inclusive: bool,
+    },
     Wildcard,
 }
 
@@ -1182,6 +1188,7 @@ pub enum BinaryOperator {
     LeftShift,
     RightShift,
     Range,
+    RangeInclusive,
     Assign,
     AddAssign,
     SubtractAssign,
@@ -1218,6 +1225,11 @@ impl BinaryOperator {
         self.compound_base().is_some()
     }
 
+    /// `..` or `..=`.
+    pub fn is_range(&self) -> bool {
+        matches!(self, Self::Range | Self::RangeInclusive)
+    }
+
     pub fn is_assignment(&self) -> bool {
         *self == Self::Assign || self.is_compound_assignment()
     }
@@ -1249,6 +1261,38 @@ pub struct MatchArm {
     pub guard: Option<Expression>,
     pub body: Expression,
     pub span: Span,
+}
+
+impl MatchArm {
+    /// Expressions evaluated when testing this arm, in evaluation order.
+    /// The guard runs only if the pattern matched.
+    pub(crate) fn tests(&self) -> impl Iterator<Item = &Expression> {
+        self.pattern.bounds().chain(&self.guard)
+    }
+
+    pub(crate) fn tests_mut(&mut self) -> impl Iterator<Item = &mut Expression> {
+        self.pattern.bounds_mut().chain(&mut self.guard)
+    }
+}
+
+impl Pattern {
+    pub(crate) fn bounds(&self) -> impl Iterator<Item = &Expression> {
+        match &self.kind {
+            PatternKind::Range { start, end, .. } => Some([start.as_ref(), end.as_ref()]),
+            _ => None,
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    pub(crate) fn bounds_mut(&mut self) -> impl Iterator<Item = &mut Expression> {
+        match &mut self.kind {
+            PatternKind::Range { start, end, .. } => Some([start.as_mut(), end.as_mut()]),
+            _ => None,
+        }
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Field initialization in struct literals

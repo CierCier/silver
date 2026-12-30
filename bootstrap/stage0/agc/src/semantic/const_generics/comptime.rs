@@ -86,7 +86,7 @@ impl Folder<'_> {
                 operator,
                 right,
             } if !operator.is_assignment()
-                && *operator != BinaryOperator::Range
+                && !operator.is_range()
                 && primitive(left)
                 && primitive(right) =>
             {
@@ -194,6 +194,7 @@ impl VisitMut for Folder<'_> {
             E::Match { expression, arms } => {
                 self.expression(expression);
                 for arm in arms {
+                    arm.pattern.bounds_mut().for_each(|bound| self.expression(bound));
                     self.scoped(|f| {
                         f.bind_pattern(&arm.pattern);
                         if let Some(guard) = &mut arm.guard {

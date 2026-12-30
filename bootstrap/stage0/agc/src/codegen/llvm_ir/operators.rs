@@ -6,7 +6,7 @@ use inkwell::builder::BuilderError;
 use inkwell::targets::TargetData;
 use inkwell::types::BasicMetadataTypeEnum;
 use inkwell::types::{BasicType, BasicTypeEnum};
-use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, PointerValue};
+use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, IntValue, PointerValue};
 
 use crate::codegen::llvm_ir::call::is_address_type;
 use crate::codegen::llvm_ir::{CalledMethod, FunctionSig, LlvmIrGenerator, VarInfo};
@@ -455,6 +455,50 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The bounds of a range as values of `ty`, an integer type or `char`.
+    pub(crate) fn emit_range_bounds(
+        &mut self,
+        left: &ast::Expression,
+        right: &ast::Expression,
+        ty: &ast::Type,
+    ) -> CodegenResult<(IntValue<'ctx>, IntValue<'ctx>)> {
+        let mut bound = |expr: &ast::Expression| {
+            let value = self.emit_expression_value(expr)?;
+            match self.cast_expr_to_ast_type(value, Some(expr), ty, &expr.span)? {
+                BasicValueEnum::IntValue(value) => Ok(value),
+                _ => Err(CodegenError::with_span("range bounds must have an integer type", expr.span)),
+            }
+        };
+        Ok((bound(left)?, bound(right)?))
+    }
+
+    /// `a..b` or `a..=b` as a value: the struct of `std.range`, whose fields the
+    /// checker verified. An inclusive range also says whether it starts empty.
+    fn emit_range_value(
+        &mut self,
+        left: &ast::Expression,
+        right: &ast::Expression,
+        range: &ast::Expression,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let ty = self.require_expr_type(range)?;
+        let ast::TypeKind::Named(named) = ty.kind.as_ref() else {
+            return Err(CodegenError::with_span("a range value must be a struct", range.span));
+        };
+        let struct_ty = self.ensure_named_struct_type(named)?;
+        let fields = self.declared_struct_fields(&Self::named_type_key(named), range.span)?;
+        let bound_ty = &fields[0].1;
+        let (start, end) = self.emit_range_bounds(left, right, bound_ty)?;
+        let value = self.builder.build_insert_value(struct_ty.get_undef(), start, 0, "range")?;
+        let mut value = self.builder.build_insert_value(value, end, 1, "range")?;
+        if let Some((_, flag_ty)) = fields.get(2) {
+            let predicate = if range_is_unsigned(bound_ty) { IntPredicate::UGT } else { IntPredicate::SGT };
+            let exhausted = self.builder.build_int_compare(predicate, start, end, "range.exhausted")?;
+            let exhausted = self.cast_value_to_ast_type(exhausted.into(), flag_ty, &range.span)?;
+            value = self.builder.build_insert_value(value, exhausted, 2, "range")?;
+        }
+        Ok(value.as_basic_value_enum())
+    }
+
     pub(crate) fn emit_binary_expression(
         &mut self,
         left: &ast::Expression,
@@ -463,6 +507,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         whole_expr: &ast::Expression,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         match operator {
+            ast::BinaryOperator::Range | ast::BinaryOperator::RangeInclusive => {
+                self.emit_range_value(left, right, whole_expr)
+            }
             ast::BinaryOperator::LogicalAnd => {
                 self.emit_short_circuit_logical(left, right, true, &whole_expr.span)
             }
@@ -3090,6 +3137,11 @@ fn check_indirect_write(ty: &ast::Type, span: Span) -> CodegenResult<()> {
         _ => return Ok(()),
     };
     Err(CodegenError::with_span(message, span))
+}
+
+/// Whether a range over `ty` compares its bounds unsigned.
+pub(super) fn range_is_unsigned(ty: &ast::Type) -> bool {
+    type_is_unsigned(ty) || *ty.kind == ast::TypeKind::Primitive(ast::PrimitiveType::Char)
 }
 
 /// True when the type is an unsigned integer primitive.

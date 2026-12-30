@@ -139,6 +139,10 @@ impl<'a> Scan<'a> {
                     self.pattern(p);
                 }
             }
+            PatternKind::Range { start, end, .. } => {
+                self.expression(start);
+                self.expression(end);
+            }
             PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
         }
     }

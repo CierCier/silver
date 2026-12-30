@@ -3582,9 +3582,7 @@ impl MoveChecker {
                 // The loop binding is a fresh per-iteration variable; the
                 // original iterable is only borrowed (a copy feeds iteration).
                 // A range has the type of its bounds.
-                let range = matches!(iterable.kind.as_ref(), ast::ExpressionKind::Binary {
-                    operator: ast::BinaryOperator::Range, ..
-                });
+                let range = matches!(iterable.kind.as_ref(), ast::ExpressionKind::Binary { operator, .. } if operator.is_range());
                 let ty = item_type.as_deref().cloned().or_else(|| iterable.ty.get().filter(|_| range));
                 let item = Some((binding, ty.as_ref()));
                 self.check_loop(None, item, body, None, state, scopes, var_types);
@@ -3668,6 +3666,11 @@ impl MoveChecker {
                             "cannot move out of payload in a match arm with a guard".to_string(),
                             arm.pattern.span,
                         );
+                    }
+                    // Range pattern bounds run before the arm matches, so
+                    // later arms see their effects too.
+                    for bound in arm.pattern.bounds() {
+                        self.check_expr(bound, state, scopes, var_types);
                     }
                     // The guard sees the arm's locked payloads too.
                     let saved = self.bind_locked_payloads(&arm.pattern, locked.as_ref());
