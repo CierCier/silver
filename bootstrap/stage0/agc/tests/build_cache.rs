@@ -1931,7 +1931,7 @@ i32 main() { S<i64> s = { .v = 1 }; i64 one = 1; @println("{} {} {} {}", s.g(1),
 }
 
 #[test]
-fn a_bound_call_conflicts_with_a_method_added_by_the_importer() {
+fn a_bound_call_keeps_its_trait_when_the_importer_adds_an_inherent_method() {
     let project = Project::new("imported-bound-conflict");
     project.write(
         "deep.ag",
@@ -1949,7 +1949,20 @@ i32 main() { S<i64> s = { .v = 1 }; return (i32)inner(&s); }
     assert_success(&build, "before adding a competing method");
     assert_exit(&program, 2, "before adding a competing method");
 
+    // Adding an inherent `name` on `S<T>` does not break calls through `T{Named}`.
     project.write("main.ag", &format!("{main}impl<T> S<T> {{ i64 name(&self) {{ return 1; }} }}\n"));
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(cache, "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 2, &format!("{cache:?}"));
+    }
+
+    // A direct concrete call `s.name()` is still ambiguous unless qualified.
+    project.write(
+        "main.ag",
+        "import deep;\nimpl<T> S<T> { i64 name(&self) { return 1; } }\n\
+         i32 main() { S<i64> s = { .v = 1 }; return (i32)s.name(); }\n",
+    );
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         let (build, _) = project.link(cache, "program");
         let errors = text(&build.stderr);
@@ -2536,4 +2549,44 @@ i32 main() {
         "expected unchecked domain cast diagnostic, got:\n{}",
         text(&build.stderr)
     );
+}
+
+#[test]
+fn imported_trait_bound_and_qualified_calls_disambiguate() {
+    let project = Project::new("imported-trait-disambig");
+    project.write(
+        "helper.ag",
+        r#"trait Named { i64 name(&self); }
+trait Other { i64 name(&self); }
+trait Convert<R> { R convert(&self); }
+struct S { i64 n; }
+impl S { i64 name(&self) { return 10 + self.n; } }
+impl Named for S { i64 name(&self) { return 20 + self.n; } }
+impl Other for S { i64 name(&self) { return 30 + self.n; } }
+impl Convert<i64> for S { i64 convert(&self) { return self.n * 2; } }
+impl Convert<f64> for S { f64 convert(&self) { return (f64)self.n + 0.5; } }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+i64 via_named<T{Named}>(&T x) { return x.name(); }
+i64 via_other<T{Other}>(&T x) { return x.name(); }
+i64 pick_both<T{Named, Other}>(&T x) { return Named.name(x) * 100 + Other.name(x); }
+i32 main() {
+    S s = { .n = 4 };
+    if (via_named(&s) != 24 || via_other(&s) != 34) { return 1; }
+    if (Named.name(&s) != 24 || Other.name(&s) != 34) { return 2; }
+    if (pick_both(&s) != 2434) { return 3; }
+    if (Convert<i64>.convert(&s) != 8 || Convert<f64>.convert(&s) != 4.5) { return 4; }
+    return 0;
+}
+"#,
+    );
+    // Run twice with the cache so the second build links against the binary `.agm`.
+    for args in [&["--no-progress", "--cache-dir", "cache"][..], &["--no-progress", "--cache-dir", "cache"], &["--no-progress", "--no-cache"]] {
+        let (build, program) = project.link(args, "program");
+        assert_success(&build, &format!("{args:?}"));
+        assert_exit(&program, 0, &format!("{args:?}"));
+    }
 }

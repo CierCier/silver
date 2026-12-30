@@ -966,7 +966,13 @@ impl TypeChecker {
                 generics: None,
                 trait_ref: export.impl_trait.as_ref().map(|name| ast::TraitRef {
                     path: vec![synthetic_identifier(name.clone())],
-                    generics: None,
+                    generics: (!export.impl_trait_args.is_empty()).then(|| {
+                        export
+                            .impl_trait_args
+                            .iter()
+                            .filter_map(|key| Type::from_canonical_key(key).ok().map(|ty| ty.to_ast()))
+                            .collect()
+                    }),
                     assoc_bindings: Vec::new(),
                     span: Span::default(),
                 }),
@@ -5979,9 +5985,14 @@ impl TypeChecker {
 
     /// The method of a concrete type that a call through a bound means.
     fn resolve_method_of_bound(&mut self, name: &str, method: &ast::BoundMethod, site: MethodSite) -> Option<Type> {
-        let ast::BoundMethod { receiver, is_static, of_trait, arguments, type_arguments } = method;
+        let ast::BoundMethod { receiver, is_static, of_trait, of_trait_args, arguments, type_arguments } = method;
         let style = if *is_static { MethodCallStyle::Static } else { MethodCallStyle::Instance };
-        let site = MethodSite { type_arguments, of_trait: of_trait.as_deref(), ..site };
+        let site = MethodSite {
+            type_arguments,
+            of_trait: of_trait.as_deref(),
+            of_trait_args: (!of_trait_args.is_empty()).then_some(of_trait_args.as_slice()),
+            ..site
+        };
         self.resolve_method_overload_types(receiver, name, arguments, None, style, None, site)
     }
 

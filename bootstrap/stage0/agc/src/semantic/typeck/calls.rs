@@ -303,6 +303,16 @@ impl TypeChecker {
         {
             return result;
         }
+        if let Some((trait_name, trait_args)) = self.trait_call_target(receiver) {
+            return self.check_trait_qualified_call(
+                expr,
+                &trait_name,
+                &trait_args,
+                method,
+                arguments,
+                expected,
+            );
+        }
         let style = self.method_call_style(receiver);
         // What this call's result must become: its own expected type, or the
         // one the calls chained after it pass back (#210).
@@ -543,5 +553,105 @@ impl TypeChecker {
             }
         }
         Some(result)
+    }
+
+    /// If `receiver` names a trait (`Named` or `Convert<i64>`), returns its
+    /// name and any explicit generic arguments. A local variable of the same
+    /// name shadows the trait.
+    fn trait_call_target(&self, receiver: &ast::Expression) -> Option<(String, Vec<Type>)> {
+        match receiver.kind.as_ref() {
+            ast::ExpressionKind::Identifier(ident)
+                if !self.is_local_binding(&ident.name)
+                    && !self.current_type_params.contains(&ident.name)
+                    && self.bound_trait_sigs.contains_key(&ident.name) =>
+            {
+                Some((ident.name.clone(), Vec::new()))
+            }
+            ast::ExpressionKind::TypeName(ty) => {
+                let ast::TypeKind::Named(named) = ty.kind.as_ref() else {
+                    return None;
+                };
+                let [segment] = named.path.as_slice() else {
+                    return None;
+                };
+                if !self.bound_trait_sigs.contains_key(&segment.name) {
+                    return None;
+                }
+                let args = named
+                    .generics
+                    .iter()
+                    .flatten()
+                    .map(Type::from_ast)
+                    .collect();
+                Some((segment.name.clone(), args))
+            }
+            _ => None,
+        }
+    }
+
+    /// Type-checks `Trait.method(receiver, args...)` (`trait.same-name`).
+    fn check_trait_qualified_call(
+        &mut self,
+        expr: &ast::Expression,
+        trait_name: &str,
+        trait_args: &[Type],
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        expected: Option<&Type>,
+    ) -> Type {
+        if trait_name == "Drop" && method.name == "drop" {
+            for arg in arguments {
+                self.check_expr(arg, None);
+            }
+            self.error(
+                "cannot call 'Drop.drop' directly; use 'value.drop()' instead".to_string(),
+                expr.span,
+            );
+            return Type::Unknown;
+        }
+        if arguments.is_empty() {
+            let sig = self.bound_trait_sigs.get(trait_name);
+            let methods = sig.and_then(|sig| sig.methods.get(&method.name));
+            match methods {
+                Some(overloads) if overloads.iter().any(|s| s.has_receiver) => {
+                    self.error(
+                        msg::trait_method_requires_receiver(trait_name, &method.name),
+                        expr.span,
+                    );
+                }
+                Some(_) => {
+                    self.error(
+                        msg::static_trait_method_needs_type(trait_name, &method.name),
+                        expr.span,
+                    );
+                }
+                None => {
+                    self.error(msg::trait_has_no_method(trait_name, &method.name), expr.span);
+                }
+            }
+            return Type::Unknown;
+        }
+        let arg0_ty = self.check_expr_with_literal_naturals(&arguments[0]);
+        if let Some(param) = self.bounded_receiver_name(&arg0_ty) {
+            return self.resolve_trait_qualified_bound_method(
+                &arguments[0],
+                &arg0_ty,
+                &param,
+                trait_name,
+                trait_args,
+                method,
+                &arguments[1..],
+                MethodSite::of(expr, expr.span),
+            );
+        }
+        self.resolve_trait_qualified_method(
+            &arg0_ty,
+            trait_name,
+            trait_args,
+            method,
+            arguments,
+            expected,
+            MethodSite::of(expr, expr.span),
+        )
     }
 }

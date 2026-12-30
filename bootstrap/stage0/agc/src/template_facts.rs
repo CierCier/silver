@@ -55,6 +55,8 @@ enum TemplateFact {
         receiver: usize,
         is_static: bool,
         of_trait: Option<String>,
+        #[serde(default)]
+        of_trait_args: Vec<usize>,
         arguments: Vec<usize>,
         type_arguments: Vec<(String, usize)>,
     },
@@ -121,6 +123,7 @@ fn method_fact(callee: ast::MethodCallee, types: &mut Table, methods: &mut Table
             receiver: types.add_type(&method.receiver)?,
             is_static: method.is_static,
             of_trait: method.of_trait,
+            of_trait_args: types.add_types(&method.of_trait_args)?,
             arguments: types.add_types(&method.arguments)?,
             type_arguments: method
                 .type_arguments
@@ -288,12 +291,13 @@ fn read_method(fact: &TemplateFact, types: &[Option<Type>], methods: &[String]) 
             };
             (name, ast::MethodChoice::Declared(method))
         }
-        TemplateFact::BoundMethod { name, receiver, is_static, of_trait, arguments, type_arguments } => {
+        TemplateFact::BoundMethod { name, receiver, is_static, of_trait, of_trait_args, arguments, type_arguments } => {
             let type_arguments = type_arguments.iter().map(|(param, argument)| Some((param.clone(), ty(argument)?)));
             let method = ast::BoundMethod {
                 receiver: ty(receiver)?,
                 is_static: *is_static,
                 of_trait: of_trait.clone(),
+                of_trait_args: of_trait_args.iter().map(ty).collect::<Option<_>>()?,
                 arguments: arguments.iter().map(ty).collect::<Option<_>>()?,
                 type_arguments: type_arguments.collect::<Option<_>>()?,
             };

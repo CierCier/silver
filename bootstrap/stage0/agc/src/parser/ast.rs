@@ -943,6 +943,8 @@ pub struct BoundMethod {
     pub is_static: bool,
     /// The trait whose method it is. An operator does not need one.
     pub of_trait: Option<String>,
+    /// Explicit trait type arguments when disambiguated (`Trait<Args>.method(...)`).
+    pub of_trait_args: Vec<crate::types::Type>,
     /// The types of the arguments, as they decide between overloads.
     pub arguments: Vec<crate::types::Type>,
     /// The type parameters that the trait's method has, and what the call bound
@@ -953,6 +955,7 @@ pub struct BoundMethod {
 impl BoundMethod {
     pub fn update_types(&mut self, mut update: impl FnMut(&mut crate::types::Type)) {
         update(&mut self.receiver);
+        self.of_trait_args.iter_mut().for_each(&mut update);
         self.arguments.iter_mut().for_each(&mut update);
         self.type_arguments.iter_mut().for_each(|(_, argument)| update(argument));
     }

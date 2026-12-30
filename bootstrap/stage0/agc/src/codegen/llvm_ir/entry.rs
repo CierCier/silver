@@ -176,6 +176,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             static_local_counter: 0,
             method_receivers: HashMap::default(),
             method_overload_signatures: HashMap::default(),
+            concrete_method_symbols: HashMap::default(),
+            imported_trait_symbols: HashMap::default(),
             overloaded_method_names: HashSet::default(),
             string_constants: HashMap::default(),
             struct_generics: HashMap::default(),
@@ -602,7 +604,38 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     return_type: return_ast.as_ref().map(|ty| Type::from_ast(ty).canonical_key()),
                                     is_variadic: false,
                                     declaration: None,
+                                    is_generic_instance: false,
+                                    of_trait: export.impl_trait.clone(),
                                 });
+                        }
+                        if let Some(trait_name) = &export.impl_trait
+                            && let Some((owner_name, method_name)) = export.name.rsplit_once("::")
+                        {
+                            let params_key: Vec<String> = param_ast
+                                .iter()
+                                .map(|ty| Type::from_ast(ty).canonical_key())
+                                .collect();
+                            let ret_key = return_ast
+                                .as_ref()
+                                .map(|ty| Type::from_ast(ty).canonical_key())
+                                .unwrap_or_default();
+                            let decl = format!(
+                                "impl {trait_name}<{}> for {owner_name}: {method_name}({}) -> {ret_key}",
+                                export.impl_trait_args.join(", "),
+                                params_key.join(", ")
+                            );
+                            self.concrete_method_symbols.insert(decl, llvm_name.clone());
+                            let symbol_owner = Type::from_canonical_key(owner_name)
+                                .ok()
+                                .and_then(|ty| Self::owner_name_from_type(&ty.to_ast()))
+                                .unwrap_or_else(|| owner_name.to_string());
+                            let entry = self
+                                .imported_trait_symbols
+                                .entry((symbol_owner, method_name.to_string(), trait_name.clone()))
+                                .or_default();
+                            if !entry.contains(&llvm_name) {
+                                entry.push(llvm_name.clone());
+                            }
                         }
                         let signature = FunctionSig {
                             params: param_ast.clone(),

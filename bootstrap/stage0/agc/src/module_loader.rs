@@ -531,7 +531,8 @@ pub fn validate_import_conflicts<'a>(
     imports: impl IntoIterator<Item = (&'a str, &'a ModuleArtifact)>,
 ) -> Result<(), String> {
     let mut non_function_exports: HashMap<String, (String, ExportKind)> = HashMap::default();
-    let mut function_exports: HashMap<String, HashMap<String, String>> = HashMap::default();
+    let mut function_exports: HashMap<String, HashMap<(String, Option<String>, Vec<String>), String>> =
+        HashMap::default();
     let mut function_owner: HashMap<String, String> = HashMap::default();
     let mut seen_source_hashes = std::collections::HashSet::new();
 
@@ -553,13 +554,18 @@ pub fn validate_import_conflicts<'a>(
                         .entry(name.clone())
                         .or_insert_with(|| module_path.to_string());
                     let signatures = function_exports.entry(name.clone()).or_default();
-                    if let Some(previous_module) = signatures.get(&export.signature) {
+                    let sig_key = (
+                        export.signature.clone(),
+                        export.impl_trait.clone(),
+                        export.impl_trait_args.clone(),
+                    );
+                    if let Some(previous_module) = signatures.get(&sig_key) {
                         return Err(format!(
                             "import conflict for `{name}`: duplicate function signature `{}` from `{}` and `{}`",
                             export.signature, previous_module, module_path
                         ));
                     }
-                    signatures.insert(export.signature.clone(), module_path.to_string());
+                    signatures.insert(sig_key, module_path.to_string());
                 }
                 kind => {
                     if let Some((prev_module, prev_kind)) = non_function_exports.get(&name) {

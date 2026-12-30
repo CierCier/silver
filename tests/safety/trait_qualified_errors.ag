@@ -1,0 +1,35 @@
+// safety: compile-fail
+// error: type 'Plain' does not implement trait 'Named'
+// error: trait 'Named' has no method 'missing'
+// error: cannot call static trait method 'Make.make' without a target type
+// error: trait method 'Named.name' requires a receiver as its first argument
+// error: type parameter 'T' does not have bound 'Other'
+// error: no matching overload for 'Bump.bump'
+// error: cannot call 'Drop.drop' directly; use 'value.drop()' instead
+trait Named { i64 name(&self); }
+trait Other { i64 name(&self); }
+trait Make { i64 make(); }
+trait Bump { void bump(&mut self); }
+
+struct Plain { i64 n; }
+struct S { i64 n; }
+impl Named for S { i64 name(&self) { return self.n; } }
+impl Bump for S { void bump(&mut self) { self.n += 1; } }
+
+i64 bad_bound<T{Named}>(&T x) {
+    return Other.name(x);
+}
+
+i32 main() {
+    Plain p = { .n = 1 };
+    S s = { .n = 2 };
+    i64 a = Named.name(&p);
+    i64 b = Named.missing(&s);
+    i64 c = Make.make();
+    i64 d = Named.name();
+    i64 e = bad_bound(&s);
+    &S ro = &s;
+    Bump.bump(ro);
+    Drop.drop(&s);
+    return (i32)(a + b + c + d + e);
+}

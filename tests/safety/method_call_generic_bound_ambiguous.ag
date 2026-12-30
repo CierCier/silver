@@ -1,15 +1,13 @@
 // safety: compile-fail
-// A nested call through Named is still ambiguous on S<i64>.
-// error: ambiguous overload for 'name', candidates: Named.name(&S<T>), name(&S<T>)
+// A direct call on a concrete generic type with both an inherent method and a
+// trait method of the same name is still ambiguous (`trait.same-name`).
+// error: ambiguous overload for 'name', candidates: name(&S<T>), Named.name(&S<T>)
 trait Named { i64 name(&self); }
 struct S<T> { T n; }
 impl<T> S<T> { i64 name(&self) { return 1; } }
 impl<T> Named for S<T> { i64 name(&self) { return 2; } }
 
-i64 inner<T{Named}>(&T x) { return x.name(); }
-i64 outer<T{Named}>(&T x) { return inner(x); }
-
 i32 main() {
     S<i64> s = { .n = 1 };
-    return (i32)outer(&s);
+    return (i32)s.name();
 }

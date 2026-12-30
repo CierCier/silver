@@ -378,6 +378,7 @@ impl TypeChecker {
             receiver: object,
             is_static: false,
             of_trait: None,
+            of_trait_args: Vec::new(),
             arguments: vec![index, value.clone()],
             type_arguments: Vec::new(),
         };
@@ -884,6 +885,7 @@ impl TypeChecker {
                 receiver: left.clone(),
                 is_static: false,
                 of_trait: None,
+                of_trait_args: Vec::new(),
                 arguments: vec![right.clone()],
                 type_arguments: Vec::new(),
             });

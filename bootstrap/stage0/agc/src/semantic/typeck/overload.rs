@@ -50,18 +50,20 @@ pub(super) struct MethodSite<'a> {
     pub methods: Option<&'a ast::MethodSlot>,
     /// Those of the method's own type parameters, if they are decided already.
     pub type_arguments: &'a [(String, Type)],
-    /// The trait that a bound names, whose method this has to be.
+    /// The trait that a bound or `Trait.method(...)` names, whose method this has to be.
     pub of_trait: Option<&'a str>,
+    /// Explicit generic arguments on `of_trait` (`Convert<i64>.convert(...)`).
+    pub of_trait_args: Option<&'a [Type]>,
 }
 
 impl<'a> MethodSite<'a> {
     /// `expr` calls the method. Errors point at `span`.
     pub fn of(expr: &'a ast::Expression, span: Span) -> Self {
-        Self { span, methods: Some(&expr.methods), type_arguments: &[], of_trait: None }
+        Self { span, methods: Some(&expr.methods), type_arguments: &[], of_trait: None, of_trait_args: None }
     }
 
     pub fn probe(span: Span) -> Self {
-        Self { span, methods: None, type_arguments: &[], of_trait: None }
+        Self { span, methods: None, type_arguments: &[], of_trait: None, of_trait_args: None }
     }
 }
 
@@ -73,6 +75,25 @@ impl MethodSig {
     fn is_of_trait(&self, name: &str) -> bool {
         let of_trait = self.source_impl.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
         of_trait.is_some_and(|of_trait| of_trait.name == name)
+    }
+
+    fn matches_trait(&self, name: &str, expected_args: Option<&[Type]>, mapping: &HashMap<String, Type>) -> bool {
+        let Some(trait_ref) = &self.source_impl.trait_ref else {
+            return false;
+        };
+        if !trait_ref.path.last().is_some_and(|seg| seg.name == name) {
+            return false;
+        }
+        let Some(expected_args) = expected_args.filter(|args| !args.is_empty()) else {
+            return true;
+        };
+        let actual: Vec<Type> = trait_ref
+            .generics
+            .iter()
+            .flatten()
+            .map(|ty| Type::from_ast(ty).substitute(mapping))
+            .collect();
+        actual == expected_args
     }
 
     /// The method as an error lists it: `Named.name(&A)` if a trait has it.
@@ -302,7 +323,7 @@ impl TypeChecker {
     }
 
     /// Records the declaration a call resolved to, and what it borrows.
-    fn record_callable(
+    pub(super) fn record_callable(
         &mut self,
         span: Span,
         declaration: Span,
@@ -1161,17 +1182,19 @@ impl TypeChecker {
             }
             return None;
         }
-        // A bound requires its trait method, but cannot disambiguate a tied call.
-        let mut others = Vec::new();
+        // A call through a trait bound resolves to that trait's method (`trait.same-name`).
         if let Some(of_trait) = site.of_trait {
-            (found.fits, others) = found.fits.into_iter().partition(|fit| fit.signature.is_of_trait(of_trait));
+            found
+                .fits
+                .retain(|fit| fit.signature.matches_trait(of_trait, site.of_trait_args, &fit.mapping));
+            if found.fits.is_empty() {
+                if let Some((bounds, mapping)) = found.unmet {
+                    self.bounds_satisfied(&bounds, &mapping, Some(name), span);
+                }
+                return None;
+            }
         }
         let fit = self.best_fit(name, found.fits, |candidate| candidate.text(name), span)?;
-        if let Some(other) = others.iter().find(|other| other.rank <= fit.rank) {
-            let candidates = [fit.signature.text(name), other.signature.text(name)];
-            self.error(msg::ambiguous_overload(name, &candidates), span);
-            return None;
-        }
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
         let callee = Callee {
             name,
@@ -1196,7 +1219,7 @@ impl TypeChecker {
         }
         self.record_method_monomorph(&candidate, &mapping, span);
         if let Some(methods) = site.methods
-            && !candidate.type_params.is_empty()
+            && (!candidate.type_params.is_empty() || candidate.source_impl.trait_ref.is_some())
         {
             let instance = MethodInstance::new(&candidate.source_impl, &candidate.source_method, mapping.clone());
             methods.set(ast::MethodCallee {
@@ -1225,5 +1248,163 @@ impl TypeChecker {
             self.settle_arguments(arguments, params, variadic);
         }
         Some(return_type)
+    }
+
+    /// Resolves `Trait.method(receiver_arg, rest...)` on a concrete receiver
+    /// argument type, matching all arguments against the trait impl's full
+    /// parameter list `[self, rest...]`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_trait_qualified_method(
+        &mut self,
+        arg0_ty: &Type,
+        trait_name: &str,
+        trait_args: &[Type],
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        expected: Option<&Type>,
+        site: MethodSite,
+    ) -> Type {
+        let span = site.span;
+        let name = method.name.as_str();
+        let mut arg_types = Vec::with_capacity(arguments.len());
+        arg_types.push(arg0_ty.clone());
+        for arg in &arguments[1..] {
+            arg_types.push(self.check_expr_with_literal_naturals(arg));
+        }
+        let key = (self.method_key(arg0_ty), name.to_string());
+        let candidate_ids = self.methods.get(&key).cloned().unwrap_or_default();
+        let call = Arguments { types: &arg_types, expressions: Some(arguments), lends: false };
+        let mut found = Fits::new();
+        let mut private_found = Fits::new();
+        let expected_trait_args = (!trait_args.is_empty()).then_some(trait_args);
+        for candidate_id in candidate_ids {
+            let Some(candidate) = self.method_symbols.get(&candidate_id).cloned() else {
+                continue;
+            };
+            if !candidate.is_instance() || !candidate.is_of_trait(trait_name) {
+                continue;
+            }
+            let target = Self::owner_target(&candidate, arg0_ty);
+            let Some(mut mapping) = self.bind_owner(&candidate, target, expected) else {
+                continue;
+            };
+            // Bind any impl type parameters appearing in `impl<...> Trait<...> for Owner`.
+            if let Some(expected_args) = expected_trait_args
+                && let Some(trait_ref) = &candidate.source_impl.trait_ref
+            {
+                let declared_args: Vec<Type> = trait_ref
+                    .generics
+                    .iter()
+                    .flatten()
+                    .map(Type::from_ast)
+                    .collect();
+                if declared_args.len() != expected_args.len() {
+                    continue;
+                }
+                let mut ok = true;
+                for (pattern, actual) in declared_args.iter().zip(expected_args) {
+                    if !self.infer_type_params(pattern, actual, &candidate.type_params, &mut mapping) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+            }
+            let variadic = candidate.has_variadic_parameter();
+            if !variadic && candidate.params.len() != arg_types.len() {
+                continue;
+            }
+            let params: Vec<Type> = candidate
+                .params
+                .iter()
+                .map(|param| self.substitute_self_type(param, arg0_ty))
+                .collect();
+            let args_view = Arguments { lends: !variadic, ..call };
+            let Some(score) =
+                self.arguments_score(&params, variadic, &args_view, &candidate.type_params, &mut mapping)
+            else {
+                continue;
+            };
+            if !candidate.matches_trait(trait_name, expected_trait_args, &mapping) {
+                continue;
+            }
+            let rank = Self::initializer_rank(&candidate.params, arguments, variadic, score);
+            let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
+            let accessible = !matches!(candidate.source_method.visibility, ast::Visibility::Private)
+                || !crate::lexer::outside_file(candidate.source_method.name.span.file, span.file);
+            let fits_target = if accessible { &mut found } else { &mut private_found };
+            self.admit(fits_target, &bounds, &type_params, mapping, rank, candidate, span);
+        }
+        if found.fits.is_empty() {
+            if let Some(private_fit) = private_found.fits.first() {
+                self.error(
+                    msg::private_member("method", &private_fit.signature.owner, name),
+                    span,
+                );
+                return Type::Unknown;
+            }
+            if let Some((bounds, mapping)) = found.unmet {
+                self.bounds_satisfied(&bounds, &mapping, Some(name), span);
+                return Type::Unknown;
+            }
+            let trait_declares = self
+                .bound_trait_sigs
+                .get(trait_name)
+                .is_some_and(|sig| sig.methods.contains_key(name));
+            let owner_ty = arg0_ty.strip_refs();
+            if !trait_declares {
+                self.error(msg::trait_has_no_method(trait_name, name), span);
+            } else if !self.has_trait_impl(trait_name, owner_ty, trait_args, 0) {
+                self.error(msg::type_does_not_implement_trait(owner_ty, trait_name), span);
+            } else {
+                self.error(
+                    format!(
+                        "no matching overload for '{trait_name}.{name}' with argument types ({})",
+                        arg_types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                    ),
+                    span,
+                );
+            }
+            return Type::Unknown;
+        }
+        let Some(fit) = self.best_fit(name, found.fits, |candidate| candidate.text(name), span) else {
+            return Type::Unknown;
+        };
+        let (candidate, mut mapping) = (fit.signature, fit.mapping);
+        let callee = Callee {
+            name,
+            is_method: true,
+            type_params: &candidate.type_params,
+            bounds: &candidate.bounds,
+            return_type: &candidate.return_type,
+        };
+        if !self.complete_bindings(&callee, expected, &mut mapping, span) {
+            return Type::Unknown;
+        }
+        let return_type = candidate.return_type.substitute(&mapping);
+        let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
+        self.record_callable(span, candidate.source_method.name.span, true, declared, &mapping, &return_type);
+        self.record_method_monomorph(&candidate, &mapping, span);
+        if let Some(methods) = site.methods {
+            let instance = MethodInstance::new(&candidate.source_impl, &candidate.source_method, mapping.clone());
+            methods.set(ast::MethodCallee {
+                name: name.to_string(),
+                choice: ast::MethodChoice::Declared(ast::DeclaredMethod {
+                    declaration: method_declaration(&candidate.source_impl, &candidate.source_method),
+                    type_arguments: candidate.type_params.iter().map(|param| mapping[param].clone()).collect(),
+                    signature: instance.signature(),
+                }),
+            });
+        }
+        let all_params: Vec<Type> = candidate
+            .params
+            .iter()
+            .map(|param| self.substitute_self_type(param, arg0_ty).substitute(&mapping))
+            .collect();
+        let variadic = candidate.has_variadic_parameter().then(|| all_params.last()).flatten();
+        self.settle_arguments(arguments, &all_params, variadic);
+        return_type
     }
 }

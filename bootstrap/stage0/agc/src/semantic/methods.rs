@@ -175,13 +175,15 @@ impl<'a> MethodInstance<'a> {
         mangling::method_symbol(&owner, &name, &params, return_type.as_deref(), is_variadic, declaration.as_deref())
     }
 
-    /// The declaration with the type parameters, if this is not all there is.
+    /// The declaration with the type parameters or owning trait, if this is not
+    /// a plain inherent method.
     pub(crate) fn declaration(&self) -> Option<String> {
         if let Some(declaration) = instance_declaration(&self.method.attributes) {
             return Some(declaration.to_string());
         }
         let has_params = !method_type_params(self.impl_item, self.method).is_empty();
-        has_params.then(|| method_declaration(self.impl_item, self.method))
+        let is_trait = self.impl_item.trait_ref.is_some();
+        (has_params || is_trait).then(|| method_declaration(self.impl_item, self.method))
     }
 
     /// The function type of the instance, as it is read back from the tree.

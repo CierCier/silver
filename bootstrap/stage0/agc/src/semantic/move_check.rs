@@ -3231,8 +3231,16 @@ impl MoveChecker {
                 method,
                 arguments,
             } => {
-                let is_consuming = method.name == "drop"
-                    || self.consuming_receiver(expr.span, receiver, &method.name, arguments.len(), var_types);
+                let is_static = self.named_type(receiver, var_types).is_some();
+                let is_consuming = !is_static
+                    && (method.name == "drop"
+                        || self.consuming_receiver(
+                            expr.span,
+                            receiver,
+                            &method.name,
+                            arguments.len(),
+                            var_types,
+                        ));
                 if is_consuming {
                     let reason = if method.name == "drop" {
                         msg::NOTE_VALUE_DROPPED
@@ -3253,12 +3261,15 @@ impl MoveChecker {
                     );
                 } else {
                     // A receiver that is a reference or pointer is read.
-                    if !self.binds_shared_reference(expr.span, 0) && !self.is_indirect(receiver, var_types) {
+                    if !is_static
+                        && !self.binds_shared_reference(expr.span, 0)
+                        && !self.is_indirect(receiver, var_types)
+                    {
                         self.assign_through(receiver, state, var_types);
                     }
                     self.check_expr(receiver, state, scopes, var_types);
                 }
-                let first = usize::from(self.named_type(receiver, var_types).is_none());
+                let first = usize::from(!is_static);
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, first + i, arg, state, var_types);
                     let target = self.parameter_type(expr.span, first + i, arg, None);

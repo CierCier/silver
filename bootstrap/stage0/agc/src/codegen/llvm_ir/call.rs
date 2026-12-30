@@ -1033,11 +1033,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         callee: CalledMethod,
     ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let (owners, receiver_type) = self.receiver_owner(receiver);
+        let of_trait = match callee {
+            CalledMethod::Named(of_trait) => of_trait,
+            CalledMethod::Checked(_) => None,
+        };
         let generic = match (callee, receiver_type) {
             (CalledMethod::Named(of_trait), Some(ty)) => self.generic_methods(&ty, &method.name, of_trait),
             _ => Vec::new(),
         };
-        self.select_method_overload_among(&owners, generic, receiver, method, arguments)
+        self.select_method_overload_among(&owners, generic, of_trait, receiver, method, arguments)
     }
 
     /// `select_method_overload` for a receiver whose owner candidates and
@@ -1047,25 +1051,37 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         owners: &[String],
         mut generic: Vec<GenericMethod>,
+        of_trait: Option<&str>,
         receiver: &ast::Expression,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
     ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let mut candidates = Vec::new();
         for owner_name in owners {
-            candidates.extend(self.plain_method_candidates(owner_name, &method.name));
-            // An imported overload set keeps every link; the single-link map
-            // holds only the last one registered.
-            let method_key = format!("{owner_name}::{}", method.name);
-            let imported = self
-                .source_function_symbols
-                .get(&method_key)
-                .into_iter()
-                .flatten()
-                .chain(self.imported_function_links.get(&method_key));
-            for link in imported {
-                if !candidates.contains(link) {
-                    candidates.push(link.clone());
+            candidates.extend(self.plain_method_candidates(owner_name, &method.name, of_trait));
+            if let Some(trait_name) = of_trait {
+                let trait_key = (owner_name.clone(), method.name.clone(), trait_name.to_string());
+                if let Some(links) = self.imported_trait_symbols.get(&trait_key) {
+                    for link in links {
+                        if !candidates.contains(link) {
+                            candidates.push(link.clone());
+                        }
+                    }
+                }
+            } else {
+                // An imported overload set keeps every link; the single-link map
+                // holds only the last one registered.
+                let method_key = format!("{owner_name}::{}", method.name);
+                let imported = self
+                    .source_function_symbols
+                    .get(&method_key)
+                    .into_iter()
+                    .flatten()
+                    .chain(self.imported_function_links.get(&method_key));
+                for link in imported {
+                    if !candidates.contains(link) {
+                        candidates.push(link.clone());
+                    }
                 }
             }
         }

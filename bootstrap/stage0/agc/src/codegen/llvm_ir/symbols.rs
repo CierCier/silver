@@ -480,6 +480,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return_type: return_type.map(|ret| Type::from_ast(ret).canonical_key()),
             is_variadic: is_variadic || params.iter().any(|p| p.is_variadic),
             declaration: None,
+            is_generic_instance: false,
+            of_trait: None,
         }
     }
 
@@ -533,11 +535,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .unwrap_or(source)
     }
 
-    /// The candidates without type parameters.
-    pub(crate) fn plain_method_candidates(&self, owner: &str, method: &str) -> Vec<String> {
+    /// The candidates without type parameters. When `of_trait` is `Some`,
+    /// restricts to methods declared in an `impl <trait> for ...` block.
+    pub(crate) fn plain_method_candidates(
+        &self,
+        owner: &str,
+        method: &str,
+        of_trait: Option<&str>,
+    ) -> Vec<String> {
         let key = (owner.to_string(), method.to_string());
         let signatures = self.method_overload_signatures.get(&key).into_iter().flatten();
-        let plain = signatures.filter(|sig| sig.declaration.is_none());
+        let plain = signatures.filter(|sig| {
+            !sig.is_generic_instance
+                && of_trait.is_none_or(|trait_name| sig.of_trait.as_deref() == Some(trait_name))
+        });
         plain.map(|sig| self.overloaded_method_symbol_name(owner, method, sig)).collect()
     }
 
@@ -562,10 +573,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         )
     }
 
-    pub(crate) fn method_signature(method: &ast::ImplFunction) -> FreeFunctionSig {
-        let declaration = instance_declaration(&method.attributes).map(str::to_string);
+    pub(crate) fn method_signature(impl_item: &ast::ImplItem, method: &ast::ImplFunction) -> FreeFunctionSig {
+        let generic_decl = instance_declaration(&method.attributes).map(str::to_string);
+        let is_generic_instance = generic_decl.is_some();
+        let of_trait = impl_item
+            .trait_ref
+            .as_ref()
+            .and_then(|trait_ref| trait_ref.path.last())
+            .map(|id| id.name.clone());
+        let declaration = generic_decl.or_else(|| {
+            impl_item
+                .trait_ref
+                .as_ref()
+                .map(|_| crate::semantic::methods::method_declaration(impl_item, method))
+        });
         let sig = Self::free_signature_from_ast(&method.parameters, method.return_type.as_ref(), method.is_variadic);
-        FreeFunctionSig { declaration, ..sig }
+        FreeFunctionSig { declaration, is_generic_instance, of_trait, ..sig }
     }
 
     pub(crate) fn cast_symbol(&self, owner: &str, cast: &ast::ImplCast) -> String {
@@ -650,7 +673,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 + generic.len();
             if overloads > 1
                 && let Ok(Some((symbol, _))) =
-                    self.select_method_overload_among(&owners, generic.clone(), receiver, method, arguments)
+                    self.select_method_overload_among(&owners, generic.clone(), None, receiver, method, arguments)
                 && let Some(sig) = self.signature_for_name(&symbol)
             {
                 return sig.return_type;
@@ -1531,6 +1554,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// The method that type checking chose for a call, which has an instance
     /// in the program unless the call is in a body that is instantiated here.
     pub(crate) fn chosen_method(&mut self, method: &ast::DeclaredMethod) -> CodegenResult<(String, FunctionValue<'ctx>)> {
+        if method.type_arguments.is_empty()
+            && let Some(symbol) = self.concrete_method_symbols.get(&method.declaration).cloned()
+        {
+            let function = self.module.get_function(&symbol);
+            let missing = || CodegenError::new(msg::missing_generic_instance(&symbol));
+            return function.ok_or_else(missing).map(|function| (symbol, function));
+        }
         let templates = self.methods.templates();
         let Some((template, index, types)) = templates.find(method) else {
             return Err(CodegenError::new(msg::missing_generic_instance(&method.declaration)));
@@ -2166,8 +2196,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .entry((owner.clone(), func.name.name.clone()))
                         .or_insert(expects_ref);
 
-                    let mangled_name =
-                        self.overloaded_method_symbol_name(&owner, &func.name.name, &Self::method_signature(func));
+                    let mangled_name = self.overloaded_method_symbol_name(
+                        &owner,
+                        &func.name.name,
+                        &Self::method_signature(item, func),
+                    );
+                    if item.trait_ref.is_some() && instance_declaration(&func.attributes).is_none() {
+                        self.concrete_method_symbols.insert(
+                            crate::semantic::methods::method_declaration(item, func),
+                            mangled_name.clone(),
+                        );
+                    }
                     let effective_visibility =
                         Self::method_effective_visibility(impl_visibility, &func.visibility);
                     if effective_visibility == ast::Visibility::Private {

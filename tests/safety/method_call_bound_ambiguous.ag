@@ -1,15 +1,16 @@
 // safety: compile-fail
-// A nested call through Named is still ambiguous on S.
-// error: ambiguous overload for 'name', candidates: Named.name(&S), name(&S)
+// Two bounds on a type parameter declaring the same method remain ambiguous
+// unless disambiguated with `Trait.method(...)` (`trait.same-name`).
+// error: method `name` on `T` is ambiguous: it is declared by bounds Named, Other; disambiguate with `Named.name(...)`
 trait Named { i64 name(&self); }
+trait Other { i64 name(&self); }
 struct S { i64 n; }
-impl S { i64 name(&self) { return 1; } }
-impl Named for S { i64 name(&self) { return 2; } }
+impl Named for S { i64 name(&self) { return 1; } }
+impl Other for S { i64 name(&self) { return 2; } }
 
-i64 inner<T{Named}>(&T x) { return x.name(); }
-i64 outer<T{Named}>(&T x) { return inner(x); }
+i64 both<T{Named, Other}>(&T x) { return x.name(); }
 
 i32 main() {
     S s = { .n = 1 };
-    return (i32)outer(&s);
+    return (i32)both(&s);
 }
