@@ -914,6 +914,92 @@ fn a_packed_struct_cannot_hold_a_private_aligned_one() {
     check("same names");
 }
 
+/// Private packed generic structs inside compiled modules are still checked
+/// when an importer instantiates a public wrapper or generic function, and
+/// private templates with the same name in different modules stay separate.
+#[test]
+fn a_private_packed_template_cannot_hold_an_aligned_struct() {
+    let p = Project::new("private-packed-template");
+    p.write(
+        "helper.ag",
+        "#[packed] private struct P<T> { u8 tag; T held; }\n\
+         struct Wrapper<T> { private P<T> inner; }\n\
+         void touch<T>(T x) { P<T> p = { .tag = 1, .held = x }; }\n\
+         void pass<T>(T x) {}\n",
+    );
+    p.write(
+        "other.ag",
+        "private struct P<T> { u8 tag; T held; }\n\
+         struct Other<T> { private P<T> inner; }\n",
+    );
+    for name in ["helper", "other"] {
+        let ag = format!("{name}.ag");
+        let agm = format!("{name}.agm");
+        let emit = ["build", ag.as_str(), "--emit=module", "--no-cache", "-o", agm.as_str()];
+        assert_success(&agc(&p, &emit).output().unwrap(), name);
+        std::fs::remove_file(p.path(&ag)).unwrap();
+    }
+
+    // Other's private `P` and the importer's own `P` are not packed, so
+    // instantiating them with `Aligned` — or passing them to `helper.pass` —
+    // must succeed.
+    p.write(
+        "main.ag",
+        "import other;\n\
+         import helper;\n\
+         #[align(16)] struct Aligned { u8 a; }\n\
+         struct P<T> { u8 tag; T held; }\n\
+         i32 main() {\n\
+             Other<Aligned>* o = null;\n\
+             Wrapper<u8>* w = null;\n\
+             P<Aligned> own = { .tag = 1, .held = { .a = 2 } };\n\
+             pass(own);\n\
+             if (o != null || w != null) { return 1; }\n\
+             return 0;\n\
+         }\n",
+    );
+    let ok = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+    assert_success(&ok, "non-packed same-name templates");
+
+    // Instantiating `helper`'s `Wrapper<Aligned>` instantiates `helper`'s
+    // private packed `P<Aligned>` and must be rejected.
+    p.write(
+        "bad_wrap.ag",
+        "import other;\n\
+         import helper;\n\
+         #[align(16)] struct Aligned { u8 a; }\n\
+         struct P<T> { u8 tag; T held; }\n\
+         i32 main() {\n\
+             Wrapper<Aligned>* w = null;\n\
+             if (w != null) { return 1; }\n\
+             return 0;\n\
+         }\n",
+    );
+    let bad_wrap = agc(&p, &["check", "bad_wrap.ag", "--no-cache"]).output().unwrap();
+    let stderr = text(&bad_wrap.stderr);
+    assert!(!bad_wrap.status.success(), "bad_wrap should fail: {stderr}");
+    assert!(stderr.contains("packed struct 'P' cannot hold Aligned"), "{stderr}");
+
+    // Calling `helper.touch(aligned)` instantiates `helper`'s private packed
+    // `P<Aligned>` inside the function body and must also be rejected.
+    p.write(
+        "bad_fn.ag",
+        "import other;\n\
+         import helper;\n\
+         #[align(16)] struct Aligned { u8 a; }\n\
+         struct P<T> { u8 tag; T held; }\n\
+         i32 main() {\n\
+             Aligned a = { .a = 1 };\n\
+             touch(a);\n\
+             return 0;\n\
+         }\n",
+    );
+    let bad_fn = agc(&p, &["check", "bad_fn.ag", "--no-cache"]).output().unwrap();
+    let stderr = text(&bad_fn.stderr);
+    assert!(!bad_fn.status.success(), "bad_fn should fail: {stderr}");
+    assert!(stderr.contains("packed struct 'P' cannot hold Aligned"), "{stderr}");
+}
+
 #[test]
 fn a_module_preserves_private_field_visibility() {
     let p = Project::new("private-field");

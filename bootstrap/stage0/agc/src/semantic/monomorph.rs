@@ -116,6 +116,10 @@ impl Growth {
     pub(crate) fn message(&self) -> String {
         msg::generic_recursion_grows(&self.first, self.limit)
     }
+
+    pub(crate) fn type_message(&self) -> String {
+        msg::generic_type_grows(&self.first, self.limit)
+    }
 }
 
 /// One generic instance, for telling a chain that keeps growing.
@@ -341,18 +345,24 @@ fn update_shared<K: Eq + std::hash::Hash, T: Clone>(
 pub struct ImportedTemplates {
     pub items: Vec<ast::Item>,
     pub calls: ChosenCalls,
+    /// Index in `imported_modules` of the module each template file came from.
+    pub file_modules: HashMap<u32, usize>,
 }
 
 impl ImportedTemplates {
     pub fn chosen(&self, call: Span) -> Option<&(Vec<Type>, Type)> {
         self.calls.get(&(call.file, call.start, call.end, call.expansion))
     }
+
+    pub fn module_of(&self, file: u32) -> Option<usize> {
+        self.file_modules.get(&file).copied()
+    }
 }
 
 /// Signatures spell aliases out, so the declarations do as well.
 pub fn imported_templates(imported_modules: &[ModuleArtifact]) -> ImportedTemplates {
     let mut imported = ImportedTemplates::default();
-    for module in imported_modules {
+    for (index, module) in imported_modules.iter().enumerate() {
         let mut templates = ast::Program {
             attributes: Vec::new(),
             items: module.template_items().to_vec(),
@@ -363,6 +373,29 @@ pub fn imported_templates(imported_modules: &[ModuleArtifact]) -> ImportedTempla
         TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, std::slice::from_ref(module));
         TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, imported_modules);
         spell_out_defaults(&mut templates, imported_modules);
+        for item in &templates.items {
+            if item.span.file != 0 {
+                imported.file_modules.insert(item.span.file, index);
+            }
+            match &item.kind {
+                ast::ItemKind::Function(func) if func.name.span.file != 0 => {
+                    imported.file_modules.insert(func.name.span.file, index);
+                }
+                ast::ItemKind::Impl(impl_item) => {
+                    if impl_item.self_type.span.file != 0 {
+                        imported.file_modules.insert(impl_item.self_type.span.file, index);
+                    }
+                    for member in &impl_item.items {
+                        if let ast::ImplItemKind::Function(func) = member
+                            && func.name.span.file != 0
+                        {
+                            imported.file_modules.insert(func.name.span.file, index);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         imported.items.append(&mut templates.items);
     }
     imported
@@ -424,6 +457,9 @@ pub fn append_monomorphs(
         }
     }
 
+    let original_len = program.items.len();
+    let track_packed = checker.has_packed_template();
+    let mut imported_packed_roots = Vec::new();
     let mut generated = HashSet::default();
     let mut all_new_items = Vec::new();
 
@@ -444,7 +480,15 @@ pub fn append_monomorphs(
     for item in &mut generic_impls {
         item.items.retain(|member| !matches!(member, ast::ImplItemKind::Cast(_)));
     }
-    let mut impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false, checker);
+    let mut impl_items = instantiate_impls(
+        &generic_impls,
+        &instantiations,
+        &mut generated,
+        false,
+        checker,
+        imported_templates,
+        track_packed.then_some(&mut imported_packed_roots),
+    );
     let mut lineage = Lineage::default();
     let mut called = MethodCalls::new(&methods, checker, &mut lineage);
     program.items.iter_mut().for_each(|item| called.item(item));
@@ -472,7 +516,15 @@ pub fn append_monomorphs(
     current_requests.append(&mut found_requests);
     let mut generation = 0usize;
     loop {
-        let whole = instantiate_impls(&whole_impls, &instantiations, &mut generated, true, checker);
+        let whole = instantiate_impls(
+            &whole_impls,
+            &instantiations,
+            &mut generated,
+            true,
+            checker,
+            imported_templates,
+            track_packed.then_some(&mut imported_packed_roots),
+        );
         if current_requests.is_empty() && current_methods.is_empty() && whole.is_empty() {
             break;
         }
@@ -487,8 +539,20 @@ pub fn append_monomorphs(
             &current_requests,
             &mut generated,
             &imported_fn_templates,
+            checker,
+            imported_templates,
+            &lineage,
+            track_packed.then_some(&mut imported_packed_roots),
         );
-        new_items.extend(instantiate_methods(current_methods, &methods, &mut generated));
+        new_items.extend(instantiate_methods(
+            current_methods,
+            &methods,
+            &mut generated,
+            checker,
+            imported_templates,
+            &lineage,
+            track_packed.then_some(&mut imported_packed_roots),
+        ));
         new_items.extend(whole);
         // Each new body calls the instances for its own types.
         let (mut called_requests, called_methods) = discover_generic_calls(
@@ -522,7 +586,7 @@ pub fn append_monomorphs(
         }
     }
     check_instance_calls(program, &generic_fns, &methods)?;
-    check_packed_instances(program, &generic_types, checker)?;
+    check_packed_instances(program, original_len, imported_templates, &imported_packed_roots, checker)?;
     Ok(all_new_items)
 }
 
@@ -808,19 +872,35 @@ fn collect_nested_instantiations(collector: &mut Instantiations) -> Result<(), V
     Ok(())
 }
 
-/// Reports each instance of a packed struct whose type arguments put a struct
-/// with `#[align]` in it. It runs once every generic body has its instances.
+/// Reports each instance of a packed struct — local, public imported, or
+/// private inside an imported module — whose type arguments put a struct with
+/// `#[align]` in it. Runs once every generic body has its instances.
 fn check_packed_instances(
     program: &ast::Program,
-    generic_structs: &HashMap<String, GenericTypeItem>,
+    original_len: usize,
+    imported_templates: &ImportedTemplates,
+    imported_roots: &[(Type, Span)],
     checker: &TypeChecker,
 ) -> Result<(), Vec<Diagnostic>> {
     if !checker.has_packed_template() {
         return Ok(());
     }
-    let mut instantiations = HashMap::default();
-    let mut collector = Instantiations::new(generic_structs, &mut instantiations);
-    for item in &program.items {
+    let mut roots = imported_roots.to_vec();
+    let mut collector = ConcreteTypes { scopes: Vec::new(), out: &mut roots };
+    for (index, item) in program.items.iter().enumerate() {
+        // Generated struct/enum instances drop module qualification on private
+        // field types; `check_packed_types` expands struct/enum fields directly
+        // with each module's private types kept separate.
+        if index >= original_len
+            && matches!(item.kind, ast::ItemKind::Struct(_) | ast::ItemKind::Enum(_))
+        {
+            continue;
+        }
+        // Imported generic function/impl instances were collected before
+        // substitution into `imported_roots`, preserving module scope.
+        if imported_templates.module_of(item.span.file).is_some() {
+            continue;
+        }
         match &item.kind {
             // Codegen instantiates the types of these itself.
             ast::ItemKind::GlobalVariable(_) => walk_item(&mut collector, item),
@@ -833,19 +913,115 @@ fn check_packed_instances(
             _ => collector.item(item),
         }
     }
-    collect_nested_instantiations(&mut collector)?;
-    let mut errors = Vec::new();
-    for instance in instantiations.values() {
-        let ast::ItemKind::Struct(definition) = &instance.item.kind else { continue };
-        for field in &definition.fields {
-            let ty = Type::from_ast(&field.field_type);
-            if let Some(message) = checker.misaligned_field(&instance.base, ty) {
-                errors.push(Diagnostic::error(instance.span, message));
+    checker.check_packed_types(&roots)
+}
+
+/// Collects maximal concrete types from consumer items and locally instantiated
+/// generic bodies.
+struct ConcreteTypes<'a> {
+    scopes: Vec<HashSet<String>>,
+    out: &'a mut Vec<(Type, Span)>,
+}
+
+impl ConcreteTypes<'_> {
+    fn signature(&mut self, signature: &ast::FunctionSignature) {
+        signature.parameters.iter().for_each(|parameter| self.ty(&parameter.param_type));
+        signature.return_type.iter().for_each(|ty| self.ty(ty));
+    }
+}
+
+impl<'ast> Visit<'ast> for ConcreteTypes<'_> {
+    fn item(&mut self, item: &'ast ast::Item) {
+        if !matches!(
+            item.kind,
+            ast::ItemKind::Struct(_)
+                | ast::ItemKind::Enum(_)
+                | ast::ItemKind::Trait(_)
+                | ast::ItemKind::Function(_)
+                | ast::ItemKind::Impl(_)
+        ) {
+            return;
+        }
+        let mut scope = item_type_params(item);
+        if let ast::ItemKind::Impl(item) = &item.kind
+            && scope.is_empty()
+            && !is_impl_instance(item)
+        {
+            collect_implicit_type_params(&item.self_type, &mut scope);
+        }
+        self.scopes.push(scope);
+        match &item.kind {
+            ast::ItemKind::Function(f) => {
+                walk_function(self, &f.parameters, f.return_type.as_ref(), Some(&f.body))
             }
+            _ => walk_item(self, item),
+        }
+        self.scopes.pop();
+    }
+
+    fn function(
+        &mut self,
+        generics: Option<&'ast ast::Generics>,
+        parameters: &'ast [ast::Parameter],
+        return_type: Option<&'ast ast::Type>,
+        body: Option<&'ast ast::Block>,
+    ) {
+        self.scopes.push(type_params(generics));
+        walk_function(self, parameters, return_type, body);
+        self.scopes.pop();
+    }
+
+    fn ty(&mut self, ty: &'ast ast::Type) {
+        let resolved = Type::from_ast(ty);
+        if is_concrete_type(&resolved, &self.scopes) {
+            self.out.push((resolved, ty.span));
+        } else {
+            walk_type(self, ty);
         }
     }
-    errors.sort_by_key(|error| error.span.map(|span| (span.file, span.start)));
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+
+    fn expression(&mut self, expr: &'ast ast::Expression) {
+        if let ast::ExpressionKind::ForIn { iterable, body, .. } = expr.kind.as_ref() {
+            self.expression(iterable);
+            self.block(body);
+        } else {
+            walk_expression(self, expr);
+        }
+    }
+}
+
+/// Collects concrete types from an imported template before substituting
+/// `mapping`, qualifying private types of `module` while leaving type
+/// parameters (which receive caller-scoped arguments) untouched.
+struct TemplateTypes<'a> {
+    checker: &'a TypeChecker,
+    module: usize,
+    mapping: &'a HashMap<String, Type>,
+    params: Vec<String>,
+    scopes: Vec<HashSet<String>>,
+    span: Span,
+    out: &'a mut Vec<(Type, Span)>,
+}
+
+impl<'ast> Visit<'ast> for TemplateTypes<'_> {
+    fn ty(&mut self, ty: &'ast ast::Type) {
+        let resolved = Type::from_ast(ty);
+        if is_concrete_type(&resolved, &self.scopes) {
+            let qualified = self.checker.with_private_types(self.module, &self.params, &resolved);
+            self.out.push((qualified.substitute(self.mapping), self.span));
+        } else {
+            walk_type(self, ty);
+        }
+    }
+
+    fn expression(&mut self, expr: &'ast ast::Expression) {
+        if let ast::ExpressionKind::ForIn { iterable, body, .. } = expr.kind.as_ref() {
+            self.expression(iterable);
+            self.block(body);
+        } else {
+            walk_expression(self, expr);
+        }
+    }
 }
 
 /// Records an instance for every concrete use of a generic struct or enum.
@@ -875,11 +1051,6 @@ impl<'a> Instantiations<'a> {
             holder: None,
             growth: None,
         }
-    }
-
-    fn signature(&mut self, signature: &ast::FunctionSignature) {
-        signature.parameters.iter().for_each(|parameter| self.ty(&parameter.param_type));
-        signature.return_type.iter().for_each(|ty| self.ty(ty));
     }
 }
 
@@ -976,6 +1147,8 @@ fn instantiate_impls(
     generated: &mut HashSet<String>,
     every_impl: bool,
     checker: &TypeChecker,
+    imported_templates: &ImportedTemplates,
+    mut packed_roots: Option<&mut Vec<(Type, Span)>>,
 ) -> Vec<ast::Item> {
     let mut items = Vec::new();
     for (index, impl_item) in generic_impls.iter().enumerate() {
@@ -1026,13 +1199,38 @@ fn instantiate_impls(
                 if let ast::ImplItemKind::Function(func) = item {
                     let mut method_mapping = mapping.clone();
                     let mut method_body_mapping = body_mapping.clone();
+                    let mut unbound = HashSet::default();
                     if let Some(generics) = &func.generics {
                         for param in &generics.params {
                             if let ast::GenericParam::Type(param) = param {
                                 method_mapping.remove(&param.name.name);
                                 method_body_mapping.remove(&param.name.name);
+                                unbound.insert(param.name.name.clone());
                             }
                         }
+                    }
+                    if let Some(out) = packed_roots.as_deref_mut()
+                        && let Some(module) = imported_templates
+                            .module_of(func.name.span.file)
+                            .or_else(|| imported_templates.module_of(impl_item.self_type.span.file))
+                    {
+                        let mut params: Vec<String> = method_mapping.keys().cloned().collect();
+                        params.extend(unbound.iter().cloned());
+                        let mut collector = TemplateTypes {
+                            checker,
+                            module,
+                            mapping: &method_mapping,
+                            params,
+                            scopes: if unbound.is_empty() { Vec::new() } else { vec![unbound] },
+                            span: inst.span,
+                            out,
+                        };
+                        walk_function(
+                            &mut collector,
+                            &func.parameters,
+                            func.return_type.as_ref(),
+                            Some(&func.body),
+                        );
                     }
                     // A call finds a method without type parameters by its name, as in
                     // `impl Box<Item>`.
@@ -1051,6 +1249,22 @@ fn instantiate_impls(
                     Substitute { names: &method_body_mapping, params: &method_mapping }.block(&mut func.body);
                 }
                 if let ast::ImplItemKind::Cast(cast) = item {
+                    if let Some(out) = packed_roots.as_deref_mut()
+                        && let Some(module) = imported_templates.module_of(impl_item.self_type.span.file)
+                    {
+                        let params = mapping.keys().cloned().collect();
+                        let mut collector = TemplateTypes {
+                            checker,
+                            module,
+                            mapping: &mapping,
+                            params,
+                            scopes: Vec::new(),
+                            span: inst.span,
+                            out,
+                        };
+                        collector.ty(&cast.target_type);
+                        walk_function(&mut collector, &cast.parameters, None, Some(&cast.body));
+                    }
                     cast.target_type = substitute_ast_type(&cast.target_type, &mapping);
                     for param in &mut cast.parameters {
                         param.param_type = substitute_ast_type(&param.param_type, &mapping);
@@ -1128,6 +1342,10 @@ fn instantiate_requests(
     requests: &[MonomorphRequest],
     generated: &mut HashSet<String>,
     imported_fn_templates: &ImportedFunctions,
+    checker: &TypeChecker,
+    imported_templates: &ImportedTemplates,
+    lineage: &Lineage,
+    mut packed_roots: Option<&mut Vec<(Type, Span)>>,
 ) -> Vec<ast::Item> {
     let mut ordered_requests: Vec<_> = requests.iter().collect();
     ordered_requests.sort_by_key(|request| monomorph_request_order_key(request));
@@ -1139,7 +1357,7 @@ fn instantiate_requests(
                 source,
                 type_params,
                 mapping,
-                call_span: _,
+                call_span,
                 is_imported,
             } => {
                 // Prefer a real template body over the import stub: the
@@ -1184,6 +1402,27 @@ fn instantiate_requests(
 
                 if !generated.insert(key) {
                     continue;
+                }
+                if let Some(out) = packed_roots.as_deref_mut()
+                    && let Some(module) = imported_templates.module_of(source.name.span.file)
+                {
+                    let params: Vec<String> = mapping.keys().cloned().collect();
+                    let span = lineage.origin(&mangled).unwrap_or(*call_span);
+                    let mut collector = TemplateTypes {
+                        checker,
+                        module,
+                        mapping,
+                        params,
+                        scopes: Vec::new(),
+                        span,
+                        out,
+                    };
+                    walk_function(
+                        &mut collector,
+                        &source.parameters,
+                        source.return_type.as_ref(),
+                        Some(&source.body),
+                    );
                 }
                 let mut func = source.clone();
                 func.generics = None;
@@ -1249,6 +1488,10 @@ fn instantiate_methods(
     mut requests: Vec<MethodRequest>,
     methods: &MethodTemplates,
     generated: &mut HashSet<String>,
+    checker: &TypeChecker,
+    imported_templates: &ImportedTemplates,
+    lineage: &Lineage,
+    mut packed_roots: Option<&mut Vec<(Type, Span)>>,
 ) -> Vec<ast::Item> {
     requests.sort_by(|a, b| {
         let key = |request: &MethodRequest| {
@@ -1259,12 +1502,35 @@ fn instantiate_methods(
     });
     let mut items = Vec::new();
     for request in requests {
-        if !generated.insert(request.symbol) {
+        if !generated.insert(request.symbol.clone()) {
             continue;
         }
         let Some(instance) = methods.instance(&request.method) else { continue };
         let name = instance.name();
         let MethodInstance { impl_item, method, mapping } = instance;
+        if let Some(out) = packed_roots.as_deref_mut()
+            && let Some(module) = imported_templates
+                .module_of(method.name.span.file)
+                .or_else(|| imported_templates.module_of(impl_item.self_type.span.file))
+        {
+            let params: Vec<String> = mapping.keys().cloned().collect();
+            let span = lineage.origin(&request.symbol).unwrap_or(request.call_span);
+            let mut collector = TemplateTypes {
+                checker,
+                module,
+                mapping: &mapping,
+                params,
+                scopes: Vec::new(),
+                span,
+                out,
+            };
+            walk_function(
+                &mut collector,
+                &method.parameters,
+                method.return_type.as_ref(),
+                Some(&method.body),
+            );
+        }
         let mut method = method.clone();
         method.generics = None;
         method.name.name = name;
