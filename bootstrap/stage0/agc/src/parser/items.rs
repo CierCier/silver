@@ -2,7 +2,7 @@
 
 use super::ParseError;
 use super::ast;
-use super::cursor::{Names, Parser, ident, type_name};
+use super::cursor::{Names, Parser, ident};
 use super::types::Grammar;
 use crate::attributes;
 use crate::diagnostics::messages as msg;
@@ -546,7 +546,7 @@ impl<'t> Parser<'t> {
 
     fn struct_item(&mut self) -> Result<ast::StructItem, ParseError> {
         self.pos += 1;
-        let name = self.declared_name("expected struct identifier")?;
+        let name = self.ident("expected struct identifier")?;
         let generics = self.header()?;
         if !self.at(&Token::LeftBrace) {
             return self.error("expected '{' after struct name");
@@ -574,14 +574,6 @@ impl<'t> Parser<'t> {
             Ok(())
         })?;
         Ok(ast::StructItem { name, generics, fields })
-    }
-
-    fn declared_name(&mut self, message: &str) -> Result<ast::Identifier, ParseError> {
-        let Some(name) = self.peek().and_then(type_name) else {
-            return self.error(message);
-        };
-        self.pos += 1;
-        Ok(ident(name, self.prev()))
     }
 
     /// `"key:value key2:value2"` literals after a field name.
@@ -812,7 +804,7 @@ impl<'t> Parser<'t> {
 
     fn enum_item(&mut self) -> Result<ast::EnumItem, ParseError> {
         self.pos += 1;
-        let name = self.declared_name("expected enum identifier")?;
+        let name = self.ident("expected enum identifier")?;
         let generics = self.header()?;
         if !self.at(&Token::LeftBrace) {
             return self.error("expected '{' after enum name");
@@ -924,7 +916,7 @@ impl<'t> Parser<'t> {
 
     fn trait_item(&mut self) -> Result<ast::TraitItem, ParseError> {
         self.pos += 1;
-        let name = self.declared_name("expected trait identifier")?;
+        let name = self.ident("expected trait identifier")?;
         let generics = self.trait_generics()?;
         if self.at(&Token::Colon) {
             return self.error("supertraits are written `trait X = A + B`, not `trait X: A`");

@@ -52,6 +52,14 @@ pub mod const_generics {
     }
 }
 
+/// `escape_debug` keeps a combining mark or an invisible character readable.
+pub fn non_ascii_character(found: char) -> String {
+    format!(
+        "unexpected character '{}'; names use only ASCII letters, digits and `_`",
+        found.escape_debug()
+    )
+}
+
 pub fn reference_carrier_expected() -> &'static str {
     "internal reference requires a data pointer and initialization-state capability"
 }

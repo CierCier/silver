@@ -1,0 +1,66 @@
+// safety: run-pass
+
+// `Vec` and `Optional` are ordinary names, so a variable, a parameter or a
+// field can have them where the types are not needed.
+import std.io;
+import std.mem.vec;
+import std.optional;
+
+struct Counts { i32 Vec; i32 Optional; }
+
+i32 add(i32 Vec, i32 Optional) { return Vec + Optional; }
+
+i32 variables() {
+    i32 Vec = 1;
+    i32 Optional = 2;
+    Vec += 1;
+    Optional = Vec * Optional;
+    // A parenthesized name is not a cast, and `<` is a comparison.
+    i32 grouped = (Vec) + 1;
+    i32 negated = (Vec) - 1;
+    i32 product = (Vec) * (Optional);
+    bool less = Vec < Optional;
+    bool range = Vec < Optional && Optional > (Vec);
+    if (Optional != 4 || grouped != 3 || negated != 1 || product != 8 || !less || !range) {
+        return 1;
+    }
+    Counts counts = { .Vec = Vec, .Optional = Optional };
+    counts.Vec += 1;
+    return add(counts.Vec, counts.Optional) == 7 ? 0 : 2;
+}
+
+i32 loops() {
+    i32 sum = 0;
+    for Vec in 0..4 { sum += Vec; }
+    for (i32 Optional = 0; Optional < 3; Optional++) { sum += Optional; }
+    let Vec = sum;
+    return Vec - 9;
+}
+
+Optional<i32> half(i32 n) {
+    if (n % 2 != 0) { return None; }
+    return Some(n / 2);
+}
+
+i32 types() {
+    Vec<i32> numbers = Vec<i32>.new();
+    numbers.push(4);
+    Vec<Optional<i32>> nested = Vec<Optional<i32>>.new();
+    nested.push(Some(5));
+    Vec<i32>* view = &numbers;
+    Optional<i32> found = half(numbers[0]);
+    Optional<i32> none = Optional<i32>.None;
+    if (view.len() != 1 || nested.len() != 1 || none.is_some()) { return 1; }
+    return match found { Optional.Some(n): n - 2, Optional.None: 1 };
+}
+
+i32 main() {
+    i32 failed = variables() + loops() + types();
+    {
+        i32 Vec = 1;
+        i32 Optional = 1;
+        failed += Vec - Optional;
+    }
+    Vec<i32> after = Vec<i32>.new();
+    return failed + (i32)after.len();
+}

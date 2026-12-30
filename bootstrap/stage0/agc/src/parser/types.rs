@@ -2,7 +2,7 @@
 
 use super::ParseError;
 use super::ast::{self, Type, TypeKind};
-use super::cursor::{Parser, expr, ident, type_name};
+use super::cursor::{Parser, expr, ident};
 use crate::diagnostics::messages as msg;
 use crate::lexer::{Span, Token};
 
@@ -62,9 +62,7 @@ fn is_type_like(token: &Token) -> bool {
     ast::PrimitiveType::from_token(token).is_some()
         || matches!(
             token,
-            Token::Vec
-                | Token::Optional
-                | Token::Identifier(_)
+            Token::Identifier(_)
                 | Token::IntLiteral(_)
                 | Token::Const
                 | Token::Volatile
@@ -287,7 +285,7 @@ impl<'t> Parser<'t> {
             };
             return Some(ty_of(kind, self.span_from(start)));
         }
-        if type_name(token).is_none() {
+        if !matches!(token, Token::Identifier(_)) {
             self.pos += 1;
             let span = self.prev();
             if *token == Token::SelfType && !grammar.in_expression() {
@@ -297,7 +295,9 @@ impl<'t> Parser<'t> {
         }
         let mut path = Vec::new();
         loop {
-            let name = type_name(self.peek()?)?;
+            let Token::Identifier(name) = self.peek()? else {
+                return None;
+            };
             self.pos += 1;
             path.push(ident(name, self.prev()));
             if !(self.at(&Token::DoubleColon) && self.nth(1).is_some()) {
@@ -892,9 +892,6 @@ impl<'t> Parser<'t> {
                         || castable(&pointer.inner)
                 }
                 TypeKind::Function(function) => castable(&function.return_type),
-                TypeKind::Named(named) => {
-                    matches!(named.path[..], [ref name] if name.name == "Vec" || name.name == "Optional")
-                }
                 _ => false,
             }
         }

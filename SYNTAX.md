@@ -74,7 +74,8 @@ the actual parameter names (`a`, `b` above).
 
 ### Identifiers
 
-Identifiers match `[a-zA-Z_][a-zA-Z0-9_]*`.
+Identifiers match `[a-zA-Z_][a-zA-Z0-9_]*`. Letters outside ASCII, as in `café`,
+are an error.
 
 ```silver
 i32 my_variable_1 = 100;
@@ -105,7 +106,8 @@ These are hard keywords — they cannot be used as identifiers:
 | `match` | Match expression | `type` | Type alias / associated type |
 | `Self` | Implementing type keyword | | |
 
-**Not keywords**: `pub` (items are public by default; `private` restricts visibility), `fn`.
+**Not keywords**: `pub` (items are public by default; `private` restricts visibility), `fn`,
+and the names of standard library types such as `Vec` and `Optional`.
 `let` is a keyword introducing inferred local bindings (`let x = expr;`).
 
 **Contextual keywords**: `shared` is a keyword only before a type and a

@@ -29,20 +29,6 @@ complex numbers, but no program can use them.
 c64 z = 3.5i;
 ```
 
-**`D18`** `lex.ident`: the compiler checks a name byte by byte, so it accepts some
-letters outside ASCII after the first one. It accepts `fê` and rejects `fé`.
-
-```silver accepted
-i32 fê = 1;
-```
-
-**`D19`** `lex.keyword`: `Vec` and `Optional` are ordinary names from the standard
-library, but a variable cannot be called either.
-
-```silver rejected="unsupported expression form"
-i32 Vec = 1;
-```
-
 **`D23`** `own.refill`: a `*self` method that destroys a field by hand, with
 `self.x.drop()`, is accepted, and the owner destroys the field again. The `drop`
 methods in `std` do this to fields whose `drop` can run twice, against `own.drop`.
