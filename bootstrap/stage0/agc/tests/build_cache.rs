@@ -1564,6 +1564,29 @@ i32 main() {
     assert!(object.windows(17).any(|name| name == b"Box__Item__unused"), "the module lost an exported method");
 }
 
+/// The UCRT has these only as inline functions in `<math.h>`.
+#[test]
+fn inline_ucrt_math_functions_link() {
+    let project = Project::new("ucrt-math");
+    project.write(
+        "main.ag",
+        r#"import std.math;
+i32 main() {
+    f32(f32) absolute = fabsf;
+    f32 zero = -0.0;
+    if (absolute(-2.5) != 2.5 || 1.0 / fabsf(zero) < 0.0) { return 1; }
+    f32 big = 300000000000000000000000000000000000000.0;
+    return hypotf(3.0, 4.0) == 5.0 && hypotf(big, 0.0) == big ? 0 : 2;
+}
+"#,
+    );
+    for args in [&["--no-cache", "-O0"][..], &["--no-cache", "-O2"], &["--cache-dir", "cache"]] {
+        let (build, program) = project.link(args, "program");
+        assert_success(&build, &format!("{args:?}"));
+        assert_exit(&program, 0, &format!("{args:?}"));
+    }
+}
+
 #[test]
 fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
     let project = Project::new("imported-overload");

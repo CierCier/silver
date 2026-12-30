@@ -92,6 +92,38 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// Defines the libm functions that the UCRT has only as inline functions in
+    /// `<math.h>`, so that calls to them link. As in that header, `hypotf` calls
+    /// the exported `_hypotf`. Device code replaces both by name, so this must
+    /// come after kernels are lowered and module bitcode is captured.
+    pub(crate) fn define_ucrt_inline_functions(&self) -> CodegenResult<()> {
+        if !self.module.get_triple().as_str().to_string_lossy().contains("msvc") {
+            return Ok(());
+        }
+        let f32_ty = self.context.f32_type();
+        for (name, callee, params) in [("fabsf", "llvm.fabs.f32", 1), ("hypotf", "_hypotf", 2)] {
+            let ty = f32_ty.fn_type(&vec![f32_ty.into(); params], false);
+            let Some(function) = self.module.get_function(name) else { continue };
+            if function.count_basic_blocks() > 0
+                || function.get_type() != ty
+                || function.as_global_value().as_pointer_value().get_first_use().is_none()
+            {
+                continue;
+            }
+            let callee = self
+                .module
+                .get_function(callee)
+                .unwrap_or_else(|| self.module.add_function(callee, ty, None));
+            let builder = self.context.create_builder();
+            builder.position_at_end(self.context.append_basic_block(function, "entry"));
+            let args: Vec<_> = function.get_param_iter().map(Into::into).collect();
+            let result = builder.build_call(callee, &args, "result")?;
+            builder.build_return(result.try_as_basic_value().basic().as_ref().map(|value| value as _))?;
+            self.set_shared_linkage(function, Linkage::LinkOnceODR);
+        }
+        Ok(())
+    }
+
     /// Apply `#[inline(always)]` as the LLVM alwaysinline attribute, so the
     /// always-inline pass inlines the function into every caller.
     pub(crate) fn apply_inline_always_attribute(
@@ -249,6 +281,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (mut generator, ..) = LlvmIrGenerator::begin(&context, input)?;
         generator.generate_program(input.program, input.imported_modules)?;
         generator.emit_sanitize_entry_thunk();
+        generator.define_ucrt_inline_functions()?;
         generator.apply_sanitize_attributes();
         generator.collect_doc_comments(input.program);
         generator.emit_backtrace_table();
@@ -313,6 +346,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             (Vec::new(), Vec::new())
         };
+        generator.define_ucrt_inline_functions()?;
         phase("emit backtrace table", || {
             generator.emit_backtrace_table();
             if options.debug_info && elf && file_type == FileType::Object {
