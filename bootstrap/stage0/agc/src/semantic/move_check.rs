@@ -1248,6 +1248,14 @@ impl MoveChecker {
         argument_count: usize,
         var_types: &FxHashMap<String, ast::Type>,
     ) -> bool {
+        // A method defined on a raw pointer (such as `impl D* { i32 read(self) }`)
+        // copies the pointer itself rather than consuming the pointee.
+        if self
+            .parameter_type(call, 0, receiver, None)
+            .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)))
+        {
+            return false;
+        }
         let key = ((call.file, call.start, call.end, call.expansion), method.to_string());
         if let Some(&consumes) = self.facts.consuming_calls.get(&key) {
             return consumes;

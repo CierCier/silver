@@ -1216,6 +1216,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 &func.body,
                 &instance,
                 &func.name.span,
+                false,
             )?;
             self.late_caller = caller;
         }
@@ -1673,6 +1674,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.method_receivers
             .insert((owner.clone(), func.name.name.clone()), expects_ref);
 
+        let is_drop_method = method
+            .template
+            .impl_item
+            .trait_ref
+            .as_ref()
+            .is_some_and(|trait_ref| {
+                trait_ref
+                    .path
+                    .last()
+                    .is_some_and(|segment| segment.name == "Drop")
+            })
+            && method.template.methods[method.index].name.name == "drop";
+
         self.emit_nested_function(
             function,
             &func.parameters,
@@ -1680,6 +1694,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &func.body,
             &mangled_name,
             &func.name.span,
+            is_drop_method,
         )?;
         self.late_caller = caller;
         Ok(())
@@ -1692,6 +1707,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Emits a function in the middle of another, whose state it keeps.
+    #[allow(clippy::too_many_arguments)]
     fn emit_nested_function(
         &mut self,
         function: FunctionValue<'ctx>,
@@ -1700,6 +1716,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         body: &ast::Block,
         name: &str,
         span: &Span,
+        is_drop_method: bool,
     ) -> CodegenResult<()> {
         let saved_fn = self.current_fn;
         let saved_block = self.builder.get_insert_block();
@@ -1717,7 +1734,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .as_mut()
             .map(|debug| (debug.current_subprogram, std::mem::take(&mut debug.current_lexical_blocks)));
 
-        self.emit_function_body(function, parameters, return_type, body, name, span, false, false)?;
+        self.emit_function_body(
+            function,
+            parameters,
+            return_type,
+            body,
+            name,
+            span,
+            false,
+            is_drop_method,
+        )?;
 
         self.current_fn = saved_fn;
         self.defers = saved_defers;

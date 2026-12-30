@@ -971,18 +971,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             } else {
                 None
             };
-        let (init_value, promoted_slot) = if has_initializer
-            && let ast::TypeKind::Reference(reference) = inferred_ty.kind.as_ref()
-            && reference.is_mutable
-            && self.is_tracked_borrow(identifier)
-        {
-            self.promote_external_mutable_reference(
-                init_value,
-                &reference.inner,
-                &identifier.name,
-                identifier.span,
-                None,
-            )?
+        let (init_value, promoted_slot) = if has_initializer {
+            let clean = self.sanitize_escaping_value(init_value, &inferred_ty, identifier.span)?;
+            if let ast::TypeKind::Reference(reference) = inferred_ty.kind.as_ref()
+                && reference.is_mutable
+                && self.is_tracked_borrow(identifier)
+            {
+                self.promote_external_mutable_reference(
+                    clean,
+                    &reference.inner,
+                    &identifier.name,
+                    identifier.span,
+                    None,
+                )?
+            } else {
+                (clean, None)
+            }
         } else {
             (init_value, None)
         };

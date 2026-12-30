@@ -1429,7 +1429,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
             let receiver_arg = if let Some((place, value)) = prepared {
                 if borrow_receiver {
-                    self.receiver_address(place, semantic_reference, receiver)?
+                    let recv = self.receiver_address(place, semantic_reference, receiver)?;
+                    if semantic_reference && method.name != "drop" {
+                        self.sanitize_escaping_reference(recv, receiver.span)?
+                    } else {
+                        recv
+                    }
                 } else if deref_receiver {
                     self.deref_receiver_value(
                         value,
@@ -1493,7 +1498,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         receiver_place =
                             place.state.map(|state| (place.ptr, state, place.ty.clone()));
                     }
-                    self.receiver_address(place, semantic_reference, receiver)?
+                    let recv = self.receiver_address(place, semantic_reference, receiver)?;
+                    if semantic_reference && method.name != "drop" {
+                        self.sanitize_escaping_reference(recv, receiver.span)?
+                    } else {
+                        recv
+                    }
                 } else {
                     let mut value = self.emit_expression_value(receiver)?;
                     let function_ctx = self
@@ -1567,7 +1577,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         raw_receiver = Some((data, (*pointer.inner).clone()));
                     }
                 }
-                self.receiver_reference(value, semantic_reference)?
+                let recv = self.receiver_reference(value, semantic_reference)?;
+                if semantic_reference && method.name != "drop" {
+                    self.sanitize_escaping_reference(recv, receiver.span)?
+                } else {
+                    recv
+                }
             } else {
                 let receiver_drops = receiver_ty
                     .as_ref()
@@ -1585,7 +1600,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 );
                 if receiver_drops
                     && callee_drops
-                    && !is_array
                     && !is_custom_index
                     && self.owner_place(receiver)?.is_none()
                     && matches!(
@@ -1600,12 +1614,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     && let Ok(place) = self.resolve_lvalue_place(receiver)
                 {
                     let value_type = self.lower_basic_type(&place.ty)?;
-                    let loaded = self.load_place(receiver, value_type, place.ptr, "recv.move")?;
+                    let mut loaded = self.load_place(receiver, value_type, place.ptr, "recv.move")?;
+                    if is_array {
+                        self.load_moved_array(&mut loaded, receiver_ty.as_ref())?;
+                    }
                     let value = match self_param {
-                        Some(target) => {
+                        Some(target) if !is_array => {
                             self.cast_expr_to_ast_type(loaded, Some(receiver), target, &receiver.span)?
                         }
-                        None => loaded,
+                        _ => loaded,
                     };
                     if let Some(state) = place.state.filter(|_| !place.raw) {
                         self.move_borrowed_place(place.ptr, &place.ty, state, receiver.span)?;

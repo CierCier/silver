@@ -7,6 +7,15 @@ i64 log;
 
 struct D { i64 id; }
 impl Drop for D { void drop(*self) { log = log * 10 + self.id; } }
+impl D* {
+    i64 read_ptr(self) { return self.id; }
+}
+impl D {
+    i64 peek_ptr(*self) { return self.read_ptr(); }
+}
+impl D[2] {
+    i64 consume_pair(self) { return self[0].id * 10 + self[1].id; }
+}
 
 struct Pair {
     D d;
@@ -56,6 +65,11 @@ impl Pair {
     void set_item(*self, i64 idx, i64 id) {
         self.items[idx] = { .id = id };
     }
+    i64 consume_and_refill_items(*self, i64 a, i64 b) {
+        i64 sum = self.items.consume_pair();
+        self.items = { { .id = a }, { .id = b } };
+        return sum;
+    }
     &mut D set_and_borrow(*self, i64 id) {
         self.d = { .id = id };
         return &mut self.d;
@@ -81,6 +95,17 @@ impl Whole {
     void drop_then_reset(*self, i64 id) {
         self.drop();
         *self = { .tag = 0, .inner = { .id = id } };
+    }
+}
+
+struct GenericWhole<T> { i64 tag; T extra; D guard; }
+impl<T> Drop for GenericWhole<T> {
+    void drop(*self) {
+        log = log * 10 + 7;
+        if (self.tag == 99) {
+            self.tag = 0;
+            *self = { .tag = 0, .extra = self.extra, .guard = { .id = 6 } };
+        }
     }
 }
 
@@ -122,6 +147,15 @@ i32 main() {
         if (log != 4) { return 7; }
         log = 0;
 
+        // Consuming an array field by value on `*self` and refilling drops the
+        // old elements once (inside `consume_pair`), not again on refill.
+        if (p.consume_and_refill_items(3, 5) != 35 || log != 35) { return 14; }
+        log = 0;
+
+        // Calling a pointer-owner `self` method inside `*self` copies the raw
+        // pointer without emptying `*self`.
+        if (p.d.peek_ptr() != 2 || log != 0) { return 15; }
+
         // Returning `&mut self.d` after overwriting must not escape a dangling
         // tracking pointer.
         &mut D borrowed = p.set_and_borrow(9);
@@ -152,5 +186,13 @@ i32 main() {
     // w2.drop logs 7, replaces *self (dropping inner=4 without re-entering drop),
     // then field drop glue drops replacement inner=6.
     if (log != 746) { return 13; }
+    log = 0;
+
+    // Generic destructor instantiated lazily must also preserve `is_drop_method`
+    // so `*self = ...` inside `Drop.drop` does not recurse infinitely.
+    {
+        GenericWhole<i64> _gw = { .tag = 99, .extra = 42, .guard = { .id = 4 } };
+    }
+    if (log != 746) { return 16; }
     return 0;
 }

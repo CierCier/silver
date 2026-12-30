@@ -529,18 +529,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     && let ast::TypeKind::Reference(reference) = target_ty.kind.as_ref()
                     && reference.is_mutable
                 {
-                    let name = match left.kind.as_ref() {
-                        ast::ExpressionKind::Identifier(ident) => ident.name.as_str(),
-                        _ => "ref",
-                    };
-                    self.promote_external_mutable_reference(
-                        value,
-                        &reference.inner,
-                        name,
-                        left.span,
-                        Some(slot_info),
-                    )?
-                    .0
+                    if is_self_assign {
+                        value
+                    } else {
+                        let clean = self.sanitize_escaping_value(value, &target_ty, left.span)?;
+                        let name = match left.kind.as_ref() {
+                            ast::ExpressionKind::Identifier(ident) => ident.name.as_str(),
+                            _ => "ref",
+                        };
+                        self.promote_external_mutable_reference(
+                            clean,
+                            &reference.inner,
+                            name,
+                            left.span,
+                            Some(slot_info),
+                        )?
+                        .0
+                    }
                 } else {
                     self.sanitize_escaping_value(value, &target_ty, left.span)?
                 };

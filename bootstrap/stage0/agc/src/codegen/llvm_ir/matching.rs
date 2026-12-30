@@ -415,19 +415,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let value = self.load_value(llvm_ty, field, &binding.name)?;
             let function = self.insertion_function()?;
             let slot = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
+            let clean = self.sanitize_escaping_value(value, ty, binding.span)?;
             let (value, promoted_slot) = if let ast::TypeKind::Reference(reference) = ty.kind.as_ref()
                 && reference.is_mutable
                 && self.is_tracked_borrow(&binding)
             {
                 self.promote_external_mutable_reference(
-                    value,
+                    clean,
                     &reference.inner,
                     &binding.name,
                     binding.span,
                     None,
                 )?
             } else {
-                (value, None)
+                (clean, None)
             };
             self.store_value(slot, value)?;
             if let Some(info) = promoted_slot {

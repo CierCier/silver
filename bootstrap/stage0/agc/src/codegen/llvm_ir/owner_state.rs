@@ -579,35 +579,79 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok((rebuilt, Some((storage, size))))
     }
 
-    fn type_may_contain_reference(&self, ty: &ast::Type, depth: usize) -> bool {
-        if depth > 16 {
-            return false;
-        }
+    fn type_may_contain_reference(&self, ty: &ast::Type) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        self.type_may_contain_reference_inner(ty, &mut visited)
+    }
+
+    fn type_may_contain_reference_inner(
+        &self,
+        ty: &ast::Type,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Reference(_) => true,
             ast::TypeKind::Tuple(items) => items
                 .iter()
-                .any(|item| self.type_may_contain_reference(item, depth + 1)),
+                .any(|item| self.type_may_contain_reference_inner(item, visited)),
             ast::TypeKind::Array(array) => {
-                self.type_may_contain_reference(&array.element_type, depth + 1)
+                self.type_may_contain_reference_inner(&array.element_type, visited)
             }
             ast::TypeKind::Named(named) => {
                 let key = Self::named_type_key(named);
+                if !visited.insert(key.clone()) {
+                    return false;
+                }
                 if let Some(fields) = self.struct_fields.get(&key) {
                     fields
                         .iter()
-                        .any(|(_, field_ty)| self.type_may_contain_reference(field_ty, depth + 1))
+                        .any(|(_, field_ty)| self.type_may_contain_reference_inner(field_ty, visited))
                 } else {
                     named
                         .generics
                         .as_deref()
                         .unwrap_or_default()
                         .iter()
-                        .any(|arg| self.type_may_contain_reference(arg, depth + 1))
+                        .any(|arg| self.type_may_contain_reference_inner(arg, visited))
                 }
             }
             _ => false,
         }
+    }
+
+    /// Replaces a reference `state` pointer that points into one of this
+    /// function's local borrowed owner arrays with `initialized_reference_state()`.
+    pub(crate) fn sanitize_escaping_reference(
+        &mut self,
+        value: inkwell::values::BasicValueEnum<'ctx>,
+        span: crate::lexer::Span,
+    ) -> CodegenResult<inkwell::values::BasicValueEnum<'ctx>> {
+        if self.local_borrowed_owners.is_empty() {
+            return Ok(value);
+        }
+        let data = self.reference_data(value, span)?;
+        let state = self.reference_state(value, span)?;
+        let i64_ty = self.context.i64_type();
+        let addr = self.builder.build_ptr_to_int(state, i64_ty, "ref.state.addr")?;
+        let mut in_local = self.context.bool_type().const_zero();
+        let ranges = self.local_borrowed_owners.clone();
+        for (base, size) in ranges {
+            let base_addr = self.builder.build_ptr_to_int(base, i64_ty, "owner.base")?;
+            let offset = self.builder.build_int_sub(addr, base_addr, "owner.off")?;
+            let inside = self.builder.build_int_compare(
+                IntPredicate::ULT,
+                offset,
+                i64_ty.const_int(size, false),
+                "owner.in_local",
+            )?;
+            in_local = self.builder.build_or(in_local, inside, "owner.any_local")?;
+        }
+        let external = self.initialized_reference_state();
+        let safe_state = self
+            .builder
+            .build_select(in_local, external, state, "ref.safe_state")?
+            .into_pointer_value();
+        self.build_reference(data, safe_state)
     }
 
     /// Replaces any reference `state` pointer inside `value` that points into
@@ -619,35 +663,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         ty: &ast::Type,
         span: crate::lexer::Span,
     ) -> CodegenResult<inkwell::values::BasicValueEnum<'ctx>> {
-        if self.local_borrowed_owners.is_empty() || !self.type_may_contain_reference(ty, 0) {
+        if self.local_borrowed_owners.is_empty() || !self.type_may_contain_reference(ty) {
             return Ok(value);
         }
         match ty.kind.as_ref() {
-            ast::TypeKind::Reference(_) => {
-                let data = self.reference_data(value, span)?;
-                let state = self.reference_state(value, span)?;
-                let i64_ty = self.context.i64_type();
-                let addr = self.builder.build_ptr_to_int(state, i64_ty, "ref.state.addr")?;
-                let mut in_local = self.context.bool_type().const_zero();
-                let ranges = self.local_borrowed_owners.clone();
-                for (base, size) in ranges {
-                    let base_addr = self.builder.build_ptr_to_int(base, i64_ty, "owner.base")?;
-                    let offset = self.builder.build_int_sub(addr, base_addr, "owner.off")?;
-                    let inside = self.builder.build_int_compare(
-                        IntPredicate::ULT,
-                        offset,
-                        i64_ty.const_int(size, false),
-                        "owner.in_local",
-                    )?;
-                    in_local = self.builder.build_or(in_local, inside, "owner.any_local")?;
-                }
-                let external = self.initialized_reference_state();
-                let safe_state = self
-                    .builder
-                    .build_select(in_local, external, state, "ref.safe_state")?
-                    .into_pointer_value();
-                self.build_reference(data, safe_state)
-            }
+            ast::TypeKind::Reference(_) => self.sanitize_escaping_reference(value, span),
             ast::TypeKind::Array(array) if value.is_array_value() => {
                 let mut current = value.into_array_value();
                 for index in 0..array.size {
@@ -665,7 +685,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Tuple(items) if value.is_struct_value() => {
                 let mut current = value.into_struct_value();
                 for (index, item_ty) in items.iter().enumerate() {
-                    if !self.type_may_contain_reference(item_ty, 0) {
+                    if !self.type_may_contain_reference(item_ty) {
                         continue;
                     }
                     let elem = self.extract_field(current, index as u32, "sanitize.tuple")?;
@@ -687,7 +707,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 let mut current = value.into_struct_value();
                 for (index, (_, field_ty)) in fields.iter().enumerate() {
-                    if !self.type_may_contain_reference(field_ty, 0) {
+                    if !self.type_may_contain_reference(field_ty) {
                         continue;
                     }
                     let elem = self.extract_field(current, index as u32, "sanitize.field")?;
