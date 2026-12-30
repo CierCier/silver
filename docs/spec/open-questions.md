@@ -11,14 +11,12 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
 | ID | Question | Today | Recommendation |
 | --- | --- | --- | --- |
-| `Q4` | Should `str` convert to `u8*` on its own? ([#123](https://github.com/CierCier/silver/issues/123)) | `str` converts to `u8*` without a cast. | Make `str` to `u8*` an error: it breaks `borrow.shared-read` without a cast. |
 | `Q5` | Can a generic body use `a + b`, or copy an `a`, without a bound? ([#179](https://github.com/CierCier/silver/issues/179)) | Yes. It is checked for each use of the generic, and the error points into its body. Numbers do not implement `Add`, so the bound cannot be written for them. | Require the bound, as `generic.checked-once` does for methods, once the built-in types implement the operator traits. |
 | `Q6` | What does a cast give when the value does not fit the target? ([#121](https://github.com/CierCier/silver/issues/121)) | A float outside the integer's range gives an arbitrary number. `(Color)7` and `(char)0xD800` give values that the type does not have. So does a `u16` of `0xD800`, which converts to `char` on its own. A `match` on such an enum can crash. | Saturate floats, as Rust does. Make integer to enum, and integer to `char`, go through a checked function. Keep only `u8` to `char` implicit. |
 | `Q7` | How does a program choose between two methods with the same name? | It cannot. The call is an error (`trait.same-name`). | Keep the error, and add a way to name the trait. |
 | `Q8` | Is `1..5` in a pattern inclusive? | The parser reads `..` as inclusive and `...` as exclusive, the reverse of what `for` does. The checker then rejects both. | Exclusive, the same as in `for`. |
 | `Q9` | How does Silver become memory safe? ([#137](https://github.com/CierCier/silver/issues/137)) | Borrow checks within one function, with the known gaps in [#110](https://github.com/CierCier/silver/issues/110). | See the issue. |
 | `Q10` | What does 1.0 promise? | Nothing is written down. | The model under "At 1.0" in [Changing Silver](changing-silver.md). |
-| `Q15` | Can a `#[packed]` struct hold a struct with `#[align(n)]` in place? | It cannot. A packed field can be at any address, so the alignment would not hold, and the declaration is an error. | Keep the error, as Rust does. C drops the alignment without a message. |
 
 ## Deviations
 

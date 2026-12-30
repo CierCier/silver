@@ -33,8 +33,16 @@ No variable, field or parameter has type `void`. `void*` is a pointer to
 anything.
 
 **`type.str`** `str` is a pointer to UTF-8 bytes that end in a zero byte. It
-does not own them, and a program must not write to them. Two `str` values are
-equal when their bytes are.
+does not own them, and a program must not write to them. Because `str` is a byte
+pointer internally, it converts on its own to and from byte pointers (`u8*`,
+`const u8*`, `i8*`, `const i8*`). Two `str` values are equal when their bytes
+are.
+
+```silver prints="65"
+str s = "A";
+u8* p = s;
+@println("{}", p[0]);
+```
 
 **`type.array`** `T[N]` is `N` values of type `T` stored in place, and
 `Array<T, N>` is another name for it. In `T[H][W]` the first dimension is the
@@ -138,8 +146,10 @@ type and convert freely.
 each aligned as the C compiler for the target aligns it. `#[packed]` removes the
 padding. `#[align(n)]` raises the alignment to `n`, a power of two up to 2^29, and
 rounds the size up to a multiple of it. An `n` below the alignment that the fields
-need changes nothing. The layout of an enum, and of a type that holds a reference or
-a function value, is unspecified.
+need changes nothing. `#[packed]` and `#[align(n)]` are not compatible: a struct
+cannot carry both, and a `#[packed]` struct cannot hold a struct marked
+`#[align(n)]` in place (only a pointer to one). The layout of an enum, and of a
+type that holds a reference or a function value, is unspecified.
 
 ```silver prints="12 4"
 struct Header { u8 kind; i32 size; u8 flags; }
@@ -156,6 +166,21 @@ i32 main() {
     @println("{} {}", @size(Aligned), @align(Aligned));
     return 0;
 }
+```
+
+```silver error="packed and align cannot be combined"
+#[packed]
+#[align(16)]
+struct Both { u8 a; }
+i32 main() { return 0; }
+```
+
+```silver error="packed struct 'Bad' cannot hold Aligned"
+#[align(16)]
+struct Aligned { u8 a; }
+#[packed]
+struct Bad { u8 tag; Aligned value; }
+i32 main() { return 0; }
 ```
 
 Tests: `struct_align_*`
