@@ -240,8 +240,19 @@ pub struct LlvmIrGenerator<'ctx> {
         (crate::semantic::init_plan::SpanId, FunctionValue<'ctx>),
         (PointerValue<'ctx>, ast::Type),
     >,
-    /// Lowered aliases of initialized atomic payloads; these do not own cleanup.
+    /// Lowered aliases of initialized atomic payloads and local `*self`
+    /// tracking trees; these do not own scope-exit cleanup.
     pub(crate) borrowed_binding_states: HashMap<PointerValue<'ctx>, PointerValue<'ctx>>,
+    /// Stack-allocated owner trees `(base, byte_size)` created for `*self` or
+    /// promoted external `&mut` references in the current function. Any
+    /// reference escaping the function must not point into these ranges.
+    pub(crate) local_borrowed_owners: Vec<(PointerValue<'ctx>, u64)>,
+    /// Alloca slots of `&mut` bindings promoted to a reusable local owner tree
+    /// when receiving an external reference.
+    pub(crate) promoted_ref_slots: HashMap<PointerValue<'ctx>, (PointerValue<'ctx>, u64)>,
+    /// Root owner-tree node of `*self` while emitting `impl Drop ... void drop(*self)`,
+    /// so `*self = value` inside `drop` drops live fields without re-entering `drop`.
+    pub(crate) dropping_self_owner: Option<PointerValue<'ctx>>,
     pub(crate) context: &'ctx Context,
     pub(crate) module: Module<'ctx>,
     pub(crate) builder: Builder<'ctx>,

@@ -169,15 +169,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
         if let Some((ptr, ty, state)) = scrutinee_addr {
-            if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
+            if self.owner_place(expression)?.is_some() {
+                if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
+                    self.clear_binding_flags(&ident.name)?;
+                } else if let Some((root_name, path)) = self.lvalue_root_and_path(expression) {
+                    self.clear_field_flags_for_path(&root_name, &path)?;
+                }
+            } else if let Some(state) = state {
+                // A borrowed, `*self`, or computed-index place releases its owner node.
+                self.move_borrowed_place(*ptr, ty, *state, expression.span)?;
+            } else if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
                 self.clear_binding_flags(&ident.name)?;
             } else if let Some((root_name, path)) = self.lvalue_root_and_path(expression) {
                 // A field enum's owner must not drop the payloads the arm now owns.
                 self.clear_field_flags_for_path(&root_name, &path)?;
-            } else if let Some(state) = state {
-                // An element at a computed index releases its owner node,
-                // as `move items[i]` does.
-                self.move_borrowed_place(*ptr, ty, *state, expression.span)?;
             }
         } else if let Some(temp_state) = scrutinee_temp {
             self.emit_owner_transition(temp_state, false)?;
@@ -1993,6 +1998,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 let target = self.lower_basic_type(payload_type)?;
                                 let field_ptr = self.enum_payload_field_ptr(data_ptr, offset)?;
                                 let value = self.emit_expression_value(field)?;
+                                let value = self.sanitize_escaping_value(value, payload_type, field.span)?;
                                 self.store_enum_payload(field_ptr, value, target, field.span)?;
                             }
                         }
@@ -2276,6 +2282,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let target = self.lower_basic_type(payload_type)?;
                         let field_ptr = self.enum_payload_field_ptr(data_ptr, offset)?;
                         let value = self.emit_value_with_target(arg, Some(payload_type))?;
+                        let value = self.sanitize_escaping_value(value, payload_type, arg.span)?;
                         if self.type_needs_drop_glue(payload_type, &mut Vec::new())? {
                             self.clear_drop_flag_of(arg)?;
                         }
@@ -3725,8 +3732,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         (struct_ptr, named)
                     }
                     ast::TypeKind::Pointer(pointer) => {
-                        object_state = None;
-                        object_raw = true;
+                        object_state = match object.kind.as_ref() {
+                            ast::ExpressionKind::Identifier(ident) => self
+                                .lookup_storage(&ident.name)
+                                .and_then(|(slot, _)| self.borrowed_binding_states.get(&slot).copied()),
+                            _ => None,
+                        };
+                        object_raw = object_state.is_none();
                         let ast::TypeKind::Named(named) = pointer.inner.kind.as_ref() else {
                             return Err(CodegenError::with_span(
                                 "field access on pointer requires a struct pointee",
@@ -3831,6 +3843,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let state = if matches!(operand_ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
                     Some(self.reference_state(loaded_ptr, operand.span)?)
+                } else if let ast::ExpressionKind::Identifier(ident) = operand.kind.as_ref() {
+                    self.lookup_storage(&ident.name)
+                        .and_then(|(slot, _)| self.borrowed_binding_states.get(&slot).copied())
                 } else {
                     None
                 };

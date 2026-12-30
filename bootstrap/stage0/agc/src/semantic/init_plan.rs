@@ -3,7 +3,7 @@
 //! The plan is keyed by source declaration identity and concrete function
 //! signature. Codegen may consume it only for the matching body.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -84,6 +84,10 @@ pub struct FunctionInitPlan {
     pub owners: Vec<OwnerLocalPlan>,
     pub transitions: Vec<OwnerTransition>,
     pub places: FxHashMap<SpanId, ResolvedOwnerPlace>,
+    /// `*self` parameters (assigned, moved, or dropped) and `&mut T`
+    /// parameters/locals (emptied by drop, move, or consuming call) that need
+    /// a local owner tree when no caller owner tree is attached.
+    pub tracked_borrows: FxHashSet<OwnerLocalId>,
 }
 
 #[derive(Clone, Debug)]

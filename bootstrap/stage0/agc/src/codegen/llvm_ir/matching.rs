@@ -415,7 +415,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let value = self.load_value(llvm_ty, field, &binding.name)?;
             let function = self.insertion_function()?;
             let slot = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
+            let (value, promoted_slot) = if let ast::TypeKind::Reference(reference) = ty.kind.as_ref()
+                && reference.is_mutable
+                && self.is_tracked_borrow(&binding)
+            {
+                self.promote_external_mutable_reference(
+                    value,
+                    &reference.inner,
+                    &binding.name,
+                    binding.span,
+                    None,
+                )?
+            } else {
+                (value, None)
+            };
             self.store_value(slot, value)?;
+            if let Some(info) = promoted_slot {
+                self.promoted_ref_slots.insert(slot, info);
+            }
             self.emit_debug_variable(&binding.name, ty, &binding.span, slot, None)?;
             // An owned binding is mutable, as typeck binds it.
             self.insert_match_binding(&binding.name, slot, ty.clone(), is_move || any_move);

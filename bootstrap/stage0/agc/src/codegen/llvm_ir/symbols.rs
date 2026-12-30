@@ -1717,7 +1717,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .as_mut()
             .map(|debug| (debug.current_subprogram, std::mem::take(&mut debug.current_lexical_blocks)));
 
-        self.emit_function_body(function, parameters, return_type, body, name, span, false)?;
+        self.emit_function_body(function, parameters, return_type, body, name, span, false, false)?;
 
         self.current_fn = saved_fn;
         self.defers = saved_defers;

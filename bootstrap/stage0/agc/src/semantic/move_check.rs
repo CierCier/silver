@@ -1788,8 +1788,9 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
-        // `x.method()` and `x ? other` take `x` without a written `move`.
-        let receiver = reason == msg::NOTE_VALUE_CONSUMED_BY_METHOD;
+        // `x.method()`, `x.drop()`, and `x ? other` take `x` without a written `move`.
+        let receiver = reason == msg::NOTE_VALUE_CONSUMED_BY_METHOD
+            || reason == msg::NOTE_VALUE_DROPPED;
         // A conditional or a match passes the value of the path that ran.
         if matches!(
             argument.kind.as_ref(),
@@ -1829,7 +1830,9 @@ impl MoveChecker {
             }
         } else {
             self.check_expr(argument, state, scopes, var_types);
-            if !receiver {
+            if receiver {
+                self.empty_lent_receiver(argument, reason, state, var_types);
+            } else {
                 self.reject_bare_untracked(argument, state, var_types);
             }
         }
@@ -2494,7 +2497,7 @@ impl MoveChecker {
                 declaration: identifier.span.into(),
                 name: name.clone(),
             };
-            if self.current_plan.owner(&id).is_some() {
+            if self.current_plan.owner(&id).is_some() || self.lends_owned_value(name, ty) {
                 self.owner_bindings.insert(name.clone(), id);
             }
             let old_state = state.get(name).cloned();
@@ -2586,6 +2589,12 @@ impl MoveChecker {
         }
     }
 
+    fn mark_tracked_borrow(&mut self, name: &str) {
+        if let Some(id) = self.owner_bindings.get(name) {
+            self.current_plan.tracked_borrows.insert(id.clone());
+        }
+    }
+
     /// Records that the value of the place `expr` was taken. If the place lies
     /// behind a reference, that has to be a variable, whose state then shows
     /// whether a value was put back. Returns false for any other place.
@@ -2605,6 +2614,7 @@ impl MoveChecker {
         if let ast::ExpressionKind::Identifier(name) = base.kind.as_ref()
             && var_types.get(&name.name).is_some_and(|ty| self.lends_owned_value(&name.name, ty))
         {
+            self.mark_tracked_borrow(&name.name);
             if let (Some(place), Some(var)) = (place_from_expr(expr), state.get_mut(&name.name)) {
                 var.empty(&place, expr.span, note);
             }
@@ -2620,10 +2630,15 @@ impl MoveChecker {
         reference
     }
 
-    /// `r.drop()` destroys the value that the reference `r` refers to, and
-    /// `r.x.drop()` a part of it. So do `self.drop()` and `self.x.drop()` in a
-    /// `*self` method.
-    fn empty_dropped(&mut self, receiver: &ast::Expression, state: &mut State, var_types: &FxHashMap<String, ast::Type>) {
+    /// Empties a place behind a mutable reference or `*self` when consumed by
+    /// `.drop()`, a by-value method such as `.unwrap()`, or `?`.
+    fn empty_lent_receiver(
+        &mut self,
+        receiver: &ast::Expression,
+        reason: &'static str,
+        state: &mut State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
         let base = self.indirection(receiver, var_types).unwrap_or(receiver);
         let Some(ty) = self.place_type(base, var_types) else {
             return;
@@ -2635,12 +2650,13 @@ impl MoveChecker {
         }
         match receiver.kind.as_ref() {
             ast::ExpressionKind::Identifier(name) if lent => {
+                self.mark_tracked_borrow(&name.name);
                 if let Some(var) = state.get_mut(&name.name) {
-                    var.mark_moved(receiver.span, msg::NOTE_VALUE_DROPPED);
+                    var.mark_moved(receiver.span, reason);
                 }
             }
             _ => {
-                self.empty_referent(receiver, msg::NOTE_VALUE_DROPPED, state, var_types);
+                self.empty_referent(receiver, reason, state, var_types);
             }
         }
     }
@@ -3210,6 +3226,11 @@ impl MoveChecker {
                 let is_consuming = method.name == "drop"
                     || self.consuming_receiver(expr.span, receiver, &method.name, arguments.len(), var_types);
                 if is_consuming {
+                    let reason = if method.name == "drop" {
+                        msg::NOTE_VALUE_DROPPED
+                    } else {
+                        msg::NOTE_VALUE_CONSUMED_BY_METHOD
+                    };
                     // `drop` called by hand empties the place it names.
                     if method.name != "drop" {
                         self.reject_reference_move(receiver, false);
@@ -3217,14 +3238,11 @@ impl MoveChecker {
                     }
                     self.move_value_argument(
                         receiver,
-                        msg::NOTE_VALUE_CONSUMED_BY_METHOD,
+                        reason,
                         state,
                         scopes,
                         var_types,
                     );
-                    if method.name == "drop" {
-                        self.empty_dropped(receiver, state, var_types);
-                    }
                 } else {
                     // A receiver that is a reference or pointer is read.
                     if !self.binds_shared_reference(expr.span, 0) && !self.is_indirect(receiver, var_types) {
@@ -3384,6 +3402,13 @@ impl MoveChecker {
                             self.check_expr(base, state, scopes, var_types);
                             return;
                         }
+                        if let ast::ExpressionKind::Identifier(name) = base.kind.as_ref()
+                            && name.name == "self"
+                            && var_types.get("self").is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)))
+                            && left.ty.get().is_none_or(|ty| self.facts.is_tracked(&ty))
+                        {
+                            self.mark_tracked_borrow(&name.name);
+                        }
                     }
 
                     match place_from_expr(left) {
@@ -3442,6 +3467,17 @@ impl MoveChecker {
                         self.check_expr(right, state, scopes, var_types);
                     }
                     if operator.is_compound_assignment() {
+                        if let Some(base) = self.indirection(left, var_types).filter(|base| is_plain_place(base))
+                            && let ast::ExpressionKind::Identifier(name) = base.kind.as_ref()
+                            && name.name == "self"
+                            && var_types.get("self").is_some_and(|ty| {
+                                matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_))
+                                    && self.lends_owned_value(&name.name, ty)
+                            })
+                            && left.ty.get().is_none_or(|ty| self.facts.is_tracked(&ty))
+                        {
+                            self.mark_tracked_borrow(&name.name);
+                        }
                         self.write_index(left, state, scopes);
                         self.store_into_moved(left, state, var_types);
                     }

@@ -1,0 +1,49 @@
+// safety: compile-fail
+// error: 'self.d' is taken out of a reference, and some path leaves it empty
+// error: 'self.coalesced' is taken out of a reference, and some path leaves it empty
+// error: 'self.branch' is taken out of a reference, and some path leaves it empty
+// error: '*self' is taken out of a reference, and some path leaves it empty
+// error: use of moved value 'self.twice'
+//
+// Calling a by-value method (such as `unwrap()`) or `?` on a tracked field or
+// receiver behind `*self` or `&mut` moves the value out, so every path must
+// refill it before returning (D43).
+import std.optional;
+
+struct D { i32 n; }
+impl Drop for D { void drop(*self) {} }
+
+struct Pair {
+    Optional<D> d;
+    Optional<D> coalesced;
+    Optional<D> branch;
+    Optional<D> twice;
+}
+
+impl Pair {
+    void clear_field(*self) {
+        D _taken = self.d.unwrap();
+    }
+    void clear_coalesce(*self) {
+        D _taken = self.coalesced ? { .n = 0 };
+    }
+    void clear_branch(*self, bool flag) {
+        if (flag) {
+            D _taken = self.branch.unwrap();
+            return;
+        }
+    }
+    void consume_twice(*self) {
+        D _first = self.twice.unwrap();
+        D _second = self.twice.unwrap();
+        self.twice = None;
+    }
+}
+
+struct Boxed { D inner; }
+impl Boxed {
+    D into_inner(self) { return move self.inner; }
+    void leak_self(*self) { D _x = (*self).into_inner(); }
+}
+
+i32 main() { return 0; }
