@@ -41,5 +41,21 @@ i32 main() {
     High* resized = realloc<High>(zeroed, 5);
     if ((i64)resized % 65536 != 0) { return 5; }
     free(resized);
+
+    // A size of 0 frees the old block whatever alignment the call asks for. The
+    // leak checker counts what is left.
+    u8* lowered = silver_rt_realloc(silver_rt_alloc(0, 65536), 0, 0, 16);
+    if ((i64)lowered != 16) { return 6; }
+    silver_rt_dealloc(silver_rt_alloc(0, 65536), 0, 16);
+
+    // No address space has room for this alignment. The old block stays valid.
+    // The sanitizers abort instead.
+    if (!@cfg(sanitize.address) && !@cfg(sanitize.leak)) {
+        u8* kept = silver_rt_alloc(8, 16);
+        if (mem_realloc_impl(kept, 0, (i64)1 << 60) != null) { return 7; }
+        if (silver_rt_realloc(kept, 8, 0, (i64)1 << 60) != null) { return 8; }
+        kept[7] = 1;
+        free(kept);
+    }
     return 0;
 }

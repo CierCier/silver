@@ -810,8 +810,10 @@ u8* __silver_leak_realloc(u8* ptr, i64 new_size, i64 align) {
         return __silver_leak_alloc(new_size, align);
     }
     if (new_size <= 0) {
-        __silver_leak_free(ptr);
-        return __silver_leak_alloc(0, align);
+        // `ptr` stays valid if this fails.
+        u8* empty = __silver_leak_alloc(0, align);
+        if (empty != null) { __silver_leak_free(ptr); }
+        return empty;
     }
     i64 slot = __leak_find_user(user);
     if (slot < 0) {
@@ -937,8 +939,10 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
         return mem_alloc_impl(new_size, align);
     }
     if (new_size <= 0) {
-        mem_free_impl(ptr);
-        return mem_alloc_impl(0, align);
+        // `ptr` stays valid if this fails.
+        u8* empty = mem_alloc_impl(0, align);
+        if (empty != null) { mem_free_impl(ptr); }
+        return empty;
     }
     if (new_size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
         return null;
@@ -981,16 +985,13 @@ u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
 
 /// Reallocate to `new_size`.
 u8* silver_rt_realloc(u8* ptr0, i64 old_size, i64 new_size, i64 align) {
-    if (new_size <= 0) {
-        silver_rt_dealloc(ptr0, old_size, align);
-        return mem_alloc_impl(0, align);
-    }
     return mem_realloc_impl(ptr0, new_size, align);
 }
 
 /// Deallocate. A null or dangling pointer is a no-op.
 void silver_rt_dealloc(u8* ptr0, i64 size, i64 align) {
-    if ((i64)ptr0 == 0 || mem_is_dangling(size, align)) {
+    // The address tells, as `align` can be lower than the allocation's.
+    if ((i64)ptr0 < MEM_MIN_VALID_ADDR) {
         return;
     }
     mem_free_impl(ptr0);
@@ -1048,7 +1049,8 @@ void mem_free_impl(u8* ptr) {
 }
 
 /// Core realloc. Null/dangling input behaves like a fresh allocation;
-/// new_size <= 0 frees and returns a size-0 allocation.
+/// new_size <= 0 frees and returns a size-0 allocation. Null on failure, which
+/// leaves `ptr` valid.
 u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
     if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     if (__silver_leak_check_enabled) {
@@ -1059,8 +1061,10 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
         return mem_alloc_raw_impl(new_size, align);
     }
     if (new_size <= 0) {
-        mem_free_raw_impl(ptr);
-        return mem_alloc_raw_impl(0, align);
+        // `ptr` stays valid if this fails.
+        u8* empty = mem_alloc_raw_impl(0, align);
+        if (empty != null) { mem_free_raw_impl(ptr); }
+        return empty;
     }
     i64* header = (i64*)(a - MEM_HEADER_SIZE);
     i64 cap = header[0];
@@ -1103,16 +1107,13 @@ u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
 /// Reallocate to `new_size`. new_size 0 frees and returns a size-0 allocation;
 /// null input behaves like silver_rt_alloc.
 u8* silver_rt_realloc(u8* ptr0, i64 old_size, i64 new_size, i64 align) {
-    if (new_size <= 0) {
-        silver_rt_dealloc(ptr0, old_size, align);
-        return mem_alloc_impl(0, align);
-    }
     return mem_realloc_impl(ptr0, new_size, align);
 }
 
 /// Deallocate. A null or dangling pointer is a no-op.
 void silver_rt_dealloc(u8* ptr0, i64 size, i64 align) {
-    if ((i64)ptr0 == 0 || mem_is_dangling(size, align)) {
+    // The address tells, as `align` can be lower than the allocation's.
+    if ((i64)ptr0 < MEM_MIN_VALID_ADDR) {
         return;
     }
     mem_free_impl(ptr0);
