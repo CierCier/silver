@@ -476,10 +476,6 @@ fn tag_pattern_expansion(pattern: &mut ast::Pattern, expansion: u32) {
                 tag_pattern_expansion(p, expansion);
             }
         }
-        PatternKind::Range { start, end, .. } => {
-            start.span.expansion = expansion;
-            end.span.expansion = expansion;
-        }
         PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
     }
 }
@@ -552,10 +548,6 @@ impl RemapExpansion {
                 if let Some(p) = data {
                     self.remap_pattern(p);
                 }
-            }
-            PatternKind::Range { start, end, .. } => {
-                self.expression(start);
-                self.expression(end);
             }
             PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
         }
@@ -887,7 +879,7 @@ impl Substitution<'_> {
             PatternKind::Enum { data, .. } => {
                 data.iter().for_each(|data| self.bind_pattern(data));
             }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::Range { .. } | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
         }
     }
 
