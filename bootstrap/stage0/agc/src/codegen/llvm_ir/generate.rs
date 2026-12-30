@@ -1160,8 +1160,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let Some(owner) = Self::owner_name_from_type(&impl_item.self_type) else {
                     continue;
                 };
-                for impl_item in &impl_item.items {
-                    let (method_name, sig) = match impl_item {
+                for member in &impl_item.items {
+                    let (method_name, sig) = match member {
                         ast::ImplItemKind::Function(func) => {
                             if func.generics.is_some()
                                 || self.has_generic_placeholder_signature(
@@ -1171,7 +1171,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             {
                                 continue;
                             }
-                            (func.name.name.clone(), Self::method_signature(func))
+                            (func.name.name.clone(), Self::method_signature(impl_item, func))
                         }
                         ast::ImplItemKind::Cast(cast) => {
                             if self.has_generic_placeholder_signature(
@@ -1441,8 +1441,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 .is_some_and(|segment| segment.name == "Drop")
                         })
                         && func.name.name == "drop";
-                    let mangled_name =
-                        self.overloaded_method_symbol_name(&owner, &func.name.name, &Self::method_signature(&func));
+                    let mangled_name = self.overloaded_method_symbol_name(
+                        &owner,
+                        &func.name.name,
+                        &Self::method_signature(item, &func),
+                    );
                     self.emit_method(
                         &mangled_name,
                         &func.parameters,

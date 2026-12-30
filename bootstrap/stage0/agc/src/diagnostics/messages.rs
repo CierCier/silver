@@ -1095,10 +1095,36 @@ pub fn missing_operator(method: &str, ty: &impl Display) -> String {
 
 /// More than one bound declares the method called on a type parameter.
 pub fn bound_method_ambiguous(param: &str, method: &str, traits: &[String]) -> String {
+    let example = traits
+        .first()
+        .map(|name| format!("; disambiguate with `{name}.{method}(...)`"))
+        .unwrap_or_default();
     format!(
-        "method `{method}` on `{param}` is ambiguous: it is declared by bounds {}",
+        "method `{method}` on `{param}` is ambiguous: it is declared by bounds {}{example}",
         traits.join(", ")
     )
+}
+
+pub fn trait_method_requires_receiver(trait_name: &str, method: &str) -> String {
+    format!("trait method '{trait_name}.{method}' requires a receiver as its first argument")
+}
+
+pub fn static_trait_method_needs_type(trait_name: &str, method: &str) -> String {
+    format!(
+        "cannot call static trait method '{trait_name}.{method}' without a target type; call 'Type.{method}(...)' instead"
+    )
+}
+
+pub fn trait_has_no_method(trait_name: &str, method: &str) -> String {
+    format!("trait '{trait_name}' has no method '{method}'")
+}
+
+pub fn type_does_not_implement_trait(ty: &impl Display, trait_name: &str) -> String {
+    format!("type '{ty}' does not implement trait '{trait_name}'")
+}
+
+pub fn type_param_missing_bound(param: &str, trait_name: &str) -> String {
+    format!("type parameter '{param}' does not have bound '{trait_name}'")
 }
 
 /// A bound method called with the wrong number of arguments.

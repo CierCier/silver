@@ -1300,10 +1300,12 @@ those of the enclosing impl or trait. Inside `impl<T> Box<T>`, write
 `i64 size<U>(&self, U value)` so `@size(T)` and `@size(U)` identify the
 receiver’s element type and the argument type respectively.
 
-If a type and a trait it implements both provide an equally good match for
-`x.name()`, the call is ambiguous. This also applies inside a function with
-a bound such as `T{Named}` when the concrete type of `x` is known. Rename
-one method or give it a distinct parameter list.
+A call through a trait bound (`T{Named}`) resolves to that trait's method even
+when the concrete type also defines an inherent or other-trait method of the
+same name. Otherwise, if a type and a trait it implements (or two bounds on a
+type parameter) provide equally good matches for `x.name()`, the call is
+ambiguous; qualify it with the trait (`Named.name(&x)` or `Convert<i64>.convert(&x)`)
+to select the intended trait method.
 
 ### Lambdas
 

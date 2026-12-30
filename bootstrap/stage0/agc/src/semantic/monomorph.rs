@@ -1782,7 +1782,11 @@ pub(crate) fn check_instance_calls(
         fn method(&mut self, expr: &ast::Expression, callee: &ast::MethodCallee) {
             let instance = match &callee.choice {
                 ast::MethodChoice::Declared(method) => {
-                    self.templates.instance(method).map(|instance| (instance, method.signature.canonical_key()))
+                    match self.templates.instance(method) {
+                        Some(instance) => Some((instance, method.signature.canonical_key())),
+                        None if method.type_arguments.is_empty() => return,
+                        None => None,
+                    }
                 }
                 ast::MethodChoice::Bound(_) => None,
             };
@@ -2640,6 +2644,13 @@ impl<'a> MethodCalls<'a> {
                 }
             };
             let Some(instance) = self.templates.instance(&method) else {
+                if method.type_arguments.is_empty() {
+                    expr.methods.set(ast::MethodCallee {
+                        name: callee.name,
+                        choice: ast::MethodChoice::Declared(method),
+                    });
+                    continue;
+                }
                 self.errors.push(Diagnostic::error(expr.span, msg::missing_generic_instance(&callee.name)));
                 continue;
             };

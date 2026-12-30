@@ -190,6 +190,19 @@ method. Otherwise, if two methods with the same name fit a call equally well
 and one does not), the call is an error; explicit trait qualification
 (`Trait.method(...)`) selects the intended trait's method as a fallback.
 
+```silver prints="2 2"
+trait Named { i64 name(&self); }
+struct S { i64 n; }
+impl S { i64 name(&self) { return 1; } }
+impl Named for S { i64 name(&self) { return 2; } }
+i64 show<T{Named}>(&T x) { return x.name(); }
+i32 main() {
+    S s = { .n = 1 };
+    @println("{} {}", show(&s), Named.name(&s));
+    return 0;
+}
+```
+
 ```silver error="ambiguous overload for 'name'"
 trait Named { i64 name(&self); }
 struct S { i64 n; }
@@ -209,7 +222,8 @@ i32 main() { return 0; }
 ```
 
 Tests: `method_call_same_signature_ok`, `method_call_bound_ambiguous`,
-`method_call_generic_bound_ambiguous`, `integer_method_conflict`
+`method_call_generic_bound_ambiguous`, `trait_bound_same_name_ok`,
+`trait_qualified_errors`, `integer_method_conflict`
 
 ## Generics
 

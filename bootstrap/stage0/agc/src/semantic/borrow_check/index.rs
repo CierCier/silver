@@ -160,6 +160,9 @@ pub(super) struct Index<'a> {
     /// The types with a destructor, and whether a bound on one of its type
     /// parameters lets it use values of that type.
     destructors: FxHashMap<String, bool>,
+    /// Trait names in scope (local and imported), so `Trait.method(&x)` is
+    /// recognized as a static-style call whose receiver is argument 0.
+    traits: FxHashSet<String>,
     /// `const` globals in program order.
     pub(super) const_globals: Vec<&'a str>,
     resolved: &'a FxHashMap<CallSiteKey, ResolvedCallable>,
@@ -206,6 +209,14 @@ impl<'a> Index<'a> {
                 (name.clone(), Members { parameters: info.generic_params.clone(), types })
             })
             .collect();
+        let mut traits = FxHashSet::default();
+        for module in imported_modules {
+            for export in &module.exports {
+                if matches!(export.kind, crate::module_artifact::ExportKind::Trait) {
+                    traits.insert(export.name.clone());
+                }
+            }
+        }
         let mut index = Index {
             facts,
             members,
@@ -214,6 +225,7 @@ impl<'a> Index<'a> {
             methods: FxHashMap::default(),
             trait_methods: FxHashMap::default(),
             destructors: FxHashMap::default(),
+            traits,
             const_globals: Vec::new(),
             resolved,
             consuming,
@@ -297,6 +309,7 @@ impl<'a> Index<'a> {
                 }
             }
             ast::ItemKind::Trait(declaration) => {
+                self.traits.insert(declaration.name.name.clone());
                 for member in &declaration.items {
                     let ast::TraitItemKind::Function(method) = member else { continue };
                     let takes_receiver =
@@ -435,9 +448,11 @@ impl<'a> Index<'a> {
         self.consuming.get(&(site(span), method.to_string())).copied().unwrap_or(false)
     }
 
-    /// Whether `name` is a struct, enum, or type parameter in scope.
+    /// Whether `name` is a struct, enum, trait, or type parameter in scope.
     pub(super) fn is_type(&self, name: &str) -> bool {
-        self.members.contains_key(name) || self.type_parameters.borrow().contains(name)
+        self.members.contains_key(name)
+            || self.traits.contains(name)
+            || self.type_parameters.borrow().contains(name)
     }
 
     /// A value whose destruction or move ends its storage.

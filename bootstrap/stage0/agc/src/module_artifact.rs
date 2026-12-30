@@ -262,6 +262,9 @@ pub struct ModuleExport {
     pub is_mutable: bool,
     /// Owning trait for `Owner::method` exports (`None` for inherent methods).
     pub impl_trait: Option<String>,
+    /// Canonical type keys of explicit generic arguments on `impl_trait`.
+    #[serde(default)]
+    pub impl_trait_args: Vec<String>,
     /// A `#[safe]` struct: its author vouches it may be moved to and
     /// shared with other threads.
     pub thread_safe: bool,
@@ -351,6 +354,7 @@ impl ModuleExport {
             const_value: None,
             is_mutable: false,
             impl_trait: None,
+            impl_trait_args: Vec::new(),
             thread_safe: false,
         }
     }
@@ -1065,6 +1069,14 @@ fn method_exports(
         .as_ref()
         .and_then(|t| t.path.last())
         .map(|id| id.name.clone());
+    let impl_trait_args: Vec<String> = impl_item
+        .trait_ref
+        .as_ref()
+        .and_then(|t| t.generics.as_ref())
+        .into_iter()
+        .flatten()
+        .map(type_key)
+        .collect();
     let mut owner_params = Vec::new();
     collect_implicit_type_params(&impl_item.self_type, &mut owner_params);
     for member in impl_item.items.iter().filter(|member| !has_type_params(member)) {
@@ -1089,9 +1101,18 @@ fn method_exports(
         let params = param_keys(parameters);
         let ret = return_key(return_type);
         let ret = (ret != "()").then_some(ret.as_str());
-        let declaration = func.and_then(|func| instance_declaration(&func.attributes));
+        let declaration = func.and_then(|func| {
+            instance_declaration(&func.attributes)
+                .map(str::to_string)
+                .or_else(|| {
+                    impl_item
+                        .trait_ref
+                        .as_ref()
+                        .map(|_| crate::semantic::methods::method_declaration(impl_item, func))
+                })
+        });
         let link_name = func.and_then(|func| function_link_name(&func.attributes)).map_or_else(
-            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, declaration),
+            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, declaration.as_deref()),
             str::to_string,
         );
         let target = if is_public { &mut *exports } else { &mut *internal_exports };
@@ -1101,6 +1122,7 @@ fn method_exports(
             abi: Some(ModuleAbi::Silver),
             is_variadic,
             impl_trait: impl_trait.clone(),
+            impl_trait_args: impl_trait_args.clone(),
             ..ModuleExport::new(
                 ExportKind::Function,
                 format!("{self_type_name}::{name}"),

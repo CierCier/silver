@@ -60,8 +60,12 @@ pub(crate) struct FreeFunctionSig {
     pub(crate) params: Vec<String>,
     pub(crate) return_type: Option<String>,
     pub(crate) is_variadic: bool,
-    /// Of an instance: the method with type parameters that it is one of.
+    /// Of an instance or trait impl: the declaration string hashed into the symbol.
     pub(crate) declaration: Option<String>,
+    /// True only for monomorphized generic instances (excluded from plain lookup).
+    pub(crate) is_generic_instance: bool,
+    /// Owning trait name for trait impl methods (`None` for inherent methods).
+    pub(crate) of_trait: Option<String>,
 }
 
 /// How a method call says which method it means.
@@ -313,6 +317,10 @@ pub struct LlvmIrGenerator<'ctx> {
     /// FNV-1a-64 hash of its full signature, so distinct methods always get
     /// distinct symbols (see crate::mangling).
     pub(crate) method_overload_signatures: HashMap<(String, String), Vec<FreeFunctionSig>>,
+    /// Exact LLVM symbol for each concrete trait method, keyed by `method_declaration`.
+    pub(crate) concrete_method_symbols: HashMap<String, String>,
+    /// Imported trait method symbols keyed by `(owner, method, trait)`.
+    pub(crate) imported_trait_symbols: HashMap<(String, String, String), Vec<String>>,
     /// Method names that some owner declares with more than one signature,
     /// so type resolution resolves a receiver only for calls that need it.
     pub(crate) overloaded_method_names: HashSet<String>,
