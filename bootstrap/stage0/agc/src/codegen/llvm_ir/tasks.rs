@@ -35,7 +35,6 @@ use inkwell::targets::TargetData;
 use inkwell::types::{BasicTypeEnum, StructType};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue};
 
-use crate::codegen::abi::AbiSlot;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
 use crate::codegen::llvm_ir::{FunctionSig, LlvmIrGenerator};
@@ -483,13 +482,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // A foreign callee gets C-ABI arguments and, for a large struct
             // result, the hidden `sret` slot that `build_foreign_call` adds.
             let mut values = Vec::with_capacity(args.len());
-            for (arg, param_ty) in args.into_iter().zip(&signature.params) {
+            let slots = self.argument_slots(
+                Some(linkage),
+                &signature.params,
+                signature.return_type.as_ref(),
+            )?;
+            for ((arg, param_ty), slot) in args.into_iter().zip(&signature.params).zip(slots) {
                 let value = self.operand_value(arg, "arg")?;
                 values.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
                     value,
                     param_ty,
                     linkage,
-                    AbiSlot::Argument,
+                    slot,
                 )?));
             }
             self.build_foreign_call(callee, Some(signature), values, "task.call")?

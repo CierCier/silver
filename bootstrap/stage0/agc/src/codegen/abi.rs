@@ -24,6 +24,8 @@ use inkwell::types::{BasicType, BasicTypeEnum, FloatType, StructType};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AbiSlot {
     Argument,
+    /// An argument of a struct type that no longer fits in the registers.
+    StackArgument,
     Result,
 }
 
@@ -75,6 +77,18 @@ pub trait AbiHandler {
         struct_ty: StructType<'ctx>,
     ) -> StructPass<'ctx>;
 
+    /// The slot of each of a signature's `arguments`, given by the LLVM types
+    /// of their C types. `returns_in_memory` is set for an `sret` result.
+    fn argument_slots<'ctx>(
+        &self,
+        _context: &'ctx Context,
+        _target_data: &TargetData,
+        arguments: &[BasicTypeEnum<'ctx>],
+        _returns_in_memory: bool,
+    ) -> Vec<AbiSlot> {
+        vec![AbiSlot::Argument; arguments.len()]
+    }
+
     /// How `struct_ty` returns. Never `ByVal`.
     fn result<'ctx>(
         &self,
@@ -107,6 +121,8 @@ enum AbiClass {
 ///    otherwise. One that holds only padding, as `#[align]` can add, passes
 ///    nothing.
 /// 2. Larger structs pass `byval` and return through `sret`.
+/// 3. A struct whose eightbytes do not all fit in the registers that are left
+///    passes `byval` as well. Its registers stay free for later arguments.
 pub struct Amd64Abi;
 
 impl Amd64Abi {
@@ -151,6 +167,22 @@ impl Amd64Abi {
             }
         }
     }
+
+    /// How many INTEGER and SSE registers a value of type `ty` passes in, for
+    /// a scalar or the type that carries a struct.
+    fn registers(target_data: &TargetData, ty: BasicTypeEnum) -> (usize, usize) {
+        match ty {
+            BasicTypeEnum::StructType(carrier) => carrier
+                .get_field_types_iter()
+                .map(|part| Self::registers(target_data, part))
+                .fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1)),
+            // `f80` always passes in memory.
+            BasicTypeEnum::FloatType(float) => {
+                (0, usize::from(target_data.get_abi_size(&float) <= 8))
+            }
+            _ => (target_data.get_abi_size(&ty).div_ceil(8) as usize, 0),
+        }
+    }
 }
 
 impl AbiHandler for Amd64Abi {
@@ -179,6 +211,39 @@ impl AbiHandler for Amd64Abi {
                 StructPass::direct(context.struct_type(&[first, second], false))
             }
         }
+    }
+
+    fn argument_slots<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        arguments: &[BasicTypeEnum<'ctx>],
+        returns_in_memory: bool,
+    ) -> Vec<AbiSlot> {
+        // rdi, rsi, rdx, rcx, r8 and r9, of which `sret` takes the first, and
+        // xmm0 to xmm7.
+        let mut integer = 6 - usize::from(returns_in_memory);
+        let mut sse = 8;
+        let slot = |&argument: &BasicTypeEnum<'ctx>| {
+            let carrier = match argument {
+                BasicTypeEnum::StructType(ty) => match self.argument(context, target_data, ty) {
+                    StructPass::Direct { ty, .. } => ty,
+                    StructPass::ByVal | StructPass::Indirect => return AbiSlot::Argument,
+                },
+                scalar => scalar,
+            };
+            let needed = Self::registers(target_data, carrier);
+            if needed.0 <= integer && needed.1 <= sse {
+                integer -= needed.0;
+                sse -= needed.1;
+                AbiSlot::Argument
+            } else if argument.is_struct_type() {
+                AbiSlot::StackArgument
+            } else {
+                AbiSlot::Argument
+            }
+        };
+        arguments.iter().map(slot).collect()
     }
 
     fn result<'ctx>(
@@ -548,5 +613,44 @@ mod tests {
         let packed = context.struct_type(&[i128_type.into()], true);
         let pass = Arm64Abi.argument(&context, &TargetData::create(arm64), packed);
         assert_eq!(shown(pass), "[2 x i64]");
+    }
+
+    /// A struct that does not fit in the registers left keeps its size on the
+    /// stack: its carrier can be smaller than the struct.
+    #[test]
+    fn a_struct_without_registers_passes_on_the_stack() {
+        use AbiSlot::{Argument, StackArgument};
+        let context = Context::create();
+        let target_data = TargetData::create(
+            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        );
+        let long: BasicTypeEnum = context.i64_type().into();
+        let double: BasicTypeEnum = context.f64_type().into();
+        let to_16 = context.i8_type().vec_type(16).array_type(0).into();
+        let raised_double: BasicTypeEnum = context.struct_type(&[double, to_16], false).into();
+        let raised_long: BasicTypeEnum = context.struct_type(&[long, to_16], false).into();
+        let two_longs: BasicTypeEnum = context.struct_type(&[long, long], false).into();
+        let mixed: BasicTypeEnum = context.struct_type(&[long, double], false).into();
+        let large: BasicTypeEnum = context.struct_type(&[long, long, long], false).into();
+        let i128: BasicTypeEnum = context.i128_type().into();
+        let f80: BasicTypeEnum = context.x86_f80_type().into();
+        let slots = |arguments: &[BasicTypeEnum], returns_in_memory| {
+            Amd64Abi.argument_slots(&context, &target_data, arguments, returns_in_memory)
+        };
+        let after = |count: usize, scalar, rest: &[BasicTypeEnum], returns_in_memory| {
+            let arguments = [vec![scalar; count], rest.to_vec()].concat();
+            slots(&arguments, returns_in_memory).split_off(count)
+        };
+        assert_eq!(after(7, double, &[raised_double], false), [Argument]);
+        assert_eq!(after(8, double, &[raised_double, raised_long], false), [StackArgument, Argument]);
+        assert_eq!(after(5, long, &[raised_long, raised_long], false), [Argument, StackArgument]);
+        // The hidden result pointer takes a register.
+        assert_eq!(after(5, long, &[raised_long], true), [StackArgument]);
+        // A struct is never split, and the register it skips stays free.
+        assert_eq!(after(5, long, &[two_longs, raised_long], false), [StackArgument, Argument]);
+        assert_eq!(after(6, long, &[mixed, raised_double], false), [StackArgument, Argument]);
+        assert_eq!(after(4, long, &[i128, raised_long], false), [Argument, StackArgument]);
+        // These take no registers.
+        assert_eq!(after(5, long, &[large, f80, raised_long], false), [Argument; 3]);
     }
 }

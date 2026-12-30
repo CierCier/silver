@@ -6,7 +6,6 @@ use inkwell::values::{
 };
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
-use crate::codegen::abi::AbiSlot;
 use crate::codegen::llvm_ir::{CalledMethod, GenericMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
@@ -435,23 +434,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Converts `value` to parameter type `parameter`, preferring a user-defined
     /// cast method (a struct argument that `cast i32`s into an i32 parameter),
-    /// then coerces it to the ABI of an extern callee.
+    /// then coerces it to the ABI of `callee`, whose parameter `index` it is.
     pub(super) fn convert_argument(
         &mut self,
         value: BasicValueEnum<'ctx>,
         argument: &ast::Expression,
         parameter: &ast::Type,
-        linkage: Option<&ast::ExternLinkage>,
+        callee: Option<(&FunctionSig, usize)>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let value = if self.is_cast_to_parameter(argument, parameter) {
             self.apply_user_cast(value, argument, parameter, &argument.span)?
         } else {
             self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?
         };
-        match linkage {
-            Some(linkage) => self.coerce_value_to_abi(value, parameter, linkage, AbiSlot::Argument),
-            None => Ok(value),
-        }
+        let Some((signature, index)) = callee else { return Ok(value) };
+        let Some(linkage) = &signature.linkage else { return Ok(value) };
+        let slots =
+            self.argument_slots(Some(linkage), &signature.params, signature.return_type.as_ref())?;
+        self.coerce_value_to_abi(value, parameter, linkage, slots[index])
     }
 
     /// Whether a user-defined cast converts `argument` to type `parameter`. A
@@ -543,7 +543,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     value,
                     argument,
                     &signature.params[index],
-                    signature.linkage.as_ref(),
+                    Some((signature, index)),
                 )?;
             }
         } else if shape.variadic {
@@ -1561,10 +1561,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
             let first = signature
                 .as_ref()
-                .and_then(|sig| Some((sig.params.first()?, sig.linkage.as_ref())));
+                .and_then(|sig| Some((sig.params.first()?, sig)));
             let receiver_arg = match first {
-                Some((parameter, linkage)) => {
-                    self.convert_argument(receiver_arg, receiver, parameter, linkage)?
+                Some((parameter, sig)) => {
+                    self.convert_argument(receiver_arg, receiver, parameter, Some((sig, 0)))?
                 }
                 None => receiver_arg,
             };
