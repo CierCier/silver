@@ -230,7 +230,7 @@ every value of the old one:
 | An integer | A floating-point type that holds all its values, such as `i32` to `f64` |
 | `f32` | `f64`, `f80` |
 | `f64` | `f80` |
-| `u8`, `u16` | `char` (`Q6` covers a `u16` that is a surrogate) |
+| `u8` | `char` |
 | `char` | `u32`, `i64` and wider integers |
 
 Nothing converts on its own to or from `bool` or an enum. A tuple converts when
@@ -285,11 +285,14 @@ is multiplication.
 | --- | --- |
 | Integer to a narrower integer | The low bits |
 | Integer to the other signedness | The same bits |
-| Float to integer | Rounded toward zero. If the result does not fit, see `Q6` in [Open questions](open-questions.md) |
+| Float to integer | Rounded toward zero, saturating to the target range |
 | Integer to float, or to a narrower float | The nearest value |
 | `bool` to integer | `1` or `0` |
 | Unit enum to integer | The discriminant |
 | Between pointers, and between pointers and integers | The same address. Mostly unsafe, see `safe.ops` |
+
+Integer-to-enum and integer-to-`char` conversions go through the checked call
+form `T(value)` (`conv.call`).
 
 ```silver prints="44 -3 1 7"
 i32 big = 300;

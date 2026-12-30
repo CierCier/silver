@@ -221,10 +221,6 @@ impl Engine {
                     self.tag_pattern(p, tag);
                 }
             }
-            PatternKind::Range { start, end, .. } => {
-                self.tag(&mut start.span, tag);
-                self.tag(&mut end.span, tag);
-            }
             PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
         }
     }

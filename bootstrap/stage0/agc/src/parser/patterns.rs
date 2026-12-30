@@ -190,26 +190,10 @@ impl<'t> Parser<'t> {
                 ),
             };
         }
-        if let Token::IntLiteral(first) = *token
+        if let Token::IntLiteral(_) = *token
             && matches!(self.peek(), Some(Token::DotDot | Token::DotDotDot))
         {
-            let inclusive = self.at(&Token::DotDot);
-            self.pos += 1;
-            let Some(&Token::IntLiteral(last)) = self.peek() else {
-                return self.error("range patterns require integer literals");
-            };
-            let bound = |value, span| expr(ExpressionKind::Literal(ast::Literal::Integer(value)), span);
-            let end = bound(last, self.here());
-            self.pos += 1;
-            let kind = PatternKind::Range {
-                start: bound(first, span),
-                end,
-                inclusive,
-            };
-            return Ok(Pattern {
-                kind,
-                span: self.span_from(start),
-            });
+            return self.error("range patterns are not supported yet; use a match guard");
         }
         if let Some(literal) = Self::literal(token) {
             return Ok(Pattern {

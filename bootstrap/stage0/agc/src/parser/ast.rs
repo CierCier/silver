@@ -794,11 +794,6 @@ pub enum PatternKind {
         negative: bool,
     },
     Wildcard,
-    Range {
-        start: Expression,
-        end: Expression,
-        inclusive: bool,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

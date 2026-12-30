@@ -184,18 +184,18 @@ has it when it has `A` and `B`, and nobody implements it directly.
 
 Tests: `impl_supertrait_*`, `trait_alias_*`, `supertrait_*`
 
-**`trait.same-name`** If two methods with the same name fit a call equally well,
-the call is an error, also when one comes from a trait and one does not. A call through
-a trait bound must resolve to that trait's method. If another method fits the
-call equally well when the type arguments are known, the call is ambiguous.
+**`trait.same-name`** A call through a trait bound resolves to that trait's
+method. Otherwise, if two methods with the same name fit a call equally well
+(including across two bounds on a type parameter, or when one comes from a trait
+and one does not), the call is an error; explicit trait qualification
+(`Trait.method(...)`) selects the intended trait's method as a fallback.
 
 ```silver error="ambiguous overload for 'name'"
 trait Named { i64 name(&self); }
 struct S { i64 n; }
 impl S { i64 name(&self) { return 1; } }
 impl Named for S { i64 name(&self) { return 2; } }
-i64 name_of<T{Named}>(&T x) { return x.name(); }
-i32 main() { S s = { .n = 1 }; return (i32)name_of(&s); }
+i32 main() { S s = { .n = 1 }; return (i32)s.name(); }
 ```
 
 An integer type's built-in methods, the `checked_*` ones it has (`expr.checked-arith`)
@@ -241,8 +241,8 @@ the signature says the same. Each call checks that the type arguments implement
 the bounds.
 
 **`generic.checked-once`** A generic body is checked where it is written, not where
-it is used. It can call a method on a `T` only if a bound of `T` declares it.
-Operators and copies are `Q5` in [Open questions](open-questions.md).
+it is used. It can call a method or use an operator on a `T` only if a bound of
+`T` declares it, and it can copy a `T` only if `T` has a `Copy` bound.
 
 ```silver error="cannot call method"
 i64 show<T>(&T value) { return value.id(); }

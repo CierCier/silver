@@ -343,10 +343,6 @@ impl NameCollector {
                     self.pattern(data);
                 }
             }
-            PatternKind::Range { start, end, .. } => {
-                self.expression(start);
-                self.expression(end);
-            }
             // A string pattern may compare through a type's `__eq(&self, str)`.
             PatternKind::Literal(Literal::String(_)) => self.add("__eq"),
             PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
