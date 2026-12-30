@@ -167,7 +167,8 @@ impl Value {
         let Some(target) = expected else {
             return Ok(self);
         };
-        if key(target) != key(&self.ty) {
+        let same_type = key(target) == key(&self.ty);
+        if !same_type {
             let (K::Primitive(from), K::Primitive(to)) =
                 (self.ty.kind.as_ref(), target.kind.as_ref())
             else {
@@ -185,12 +186,17 @@ impl Value {
                 (Data::Scalar(L::Integer(n)), P::F32 | P::F64 | P::F80) => {
                     Data::Scalar(L::Float(*n as f64))
                 }
-                (Data::Scalar(L::Integer(n)), P::Char) => Data::Scalar(L::Char(
-                    u32::try_from(*n)
-                        .ok()
-                        .and_then(char::from_u32)
-                        .ok_or_else(|| error(span, msg::CONVERSION))?,
-                )),
+                (Data::Scalar(L::Integer(n)), P::Char) => {
+                    if explicit {
+                        return fail(span, msg::CONVERSION);
+                    }
+                    Data::Scalar(L::Char(
+                        u32::try_from(*n)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .ok_or_else(|| error(span, msg::CONVERSION))?,
+                    ))
+                }
                 (Data::Scalar(L::Integer(n)), _) if integer.is_some() => {
                     Data::Scalar(L::Integer(*n))
                 }
@@ -201,14 +207,38 @@ impl Value {
                     Data::Scalar(L::Integer(i128::from(u32::from(*c))))
                 }
                 (Data::Scalar(L::Float(n)), _) if let Some(shape) = integer => {
-                    // Truncate toward zero. A value outside the target has no
-                    // defined result, so reject it instead of wrapping.
-                    let t = n.trunc();
-                    let fits = t.is_finite() && t >= i128::MIN as f64 && t < i128::MAX as f64;
-                    let v = t as i128;
-                    if !fits || shape.wrap(v) != v || shape.unsigned && v < 0 {
-                        return fail(span, msg::RANGE);
-                    }
+                    // Explicit float-to-integer casts truncate toward zero,
+                    // map NaN to 0, and saturate to the target range (`conv.cast`).
+                    let v = if n.is_nan() {
+                        0
+                    } else if shape.unsigned {
+                        if *n <= 0.0 {
+                            0
+                        } else if *n >= 2f64.powi(shape.bits as i32) {
+                            shape.wrap(u128::MAX as i128)
+                        } else {
+                            shape.wrap((n.trunc() as u128) as i128)
+                        }
+                    } else {
+                        let limit = 2f64.powi((shape.bits - 1) as i32);
+                        let min_val = if shape.bits == 128 {
+                            i128::MIN
+                        } else {
+                            -(1i128 << (shape.bits - 1))
+                        };
+                        let max_val = if shape.bits == 128 {
+                            i128::MAX
+                        } else {
+                            (1i128 << (shape.bits - 1)) - 1
+                        };
+                        if *n >= limit {
+                            max_val
+                        } else if *n <= -limit {
+                            min_val
+                        } else {
+                            n.trunc() as i128
+                        }
+                    };
                     Data::Scalar(L::Integer(v))
                 }
                 (Data::Scalar(L::Float(n)), P::F32 | P::F64 | P::F80) => Data::Scalar(L::Float(*n)),
@@ -220,7 +250,10 @@ impl Value {
             (Data::Scalar(L::Integer(n)), _) => {
                 let shape =
                     ConstIntShape::primitive(target).ok_or_else(|| error(span, msg::CONVERSION))?;
-                if !explicit && (shape.wrap(*n) != *n || shape.unsigned && *n < 0) {
+                // A value already typed as `u128` stores values >= 2^127 as
+                // negative `i128` bit patterns, which are already in range.
+                let already_u128 = same_type && shape.unsigned && shape.bits == 128;
+                if !explicit && !already_u128 && (shape.wrap(*n) != *n || shape.unsigned && *n < 0) {
                     return fail(span, msg::RANGE);
                 }
                 *n = shape.wrap(*n);

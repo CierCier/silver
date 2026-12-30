@@ -67,9 +67,9 @@ impl TryFrom<i128> for u64 {
 }
 impl TryFrom<i128> for char {
     Result<char, Error> try_from(i128 value) {
-        if (value < 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
-            return Err(ERANGE, "value is not a Unicode scalar");
+        if let Ok(ch) = char(value) {
+            return Ok(ch);
         }
-        return Ok((char)value);
+        return Err(ERANGE, "value is not a Unicode scalar");
     }
 }

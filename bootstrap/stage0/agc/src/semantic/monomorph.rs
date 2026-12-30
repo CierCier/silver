@@ -585,7 +585,7 @@ pub fn append_monomorphs(
             collect_struct_instantiations(program, &generic_types, &mut instantiations)?;
         }
     }
-    check_instance_calls(program, &generic_fns, &methods)?;
+    check_instance_calls(program, &generic_fns, &methods, checker)?;
     check_packed_instances(program, original_len, imported_templates, &imported_packed_roots, checker)?;
     Ok(all_new_items)
 }
@@ -1732,6 +1732,7 @@ pub(crate) fn check_instance_calls(
     program: &ast::Program,
     generic_fns: &HashSet<String>,
     methods: &MethodTemplates,
+    checker: &TypeChecker,
 ) -> Result<(), Vec<Diagnostic>> {
     struct InstanceCalls<'a> {
         functions: HashMap<&'a str, String>,
@@ -1740,6 +1741,7 @@ pub(crate) fn check_instance_calls(
         methods: HashMap<String, String>,
         /// The casts from one type to another.
         casts: HashMap<(String, String), Vec<&'a ast::ImplCast>>,
+        checker: &'a TypeChecker,
         templates: &'a MethodTemplates,
         generic: HashSet<&'a str>,
         errors: Vec<Diagnostic>,
@@ -1747,10 +1749,27 @@ pub(crate) fn check_instance_calls(
     impl InstanceCalls<'_> {
         fn cast(&mut self, operand: &ast::Expression, target: &ast::Type, span: Span) {
             let Some(from) = operand.ty.get() else { return };
-            let key = (Type::from_ast(&from).strip_refs().canonical_key(), Type::from_ast(target).canonical_key());
+            let from_ty = Type::from_ast(&from);
+            let to_ty = Type::from_ast(target);
+            let key = (from_ty.strip_refs().canonical_key(), to_ty.canonical_key());
             if let Some(casts) = self.casts.get(&key).filter(|casts| casts.len() > 1) {
                 let candidates: Vec<String> = casts.iter().map(|cast| self.templates.cast_text(cast)).collect();
                 self.errors.push(Diagnostic::error(span, msg::ambiguous_cast(&key.0, &key.1, &candidates)));
+                return;
+            }
+            if !self.casts.contains_key(&key)
+                && self.checker.is_unchecked_domain_cast(&from_ty, &to_ty)
+            {
+                let from_is_int_or_enum = self
+                    .checker
+                    .enum_backing_type(&from_ty)
+                    .is_some_and(|p| TypeChecker::integer_layout(&p).is_some());
+                let message = if from_is_int_or_enum {
+                    msg::unchecked_domain_cast(&from_ty, &to_ty)
+                } else {
+                    msg::invalid_cast(&from_ty, &to_ty)
+                };
+                self.errors.push(Diagnostic::error(span, message));
             }
         }
 
@@ -1864,7 +1883,7 @@ pub(crate) fn check_instance_calls(
         }
     }
     let generic = generic_fns.iter().map(String::as_str).collect();
-    let mut calls = InstanceCalls { functions, methods: defined, casts, templates: methods, generic, errors: Vec::new() };
+    let mut calls = InstanceCalls { functions, methods: defined, casts, checker, templates: methods, generic, errors: Vec::new() };
     program.items.iter().for_each(|item| calls.item(item));
     if calls.errors.is_empty() { Ok(()) } else { Err(calls.errors) }
 }

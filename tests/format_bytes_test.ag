@@ -29,8 +29,8 @@ i32 main() {
     String nested = @format("{}", wrapped);
     assert_eq_i64(9, nested.len(), "nested Display preserves binary payload");
 
-    String unicode = @format("{}{}{}{}", (char)0x41, (char)0xe9,
-        (char)0x20ac, (char)0x1f642);
+    String unicode = @format("{}{}{}{}", char(0x41).unwrap(), char(0xe9).unwrap(),
+        char(0x20ac).unwrap(), char(0x1f642).unwrap());
     assert_true(unicode.equals("Aé€🙂"), "characters encode all UTF-8 widths");
     String codepoints = String.new();
     assert_true(codepoints.push_codepoint((u32)0x41) && codepoints.push_codepoint((u32)0xe9)
@@ -40,16 +40,22 @@ i32 main() {
     assert_false(codepoints.push_codepoint((u32)0xd800), "String rejects surrogates");
     assert_false(codepoints.push_codepoint((u32)0x110000), "String rejects out-of-range codepoints");
     assert_true(codepoints.equals("Aé€🙂"), "invalid append leaves String unchanged");
-    String invalid = @format("{}{}{}", (char)0xd800, (char)0x110000, (char)0xffffffff);
+    u32 raw_surrogate = 0xd800;
+    u32 raw_high = 0x110000;
+    u32 raw_max = 0xffffffff;
+    char* bad1 = Ptr<char>(&raw_surrogate);
+    char* bad2 = Ptr<char>(&raw_high);
+    char* bad3 = Ptr<char>(&raw_max);
+    String invalid = @format("{}{}{}", *bad1, *bad2, *bad3);
     assert_true(invalid.equals("���"), "invalid scalars use replacement character");
-    String nul = @format("x{}y", (char)0);
+    String nul = @format("x{}y", char(0).unwrap());
     assert_true(nul.len() == 3 && nul.data[1] == (u8)0 && nul.data[2] == (u8)'y',
         "NUL character remains a byte");
-    Character character = { .value = (char)0x20ac };
+    Character character = { .value = char(0x20ac).unwrap() };
     String debug = @format("{}", character);
     assert_true(debug.contains("€"), "debug fields encode Unicode characters");
     String generic = String.new();
-    char smile = (char)0x1f642;
+    char smile = char(0x1f642).unwrap();
     generic.push_display(&smile);
     assert_true(generic.equals("🙂"), "generic char Display agrees with macros");
     return done();

@@ -1936,7 +1936,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// them by-reference on Win64 while the std definitions use register
     /// pairs, so 128-bit mul/div/rem and int<->float casts must go through
     /// explicit, compiler-shaped calls instead of IR ops.
-    fn call_rt_helper(
+    pub(super) fn call_rt_helper(
         &mut self,
         name: &'static str,
         params: &[BasicTypeEnum<'ctx>],
@@ -1990,10 +1990,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             BasicValueEnum::IntValue(iv) => Some(iv.get_type().get_bit_width()),
             _ => None,
         };
-        let target_bits = match target {
-            BasicTypeEnum::IntType(it) => Some(it.get_bit_width()),
-            _ => None,
-        };
         if value_bits == Some(128) && matches!(target, BasicTypeEnum::FloatType(_)) {
             // i128/u128 -> float via the std helper (see call_rt_helper).
             let int_val = match value {
@@ -2017,34 +2013,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "float cast failed",
                 *span,
             );
-        }
-        if matches!(value, BasicValueEnum::FloatValue(_)) && target_bits == Some(128) {
-            // float -> i128/u128 via the std helper.
-            let f64_ty = self.context.f64_type();
-            let wide = match value {
-                BasicValueEnum::FloatValue(fv) if fv.get_type().get_bit_width() == 64 => fv,
-                BasicValueEnum::FloatValue(fv) => {
-                    self.builder
-                        .build_float_cast(fv, f64_ty, "cast.f128.fcast")?
-                }
-                _ => unreachable!(),
-            };
-            let i128_ty = self
-                .context
-                .custom_width_int_type(std::num::NonZeroU32::new(128).unwrap())
-                .map_err(|e| {
-                    CodegenError::with_span(format!("i128 type unavailable: {e}"), *span)
-                })?;
-            let r = self
-                .call_rt_helper(
-                    "__fixdfti",
-                    &[f64_ty.as_basic_type_enum()],
-                    Some(i128_ty.as_basic_type_enum()),
-                    &[wide.as_basic_value_enum()],
-                    span,
-                )?
-                .unwrap();
-            return Ok(r);
         }
 
         match (value, target) {
@@ -2080,12 +2048,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "int-to-float cast failed",
                 *span,
             ),
-            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::IntType(int_ty)) => built(
-                self.builder
-                    .build_float_to_signed_int(float_val, int_ty, "cast.f2i"),
-                "float-to-int cast failed",
-                *span,
-            ),
+            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::IntType(int_ty)) => {
+                self.emit_saturating_float_to_int(float_val, int_ty, true, span)
+            }
             (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::FloatType(float_ty)) => built(
                 self.builder
                     .build_float_cast(float_val, float_ty, "cast.f2f"),
@@ -3109,40 +3074,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "unsigned float cast failed",
                 *span,
             ),
-            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::IntType(int_ty))
-                if int_ty.get_bit_width() < 128 =>
-            {
-                built(
-                    self.builder
-                        .build_float_to_unsigned_int(float_val, int_ty, "cast.f2u"),
-                    "unsigned float cast failed",
-                    *span,
-                )
-            }
-            // float -> u128: the signed helper saturates at i128::MAX; the
-            // unsigned variant covers the upper half of the u128 range.
-            (BasicValueEnum::FloatValue(_), BasicTypeEnum::IntType(int_ty))
-                if int_ty.get_bit_width() == 128 =>
-            {
-                let f64_ty = self.context.f64_type();
-                let wide = match value {
-                    BasicValueEnum::FloatValue(fv) if fv.get_type().get_bit_width() == 64 => fv,
-                    BasicValueEnum::FloatValue(fv) => {
-                        self.builder
-                            .build_float_cast(fv, f64_ty, "cast.u128.fcast")?
-                    }
-                    _ => unreachable!(),
-                };
-                self.call_rt_helper(
-                    "__fixunsdfti",
-                    &[f64_ty.as_basic_type_enum()],
-                    Some(int_ty.as_basic_type_enum()),
-                    &[wide.as_basic_value_enum()],
-                    span,
-                )?
-                .ok_or_else(|| {
-                    CodegenError::with_span("unsigned 128-bit cast returned void", *span)
-                })
+            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::IntType(int_ty)) => {
+                self.emit_saturating_float_to_int(float_val, int_ty, false, span)
             }
             _ => self.cast_value_to_basic_type(value, target, span),
         }
@@ -3160,7 +3093,7 @@ fn check_indirect_write(ty: &ast::Type, span: Span) -> CodegenResult<()> {
 }
 
 /// True when the type is an unsigned integer primitive.
-fn type_is_unsigned(ty: &ast::Type) -> bool {
+pub(super) fn type_is_unsigned(ty: &ast::Type) -> bool {
     matches!(
         ty.kind.as_ref(),
         ast::TypeKind::Primitive(

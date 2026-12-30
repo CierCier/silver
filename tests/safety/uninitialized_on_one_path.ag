@@ -17,9 +17,9 @@ struct Tags { Tag all[2]; }
 enum Holder { Held { &i32 at; }; }
 
 Holder held;
-Tag tags[2] = { (Tag)3, (Tag)3 };
-Tag missing_tag[2] = { [0] = (Tag)3 };
-Tags nested = { .all = { [1] = (Tag)3 } };
+Tag tags[2] = { Tag.Used, Tag.Used };
+Tag missing_tag[2] = { [0] = Tag.Used };
+Tags nested = { .all = { [1] = Tag.Used } };
 
 i32 branches(bool first) {
     i32 n = 5;

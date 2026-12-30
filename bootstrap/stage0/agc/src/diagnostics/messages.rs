@@ -844,6 +844,9 @@ pub fn implicit_method_guard_missing(
 pub fn invalid_cast(from: &impl Display, to: &impl Display) -> String {
     format!("invalid cast: {from} -> {to}")
 }
+pub fn unchecked_domain_cast(from: &impl Display, to: &impl Display) -> String {
+    format!("unchecked cast from {from} to {to} is not allowed; use '{to}(value)' for a checked conversion")
+}
 pub const MOVE_OPERAND_PLACE: &str = "move operand must be a place (identifier, field, index, or dereference)";
 pub fn unknown_task_method(method: &str) -> String {
     format!("Task has no method '{method}'; its only method is started()")
@@ -1171,8 +1174,18 @@ pub fn lossy_conversion_note(from: impl Display, to: impl Display, reason: &str)
     format!("; implicit conversion from {from} to {to} is not allowed because {reason}, write `({to})value`")
 }
 
-pub fn enum_integer_conversion_note(to: impl Display) -> String {
-    format!("; enums and integers convert only explicitly, write `({to})value`")
+pub fn checked_conversion_note(from: impl Display, to: impl Display, reason: &str) -> String {
+    format!(
+        "; implicit conversion from {from} to {to} is not allowed because {reason}, use `{to}(value)` (which returns a `Result`)"
+    )
+}
+
+pub fn enum_integer_conversion_note(to: impl Display, to_is_enum: bool) -> String {
+    if to_is_enum {
+        format!("; enums and integers convert only explicitly, use `{to}(value)` (which returns a `Result`)")
+    } else {
+        format!("; enums and integers convert only explicitly, write `({to})value`")
+    }
 }
 
 pub fn integer_literal_not_exact(negated: bool, magnitude: u128, ty: impl Display) -> String {

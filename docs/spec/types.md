@@ -252,7 +252,7 @@ i32 main() {
 }
 ```
 
-Tests: `reference_argument_*`, `cast_implicit_*`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
+Tests: `reference_argument_*`, `cast_implicit_*`, `cast_u16_to_char`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
 
 **`conv.str`** Because `str` is a byte pointer internally, it converts on its
 own to and from byte pointers (`u8*`, `const u8*`, `i8*`, `const i8*`). Writing
@@ -294,13 +294,21 @@ is multiplication.
 Integer-to-enum and integer-to-`char` conversions go through the checked call
 form `T(value)` (`conv.call`).
 
-```silver prints="44 -3 1 7"
+```silver prints="44 -3 1 7 255 0"
 i32 big = 300;
 i32 value = 7;
 Ptr<void> raw = Ptr<void>(&value);
 Ptr<i32> back = Ptr<i32>(raw);
-@println("{} {} {} {}", (u8)big, (i32)(-3.99), (i32)true, *back);
+f64 nan = 0.0 / 0.0;
+@println("{} {} {} {} {} {}", (u8)big, (i32)(-3.99), (i32)true, *back, (u8)999.0, (i32)nan);
 ```
+
+```silver error="unchecked cast from i32 to char is not allowed"
+i32 n = 65;
+char c = (char)n;
+```
+
+Tests: `cast_float_saturating_ok`, `cast_unchecked_*`
 
 **`conv.call`** In `T(value)`, first determine the operand's type without using
 the result context. An integer literal written directly in the call, including

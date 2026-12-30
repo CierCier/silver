@@ -2,7 +2,8 @@ use super::LlvmIrGenerator;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::diagnostics::messages as msg;
 use crate::parser::ast::{self, ExpressionKind as E, NumericCast as Cast};
-use inkwell::values::{BasicValue, BasicValueEnum};
+use inkwell::types::{BasicType, IntType};
+use inkwell::values::{BasicValue, BasicValueEnum, FloatValue, IntValue};
 use inkwell::{FloatPredicate, IntPredicate};
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
@@ -127,12 +128,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let ok = b.build_and(low, high, "cast.valid")?;
                 // Never feed NaN or an out-of-domain value to fptosi/fptoui.
                 let safe = b.build_select(ok, f, ft.const_zero(), "cast.safe")?;
-                let converted = if bits == 128 && ft == self.context.x86_f80_type() {
-                    self.emit_f80_to_int128(safe.into_float_value(), *signed)?
-                } else {
-                    self.cast_expr_to_ast_type(safe, Some(arg), target, &expr.span)?
-                        .into_int_value()
-                };
+                let converted = self.emit_in_range_float_to_int(
+                    safe.into_float_value(),
+                    int,
+                    *signed,
+                    &expr.span,
+                )?;
                 (ok, converted)
             }
             Cast::Integer {
@@ -524,5 +525,141 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             Ok(mag)
         }
+    }
+
+    /// Converts a float already known to be finite and within the target
+    /// integer's truncated range.
+    pub(crate) fn emit_in_range_float_to_int(
+        &mut self,
+        value: FloatValue<'ctx>,
+        int_ty: IntType<'ctx>,
+        signed: bool,
+        span: &crate::lexer::Span,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let bits = int_ty.get_bit_width();
+        let ft = value.get_type();
+        if bits == 128 {
+            if ft == self.context.x86_f80_type() {
+                return self.emit_f80_to_int128(value, signed);
+            }
+            let f64_ty = self.context.f64_type();
+            let wide = if ft == f64_ty {
+                value
+            } else {
+                self.builder
+                    .build_float_cast(value, f64_ty, "cast.f128.fcast")?
+            };
+            let helper = if signed { "__fixdfti" } else { "__fixunsdfti" };
+            let r = self
+                .call_rt_helper(
+                    helper,
+                    &[f64_ty.as_basic_type_enum()],
+                    Some(int_ty.as_basic_type_enum()),
+                    &[wide.as_basic_value_enum()],
+                    span,
+                )?
+                .ok_or_else(|| CodegenError::with_span("128-bit float cast returned void", *span))?;
+            return Ok(r.into_int_value());
+        }
+        if signed {
+            self.builder
+                .build_float_to_signed_int(value, int_ty, "cast.f2i")
+                .map_err(|e| CodegenError::with_span(format!("float-to-int cast failed: {e}"), *span))
+        } else {
+            self.builder
+                .build_float_to_unsigned_int(value, int_ty, "cast.f2u")
+                .map_err(|e| CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span))
+        }
+    }
+
+    /// Saturating float-to-integer conversion (`conv.cast`): truncates toward
+    /// zero, maps NaN to 0, and clamps out-of-range values to `[min, max]`.
+    pub(crate) fn emit_saturating_float_to_int(
+        &mut self,
+        value: FloatValue<'ctx>,
+        int_ty: IntType<'ctx>,
+        signed: bool,
+        span: &crate::lexer::Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let bits = int_ty.get_bit_width();
+        let ft = value.get_type();
+        let zero_f = ft.const_zero();
+        if bits == 1 {
+            return self
+                .builder
+                .build_float_compare(FloatPredicate::UNE, value, zero_f, "cast.f2b")
+                .map(|v| v.as_basic_value_enum())
+                .map_err(|e| CodegenError::with_span(format!("float-to-bool cast failed: {e}"), *span));
+        }
+        let zero_i = int_ty.const_zero();
+        if !signed {
+            // `2^bits` is exact in f64/f80 for all widths, exact in f32 up to
+            // 64 bits, and +inf in f32 for 128 bits (larger than every finite f32).
+            let limit = ft.const_float(2f64.powi(bits as i32));
+            let is_high = self
+                .builder
+                .build_float_compare(FloatPredicate::OGE, value, limit, "sat.high")?;
+            let is_low_or_nan = self
+                .builder
+                .build_float_compare(FloatPredicate::ULE, value, zero_f, "sat.low")?;
+            let out_of_range = self.builder.build_or(is_high, is_low_or_nan, "sat.oob")?;
+            let safe = self
+                .builder
+                .build_select(out_of_range, zero_f, value, "sat.safe")?
+                .into_float_value();
+            let converted = self.emit_in_range_float_to_int(safe, int_ty, false, span)?;
+            let max_val = int_ty.const_all_ones();
+            let clamped_high = self
+                .builder
+                .build_select(is_high, max_val, converted, "sat.clamped_hi")?
+                .into_int_value();
+            let result = self
+                .builder
+                .build_select(is_low_or_nan, zero_i, clamped_high, "sat.res")?;
+            return Ok(result);
+        }
+        // `2^(bits - 1)` and `-2^(bits - 1)` are exact in f32, f64, and f80
+        // for every signed integer width `8..=128`.
+        let limit = ft.const_float(2f64.powi((bits - 1) as i32));
+        let neg_limit = self.builder.build_float_neg(limit, "sat.neg_limit")?;
+        let is_nan = self
+            .builder
+            .build_float_compare(FloatPredicate::UNO, value, value, "sat.nan")?;
+        let is_high = self
+            .builder
+            .build_float_compare(FloatPredicate::OGE, value, limit, "sat.high")?;
+        let is_low = self
+            .builder
+            .build_float_compare(FloatPredicate::OLE, value, neg_limit, "sat.low")?;
+        let oob1 = self.builder.build_or(is_nan, is_high, "sat.oob1")?;
+        let out_of_range = self.builder.build_or(oob1, is_low, "sat.oob")?;
+        let safe = self
+            .builder
+            .build_select(out_of_range, zero_f, value, "sat.safe")?
+            .into_float_value();
+        let converted = self.emit_in_range_float_to_int(safe, int_ty, true, span)?;
+        let (min_val, max_val) = if bits == 128 {
+            (
+                int_ty.const_int_arbitrary_precision(&[0, 1u64 << 63]),
+                int_ty.const_int_arbitrary_precision(&[u64::MAX, (1u64 << 63) - 1]),
+            )
+        } else {
+            (
+                int_ty.const_int(1u64 << (bits - 1), false),
+                int_ty.const_int((1u64 << (bits - 1)) - 1, false),
+            )
+        };
+        let clamped_high = self
+            .builder
+            .build_select(is_high, max_val, converted, "sat.clamped_hi")?
+            .into_int_value();
+        let clamped_low = self
+            .builder
+            .build_select(is_low, min_val, clamped_high, "sat.clamped_lo")?
+            .into_int_value();
+        let result = self
+            .builder
+            .build_select(is_nan, zero_i, clamped_low, "sat.res")?;
+        Ok(result)
     }
 }

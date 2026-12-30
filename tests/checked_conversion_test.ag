@@ -53,7 +53,7 @@ impl OrdinalBox {
 }
 i64 ordinal_code(Ordinal ordinal) { return (i64)ordinal; }
 i64 widen(i64 value) { return value; }
-Ordinal ordinal_from(i64 raw) { return (Ordinal)raw; }
+Ordinal ordinal_from(i64 raw) { return Ordinal(raw).unwrap(); }
 i64 offset_code(Offset offset) { return (i64)offset; }
 // A literal argument rules out an overload that cannot hold it (#214).
 i64 pick(u8 _value) { return 1; }
@@ -120,7 +120,7 @@ i32 main() {
     Result<u64, Error> unsigned_wide = u64.try_from((i128)18446744073709551616);
     assert_true(unsigned_wide.is_err(), "u64 overflow rejected");
     Result<char, Error> scalar = char.try_from((i128)0x10ffff);
-    assert_true(scalar.unwrap() == (char)0x10ffff, "Unicode scalar upper bound");
+    assert_true(scalar.unwrap() == char(0x10ffff).unwrap(), "Unicode scalar upper bound");
     Result<char, Error> surrogate = char.try_from((i128)0xd800);
     assert_true(surrogate.is_err(), "surrogates rejected");
     Result<char, Error> invalid = char.try_from((i128)0x110000);
@@ -146,15 +146,15 @@ i32 main() {
     assert_eq_i64(8364000000, widen(8364 * 1000000), "literal argument computes in i64");
 
     u32 raw = 2;
-    assert_eq_i64(2, ordinal_code((Ordinal)raw), "integer argument becomes a unit enum tag");
+    assert_eq_i64(2, ordinal_code(Ordinal(raw).unwrap()), "integer argument becomes a unit enum tag");
     assert_eq_i64(2, widen((i64)Ordinal.Third), "unit enum argument becomes an integer");
     assert_eq_i64(1, (i64)ordinal_from(1), "returned integer becomes a unit enum");
     OrdinalBox box = { .ordinal = Ordinal.First };
     i8 two = 2;
-    box.set((Ordinal)two);
+    box.set(Ordinal(two).unwrap());
     assert_eq_i64(2, (i64)box.ordinal, "method argument becomes a unit enum tag");
     i8 minus = -2;
-    assert_eq_i64(-2, offset_code((Offset)minus), "negative integer keeps its sign as a tag");
+    assert_eq_i64(-2, offset_code(Offset(minus).unwrap()), "negative integer keeps its sign as a tag");
     assert_eq_i64(-2, widen((i64)Offset.Minus), "negative tag widens with its sign");
 
     Window window = { { 3, 4 }, 1 };

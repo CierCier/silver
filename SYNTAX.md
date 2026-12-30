@@ -1228,8 +1228,8 @@ A scalar converts implicitly only when no value can change (#214), as in Zig:
 | Unsigned to a strictly wider signed type (`u8` → `i16`, `u32` → `i64`) | Signed to unsigned, or unsigned to the same-width signed type |
 | Integer to a float whose mantissa holds every value (`i32` → `f64`, `u16` → `f32`) | `i64` → `f64`, float to integer |
 | Float widening (`f32` → `f64` → `f80`), real to complex | Float narrowing, complex to real |
-| `u8`/`u16` → `char` | `char` → `u8`, any other integer → `char` |
-|  | Anything to or from `bool`, a unit enum to or from an integer or another enum |
+| `u8` → `char` | `char` → `u8`, any other integer → `char` (use checked `char(x)`) |
+|  | Anything to or from `bool`, a unit enum to an integer (for integer → enum, use checked `Enum(x)`) |
 
 ```silver
 u8 byte = 200;

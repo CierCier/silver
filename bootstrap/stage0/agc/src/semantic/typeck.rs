@@ -2251,7 +2251,16 @@ impl TypeChecker {
                     _ => Self::needs_u128(expression).then_some(&wide),
                 };
                 let from = self.check_expr(expression, expected_operand);
-                if !self.is_castable(&from, &to) {
+                if self.is_unchecked_domain_cast(&from, &to) {
+                    if self
+                        .enum_backing_type(&from)
+                        .is_some_and(|p| Self::integer_layout(&p).is_some())
+                    {
+                        self.error(msg::unchecked_domain_cast(&from, &to), expr.span);
+                    } else {
+                        self.error(msg::invalid_cast(&from, &to), expr.span);
+                    }
+                } else if !self.is_castable(&from, &to) {
                     self.error(msg::invalid_cast(&from, &to), expr.span);
                 }
                 // Explicit `Ptr<T>(r)` / `(T*)r` is allowed to convert a
@@ -4162,6 +4171,20 @@ impl TypeChecker {
         }
     }
 
+    pub(super) fn is_unchecked_domain_cast(&self, from: &Type, to: &Type) -> bool {
+        if from == to
+            || matches!(from, Type::Unknown)
+            || from
+                .bare_name()
+                .is_some_and(|name| self.current_type_params.contains(name))
+            || self.has_user_cast(from, to)
+        {
+            return false;
+        }
+        matches!(to, Type::Primitive(ast::PrimitiveType::Char))
+            || (matches!(to, Type::Named { .. }) && self.enum_backing_type(to).is_some())
+    }
+
     fn is_castable(&self, from: &Type, to: &Type) -> bool {
         if from == to {
             return true;
@@ -4174,6 +4197,9 @@ impl TypeChecker {
         let is_type_param = |ty: &Type| ty.bare_name().is_some_and(|name| self.current_type_params.contains(name));
         if is_type_param(from) || is_type_param(to) {
             return true;
+        }
+        if self.is_unchecked_domain_cast(from, to) {
+            return false;
         }
         if Self::is_void_like(from) || Self::is_void_like(to) {
             return Self::void_compatible(from, to);
@@ -5281,7 +5307,7 @@ impl TypeChecker {
 
     /// Bit width and signedness of an integer primitive (`char` is a
     /// 21-bit Unicode scalar held in 32 bits; it counts as unsigned 32).
-    fn integer_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
+    pub(super) fn integer_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
         use ast::PrimitiveType as P;
         Some(match p {
             P::I8 => (8, true),
@@ -5336,7 +5362,7 @@ impl TypeChecker {
         if matches!(from, P::Bool) {
             return Some(Some("bool has no implicit numeric value"));
         }
-        if matches!(to, P::Char) && !matches!(from, P::U8 | P::U16) {
+        if matches!(to, P::Char) && !matches!(from, P::U8) {
             return Some(Some("not every value is a Unicode scalar value"));
         }
         if let (Some((from_bits, from_signed)), Some((to_bits, to_signed))) =
@@ -5524,9 +5550,12 @@ impl TypeChecker {
             if from == to {
                 return String::new();
             }
-            return msg::enum_integer_conversion_note(to);
+            return msg::enum_integer_conversion_note(to, is_enum(to));
         }
         match Self::scalar_conversion_loss(&from_p, &to_p) {
+            Some(Some(reason)) if matches!(to_p, ast::PrimitiveType::Char) => {
+                msg::checked_conversion_note(from, to, reason)
+            }
             Some(Some(reason)) => msg::lossy_conversion_note(from, to, reason),
             _ => String::new(),
         }
@@ -7129,7 +7158,7 @@ impl TypeChecker {
             .register_named(&[name.to_string()], TypeLayout::known(bytes, bytes));
     }
 
-    fn enum_backing_type(&self, ty: &Type) -> Option<ast::PrimitiveType> {
+    pub(super) fn enum_backing_type(&self, ty: &Type) -> Option<ast::PrimitiveType> {
         match ty {
             Type::Primitive(primitive) => Some(primitive.clone()),
             Type::Named { path, .. } if path.len() == 1 => self
@@ -7427,7 +7456,8 @@ mod tests {
     /// The errors of the calls in `program`.
     fn call_errors(program: &ast::Program) -> Vec<String> {
         let methods = crate::semantic::methods::MethodTemplates::new(program.items.iter());
-        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods).err();
+        let checker = TypeChecker::new();
+        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods, &checker).err();
         errors.into_iter().flatten().map(|error| error.message).collect()
     }
 
