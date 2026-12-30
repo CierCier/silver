@@ -57,15 +57,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let is_monomorph = (0..=9).any(|d| fn_name.contains(&format!("__{d}_")))
             || crate::semantic::monomorph::is_monomorph_instance(attributes);
         if is_monomorph {
-            function.set_linkage(Linkage::LinkOnceODR);
-            // COFF has no dedup for bare weak symbols: without an explicit COMDAT,
-            // every object keeps its own `.weak.<name>.*` copy and the link fails
-            // with duplicate symbols. An `any` COMDAT deduplicates on COFF exactly
-            // like linkonce_odr does on ELF (this is what Clang emits for C++
-            // inline functions).
-            let comdat = self.module.get_or_insert_comdat(fn_name);
-            comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
-            function.as_global_value().set_comdat(comdat);
+            self.set_shared_linkage(function, Linkage::LinkOnceODR);
         } else if Self::is_private(visibility)
             && !(self.emit_bt_tables && matches!(fn_name, "main" | "__silver_main"))
         {
@@ -73,6 +65,63 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             function.set_linkage(Linkage::External);
         }
+    }
+
+    /// Lets the linker keep one of several identical definitions of `function`.
+    fn set_shared_linkage(&self, function: FunctionValue<'ctx>, linkage: Linkage) {
+        function.set_linkage(linkage);
+        // COFF has no dedup for bare weak symbols: without an explicit COMDAT,
+        // every object keeps its own `.weak.<name>.*` copy and the link fails
+        // with duplicate symbols. An `any` COMDAT deduplicates on COFF exactly
+        // like linkonce_odr does on ELF (this is what Clang emits for C++
+        // inline functions).
+        let comdat = self.module.get_or_insert_comdat(function.get_name().to_str().unwrap_or(""));
+        comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
+        function.as_global_value().set_comdat(comdat);
+    }
+
+    /// Shares the exported method `symbol` of an impl such as `impl Box<Item>`.
+    /// Importers get that impl as a template and emit the method too, and COFF
+    /// rejects a strong definition next to theirs. Weak rather than linkonce:
+    /// the module's object must keep a method that the module does not call.
+    pub(crate) fn share_definition(&self, symbol: &str) {
+        if let Some(function) = self.module.get_function(symbol)
+            && function.get_linkage() == Linkage::External
+        {
+            self.set_shared_linkage(function, Linkage::WeakODR);
+        }
+    }
+
+    /// Defines the libm functions that the UCRT has only as inline functions in
+    /// `<math.h>`, so that calls to them link. As in that header, `hypotf` calls
+    /// the exported `_hypotf`. Device code replaces both by name, so this must
+    /// come after kernels are lowered and module bitcode is captured.
+    pub(crate) fn define_ucrt_inline_functions(&self) -> CodegenResult<()> {
+        if !self.module.get_triple().as_str().to_string_lossy().contains("msvc") {
+            return Ok(());
+        }
+        let f32_ty = self.context.f32_type();
+        for (name, callee, params) in [("fabsf", "llvm.fabs.f32", 1), ("hypotf", "_hypotf", 2)] {
+            let ty = f32_ty.fn_type(&vec![f32_ty.into(); params], false);
+            let Some(function) = self.module.get_function(name) else { continue };
+            if function.count_basic_blocks() > 0
+                || function.get_type() != ty
+                || function.as_global_value().as_pointer_value().get_first_use().is_none()
+            {
+                continue;
+            }
+            let callee = self
+                .module
+                .get_function(callee)
+                .unwrap_or_else(|| self.module.add_function(callee, ty, None));
+            let builder = self.context.create_builder();
+            builder.position_at_end(self.context.append_basic_block(function, "entry"));
+            let args: Vec<_> = function.get_param_iter().map(Into::into).collect();
+            let result = builder.build_call(callee, &args, "result")?;
+            builder.build_return(result.try_as_basic_value().basic().as_ref().map(|value| value as _))?;
+            self.set_shared_linkage(function, Linkage::LinkOnceODR);
+        }
+        Ok(())
     }
 
     /// Apply `#[inline(always)]` as the LLVM alwaysinline attribute, so the
@@ -232,6 +281,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (mut generator, ..) = LlvmIrGenerator::begin(&context, input)?;
         generator.generate_program(input.program, input.imported_modules)?;
         generator.emit_sanitize_entry_thunk();
+        generator.define_ucrt_inline_functions()?;
         generator.apply_sanitize_attributes();
         generator.collect_doc_comments(input.program);
         generator.emit_backtrace_table();
@@ -296,6 +346,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             (Vec::new(), Vec::new())
         };
+        generator.define_ucrt_inline_functions()?;
         phase("emit backtrace table", || {
             generator.emit_backtrace_table();
             if options.debug_info && elf && file_type == FileType::Object {

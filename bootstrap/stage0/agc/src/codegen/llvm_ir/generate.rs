@@ -1454,6 +1454,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         false,
                         is_drop,
                     )?;
+                    if crate::module_artifact::is_type_or_named_generic(&item.self_type) {
+                        self.share_definition(&mangled_name);
+                    }
                 }
                 ast::ImplItemKind::Cast(cast) => {
                     let mangled_name = self.cast_symbol(&owner, cast);
