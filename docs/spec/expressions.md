@@ -195,13 +195,23 @@ Tests: `generic_operator_result`, `generic_operator_result_nested`, `generic_ope
 assigned. If that value owns something ([`own.move`](ownership.md)), it belongs to
 the place on the left, and using the value of the assignment is an error.
 
+A numeric compound assignment uses the operand conversions of the corresponding
+binary operator (`conv.operands`) and evaluates the place once (`expr.order`).
+
+```silver prints="200"
+u8 byte = 200;
+i64 sum = 0;
+sum += byte;
+@println("{}", sum);
+```
+
 ```silver error="the value of this assignment belongs to the place on its left"
 import std.string;
 String a = String.from_str("one");
 String b = (a = String.from_str("two"));
 ```
 
-Tests: `assigned_value_*`
+Tests: `assigned_value_*`, `compound_assign_unsigned_widen_ok`
 
 **`expr.index`** `a[i]` reads or writes an element and `i` is any integer. For an
 array, `Vec` or `Slice`, an index outside the bounds traps, in every build. For a

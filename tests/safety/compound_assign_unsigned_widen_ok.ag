@@ -1,0 +1,78 @@
+// safety: run-pass
+// A compound assignment widens the right operand just like the binary operator.
+struct Totals { i64 sum; u16 mask; }
+
+i32 main() {
+    u8 byte = 200;
+    u16 half = 40000;
+    u32 word = 3000000000;
+    u64 wide = 10000000000000000000;
+
+    i64 sum = 0;
+    i64 expected = sum;
+    sum += byte;
+    expected = expected + byte;
+    if (sum != expected || sum != 200) { return 1; }
+    sum -= half;
+    expected = expected - half;
+    if (sum != expected) { return 2; }
+    sum *= word;
+    expected = expected * word;
+    if (sum != expected) { return 3; }
+
+    // Widening 255 to -1 would also trip the signed overflow check.
+    u8 divisor = 255;
+    i64 quotient = i64.min;
+    i64 remainder = i64.min;
+    quotient /= divisor;
+    remainder %= divisor;
+    if (quotient != i64.min / divisor || remainder != i64.min % divisor) { return 4; }
+
+    i128 bits = -1;
+    i128 before = bits;
+    bits &= wide;
+    if (bits != (before & wide)) { return 5; }
+    before = bits;
+    bits |= word;
+    if (bits != (before | word)) { return 6; }
+    before = bits;
+    bits ^= half;
+    if (bits != (before ^ half)) { return 7; }
+
+    u8 shift = 4;
+    u64 high = u64.max;
+    u64 logical = high;
+    high >>= shift;
+    logical = logical >> shift;
+    if (high != logical) { return 8; }
+    high <<= shift;
+    logical = logical << shift;
+    if (high != logical) { return 9; }
+    high /= word;
+    logical = logical / word;
+    if (high != logical) { return 10; }
+
+    u8 bytes[2] = { 0, byte };
+    u32 values[2] = { 0, 1 };
+    Totals totals = { .sum = 1, .mask = half };
+    i32 i = 1;
+    totals.sum += bytes[i];
+    values[i] += totals.mask;
+    if (totals.sum != i64(1) + bytes[i] || values[i] != u32(1) + totals.mask) { return 11; }
+
+    &u8 r = &byte;
+    i16 small = 0;
+    small += *r;
+    if (small != i16(0) + *r) { return 12; }
+    i8 negative = -56;
+    small += negative;
+    if (small != i16(200) + negative) { return 13; }
+    char letter = 'é';
+    sum += letter;
+    expected = expected + letter;
+    if (sum != expected) { return 14; }
+    sum += r;
+    expected = expected + r;
+    if (sum != expected) { return 15; }
+    return 0;
+}
