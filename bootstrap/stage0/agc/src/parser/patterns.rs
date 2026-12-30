@@ -11,7 +11,8 @@ use crate::lexer::Token;
 pub const HIDDEN_PREFIX: &str = ".agc.match_tuple.";
 static HIDDEN_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) const MOVE_TUPLE: &str = "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`";
+pub(super) const MOVE_TUPLE: &str =
+    "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`";
 
 /// A `[...]` or `move [...]` sub-pattern of a match arm. The arm pattern binds
 /// `name` in its place, and the arm body starts with `let <pattern> = [move] name;`.
@@ -50,10 +51,7 @@ pub(super) fn attach_tuple_binds(binds: Vec<TupleBind>, body: ast::Expression) -
                 is_static: false,
                 is_volatile: false,
             };
-            Statement {
-                kind: StatementKind::Let(binding),
-                span,
-            }
+            Statement { kind: StatementKind::Let(binding), span }
         })
         .collect();
     let block_span = match *body.kind {
@@ -62,20 +60,11 @@ pub(super) fn attach_tuple_binds(binds: Vec<TupleBind>, body: ast::Expression) -
             block.span
         }
         _ => {
-            statements.push(Statement {
-                kind: StatementKind::Expression(body),
-                span,
-            });
+            statements.push(Statement { kind: StatementKind::Expression(body), span });
             span
         }
     };
-    expr(
-        ExpressionKind::Block(Block {
-            statements,
-            span: block_span,
-        }),
-        span,
-    )
+    expr(ExpressionKind::Block(Block { statements, span: block_span }), span)
 }
 
 impl<'t> Parser<'t> {
@@ -113,26 +102,24 @@ impl<'t> Parser<'t> {
                 "expected a non-empty tuple pattern closed by ']'",
             );
         }
-        Ok(Pattern {
-            kind: PatternKind::Tuple(items),
-            span: self.span_from(start),
-        })
+        Ok(Pattern { kind: PatternKind::Tuple(items), span: self.span_from(start) })
     }
 
     /// `[a, b]` or `move [a, b]` (cursor on the `[`) inside a match pattern:
     /// binds a hidden name here and records the destructuring for the arm body.
-    fn tuple_bind(&mut self, is_move: bool, binds: &mut Vec<TupleBind>) -> Result<Pattern, ParseError> {
+    fn tuple_bind(
+        &mut self,
+        is_move: bool,
+        binds: &mut Vec<TupleBind>,
+    ) -> Result<Pattern, ParseError> {
         let start = self.pos - usize::from(is_move);
         let pattern = self.tuple_pattern()?;
         let name = format!("{HIDDEN_PREFIX}{}", HIDDEN_COUNT.fetch_add(1, Ordering::Relaxed));
         let span = self.span_from(start);
         let hidden = ident(name.clone(), span);
         binds.push(TupleBind { name, is_move, pattern });
-        let kind = if is_move {
-            PatternKind::Move(hidden)
-        } else {
-            PatternKind::Identifier(hidden)
-        };
+        let kind =
+            if is_move { PatternKind::Move(hidden) } else { PatternKind::Identifier(hidden) };
         Ok(Pattern { kind, span })
     }
 
@@ -148,7 +135,11 @@ impl<'t> Parser<'t> {
         while i < self.end {
             match self.tokens[i].kind {
                 Token::DotDot | Token::DotDotEq | Token::DotDotDot => return true,
-                Token::Comma | Token::Colon | Token::RightParen | Token::RightBrace | Token::Semicolon => break,
+                Token::Comma
+                | Token::Colon
+                | Token::RightParen
+                | Token::RightBrace
+                | Token::Semicolon => break,
                 _ => i = self.close_of(i).unwrap_or(i) + 1,
             }
         }
@@ -204,7 +195,10 @@ impl<'t> Parser<'t> {
         let span = self.prev();
         if *token == Token::Minus {
             let Some(next) = self.peek().cloned() else {
-                return self.error_at(span, "expected numeric literal or 'inf' after '-' in match pattern");
+                return self.error_at(
+                    span,
+                    "expected numeric literal or 'inf' after '-' in match pattern",
+                );
             };
             self.pos += 1;
             let full_span = self.span_from(start);
@@ -212,22 +206,19 @@ impl<'t> Parser<'t> {
                 Token::IntLiteral(raw) => {
                     let mag = raw as u128;
                     if mag > (1u128 << 127) {
-                        return self.error_at(full_span, "negative integer pattern overflows 'i128'");
+                        return self
+                            .error_at(full_span, "negative integer pattern overflows 'i128'");
                     }
                     let value = 0u128.wrapping_sub(mag) as i128;
-                    Ok(Pattern {
-                        kind: PatternKind::NegativeInteger(value),
-                        span: full_span,
-                    })
+                    Ok(Pattern { kind: PatternKind::NegativeInteger(value), span: full_span })
                 }
                 Token::FloatLiteral(value) => Ok(Pattern {
                     kind: PatternKind::Literal(ast::Literal::Float(-value)),
                     span: full_span,
                 }),
-                Token::Identifier(ref name) if top_level && name == "inf" => Ok(Pattern {
-                    kind: PatternKind::Inf { negative: true },
-                    span: full_span,
-                }),
+                Token::Identifier(ref name) if top_level && name == "inf" => {
+                    Ok(Pattern { kind: PatternKind::Inf { negative: true }, span: full_span })
+                }
                 Token::Identifier(ref name) if top_level && name == "nan" => self.error_at(
                     full_span,
                     "'-nan' is not a valid match pattern; use 'nan' to match any NaN",
@@ -239,57 +230,36 @@ impl<'t> Parser<'t> {
             };
         }
         if let Some(literal) = Self::literal(token) {
-            return Ok(Pattern {
-                kind: PatternKind::Literal(literal),
-                span,
-            });
+            return Ok(Pattern { kind: PatternKind::Literal(literal), span });
         }
         if *token == Token::Move {
             if self.at(&Token::LeftBracket) {
                 return self.tuple_bind(true, binds);
             }
             let name = self.ident("expected identifier after 'move' in pattern")?;
-            return Ok(Pattern {
-                kind: PatternKind::Move(name),
-                span: self.span_from(start),
-            });
+            return Ok(Pattern { kind: PatternKind::Move(name), span: self.span_from(start) });
         }
         let Token::Identifier(name) = token else {
             return self.error_at(span, "unsupported match pattern");
         };
         if name == "_" {
-            return Ok(Pattern {
-                kind: PatternKind::Wildcard,
-                span,
-            });
+            return Ok(Pattern { kind: PatternKind::Wildcard, span });
         }
         if top_level && name == "nan" {
-            return Ok(Pattern {
-                kind: PatternKind::Nan,
-                span,
-            });
+            return Ok(Pattern { kind: PatternKind::Nan, span });
         }
         if top_level && name == "inf" {
-            return Ok(Pattern {
-                kind: PatternKind::Inf { negative: false },
-                span,
-            });
+            return Ok(Pattern { kind: PatternKind::Inf { negative: false }, span });
         }
         let capitalized = name.starts_with(char::is_uppercase);
         // `Type.Variant(..)`, or a bare `Variant(..)` whose enum type the
         // checker infers from the scrutinee (an empty path).
         let (path, variant) = if self.eat(&Token::Dot) {
-            (
-                vec![ident(name, span)],
-                self.ident("expected variant name in enum pattern")?,
-            )
+            (vec![ident(name, span)], self.ident("expected variant name in enum pattern")?)
         } else if capitalized {
             (Vec::new(), ident(name, span))
         } else {
-            return Ok(Pattern {
-                kind: PatternKind::Identifier(ident(name, span)),
-                span,
-            });
+            return Ok(Pattern { kind: PatternKind::Identifier(ident(name, span)), span });
         };
         let mut data = None;
         if self.eat(&Token::LeftParen) {
@@ -306,16 +276,10 @@ impl<'t> Parser<'t> {
             });
             data = Some(Box::new(match <[Pattern; 1]>::try_from(fields) {
                 Ok([field]) => field,
-                Err(fields) => Pattern {
-                    kind: PatternKind::Tuple(fields),
-                    span: tuple_span,
-                },
+                Err(fields) => Pattern { kind: PatternKind::Tuple(fields), span: tuple_span },
             }));
         }
         let end = if self.eof() { span.start } else { self.here().start };
-        Ok(Pattern {
-            kind: PatternKind::Enum { path, variant, data },
-            span: span.with_end(end),
-        })
+        Ok(Pattern { kind: PatternKind::Enum { path, variant, data }, span: span.with_end(end) })
     }
 }

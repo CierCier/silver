@@ -35,10 +35,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let location =
             unsafe { llvm_sys::core::LLVMGetCurrentDebugLocation2(self.builder.as_mut_ptr()) };
         self.builder.unset_current_debug_location();
-        ParkedBuilder {
-            block: self.builder.get_insert_block(),
-            location,
-        }
+        ParkedBuilder { block: self.builder.get_insert_block(), location }
     }
 
     pub(crate) fn restore_builder(&self, parked: ParkedBuilder<'ctx>) {
@@ -75,12 +72,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn debug_type_for(&mut self, ty: &ast::Type) -> Option<DIType<'ctx>> {
         self.debug.as_ref()?;
         let key = Self::debug_type_key(ty);
-        if let Some(cached) = self
-            .debug
-            .as_ref()
-            .and_then(|d| d.di_types.get(&key))
-            .copied()
-        {
+        if let Some(cached) = self.debug.as_ref().and_then(|d| d.di_types.get(&key)).copied() {
             return Some(cached);
         }
         let di = match ty.kind.as_ref() {
@@ -115,19 +107,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     | ast::PrimitiveType::C64
                     | ast::PrimitiveType::C80 => return None,
                 };
-                self.debug
-                    .as_mut()?
-                    .create_basic_type(name, bits, enc)
-                    .ok()?
-                    .as_type()
+                self.debug.as_mut()?.create_basic_type(name, bits, enc).ok()?.as_type()
             }
             ast::TypeKind::Pointer(ast::PointerType { inner, .. })
             | ast::TypeKind::Reference(ast::ReferenceType { inner, .. }) => {
                 let inner = self.debug_type_for(inner).unwrap_or_else(|| {
-                    self.debug
-                        .as_mut()
-                        .map(|d| d.byte_type())
-                        .expect("debug present")
+                    self.debug.as_mut().map(|d| d.byte_type()).expect("debug present")
                 });
                 self.debug
                     .as_ref()?
@@ -176,7 +161,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     };
                     let (size, align) = self.debug_type_layout(field_ty).unwrap_or((0, 8));
                     // A C union is one element of bytes: every field is at 0.
-                    let offset_bits = self.target_data().offset_of_element(&layout, index as u32).unwrap_or(0) * 8;
+                    let offset_bits =
+                        self.target_data().offset_of_element(&layout, index as u32).unwrap_or(0)
+                            * 8;
                     let member = self.debug.as_ref()?.dibuilder.create_member_type(
                         scope,
                         field_name,
@@ -206,10 +193,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     None,
                     "struct",
                 );
-                self.debug
-                    .as_mut()?
-                    .di_types
-                    .insert(key.clone(), struct_ty.as_type());
+                self.debug.as_mut()?.di_types.insert(key.clone(), struct_ty.as_type());
                 self.debug.as_mut()?.building.remove(&named_key);
                 struct_ty.as_type()
             }
@@ -255,11 +239,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if di_ty.get_size_in_bits() == 0 {
             return Ok(());
         }
-        let (line, col, _, _) = self
-            .debug
-            .as_mut()
-            .expect("debug present")
-            .span_to_line_col(span);
+        let (line, col, _, _) = self.debug.as_mut().expect("debug present").span_to_line_col(span);
         let file = self.debug.as_mut().expect("debug present").file_for(span);
         let debug = self.debug.as_ref().expect("debug present");
         let scope = debug.current_scope();
@@ -276,14 +256,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or_default();
             eprintln!(
                 "DBGVAR {name} fn={fn_name} kind={kind:?} sub={} blocks={}",
-                self.debug
-                    .as_ref()
-                    .map(|d| d.current_subprogram.is_some())
-                    .unwrap_or(false),
-                self.debug
-                    .as_ref()
-                    .map(|d| d.current_lexical_blocks.len())
-                    .unwrap_or(0),
+                self.debug.as_ref().map(|d| d.current_subprogram.is_some()).unwrap_or(false),
+                self.debug.as_ref().map(|d| d.current_lexical_blocks.len()).unwrap_or(0),
             );
         }
         let variable = match arg_no {
@@ -332,10 +306,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// True when control cannot fall out of the insertion block.
     pub(crate) fn block_terminated(&self) -> bool {
-        self.builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some()
+        self.builder.get_insert_block().and_then(|bb| bb.get_terminator()).is_some()
     }
 
     /// Branches to `target` where control falls through, and reports whether it
@@ -379,10 +350,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Runs `action` at scope exit, guarded by `flag`.
     fn defer_guarded(&mut self, action: DeferAction<'ctx>, flag: PointerValue<'ctx>) {
         if let Some(scope) = self.defers.last_mut() {
-            scope.push(DeferredEntry {
-                action,
-                flag: Some(flag),
-            });
+            scope.push(DeferredEntry { action, flag: Some(flag) });
         }
     }
 
@@ -510,10 +478,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .enumerate()
             .rev()
             .filter(|(index, _)| {
-                !self
-                    .hidden_scopes
-                    .iter()
-                    .any(|(start, end)| (*start..*end).contains(index))
+                !self.hidden_scopes.iter().any(|(start, end)| (*start..*end).contains(index))
             })
             .find_map(|(_, scope)| scope.get(name).cloned())
     }
@@ -541,8 +506,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         if let Some(var) = self.lookup_variable(name) {
             for (_, flag) in var.field_flags {
-                self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
+                self.builder.build_store(flag, self.context.bool_type().const_int(0, false))?;
             }
         }
         Ok(())
@@ -605,8 +569,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(info) = self.lookup_variable(name) {
             return Some((info.ptr, info.ty));
         }
-        self.lookup_module_global(name)
-            .map(|(global, ty)| (global.as_pointer_value(), ty))
+        self.lookup_module_global(name).map(|(global, ty)| (global.as_pointer_value(), ty))
     }
 
     pub(crate) fn lookup_value_type(&self, name: &str) -> Option<ast::Type> {
@@ -626,9 +589,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let string_value = self.context.const_string(value.as_bytes(), true);
         let global_name = format!(".str.{}", self.string_constants.len());
-        let global = self
-            .module
-            .add_global(string_value.get_type(), None, &global_name);
+        let global = self.module.add_global(string_value.get_type(), None, &global_name);
         global.set_initializer(&string_value);
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
@@ -640,8 +601,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn register_function_signature(&mut self, llvm_name: &str, sig: FunctionSig) {
         let symbol_key = format!("codegen::fn::{llvm_name}");
         let symbol_id = self.symbol_table.intern(symbol_key);
-        self.function_name_to_symbol
-            .insert(llvm_name.to_string(), symbol_id);
+        self.function_name_to_symbol.insert(llvm_name.to_string(), symbol_id);
         self.function_sigs.insert(symbol_id, sig);
     }
 
@@ -653,12 +613,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn named_type_name(named: &ast::NamedType) -> String {
-        named
-            .path
-            .iter()
-            .map(|segment| segment.name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
+        named.path.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>().join("::")
     }
 
     pub(crate) fn named_type_key(named: &ast::NamedType) -> String {
@@ -691,14 +646,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for owner in &drop_owners {
             if self.drop_trait_impl_owners.contains(owner.as_str()) {
                 let mut candidates = self.overloaded_method_candidates(owner, "drop");
-                candidates.extend(
-                    self.imported_function_links
-                        .get(&format!("{owner}::drop"))
-                        .cloned(),
-                );
-                if let Some(found) = candidates
-                    .into_iter()
-                    .find(|name| self.module.get_function(name).is_some())
+                candidates
+                    .extend(self.imported_function_links.get(&format!("{owner}::drop")).cloned());
+                if let Some(found) =
+                    candidates.into_iter().find(|name| self.module.get_function(name).is_some())
                 {
                     return Ok(Some(found));
                 }
@@ -732,10 +683,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Pointer(pointer) => &pointer.inner,
             _ => ty,
         };
-        let ast::TypeKind::Named(ast::NamedType { generics: Some(args), .. }) = ty.kind.as_ref() else {
+        let ast::TypeKind::Named(ast::NamedType { generics: Some(args), .. }) = ty.kind.as_ref()
+        else {
             return false;
         };
-        let Some(base) = Self::extract_named_type_owned(ty).map(|named| Self::named_type_name(&named)) else {
+        let Some(base) =
+            Self::extract_named_type_owned(ty).map(|named| Self::named_type_name(&named))
+        else {
             return false;
         };
         self.generic_impl_templates.get(&base).into_iter().flatten().any(|template| {
@@ -761,11 +715,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         ty: &ast::Type,
     ) -> Option<(String, Vec<(String, ast::Type)>)> {
         let named = Self::extract_named_type(ty)?.clone();
-        let base = named
-            .path
-            .last()
-            .map(|s| s.name.clone())
-            .unwrap_or_default();
+        let base = named.path.last().map(|s| s.name.clone()).unwrap_or_default();
         if self.enum_backing_types.contains_key(&base)
             || self.enum_variants.contains_key(&base)
             || self.enum_payload_layouts.contains_key(&base)
@@ -808,11 +758,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(variants) = self.enum_variants.get(enum_name).cloned() else {
             return Ok(());
         };
-        let payload_types = self
-            .enum_variant_payload_types
-            .get(enum_name)
-            .cloned()
-            .unwrap_or_default();
+        let payload_types =
+            self.enum_variant_payload_types.get(enum_name).cloned().unwrap_or_default();
         let substitutions = self.type_arguments(enum_name, &named);
         let mut drop_variants = Vec::new();
         for (variant_name, tag_value) in &variants {
@@ -838,15 +785,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let function = self.active_function("enum payload drop")?;
-        let tag_ptr = self
-            .builder
-            .build_struct_gep(struct_ty, var_ptr, 0, "epd.tag.ptr")?;
-        let tag_val = self
-            .builder
-            .build_load(self.context.i16_type(), tag_ptr, "epd.tag")?;
-        let data_ptr = self
-            .builder
-            .build_struct_gep(struct_ty, var_ptr, 1, "epd.data")?;
+        let tag_ptr = self.builder.build_struct_gep(struct_ty, var_ptr, 0, "epd.tag.ptr")?;
+        let tag_val = self.builder.build_load(self.context.i16_type(), tag_ptr, "epd.tag")?;
+        let data_ptr = self.builder.build_struct_gep(struct_ty, var_ptr, 1, "epd.data")?;
         let mut check_bb = self
             .builder
             .get_insert_block()
@@ -868,8 +809,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "epd.cmp",
             )?;
             let run_bb = self.context.append_basic_block(function, "epd.run");
-            self.builder
-                .build_conditional_branch(cond, run_bb, next_check_bb)?;
+            self.builder.build_conditional_branch(cond, run_bb, next_check_bb)?;
             self.builder.position_at_end(run_bb);
             for (byte_offset, payload_ty) in drops {
                 let field_ptr = if byte_offset == 0 {
@@ -1048,9 +988,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .get_insert_block()
                     .ok_or_else(|| CodegenError::new("array drop glue outside a block"))?;
                 let body = self.context.append_basic_block(function, "drop.glue.array");
-                let done = self
-                    .context
-                    .append_basic_block(function, "drop.glue.array.done");
+                let done = self.context.append_basic_block(function, "drop.glue.array.done");
                 self.builder.build_unconditional_branch(body)?;
                 self.builder.position_at_end(body);
                 let index = self.builder.build_phi(i64_ty, "drop.glue.index")?;
@@ -1161,8 +1099,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &format!("{name}.drop"),
             self.context.bool_type().as_basic_type_enum(),
         )?;
-        self.builder
-            .build_store(flag, self.context.bool_type().const_int(1, false))?;
+        self.builder.build_store(flag, self.context.bool_type().const_int(1, false))?;
         if let Some(var) = self.innermost_variable(name) {
             var.drop_flag = Some(flag);
         }
@@ -1341,8 +1278,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &format!("field.{field_name}.drop"),
             self.context.bool_type().as_basic_type_enum(),
         )?;
-        self.builder
-            .build_store(flag, self.context.bool_type().const_int(0, false))?;
+        self.builder.build_store(flag, self.context.bool_type().const_int(0, false))?;
         self.defer_guarded(DeferAction::DropCall(drop_fn, field_ptr), flag);
         collected.push((field_name.to_string(), flag));
         Ok(())
@@ -1373,17 +1309,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Some(named.clone())
             }
             ast::TypeKind::Optional(inner) => Some(ast::NamedType {
-                path: vec![ast::Identifier {
-                    name: "Optional".to_string(),
-                    span: ty.span,
-                }],
+                path: vec![ast::Identifier { name: "Optional".to_string(), span: ty.span }],
                 generics: Some(vec![*inner.clone()]),
             }),
             ast::TypeKind::Slice(slice) => Some(ast::NamedType {
-                path: vec![ast::Identifier {
-                    name: "Slice".to_string(),
-                    span: ty.span,
-                }],
+                path: vec![ast::Identifier { name: "Slice".to_string(), span: ty.span }],
                 generics: Some(vec![*slice.element_type.clone()]),
             }),
             ast::TypeKind::Reference(reference) => Self::extract_named_type_owned(&reference.inner),
@@ -1393,9 +1323,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn is_pointer_or_reference(ty: &ast::Type) -> bool {
-        matches!(
-            ty.kind.as_ref(),
-            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-        )
+        matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_))
     }
 }

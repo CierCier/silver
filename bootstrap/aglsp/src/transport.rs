@@ -27,9 +27,19 @@ pub enum Id {
 
 #[derive(Debug)]
 pub enum Message {
-    Request { id: Id, method: String, params: Value },
-    Notification { method: String, params: Value },
-    Response { id: Id, result: Result<Value, Value> },
+    Request {
+        id: Id,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: Id,
+        result: Result<Value, Value>,
+    },
     /// A broken response. It answers nothing, and responses get no reply.
     Unusable,
 }
@@ -161,7 +171,8 @@ mod tests {
 
     #[test]
     fn frames_are_read_until_the_input_ends() {
-        let mut input: &[u8] = b"Content-Length: 2\r\nX-Other: 1\r\n\r\n{}Content-Length: 9\r\n\r\n{";
+        let mut input: &[u8] =
+            b"Content-Length: 2\r\nX-Other: 1\r\n\r\n{}Content-Length: 9\r\n\r\n{";
         assert_eq!(read_frame(&mut input).as_deref(), Some(b"{}".as_slice()));
         assert_eq!(read_frame(&mut input), None);
     }
@@ -171,8 +182,14 @@ mod tests {
         let code = |body: &str| parse(body.as_bytes()).err().map(|error| error.code);
         assert_eq!(code(r#"{"jsonrpc":"2.0","id":1,"method":"a","params":[]}"#), None);
         assert_eq!(code(r#"{"jsonrpc":"2.0","id":null,"method":"a"}"#), Some(INVALID_REQUEST));
-        assert_eq!(code(r#"{"jsonrpc":"2.0","id":2147483648,"method":"a"}"#), Some(INVALID_REQUEST));
-        assert_eq!(code(r#"{"jsonrpc":"2.0","id":1,"method":"a","params":3}"#), Some(INVALID_REQUEST));
+        assert_eq!(
+            code(r#"{"jsonrpc":"2.0","id":2147483648,"method":"a"}"#),
+            Some(INVALID_REQUEST)
+        );
+        assert_eq!(
+            code(r#"{"jsonrpc":"2.0","id":1,"method":"a","params":3}"#),
+            Some(INVALID_REQUEST)
+        );
         assert_eq!(code(r#"{"jsonrpc":"2.0","id":1}"#), Some(INVALID_REQUEST));
         assert_eq!(code("{"), Some(PARSE_ERROR));
     }

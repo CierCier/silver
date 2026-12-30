@@ -12,20 +12,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
         op: Op,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let E::MethodCall {
-            receiver,
-            arguments,
-            ..
-        } = expr.kind.as_ref()
-        else {
-            unreachable!()
-        };
+        let E::MethodCall { receiver, arguments, .. } = expr.kind.as_ref() else { unreachable!() };
         let ty = self
             .recorded_expr_type(expr)
             .ok_or_else(|| CodegenError::with_span(msg::MISSING_CHECKED_MATH_TYPE, expr.span))?;
-        let ast::TypeKind::Named(result) = ty.kind.as_ref() else {
-            unreachable!()
-        };
+        let ast::TypeKind::Named(result) = ty.kind.as_ref() else { unreachable!() };
         let generics = result.generics.as_ref().unwrap();
         let target_ty = &generics[0];
         let err_ty = &generics[1];
@@ -214,20 +205,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         self.call_wide_int_helper(helper, safe_lhs, safe_rhs, &expr.span)?
                     }
                     (Op::Div, true) => {
-                        self.builder
-                            .build_int_signed_div(safe_lhs, safe_rhs, "checked.sdiv")?
+                        self.builder.build_int_signed_div(safe_lhs, safe_rhs, "checked.sdiv")?
                     }
                     (Op::Div, false) => {
-                        self.builder
-                            .build_int_unsigned_div(safe_lhs, safe_rhs, "checked.udiv")?
+                        self.builder.build_int_unsigned_div(safe_lhs, safe_rhs, "checked.udiv")?
                     }
                     (Op::Rem, true) => {
-                        self.builder
-                            .build_int_signed_rem(safe_lhs, safe_rhs, "checked.srem")?
+                        self.builder.build_int_signed_rem(safe_lhs, safe_rhs, "checked.srem")?
                     }
                     (Op::Rem, false) => {
-                        self.builder
-                            .build_int_unsigned_rem(safe_lhs, safe_rhs, "checked.urem")?
+                        self.builder.build_int_unsigned_rem(safe_lhs, safe_rhs, "checked.urem")?
                     }
                     _ => unreachable!(),
                 };
@@ -256,12 +243,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             Op::Abs => {
                 let min_val = Self::signed_min_const(int_ty);
-                let ok = self.builder.build_int_compare(
-                    IntPredicate::NE,
-                    lhs,
-                    min_val,
-                    "checked.ok",
-                )?;
+                let ok =
+                    self.builder.build_int_compare(IntPredicate::NE, lhs, min_val, "checked.ok")?;
                 let is_neg = self.builder.build_int_compare(
                     IntPredicate::SLT,
                     lhs,
@@ -278,7 +261,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Op::Shl | Op::Shr => {
                 let count = self.emit_checked_int_value(&arguments[0], None, false)?;
                 let i128_ty = self.context.i128_type();
-                let wide_shift = self.builder.build_int_cast_sign_flag(count, i128_ty, false, "checked.shwide")?;
+                let wide_shift = self.builder.build_int_cast_sign_flag(
+                    count,
+                    i128_ty,
+                    false,
+                    "checked.shwide",
+                )?;
                 let ok = self.builder.build_int_compare(
                     IntPredicate::ULT,
                     wide_shift,
@@ -297,8 +285,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let res = match op {
                     Op::Shl => self.builder.build_left_shift(lhs, safe_amt, "checked.shl")?,
                     Op::Shr => {
-                        self.builder
-                            .build_right_shift(lhs, safe_amt, signed, "checked.shr")?
+                        self.builder.build_right_shift(lhs, safe_amt, signed, "checked.shr")?
                     }
                     _ => unreachable!(),
                 };
@@ -383,9 +370,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &crate::lexer::Span,
     ) -> CodegenResult<(IntValue<'ctx>, IntValue<'ctx>)> {
         let name = format!("llvm.{op}.with.overflow.i{}", int_ty.get_bit_width());
-        let ret_ty = self
-            .context
-            .struct_type(&[int_ty.into(), self.context.bool_type().into()], false);
+        let ret_ty =
+            self.context.struct_type(&[int_ty.into(), self.context.bool_type().into()], false);
         let intrinsic = self.module.get_function(&name).unwrap_or_else(|| {
             let fn_ty = ret_ty.fn_type(&[int_ty.into(), int_ty.into()], false);
             self.module.add_function(&name, fn_ty, None)
@@ -397,14 +383,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .basic()
             .ok_or_else(|| CodegenError::with_span(format!("{name} returned void"), *span))?
             .into_struct_value();
-        let val = self
-            .builder
-            .build_extract_value(call, 0, "checked.val")?
-            .into_int_value();
-        let ov = self
-            .builder
-            .build_extract_value(call, 1, "checked.flag")?
-            .into_int_value();
+        let val = self.builder.build_extract_value(call, 0, "checked.val")?.into_int_value();
+        let ov = self.builder.build_extract_value(call, 1, "checked.flag")?.into_int_value();
         Ok((val, ov))
     }
 
@@ -422,11 +402,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let zero = i128_ty.const_zero();
         let (neg, a, b) = if signed {
             let a_neg =
-                self.builder
-                    .build_int_compare(IntPredicate::SLT, lhs, zero, "mul128.aneg")?;
+                self.builder.build_int_compare(IntPredicate::SLT, lhs, zero, "mul128.aneg")?;
             let b_neg =
-                self.builder
-                    .build_int_compare(IntPredicate::SLT, rhs, zero, "mul128.bneg")?;
+                self.builder.build_int_compare(IntPredicate::SLT, rhs, zero, "mul128.bneg")?;
             let neg = self.builder.build_xor(a_neg, b_neg, "mul128.neg")?;
             let abs_a = self
                 .builder
@@ -458,23 +436,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let b_hi = self.builder.build_right_shift(b, shift64, false, "mul128.bhi")?;
         let b_lo = self.builder.build_and(b, lo_mask, "mul128.blo")?;
 
-        let a_hi_nz = self.builder.build_int_compare(IntPredicate::NE, a_hi, zero, "mul128.ahinz")?;
-        let b_hi_nz = self.builder.build_int_compare(IntPredicate::NE, b_hi, zero, "mul128.bhinz")?;
+        let a_hi_nz =
+            self.builder.build_int_compare(IntPredicate::NE, a_hi, zero, "mul128.ahinz")?;
+        let b_hi_nz =
+            self.builder.build_int_compare(IntPredicate::NE, b_hi, zero, "mul128.bhinz")?;
         let both_hi = self.builder.build_and(a_hi_nz, b_hi_nz, "mul128.bothhi")?;
 
         let lo_lo = self.builder.build_int_mul(a_lo, b_lo, "mul128.lolo")?;
         let cross1 = self.builder.build_int_mul(a_hi, b_lo, "mul128.c1")?;
         let cross2 = self.builder.build_int_mul(a_lo, b_hi, "mul128.c2")?;
         let cross = self.builder.build_int_add(cross1, cross2, "mul128.cross")?;
-        let cross_hi = self
-            .builder
-            .build_right_shift(cross, shift64, false, "mul128.chi")?;
+        let cross_hi = self.builder.build_right_shift(cross, shift64, false, "mul128.chi")?;
         let cross_ov =
-            self.builder
-                .build_int_compare(IntPredicate::NE, cross_hi, zero, "mul128.cov")?;
-        let cross_shifted = self
-            .builder
-            .build_left_shift(cross, shift64, "mul128.cshift")?;
+            self.builder.build_int_compare(IntPredicate::NE, cross_hi, zero, "mul128.cov")?;
+        let cross_shifted = self.builder.build_left_shift(cross, shift64, "mul128.cshift")?;
         let (mag, add_ov) =
             self.emit_overflow_intrinsic("uadd", i128_ty, lo_lo, cross_shifted, span)?;
         let mag_ov = self.builder.build_or(
@@ -486,13 +461,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(is_neg) = neg {
             let max_pos = i128_ty.const_int_arbitrary_precision(&[u64::MAX, (1u64 << 63) - 1]);
             let max_neg = i128_ty.const_int_arbitrary_precision(&[0, 1u64 << 63]);
-            let limit = self
-                .builder
-                .build_select(is_neg, max_neg, max_pos, "mul128.lim")?
-                .into_int_value();
-            let too_big = self
-                .builder
-                .build_int_compare(IntPredicate::UGT, mag, limit, "mul128.gt")?;
+            let limit =
+                self.builder.build_select(is_neg, max_neg, max_pos, "mul128.lim")?.into_int_value();
+            let too_big =
+                self.builder.build_int_compare(IntPredicate::UGT, mag, limit, "mul128.gt")?;
             let ov = self.builder.build_or(mag_ov, too_big, "mul128.ov")?;
             let ok = self.builder.build_not(ov, "checked.ok")?;
             let signed_res = self
@@ -528,27 +500,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let slot = self.create_entry_alloca(self.insertion_function()?, &name, layout.into())?;
         self.store_value(slot, layout.const_zero())?;
         let tags = &self.enum_variants[&name];
-        let ok_tag = self
-            .context
-            .i16_type()
-            .const_int(tags["Ok"] as u64, false);
-        let err_tag = self
-            .context
-            .i16_type()
-            .const_int(tags["Err"] as u64, false);
-        let tag_ptr = self
-            .builder
-            .build_struct_gep(layout, slot, 0, "checked.tag.ptr")?;
-        let data_ptr = self
-            .builder
-            .build_struct_gep(layout, slot, 1, "checked.payload")?;
+        let ok_tag = self.context.i16_type().const_int(tags["Ok"] as u64, false);
+        let err_tag = self.context.i16_type().const_int(tags["Err"] as u64, false);
+        let tag_ptr = self.builder.build_struct_gep(layout, slot, 0, "checked.tag.ptr")?;
+        let data_ptr = self.builder.build_struct_gep(layout, slot, 1, "checked.payload")?;
 
         let func = self.insertion_function()?;
         let ok_bb = self.context.append_basic_block(func, "checked.ok");
         let err_bb = self.context.append_basic_block(func, "checked.err");
         let done_bb = self.context.append_basic_block(func, "checked.done");
-        self.builder
-            .build_conditional_branch(valid, ok_bb, err_bb)?;
+        self.builder.build_conditional_branch(valid, ok_bb, err_bb)?;
 
         self.builder.position_at_end(ok_bb);
         self.builder.build_store(tag_ptr, ok_tag)?;
@@ -561,7 +522,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.build_unconditional_branch(done_bb)?;
 
         self.builder.position_at_end(done_bb);
-        self.load_stable_value(layout.into(), slot, &name)
-            .map_err(Into::into)
+        self.load_stable_value(layout.into(), slot, &name).map_err(Into::into)
     }
 }

@@ -45,7 +45,10 @@ impl<'s> CalleeShape<'s> {
                 || declared_type.map_or(0, |ty| ty.get_param_types().len()),
                 |sig| sig.params.len(),
             ),
-            variadic: signature.map_or_else(|| declared_type.is_some_and(|ty| ty.is_var_arg()), |sig| sig.is_variadic),
+            variadic: signature.map_or_else(
+                || declared_type.is_some_and(|ty| ty.is_var_arg()),
+                |sig| sig.is_variadic,
+            ),
             slice_variadic: signature.is_some_and(|sig| sig.is_slice_variadic),
             internal: signature
                 .is_some_and(|sig| LlvmIrGenerator::internal_abi(sig.linkage.as_ref())),
@@ -60,10 +63,7 @@ fn callee_drops_parameters(signature: &FunctionSig) -> bool {
 }
 
 pub(super) fn is_address_type(ty: &ast::Type) -> bool {
-    matches!(
-        ty.kind.as_ref(),
-        ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-    )
+    matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_))
 }
 
 fn is_reference_type(ty: &ast::Type) -> bool {
@@ -104,29 +104,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
     ) -> CodegenResult<()> {
         // Instructions after this one belong to the discarded expression.
-        let marker = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_last_instruction());
+        let marker = self.builder.get_insert_block().and_then(|bb| bb.get_last_instruction());
         if expr.ty.numeric_cast.borrow().is_some() || expr.ty.checked_math.borrow().is_some() {
             let value = self.emit_expression_value(expr)?;
             return self.drop_discarded_value(expr, marker, Some(value));
         }
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
+            ast::ExpressionKind::Call { function, arguments } => {
                 let value = self.emit_call_expression(function, arguments, true, &expr.span)?;
                 self.drop_discarded_value(expr, marker, value)
             }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } => {
+            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
                 let value = self.emit_recorded_method_call(
-                    &expr.methods, receiver, method, arguments, true, &expr.span,
+                    &expr.methods,
+                    receiver,
+                    method,
+                    arguments,
+                    true,
+                    &expr.span,
                 )?;
                 self.drop_discarded_value(expr, marker, value)
             }
@@ -157,11 +152,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(value) = value else {
             return Ok(());
         };
-        let terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
+        let terminated =
+            self.builder.get_insert_block().and_then(|bb| bb.get_terminator()).is_some();
         if !terminated
             && let Some(ty) = self
                 .selected_callee_return_type(expr, marker)
@@ -217,9 +209,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let name = callee.get_name().to_str().ok()?;
                 // Intrinsics such as a memcpy of the result are not the call.
                 if !name.starts_with("llvm.") {
-                    return self
-                        .signature_for_name(name)
-                        .and_then(|sig| sig.return_type);
+                    return self.signature_for_name(name).and_then(|sig| sig.return_type);
                 }
             }
             instruction = current.get_previous_instruction();
@@ -264,19 +254,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 value =
                     self.convert_argument(value, argument, &func_type.parameters[index], None)?;
             }
-            args.push(if carried {
-                Operand::Value(value)
-            } else {
-                self.internal_argument(value)?
-            });
+            args.push(if carried { Operand::Value(value) } else { self.internal_argument(value)? });
         }
 
         if carried {
             let values = args
                 .into_iter()
                 .map(|arg| {
-                    self.operand_value(arg, "arg")
-                        .map_err(|e| CodegenError::new(e.to_string()))
+                    self.operand_value(arg, "arg").map_err(|e| CodegenError::new(e.to_string()))
                 })
                 .collect::<CodegenResult<Vec<_>>>()?;
             return self.emit_carried_indirect_call(fn_ptr_val, func_type, &values);
@@ -301,11 +286,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
         let is_indirect =
             if let ast::ExpressionKind::Identifier(identifier) = function_expr.kind.as_ref() {
-                self.lookup_storage(&identifier.name)
-                    .and_then(|(_, ty)| function_type_of(&ty))
+                self.lookup_storage(&identifier.name).and_then(|(_, ty)| function_type_of(&ty))
             } else {
-                self.resolve_receiver_type(function_expr)
-                    .and_then(|ty| function_type_of(&ty))
+                self.resolve_receiver_type(function_expr).and_then(|ty| function_type_of(&ty))
             };
 
         if let Some(func_type) = is_indirect {
@@ -321,14 +304,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && let Some(ty) = self.resolve_receiver_type(function_expr)
             && let ast::TypeKind::Named(named) = ty.kind.as_ref()
             && named.path.len() == 1
-            && named.path[0]
-                .name
-                .starts_with(crate::semantic::LAMBDA_TYPE_PREFIX)
+            && named.path[0].name.starts_with(crate::semantic::LAMBDA_TYPE_PREFIX)
         {
-            let method = ast::Identifier {
-                name: "__call".to_string(),
-                span: *span,
-            };
+            let method = ast::Identifier { name: "__call".to_string(), span: *span };
             return self.emit_method_call_expression(
                 function_expr,
                 &method,
@@ -386,20 +364,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             None => self.resolve_free_function_symbol(&fn_name, arguments, function_expr.span)?,
         };
         let function = self.module.get_function(&llvm_name).ok_or_else(|| {
-            CodegenError::with_span(
-                format!("unknown function `{}`", fn_name),
-                function_expr.span,
-            )
+            CodegenError::with_span(format!("unknown function `{}`", fn_name), function_expr.span)
         })?;
-        let signature = self
-            .signature_for_name(&fn_name)
-            .or_else(|| self.signature_for_name(&llvm_name));
+        let signature =
+            self.signature_for_name(&fn_name).or_else(|| self.signature_for_name(&llvm_name));
         let shape = CalleeShape::new(signature.as_ref(), Some(function));
-        let fixed_count = if shape.slice_variadic {
-            shape.declared.saturating_sub(1)
-        } else {
-            arguments.len()
-        };
+        let fixed_count =
+            if shape.slice_variadic { shape.declared.saturating_sub(1) } else { arguments.len() };
         let mut args = Vec::with_capacity(arguments.len());
         for (index, argument) in arguments.iter().take(fixed_count).enumerate() {
             args.push(self.lower_argument(argument, index, &shape, false)?);
@@ -415,9 +386,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let (call, value) = self.build_resolved_call(function, &shape, args, "calltmp")?;
         let is_noreturn = self.noreturn_functions.contains(&fn_name)
-            || self
-                .noreturn_functions
-                .contains(function.get_name().to_str().unwrap_or(""));
+            || self.noreturn_functions.contains(function.get_name().to_str().unwrap_or(""));
         if is_noreturn {
             call.add_attribute(AttributeLoc::Function, self.enum_attribute("noreturn"));
             self.builder.build_unreachable()?;
@@ -426,10 +395,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     fn linked_symbol(&self, name: String) -> String {
-        self.imported_function_links
-            .get(&name)
-            .cloned()
-            .unwrap_or(name)
+        self.imported_function_links.get(&name).cloned().unwrap_or(name)
     }
 
     /// Converts `value` to parameter type `parameter`, preferring a user-defined
@@ -457,7 +423,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Whether a user-defined cast converts `argument` to type `parameter`. A
     /// cast of a type to itself runs only where it is written.
-    pub(super) fn is_cast_to_parameter(&mut self, argument: &ast::Expression, parameter: &ast::Type) -> bool {
+    pub(super) fn is_cast_to_parameter(
+        &mut self,
+        argument: &ast::Expression,
+        parameter: &ast::Type,
+    ) -> bool {
         self.user_cast(argument, parameter).is_some()
             && self
                 .resolve_argument_type(argument)
@@ -502,11 +472,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<Operand<'ctx>> {
         let parameter = shape.signature.and_then(|sig| sig.params.get(index));
         let promoted = index >= shape.declared && shape.variadic;
-        let source_type = if promoted {
-            self.resolve_argument_type(argument)
-        } else {
-            None
-        };
+        let source_type = if promoted { self.resolve_argument_type(argument) } else { None };
         let semantic_reference = parameter.is_some_and(is_reference_type);
         let by_address = auto_borrow && parameter.is_some_and(is_address_type);
         let mut value = if semantic_reference {
@@ -529,11 +495,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // By-value argument of a Drop type: the callee's parameter
                 // destructor runs on exit, transferring ownership. Clear the
                 // caller's flag to avoid a double free.
-                let borrowed = if auto_borrow {
-                    by_address
-                } else {
-                    semantic_reference
-                };
+                let borrowed = if auto_borrow { by_address } else { semantic_reference };
                 if callee_drops_parameters(signature)
                     && !borrowed
                     && self.argument_moves_to_callee(argument, signature.params.get(index))
@@ -555,11 +517,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 shape.signature.and_then(|sig| sig.linkage.as_ref()),
             )?;
         }
-        if shape.internal {
-            self.internal_argument(value)
-        } else {
-            Ok(Operand::Value(value))
-        }
+        if shape.internal { self.internal_argument(value) } else { Ok(Operand::Value(value)) }
     }
 
     /// The address of `argument`, spilled to a temporary if it has no place.
@@ -735,8 +693,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Marks a named binding, and its fields, as no longer owned here.
     pub(crate) fn clear_binding_flags(&mut self, name: &str) -> CodegenResult<()> {
         if let Some(flag) = self.lookup_variable(name).and_then(|var| var.drop_flag) {
-            self.builder
-                .build_store(flag, self.context.bool_type().const_int(0, false))?;
+            self.builder.build_store(flag, self.context.bool_type().const_int(0, false))?;
         }
         self.clear_field_flags(name)
     }
@@ -779,9 +736,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let len_val = i64_ty.const_int(arguments.len() as u64, false);
 
         let data_ptr = if arguments.is_empty() {
-            self.context
-                .ptr_type(inkwell::AddressSpace::default())
-                .const_null()
+            self.context.ptr_type(inkwell::AddressSpace::default()).const_null()
         } else {
             let arr_llvm_ty = elem_llvm_ty.array_type(arguments.len() as u32);
             let arr_alloca =
@@ -805,18 +760,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             let zero = i64_ty.const_zero();
             unsafe {
-                self.builder
-                    .build_gep(arr_llvm_ty, arr_alloca, &[zero, zero], "var.data.ptr")?
+                self.builder.build_gep(arr_llvm_ty, arr_alloca, &[zero, zero], "var.data.ptr")?
             }
         };
 
         let slice_struct_ty = match self.lower_basic_type(slice_ast_ty)? {
             BasicTypeEnum::StructType(st) => st,
             _ => {
-                return Err(CodegenError::with_span(
-                    "expected struct type for slice",
-                    span,
-                ));
+                return Err(CodegenError::with_span("expected struct type for slice", span));
             }
         };
         let names = ["var.slice.ptr", "var.slice.len"];
@@ -848,30 +799,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             sig.params.len()
         };
-        let rest_element = sig
-            .params
-            .last()
-            .filter(|_| sig.is_slice_variadic)
-            .and_then(|rest| match rest.kind.as_ref() {
+        let rest_element = sig.params.last().filter(|_| sig.is_slice_variadic).and_then(|rest| {
+            match rest.kind.as_ref() {
                 ast::TypeKind::Slice(slice) => Some(slice.element_type.as_ref()),
                 _ => None,
-            });
+            }
+        });
         for (index, (argument, found)) in arguments.iter().zip(argument_types).enumerate() {
             let position = skip + index;
-            let param = if position < fixed {
-                sig.params.get(position)
-            } else {
-                rest_element
-            };
+            let param = if position < fixed { sig.params.get(position) } else { rest_element };
             let Some(param) = param.map(Type::from_ast) else {
                 continue;
             };
             // A widened scalar and an incompatible array otherwise tie at one conversion.
-            rank.misfit |= matches!(
-                (&param, found),
-                (Type::Array { .. }, Some(Type::Primitive(_)))
-            ) || TypeChecker::initializer_misfit(&param, argument)
-                || found.as_ref().is_some_and(|found| self.only_one_is_a_number(found, &param));
+            rank.misfit |=
+                matches!((&param, found), (Type::Array { .. }, Some(Type::Primitive(_))))
+                    || TypeChecker::initializer_misfit(&param, argument)
+                    || found.as_ref().is_some_and(|found| self.only_one_is_a_number(found, &param));
             if let Type::Primitive(to) = &param {
                 rank.misfit |= match found {
                     Some(Type::Primitive(from)) => {
@@ -900,8 +844,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         match (found, param) {
             (Type::Primitive(_), Type::Named { .. }) | (Type::Named { .. }, Type::Primitive(_)) => {
                 let (found, param) = (found.to_ast(), param.to_ast());
-                self.defines_operators(if matches!(found.kind.as_ref(), ast::TypeKind::Primitive(_)) { &param } else { &found })
-                    && self.user_cast_between(&found, &param).is_none()
+                self.defines_operators(
+                    if matches!(found.kind.as_ref(), ast::TypeKind::Primitive(_)) {
+                        &param
+                    } else {
+                        &found
+                    },
+                ) && self.user_cast_between(&found, &param).is_none()
             }
             _ => false,
         }
@@ -914,22 +863,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         use crate::semantic::typeck::TypeChecker;
         arguments
             .iter()
-            .map(
-                |argument| match TypeChecker::integer_literal_type(argument) {
-                    Some(natural) => Some(Type::Primitive(natural)),
-                    None => self
-                        .resolve_argument_type(argument)
-                        .as_ref()
-                        .map(Type::from_ast),
-                },
-            )
+            .map(|argument| match TypeChecker::integer_literal_type(argument) {
+                Some(natural) => Some(Type::Primitive(natural)),
+                None => self.resolve_argument_type(argument).as_ref().map(Type::from_ast),
+            })
             .collect()
     }
 
     fn is_symbol_accessible(&self, llvm_name: &str, usage_file: u32) -> bool {
-        self.private_symbols
-            .get(llvm_name)
-            .is_none_or(|scope| scope.is_accessible_from(usage_file))
+        self.private_symbols.get(llvm_name).is_none_or(|scope| scope.is_accessible_from(usage_file))
     }
 
     /// Resolve the LLVM symbol for a direct call to a (non-generic) free
@@ -952,28 +894,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .cloned()
             .unwrap_or_else(|| vec![self.effective_function_symbol(name).to_string()]);
         if candidates.len() <= 1 {
-            return Ok(candidates
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| name.to_string()));
+            return Ok(candidates.into_iter().next().unwrap_or_else(|| name.to_string()));
         }
         let argument_types = self.overload_argument_types(arguments);
         let mut best_public: Option<(OverloadRank, &String)> = None;
         let mut best_private: Option<(OverloadRank, &String)> = None;
         for candidate in &candidates {
             let signature = self.signature_for_name(candidate);
-            let declared = signature
-                .as_ref()
-                .map(|sig| sig.params.len())
-                .unwrap_or_else(|| {
-                    self.module
-                        .get_function(candidate)
-                        .map(|f| f.get_type().get_param_types().len())
-                        .unwrap_or(0)
-                });
-            let (variadic, slice_variadic) = signature.as_ref().map_or((false, false), |sig| {
-                (sig.is_variadic, sig.is_slice_variadic)
+            let declared = signature.as_ref().map(|sig| sig.params.len()).unwrap_or_else(|| {
+                self.module
+                    .get_function(candidate)
+                    .map(|f| f.get_type().get_param_types().len())
+                    .unwrap_or(0)
             });
+            let (variadic, slice_variadic) = signature
+                .as_ref()
+                .map_or((false, false), |sig| (sig.is_variadic, sig.is_slice_variadic));
             if !variadic && !slice_variadic && declared != arguments.len() {
                 continue;
             }
@@ -1034,7 +970,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             CalledMethod::Checked(_) => None,
         };
         let generic = match (callee, receiver_type) {
-            (CalledMethod::Named(of_trait), Some(ty)) => self.generic_methods(&ty, &method.name, of_trait),
+            (CalledMethod::Named(of_trait), Some(ty)) => {
+                self.generic_methods(&ty, &method.name, of_trait)
+            }
             _ => Vec::new(),
         };
         self.select_method_overload_among(&owners, generic, of_trait, receiver, method, arguments)
@@ -1114,7 +1052,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Some(function)
             } else if let Some(method) = generic.iter().find(|method| method.symbol == *name) {
                 let GenericMethod { parameters, return_type, is_variadic, .. } = method;
-                signature = Some(Self::declared_signature(parameters, return_type.as_ref(), *is_variadic));
+                signature =
+                    Some(Self::declared_signature(parameters, return_type.as_ref(), *is_variadic));
                 None
             } else if let Some(sig) = &signature {
                 let fn_ty = self.lower_function_type(
@@ -1129,12 +1068,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             } else {
                 continue;
             };
-            let CalleeShape {
-                declared,
-                variadic,
-                slice_variadic,
-                ..
-            } = CalleeShape::new(signature.as_ref(), function);
+            let CalleeShape { declared, variadic, slice_variadic, .. } =
+                CalleeShape::new(signature.as_ref(), function);
             let arity_matches = if slice_variadic {
                 let fixed_needed = if receiver_is_type {
                     declared.saturating_sub(1)
@@ -1341,17 +1276,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if prepared.is_none()
             && let Some(receiver_ty) = self.resolve_receiver_type(receiver)
             && let Some(element) = Type::from_ast(&receiver_ty).strip_refs().sequence_element()
-            && !Self::owner_name_candidates_from_type(&receiver_ty)
-                .iter()
-                .any(|owner| {
-                    // An array method, local or imported, hides the Slice method
-                    // of its name, as in type checking.
-                    self.method_overload_signatures
-                        .contains_key(&(owner.clone(), method.name.clone()))
-                        || self
-                            .imported_function_links
-                            .contains_key(&format!("{owner}::{}", method.name))
-                })
+            && !Self::owner_name_candidates_from_type(&receiver_ty).iter().any(|owner| {
+                // An array method, local or imported, hides the Slice method
+                // of its name, as in type checking.
+                self.method_overload_signatures.contains_key(&(owner.clone(), method.name.clone()))
+                    || self
+                        .imported_function_links
+                        .contains_key(&format!("{owner}::{}", method.name))
+            })
         {
             let view = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Slice {
@@ -1364,14 +1296,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ty: Default::default(),
                 methods: Default::default(),
             };
-            view.ty.set(
-                Type::Slice {
-                    element: Box::new(element.clone()),
-                }
-                .to_ast(),
+            view.ty.set(Type::Slice { element: Box::new(element.clone()) }.to_ast());
+            return self.emit_method_call_with_values(
+                callee,
+                Receiver::unevaluated(&view),
+                method,
+                arguments,
+                allow_void,
+                span,
             );
-            return self
-                .emit_method_call_with_values(callee, Receiver::unevaluated(&view), method, arguments, allow_void, span);
         }
         let callee = match callee {
             // The slice operations are built in for the checker.
@@ -1386,9 +1319,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             _ => callee,
         };
-        let (call_name, function) = self
-            .called_method(receiver, method, arguments, callee)?
-            .ok_or_else(|| CodegenError::with_span(format!("unknown method `{}`", method.name), method.span))?;
+        let (call_name, function) =
+            self.called_method(receiver, method, arguments, callee)?.ok_or_else(|| {
+                CodegenError::with_span(format!("unknown method `{}`", method.name), method.span)
+            })?;
         let signature = self.signature_for_name(&call_name);
         let shape = CalleeShape::new(signature.as_ref(), Some(function));
 
@@ -1510,9 +1444,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     expected_receiver_llvm_ty,
                     receiver.span,
                 )?;
-                if callee_drops
-                    && let Some((data, state, ty)) = borrowed_state
-                {
+                if callee_drops && let Some((data, state, ty)) = borrowed_state {
                     self.move_borrowed_place(data, &ty, state, receiver.span)?;
                 }
                 derefed
@@ -1541,7 +1473,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // the end of the scope, so a chain of calls frees each step.
                     let owned = match &receiver_ty {
                         Some(ty) => {
-                            !receiver_is_pointer && self.type_needs_drop_glue(ty, &mut Vec::new())?
+                            !receiver_is_pointer
+                                && self.type_needs_drop_glue(ty, &mut Vec::new())?
                         }
                         None => false,
                     };
@@ -1561,10 +1494,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         })?;
                         let name = format!("method.recv.owner.{}", self.temp_counter);
                         self.temp_counter += 1;
-                        let identifier = ast::Identifier {
-                            name,
-                            span: receiver.span,
-                        };
+                        let identifier = ast::Identifier { name, span: receiver.span };
                         self.register_temporary_owner(&identifier, ty, temp)?;
                     }
                     receiver_temporary = Some(temp);
@@ -1638,14 +1568,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     && let Ok(place) = self.resolve_lvalue_place(receiver)
                 {
                     let value_type = self.lower_basic_type(&place.ty)?;
-                    let mut loaded = self.load_place(receiver, value_type, place.ptr, "recv.move")?;
+                    let mut loaded =
+                        self.load_place(receiver, value_type, place.ptr, "recv.move")?;
                     if is_array {
                         self.load_moved_array(&mut loaded, receiver_ty.as_ref())?;
                     }
                     let value = match self_param {
-                        Some(target) if !is_array => {
-                            self.cast_expr_to_ast_type(loaded, Some(receiver), target, &receiver.span)?
-                        }
+                        Some(target) if !is_array => self.cast_expr_to_ast_type(
+                            loaded,
+                            Some(receiver),
+                            target,
+                            &receiver.span,
+                        )?,
                         _ => loaded,
                     };
                     if let Some(state) = place.state.filter(|_| !place.raw) {
@@ -1675,9 +1609,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             };
 
-            let first = signature
-                .as_ref()
-                .and_then(|sig| Some((sig.params.first()?, sig)));
+            let first = signature.as_ref().and_then(|sig| Some((sig.params.first()?, sig)));
             let receiver_arg = match first {
                 Some((parameter, sig)) => {
                     self.convert_argument(receiver_arg, receiver, parameter, Some((sig, 0)))?
@@ -1719,10 +1651,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.emit_field_drop_glue(ty, *data)?;
             } else {
                 let owner = match receiver_temporary {
-                    Some(temp) => self
-                        .owner_states
-                        .get(&temp)
-                        .map(|owner| (owner.clone(), 0)),
+                    Some(temp) => self.owner_states.get(&temp).map(|owner| (owner.clone(), 0)),
                     None => self.owner_place(receiver)?,
                 };
                 if let Some((owner, node)) = owner {
@@ -1841,7 +1770,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut values: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(arguments.len());
         for (index, argument) in arguments.iter().enumerate() {
             values.push(match &element_ty {
-                Some(ty) if operands.contains(&index) => self.emit_expression_value_for_expected(argument, ty)?,
+                Some(ty) if operands.contains(&index) => {
+                    self.emit_expression_value_for_expected(argument, ty)?
+                }
                 // An ordering must be a constant, so a named one folds here. A
                 // load of it would reference a global of another module.
                 _ if let ast::ExpressionKind::Identifier(constant) = argument.kind.as_ref()
@@ -1859,9 +1790,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .and_then(|arg| self.resolve_argument_type(arg))
                 .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)))
         {
-            values[0] = self
-                .reference_data(values[0], arguments[0].span)?
-                .as_basic_value_enum();
+            values[0] = self.reference_data(values[0], arguments[0].span)?.as_basic_value_enum();
         }
 
         // `order` (and the two cmpxchg orders) must be compile-time constants.
@@ -1870,10 +1799,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let order_of = |idx: usize| -> CodegenResult<AtomicOrdering> {
             let Some(value) = values[idx].into_int_value().get_zero_extended_constant() else {
                 return Err(CodegenError::with_span(
-                    format!(
-                        "atomic intrinsic '{}': ordering must be a literal constant",
-                        name
-                    ),
+                    format!("atomic intrinsic '{}': ordering must be a literal constant", name),
                     *span,
                 ));
             };
@@ -1895,12 +1821,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })
         };
 
-        let void_err = || {
-            Err(CodegenError::with_span(
-                "void function call cannot be used as a value",
-                *span,
-            ))
-        };
+        let void_err =
+            || Err(CodegenError::with_span("void function call cannot be used as a value", *span));
 
         match op {
             "load" => {
@@ -1920,9 +1842,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 let addr = values[0].into_pointer_value();
                 let ordering = order_of(2)?;
-                self.builder
-                    .build_store(addr, values[1])?
-                    .set_atomic_ordering(ordering)?;
+                self.builder.build_store(addr, values[1])?.set_atomic_ordering(ordering)?;
                 Ok(Some(None))
             }
             "exchange" | "fetch_add" | "fetch_sub" | "fetch_min" | "fetch_max" => {
@@ -1959,9 +1879,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             0,
                         ))
                     },
-                    value => {
-                        self.builder.build_atomicrmw(rmw, addr, value.into_int_value(), ordering)?.as_basic_value_enum()
-                    }
+                    value => self
+                        .builder
+                        .build_atomicrmw(rmw, addr, value.into_int_value(), ordering)?
+                        .as_basic_value_enum(),
                 };
                 Ok(Some(Some(result)))
             }
@@ -1971,9 +1892,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let desired = values[2].into_int_value();
                 let success = order_of(3)?;
                 let failure = order_of(4)?;
-                let pair = self
-                    .builder
-                    .build_cmpxchg(addr, expected, desired, success, failure)?;
+                let pair = self.builder.build_cmpxchg(addr, expected, desired, success, failure)?;
                 // cmpxchg yields `{T old, i1 success}` on this LLVM; the flag
                 // is a real extractvalue (operand access would return the address).
                 let flag = self.extract_field(pair, 1, "cmpxchg.ok")?;

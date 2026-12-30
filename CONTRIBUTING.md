@@ -68,8 +68,9 @@ enum destructors manage their own payloads. See `tests/box_test.ag` and
 
 For Rust changes, follow the crate's edition and nearby conventions. Respect
 the workspace lints and `clippy.toml`, including the existing compiler map/set
-choices: `cargo clippy --workspace --all-targets -- -D warnings` must pass. Keep
-target layouts and ABI behavior grounded in the target interfaces.
+choices: `cargo clippy --workspace --all-targets -- -D warnings` must pass. Format
+with `cargo fmt --all` in the dev shell. Keep target layouts and ABI behavior
+grounded in the target interfaces.
 
 ## Verify behavior
 

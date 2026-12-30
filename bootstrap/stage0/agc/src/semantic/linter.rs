@@ -10,8 +10,8 @@
 use crate::diagnostics::messages as msg;
 use crate::lexer::{Span, source_file};
 use crate::parser::ast;
-use rustc_hash::FxHashSet;
 use crate::parser::visit::{Visit, walk_expression, walk_local};
+use rustc_hash::FxHashSet;
 
 #[derive(Debug, Clone)]
 pub struct LintWarning {
@@ -110,7 +110,11 @@ impl<'a> Linter<'a> {
     fn pop_scope(&mut self) {
         if let Some(scope) = self.scopes.pop() {
             for b in scope {
-                if b.used || b.name.starts_with('_') || b.name.starts_with('.') || !self.is_user_file(b.span.file) {
+                if b.used
+                    || b.name.starts_with('_')
+                    || b.name.starts_with('.')
+                    || !self.is_user_file(b.span.file)
+                {
                     continue;
                 }
                 let message = if b.is_param {
@@ -162,7 +166,9 @@ impl<'a> Linter<'a> {
     fn lint_program(&mut self, program: &ast::Program) {
         for item in &program.items {
             match &item.kind {
-                ast::ItemKind::Function(func) => self.lint_function(&func.parameters, &func.body, false),
+                ast::ItemKind::Function(func) => {
+                    self.lint_function(&func.parameters, &func.body, false)
+                }
                 ast::ItemKind::Impl(imp) => {
                     for member in &imp.items {
                         if let ast::ImplItemKind::Function(func) = member {
@@ -314,7 +320,8 @@ pub(crate) fn lint_with_const_reads(
     config: &WarningConfig,
     reads: &FxHashSet<(u32, usize)>,
 ) -> Vec<LintWarning> {
-    let mut linter = Linter { config, const_reads: reads, warnings: Vec::new(), scopes: Vec::new() };
+    let mut linter =
+        Linter { config, const_reads: reads, warnings: Vec::new(), scopes: Vec::new() };
     linter.lint_program(program);
     linter.warnings
 }

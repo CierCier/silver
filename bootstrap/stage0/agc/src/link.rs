@@ -35,15 +35,9 @@ impl LinkFlavor {
             return Self::WasmLd;
         }
         let is_windows = crate::codegen::abi::target_is_windows(target);
-        let is_mingw = target
-            .map(|t| t.to_ascii_lowercase().contains("mingw"))
-            .unwrap_or(false);
+        let is_mingw = target.map(|t| t.to_ascii_lowercase().contains("mingw")).unwrap_or(false);
         if is_windows {
-            if is_mingw {
-                Self::UnsupportedMinGW
-            } else {
-                Self::LldLink
-            }
+            if is_mingw { Self::UnsupportedMinGW } else { Self::LldLink }
         } else {
             Self::GnuLd
         }
@@ -69,11 +63,9 @@ fn find_lld_link() -> Result<Command, String> {
     if let Some(link_exe) = locate_msvc_link_exe() {
         return Ok(Command::new(link_exe));
     }
-    Err(
-        "no COFF linker found: install LLVM (lld-link) or VS Build Tools (link.exe), \
+    Err("no COFF linker found: install LLVM (lld-link) or VS Build Tools (link.exe), \
          or set SILVER_LINKER"
-            .to_string(),
-    )
+        .to_string())
 }
 
 fn program_files_x86() -> PathBuf {
@@ -111,7 +103,8 @@ fn latest_entry(dir: &Path, keep: impl Fn(&Path) -> bool) -> Option<PathBuf> {
 /// Best-effort location of VS `link.exe`.
 fn locate_msvc_link_exe() -> Option<PathBuf> {
     let bin = |toolset: &Path| toolset.join("bin").join("Hostx64").join("x64");
-    let link = bin(&latest_entry(&msvc_tools_dir()?, |toolset| bin(toolset).is_dir())?).join("link.exe");
+    let link =
+        bin(&latest_entry(&msvc_tools_dir()?, |toolset| bin(toolset).is_dir())?).join("link.exe");
     link.is_file().then_some(link)
 }
 
@@ -241,9 +234,7 @@ fn add_native_library_win(
 }
 
 pub(crate) fn run_tool(mut command: Command, label: &str) -> Result<(), String> {
-    let output = command
-        .output()
-        .map_err(|e| format!("failed to run {label}: {e}"))?;
+    let output = command.output().map_err(|e| format!("failed to run {label}: {e}"))?;
     if output.status.success() {
         return Ok(());
     }
@@ -288,11 +279,7 @@ static CC_LIB_DIRS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
         let mut tokens = nix_ldflags.split_whitespace();
         while let Some(token) = tokens.next() {
             if let Some(dir) = token.strip_prefix("-L") {
-                let dir = if dir.is_empty() {
-                    tokens.next().unwrap_or_default()
-                } else {
-                    dir
-                };
+                let dir = if dir.is_empty() { tokens.next().unwrap_or_default() } else { dir };
                 if !dir.is_empty() && !dirs.iter().any(|d| d.as_os_str() == dir) {
                     dirs.push(PathBuf::from(dir));
                 }
@@ -315,10 +302,7 @@ pub(crate) fn cc_query_raw(arg: &str) -> Result<String, String> {
         .output()
         .map_err(|e| format!("failed to query cc {arg}: {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "cc {arg} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(format!("cc {arg} failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -396,17 +380,17 @@ pub(crate) fn link_exe(
                 }
                 link_exe_with_cc(plan, object_paths, dependency_paths, native_libs)
             } else {
-                link_exe_with_ld_lld(
-                    plan,
-                    object_paths,
-                    dependency_paths,
-                    native_libs,
+                link_exe_with_ld_lld(plan, object_paths, dependency_paths, native_libs).or_else(
+                    |ld_err| {
+                        link_exe_with_cc(plan, object_paths, dependency_paths, native_libs).map_err(
+                            |cc_err| {
+                                format!(
+                                    "ld.lld path failed: {ld_err}; fallback linker failed: {cc_err}"
+                                )
+                            },
+                        )
+                    },
                 )
-                .or_else(|ld_err| {
-                    link_exe_with_cc(plan, object_paths, dependency_paths, native_libs).map_err(|cc_err| {
-                        format!("ld.lld path failed: {ld_err}; fallback linker failed: {cc_err}")
-                    })
-                })
             }
         }
     }
@@ -432,7 +416,7 @@ pub(crate) fn link_exe_with_wasm_ld(
         "lld"
     } else {
         return Err(
-            "no wasm linker found: install LLVM (wasm-ld), or set SILVER_LINKER".to_string(),
+            "no wasm linker found: install LLVM (wasm-ld), or set SILVER_LINKER".to_string()
         );
     };
 
@@ -500,10 +484,7 @@ fn link_has_shared_libraries(
 ) -> bool {
     let mut search_dirs = cc_library_dirs();
     search_dirs.extend(plan.cli.lib_dirs.iter().cloned());
-    if dependency_paths
-        .iter()
-        .any(|p| p.extension().is_some_and(|e| e == "so"))
-    {
+    if dependency_paths.iter().any(|p| p.extension().is_some_and(|e| e == "so")) {
         return true;
     }
     native_libs.iter().any(|lib| {
@@ -513,9 +494,7 @@ fn link_has_shared_libraries(
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.contains(".so") || name.ends_with(".dylib"))
         } else {
-            search_dirs
-                .iter()
-                .any(|dir| dir.join(format!("lib{lib}.so")).exists())
+            search_dirs.iter().any(|dir| dir.join(format!("lib{lib}.so")).exists())
         }
     })
 }
@@ -566,7 +545,8 @@ pub(crate) fn link_exe_with_ld_lld(
     // by default, so the linker adds PT_INTERP and DT_NEEDED entries when
     // external shared libraries (e.g. raylib) are linked. `--static` restores
     // the fully static executable.
-    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
+    let has_shared =
+        !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
     if plan.cli.static_link {
         link.arg("-static");
     } else if has_shared {
@@ -646,7 +626,8 @@ pub(crate) fn link_exe_with_cc(
         // Silver never links libc: no CRT startup, no libc/libgcc.
         link.arg("-nostdlib");
     }
-    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
+    let has_shared =
+        !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
     if plan.cli.static_link {
         link.arg("-static");
     } else if !sanitizing {
@@ -688,13 +669,17 @@ pub(crate) fn link_shared_module(
         link.arg(format!("/OUT:{}", output_path.display()));
         link.arg("/MACHINE:X64");
         link.arg(object_path);
-        return finish_coff_link(link, "COFF shared linker", plan, dependency_paths, native_libs, lib_dirs);
+        return finish_coff_link(
+            link,
+            "COFF shared linker",
+            plan,
+            dependency_paths,
+            native_libs,
+            lib_dirs,
+        );
     }
     let mut link = Command::new("cc");
-    link.arg("-shared")
-        .arg("-o")
-        .arg(output_path)
-        .arg(object_path);
+    link.arg("-shared").arg("-o").arg(output_path).arg(object_path);
     if let Some(sysroot) = &plan.cli.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }

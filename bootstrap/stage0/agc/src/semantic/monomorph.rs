@@ -7,15 +7,16 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer::Span;
 use crate::module_artifact::{
-    ExportKind, ModuleArtifact, ModuleField, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
+    ExportKind, ModuleArtifact, ModuleField, ast_type_from_canonical_key, synthetic_generics,
+    synthetic_identifier,
 };
 use crate::parser::ast;
-use crate::template_facts::ChosenCalls;
-use crate::semantic::typeck::{CallableIdentity, TypeChecker};
 use crate::parser::visit::{
-    Visit, VisitMut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
-    walk_item_mut, walk_type, walk_type_mut,
+    Visit, VisitMut, walk_expression, walk_expression_mut, walk_function, walk_function_mut,
+    walk_item, walk_item_mut, walk_type, walk_type_mut,
 };
+use crate::semantic::typeck::{CallableIdentity, TypeChecker};
+use crate::template_facts::ChosenCalls;
 use crate::types::Type;
 
 /// Upper bound on fixpoint generations for both the request-driven and the
@@ -37,7 +38,11 @@ pub(crate) const MONOMORPH_INSTANCE_ATTR: &str = "silver_monomorph_instance";
 pub(crate) const MODULE_IMPORT_ATTR: &str = "agm_import";
 
 fn marker_attr(name: &str) -> ast::Attribute {
-    ast::Attribute { name: synthetic_identifier(name.to_string()), args: Vec::new(), span: Span::default() }
+    ast::Attribute {
+        name: synthetic_identifier(name.to_string()),
+        args: Vec::new(),
+        span: Span::default(),
+    }
 }
 
 fn has_marker(attributes: &[ast::Attribute], name: &str) -> bool {
@@ -144,20 +149,29 @@ pub(crate) struct Lineage {
 impl Lineage {
     /// Adds the instance that `caller` requests, unless its chain has reached a
     /// limit. Returns the key of the instance, or the error message.
-    pub(crate) fn add(&mut self, caller: Option<&str>, request: &MonomorphRequest) -> Result<String, String> {
+    pub(crate) fn add(
+        &mut self,
+        caller: Option<&str>,
+        request: &MonomorphRequest,
+    ) -> Result<String, String> {
         match request {
             MonomorphRequest::Function { source, type_params, mapping, .. } => {
                 let generics = ordered_args(type_params, mapping);
                 let key = mangle_function_instance(source, &generics, mapping);
-                let name = Type::Named { path: vec![source.name.name.clone()], generics }.to_string();
+                let name =
+                    Type::Named { path: vec![source.name.name.clone()], generics }.to_string();
                 let template = declaration_key(source.name.span);
-                self.insert(caller, &key, template, name, mapping.values()).map_err(|growth| growth.message())?;
+                self.insert(caller, &key, template, name, mapping.values())
+                    .map_err(|growth| growth.message())?;
                 self.called(caller, &key, request.call_span());
                 Ok(key)
             }
-            MonomorphRequest::ImplMethod { impl_item, method, mapping, call_span } => {
-                self.add_method(caller, &MethodInstance::new(impl_item, method, mapping.clone()), *call_span)
-            }
+            MonomorphRequest::ImplMethod { impl_item, method, mapping, call_span } => self
+                .add_method(
+                    caller,
+                    &MethodInstance::new(impl_item, method, mapping.clone()),
+                    *call_span,
+                ),
         }
     }
 
@@ -166,7 +180,8 @@ impl Lineage {
     /// no cycle.
     fn called(&mut self, caller: Option<&str>, instance: &str, span: Span) {
         if !self.calls.contains_key(instance) {
-            let caller = caller.filter(|caller| self.calls.contains_key(*caller)).map(str::to_string);
+            let caller =
+                caller.filter(|caller| self.calls.contains_key(*caller)).map(str::to_string);
             self.calls.insert(instance.to_string(), (caller, span));
         }
     }
@@ -181,11 +196,17 @@ impl Lineage {
         Some(span)
     }
 
-    fn add_method(&mut self, caller: Option<&str>, instance: &MethodInstance, call: Span) -> Result<String, String> {
+    fn add_method(
+        &mut self,
+        caller: Option<&str>,
+        instance: &MethodInstance,
+        call: Span,
+    ) -> Result<String, String> {
         let owner = instance.owner();
         let declared = &instance.method.name;
         let key = method_instance(&owner, &instance.name(), declared.span);
-        let generics = ordered_args(&type_param_names(instance.method.generics.as_ref()), &instance.mapping);
+        let generics =
+            ordered_args(&type_param_names(instance.method.generics.as_ref()), &instance.mapping);
         let method = Type::Named { path: vec![declared.name.clone()], generics };
         let template = declaration_key(declared.span);
         self.insert(caller, &key, template, format!("{owner}.{method}"), instance.mapping.values())
@@ -209,7 +230,8 @@ impl Lineage {
         }
         // A caller that is not recorded starts a chain. Callers always come
         // before what they ask for, so the chains have no cycle.
-        let caller = caller.filter(|caller| self.instances.contains_key(*caller)).map(str::to_string);
+        let caller =
+            caller.filter(|caller| self.instances.contains_key(*caller)).map(str::to_string);
         let size = arguments.map(type_size).sum();
         let mut smaller = Vec::new();
         let mut origin = None;
@@ -226,7 +248,10 @@ impl Lineage {
         } else if !smaller.is_empty() && size > MAX_GROWN_TYPE_SIZE {
             Some(GrowthLimit::TypeSize)
         } else {
-            smaller.last().filter(|origin| origin.grown >= MAX_GROWN_INSTANCES).map(|_| GrowthLimit::Instances)
+            smaller
+                .last()
+                .filter(|origin| origin.grown >= MAX_GROWN_INSTANCES)
+                .map(|_| GrowthLimit::Instances)
         };
         if let Some(limit) = limit {
             let chain = smaller.iter().rev().map(|instance| instance.name.clone()).chain([name]);
@@ -369,8 +394,13 @@ pub fn imported_templates(imported_modules: &[ModuleArtifact]) -> ImportedTempla
             comments: Vec::new(),
             span: Span::default(),
         };
-        imported.calls.extend(module.chosen_calls().iter().map(|(site, chosen)| (*site, chosen.clone())));
-        TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, std::slice::from_ref(module));
+        imported
+            .calls
+            .extend(module.chosen_calls().iter().map(|(site, chosen)| (*site, chosen.clone())));
+        TypeChecker::resolve_type_aliases_in_program_with_imports(
+            &mut templates,
+            std::slice::from_ref(module),
+        );
         TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, imported_modules);
         spell_out_defaults(&mut templates, imported_modules);
         for item in &templates.items {
@@ -514,11 +544,15 @@ pub fn append_monomorphs(
 
     // Process function and method requests to fixpoint. The methods come from
     // the calls in the program, which say which one they mean.
-    let is_function = |request: &&MonomorphRequest| matches!(request, MonomorphRequest::Function { .. });
-    let mut current_requests: Vec<MonomorphRequest> = requests.iter().filter(is_function).cloned().collect();
+    let is_function =
+        |request: &&MonomorphRequest| matches!(request, MonomorphRequest::Function { .. });
+    let mut current_requests: Vec<MonomorphRequest> =
+        requests.iter().filter(is_function).cloned().collect();
     for request in &current_requests {
-        if let MonomorphRequest::Function { source, type_params, mapping, call_span, .. } = request {
-            let instance = mangle_function_instance(source, &ordered_args(type_params, mapping), mapping);
+        if let MonomorphRequest::Function { source, type_params, mapping, call_span, .. } = request
+        {
+            let instance =
+                mangle_function_instance(source, &ordered_args(type_params, mapping), mapping);
             lineage.called(None, &instance, *call_span);
         }
     }
@@ -593,7 +627,13 @@ pub fn append_monomorphs(
         }
     }
     check_instance_calls(program, &generic_fns, &methods, checker)?;
-    check_packed_instances(program, original_len, imported_templates, &imported_packed_roots, checker)?;
+    check_packed_instances(
+        program,
+        original_len,
+        imported_templates,
+        &imported_packed_roots,
+        checker,
+    )?;
     Ok(all_new_items)
 }
 
@@ -610,7 +650,9 @@ fn type_param_defaults(generics: Option<&ast::Generics>) -> Vec<Option<ast::Type
 }
 
 /// The defaults of the generic types that `items` declare.
-fn generic_defaults<'a>(items: impl IntoIterator<Item = &'a ast::Item>) -> Vec<(String, Vec<Option<ast::Type>>)> {
+fn generic_defaults<'a>(
+    items: impl IntoIterator<Item = &'a ast::Item>,
+) -> Vec<(String, Vec<Option<ast::Type>>)> {
     items
         .into_iter()
         .filter_map(|item| match &item.kind {
@@ -667,7 +709,11 @@ impl VisitMut for FillDefaults<'_> {
     fn ty(&mut self, ty: &mut ast::Type) {
         // The checker reports a wrong argument count.
         let mut filled = ty.clone();
-        if ast::apply_generic_defaults(&mut filled, self.defaults, &|name| in_scope(&self.scopes, name)).is_ok() {
+        if ast::apply_generic_defaults(&mut filled, self.defaults, &|name| {
+            in_scope(&self.scopes, name)
+        })
+        .is_ok()
+        {
             *ty = filled;
         }
     }
@@ -727,12 +773,8 @@ impl GenericTypeItem {
                 (ast::ItemKind::Enum(item), template.name.span)
             }
         };
-        let mut item = ast::Item {
-            kind,
-            span,
-            visibility: ast::Visibility::Private,
-            attributes: Vec::new(),
-        };
+        let mut item =
+            ast::Item { kind, span, visibility: ast::Visibility::Private, attributes: Vec::new() };
         walk_item_mut(&mut SubstituteDeclared(mapping), &mut item);
         item
     }
@@ -748,11 +790,7 @@ impl VisitMut for SubstituteDeclared<'_> {
 }
 
 fn collect_generic_types(program: &ast::Program) -> HashMap<String, GenericTypeItem> {
-    program
-        .items
-        .iter()
-        .filter_map(|item| GenericTypeItem::declared(&item.kind))
-        .collect()
+    program.items.iter().filter_map(|item| GenericTypeItem::declared(&item.kind)).collect()
 }
 
 /// Rebuild generic struct templates for imported module exports that carry
@@ -913,7 +951,10 @@ fn check_packed_instances(
             ast::ItemKind::GlobalVariable(_) => walk_item(&mut collector, item),
             ast::ItemKind::ExternFunction(function) => collector.signature(&function.signature),
             ast::ItemKind::ExternBlock(block) => {
-                block.functions.iter().for_each(|function| collector.signature(&function.signature));
+                block
+                    .functions
+                    .iter()
+                    .for_each(|function| collector.signature(&function.signature));
                 block.variables.iter().for_each(|variable| collector.ty(&variable.var_type));
             }
             ast::ItemKind::ExternVariable(variable) => collector.ty(&variable.var_type),
@@ -1111,14 +1152,20 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
             let mangled = mangle_name(&base, &args);
             let key = format!("type::{base}::{mangled}");
             if !self.instantiations.contains_key(&key) {
-                let name = Type::Named { path: vec![base.clone()], generics: args.clone() }.to_string();
+                let name =
+                    Type::Named { path: vec![base.clone()], generics: args.clone() }.to_string();
                 let template = format!("type {base}");
-                if let Err(growth) = self.lineage.insert(self.holder.as_deref(), &key, template, name, args.iter()) {
+                if let Err(growth) =
+                    self.lineage.insert(self.holder.as_deref(), &key, template, name, args.iter())
+                {
                     self.growth.get_or_insert(growth);
                     return;
                 }
                 let item = item.instantiate(&mangled, &mapping);
-                self.instantiations.insert(key, TypeInstance { base, mangled, args, mapping, item, span: ty.span });
+                self.instantiations.insert(
+                    key,
+                    TypeInstance { base, mangled, args, mapping, item, span: ty.span },
+                );
             }
         }
         walk_type(self, ty);
@@ -1170,7 +1217,9 @@ fn instantiate_impls(
             if generated.contains(&key) {
                 continue;
             }
-            let Some(mapping) = impl_mapping(impl_item, inst).filter(|mapping| checker.impl_applies(impl_item, mapping)) else {
+            let Some(mapping) = impl_mapping(impl_item, inst)
+                .filter(|mapping| checker.impl_applies(impl_item, mapping))
+            else {
                 continue;
             };
             generated.insert(key);
@@ -1186,10 +1235,7 @@ fn instantiate_impls(
                 let mut body_mapping = mapping.clone();
                 body_mapping.insert(
                     base.clone(),
-                    Type::Named {
-                        path: vec![inst.mangled.clone()],
-                        generics: Vec::new(),
-                    },
+                    Type::Named { path: vec![inst.mangled.clone()], generics: Vec::new() },
                 );
                 body_mapping
             } else {
@@ -1253,11 +1299,13 @@ fn instantiate_impls(
                     if let Some(return_type) = &mut func.return_type {
                         *return_type = substitute_ast_type(return_type, &method_mapping);
                     }
-                    Substitute { names: &method_body_mapping, params: &method_mapping }.block(&mut func.body);
+                    Substitute { names: &method_body_mapping, params: &method_mapping }
+                        .block(&mut func.body);
                 }
                 if let ast::ImplItemKind::Cast(cast) = item {
                     if let Some(out) = packed_roots.as_deref_mut()
-                        && let Some(module) = imported_templates.module_of(impl_item.self_type.span.file)
+                        && let Some(module) =
+                            imported_templates.module_of(impl_item.self_type.span.file)
                     {
                         let params = mapping.keys().cloned().collect();
                         let mut collector = TemplateTypes {
@@ -1337,11 +1385,7 @@ fn template_no_sanitize_attrs(
 }
 
 fn no_sanitize_attrs(attributes: &[ast::Attribute]) -> Vec<ast::Attribute> {
-    attributes
-        .iter()
-        .filter(|attr| attr.name.name == "no_sanitize")
-        .cloned()
-        .collect()
+    attributes.iter().filter(|attr| attr.name.name == "no_sanitize").cloned().collect()
 }
 
 fn instantiate_requests(
@@ -1359,23 +1403,20 @@ fn instantiate_requests(
     let mut function_rewrites = FunctionCallRewrites::default();
     for request in ordered_requests {
         match request {
-            MonomorphRequest::Function {
-                source,
-                type_params,
-                mapping,
-                call_span,
-                is_imported,
-            } => {
+            MonomorphRequest::Function { source, type_params, mapping, call_span, is_imported } => {
                 // Prefer a real template body over the import stub: the
                 // defining unit cannot pre-instantiate downstream concrete
                 // types, so the consuming unit emits the instance itself.
                 let template;
                 let mut imported_no_sanitize = None;
                 let (source, is_imported) = if *is_imported {
-                    let overloads = imported.functions.get(&source.name.name).map_or(&[][..], Vec::as_slice);
+                    let overloads =
+                        imported.functions.get(&source.name.name).map_or(&[][..], Vec::as_slice);
                     let found = match overloads {
                         [only] => Some(only),
-                        _ => overloads.iter().find(|(known, _)| signature(known) == signature(source)),
+                        _ => overloads
+                            .iter()
+                            .find(|(known, _)| signature(known) == signature(source)),
                     };
                     if let Some((tmpl, no_sanitize)) = found {
                         template = tmpl.clone();
@@ -1395,15 +1436,18 @@ fn instantiate_requests(
                 // Always rewrite call sites, even if the function was already
                 // monomorphized from a different call site. The dedup below
                 // prevents generating duplicate function definitions.
-                function_rewrites
-                    .entry(source.name.name.clone())
-                    .or_default()
-                    .push(FunctionCallRewrite {
+                function_rewrites.entry(source.name.name.clone()).or_default().push(
+                    FunctionCallRewrite {
                         args: args.iter().map(|arg| Type::from_ast(&arg.to_ast())).collect(),
                         mangled: mangled.clone(),
                         param_count: source.parameters.len(),
-                        callee: callee_key(&source.parameters, source.return_type.as_ref(), mapping),
-                    });
+                        callee: callee_key(
+                            &source.parameters,
+                            source.return_type.as_ref(),
+                            mapping,
+                        ),
+                    },
+                );
 
                 if !generated.insert(key) {
                     continue;
@@ -1431,10 +1475,7 @@ fn instantiate_requests(
                 }
                 let mut func = source.clone();
                 func.generics = None;
-                func.name = ast::Identifier {
-                    name: mangled,
-                    span: func.name.span,
-                };
+                func.name = ast::Identifier { name: mangled, span: func.name.span };
                 for param in &mut func.parameters {
                     param.param_type = substitute_ast_type(&param.param_type, mapping);
                 }
@@ -1666,7 +1707,11 @@ struct FunctionCallRewrite {
 }
 
 /// The type of a function, as the checker records it for a callee.
-fn callee_key(parameters: &[ast::Parameter], return_type: Option<&ast::Type>, mapping: &HashMap<String, Type>) -> String {
+fn callee_key(
+    parameters: &[ast::Parameter],
+    return_type: Option<&ast::Type>,
+    mapping: &HashMap<String, Type>,
+) -> String {
     let concrete = |ty: &ast::Type| Type::from_ast(ty).substitute(mapping);
     let params = parameters.iter().map(|param| concrete(&param.param_type)).collect();
     let return_type = Box::new(return_type.map_or(Type::Unit, concrete));
@@ -1717,7 +1762,9 @@ impl VisitMut for RewriteFunctionCalls<'_> {
             let callee = function.ty.get().map(|ty| recorded_key(&ty));
             let mut fitting = rules.iter().filter(|rule| {
                 rule.args == args
-                    && callee.as_ref().map_or(rule.param_count == arguments.len(), |callee| *callee == rule.callee)
+                    && callee.as_ref().map_or(rule.param_count == arguments.len(), |callee| {
+                        *callee == rule.callee
+                    })
             });
             if let Some(first) = fitting.next()
                 && fitting.all(|rule| rule.mangled == first.mangled)
@@ -1765,8 +1812,12 @@ pub(crate) fn check_instance_calls(
             let to_ty = Type::from_ast(target);
             let key = (from_ty.strip_refs().canonical_key(), to_ty.canonical_key());
             if let Some(casts) = self.casts.get(&key).filter(|casts| casts.len() > 1) {
-                let candidates: Vec<String> = casts.iter().map(|cast| self.templates.cast_text(cast)).collect();
-                self.errors.push(Diagnostic::error(span, msg::ambiguous_cast(&key.0, &key.1, &candidates)));
+                let candidates: Vec<String> =
+                    casts.iter().map(|cast| self.templates.cast_text(cast)).collect();
+                self.errors.push(Diagnostic::error(
+                    span,
+                    msg::ambiguous_cast(&key.0, &key.1, &candidates),
+                ));
                 return;
             }
             if !self.casts.contains_key(&key)
@@ -1787,19 +1838,18 @@ pub(crate) fn check_instance_calls(
 
         fn compare(&mut self, checked: String, instance: &str, span: Span) {
             if checked != instance {
-                self.errors.push(Diagnostic::error(span, msg::wrong_generic_instance(&checked, instance)));
+                self.errors
+                    .push(Diagnostic::error(span, msg::wrong_generic_instance(&checked, instance)));
             }
         }
 
         fn method(&mut self, expr: &ast::Expression, callee: &ast::MethodCallee) {
             let instance = match &callee.choice {
-                ast::MethodChoice::Declared(method) => {
-                    match self.templates.instance(method) {
-                        Some(instance) => Some((instance, method.signature.canonical_key())),
-                        None if method.type_arguments.is_empty() => return,
-                        None => None,
-                    }
-                }
+                ast::MethodChoice::Declared(method) => match self.templates.instance(method) {
+                    Some(instance) => Some((instance, method.signature.canonical_key())),
+                    None if method.type_arguments.is_empty() => return,
+                    None => None,
+                },
                 ast::MethodChoice::Bound(_) => None,
             };
             // A call goes by the name of its instance.
@@ -1811,13 +1861,18 @@ pub(crate) fn check_instance_calls(
                 ast::ExpressionKind::MethodCall { .. } => callee.name == instance.method.name.name,
                 _ => true,
             };
-            let found = instance.filter(|(instance, _)| is_named(instance)).and_then(|(instance, checked)| {
-                Some((checked, self.methods.get(&instance.symbol())?.clone()))
-            });
+            let found = instance.filter(|(instance, _)| is_named(instance)).and_then(
+                |(instance, checked)| {
+                    Some((checked, self.methods.get(&instance.symbol())?.clone()))
+                },
+            );
             match found {
                 Some((checked, instance)) => self.compare(checked, &instance, expr.span),
                 None => {
-                    self.errors.push(Diagnostic::error(expr.span, msg::missing_generic_instance(&callee.name)));
+                    self.errors.push(Diagnostic::error(
+                        expr.span,
+                        msg::missing_generic_instance(&callee.name),
+                    ));
                 }
             }
         }
@@ -1868,11 +1923,13 @@ pub(crate) fn check_instance_calls(
         .items
         .iter()
         .filter(|item| {
-            is_monomorph_instance(&item.attributes) || has_marker(&item.attributes, MODULE_IMPORT_ATTR)
+            is_monomorph_instance(&item.attributes)
+                || has_marker(&item.attributes, MODULE_IMPORT_ATTR)
         })
         .filter_map(|item| match &item.kind {
             ast::ItemKind::Function(func) => {
-                let callee = callee_key(&func.parameters, func.return_type.as_ref(), &HashMap::default());
+                let callee =
+                    callee_key(&func.parameters, func.return_type.as_ref(), &HashMap::default());
                 Some((func.name.name.as_str(), callee))
             }
             _ => None,
@@ -1887,11 +1944,15 @@ pub(crate) fn check_instance_calls(
                 && method.generics.is_none()
             {
                 let instance = MethodInstance::new(impl_item, method, HashMap::default());
-                defined.entry(instance.symbol()).or_insert_with(|| instance.signature().canonical_key());
+                defined
+                    .entry(instance.symbol())
+                    .or_insert_with(|| instance.signature().canonical_key());
             }
             if let ast::ImplItemKind::Cast(cast) = member {
                 let from = Type::from_ast(&impl_item.self_type).canonical_key();
-                let found = casts.entry((from, Type::from_ast(&cast.target_type).canonical_key())).or_default();
+                let found = casts
+                    .entry((from, Type::from_ast(&cast.target_type).canonical_key()))
+                    .or_default();
                 if found.iter().all(|known| known.span != cast.span) {
                     found.push(cast);
                 }
@@ -1899,7 +1960,15 @@ pub(crate) fn check_instance_calls(
         }
     }
     let generic = generic_fns.iter().map(String::as_str).collect();
-    let mut calls = InstanceCalls { functions, methods: defined, casts, checker, templates: methods, generic, errors: Vec::new() };
+    let mut calls = InstanceCalls {
+        functions,
+        methods: defined,
+        casts,
+        checker,
+        templates: methods,
+        generic,
+        errors: Vec::new(),
+    };
     program.items.iter().for_each(|item| calls.item(item));
     if calls.errors.is_empty() { Ok(()) } else { Err(calls.errors) }
 }
@@ -1915,22 +1984,11 @@ fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
         Type::Unit | Type::Never => ast::TypeKind::Tuple(Vec::new()),
         Type::Primitive(p) => ast::TypeKind::Primitive(p.clone()),
         Type::Named { path, generics } => ast::TypeKind::Named(ast::NamedType {
-            path: path
-                .iter()
-                .map(|name| ast::Identifier {
-                    name: name.clone(),
-                    span,
-                })
-                .collect(),
+            path: path.iter().map(|name| ast::Identifier { name: name.clone(), span }).collect(),
             generics: if generics.is_empty() {
                 None
             } else {
-                Some(
-                    generics
-                        .iter()
-                        .map(|inner| type_to_ast(inner, span))
-                        .collect(),
-                )
+                Some(generics.iter().map(|inner| type_to_ast(inner, span)).collect())
             },
         }),
         Type::Reference { is_mutable, inner } => ast::TypeKind::Reference(ast::ReferenceType {
@@ -1938,27 +1996,19 @@ fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
             lifetime: None,
             inner: Box::new(type_to_ast(inner, span)),
         }),
-        Type::Pointer {
-            is_mutable,
-            is_volatile,
-            inner,
-        } => ast::TypeKind::Pointer(ast::PointerType {
-            is_mutable: *is_mutable,
-            is_volatile: *is_volatile,
-            inner: Box::new(type_to_ast(inner, span)),
-        }),
+        Type::Pointer { is_mutable, is_volatile, inner } => {
+            ast::TypeKind::Pointer(ast::PointerType {
+                is_mutable: *is_mutable,
+                is_volatile: *is_volatile,
+                inner: Box::new(type_to_ast(inner, span)),
+            })
+        }
         Type::Slice { element } => ast::TypeKind::Named(ast::NamedType {
-            path: vec![ast::Identifier {
-                name: "Slice".to_string(),
-                span,
-            }],
+            path: vec![ast::Identifier { name: "Slice".to_string(), span }],
             generics: Some(vec![type_to_ast(element, span)]),
         }),
         Type::Task(inner) => ast::TypeKind::Named(ast::NamedType {
-            path: vec![ast::Identifier {
-                name: "Task".to_string(),
-                span,
-            }],
+            path: vec![ast::Identifier { name: "Task".to_string(), span }],
             generics: Some(vec![type_to_ast(inner, span)]),
         }),
         Type::Array { element, size } => ast::TypeKind::Array(Box::new(ast::ArrayType {
@@ -1970,28 +2020,16 @@ fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
         Type::Tuple(items) => {
             ast::TypeKind::Tuple(items.iter().map(|inner| type_to_ast(inner, span)).collect())
         }
-        Type::Function {
-            params,
-            return_type,
-        } => ast::TypeKind::Function(ast::FunctionType {
-            parameters: params
-                .iter()
-                .map(|inner| type_to_ast(inner, span))
-                .collect(),
+        Type::Function { params, return_type } => ast::TypeKind::Function(ast::FunctionType {
+            parameters: params.iter().map(|inner| type_to_ast(inner, span)).collect(),
             return_type: Box::new(type_to_ast(return_type, span)),
         }),
         Type::Null | Type::Unknown => ast::TypeKind::Named(ast::NamedType {
-            path: vec![ast::Identifier {
-                name: "_".to_string(),
-                span,
-            }],
+            path: vec![ast::Identifier { name: "_".to_string(), span }],
             generics: None,
         }),
     };
-    ast::Type {
-        kind: Box::new(kind),
-        span,
-    }
+    ast::Type { kind: Box::new(kind), span }
 }
 
 fn type_params(generics: Option<&ast::Generics>) -> HashSet<String> {
@@ -2082,11 +2120,7 @@ fn concrete_named_type(
     let base = named.path.last()?.name.clone();
     let generics = named.generics.as_ref()?;
     let args = generics.iter().map(Type::from_ast).collect::<Vec<_>>();
-    if args.iter().all(|arg| is_concrete_type(arg, scopes)) {
-        Some((base, args))
-    } else {
-        None
-    }
+    if args.iter().all(|arg| is_concrete_type(arg, scopes)) { Some((base, args)) } else { None }
 }
 
 fn is_concrete_type(ty: &Type, scopes: &Vec<HashSet<String>>) -> bool {
@@ -2105,10 +2139,7 @@ fn is_concrete_type(ty: &Type, scopes: &Vec<HashSet<String>>) -> bool {
         }
         Type::Optional { inner } => is_concrete_type(inner, scopes),
         Type::Tuple(items) => items.iter().all(|inner| is_concrete_type(inner, scopes)),
-        Type::Function {
-            params,
-            return_type,
-        } => {
+        Type::Function { params, return_type } => {
             params.iter().all(|inner| is_concrete_type(inner, scopes))
                 && is_concrete_type(return_type, scopes)
         }
@@ -2124,7 +2155,8 @@ fn build_mapping_from_generics(
     let mut mapping = HashMap::default();
     if let Some(generics) = generics {
         // A written type leaves lifetimes out, so they take no argument.
-        let is_lifetime = |param: &&ast::GenericParam| matches!(param, ast::GenericParam::Lifetime(_));
+        let is_lifetime =
+            |param: &&ast::GenericParam| matches!(param, ast::GenericParam::Lifetime(_));
         let params = generics.params.iter().filter(|param| !is_lifetime(param));
         for (param, arg) in params.zip(args.iter()) {
             if let ast::GenericParam::Type(type_param) = param {
@@ -2156,7 +2188,10 @@ pub(crate) fn impl_arguments(
     }
     let mut mapping = HashMap::default();
     let applies = args.len() == found.len()
-        && args.iter().zip(found).all(|(arg, found)| unify_call_arg(arg, found, &params, &mut mapping));
+        && args
+            .iter()
+            .zip(found)
+            .all(|(arg, found)| unify_call_arg(arg, found, &params, &mut mapping));
     applies.then_some(mapping)
 }
 
@@ -2193,18 +2228,9 @@ fn impl_self_owner(ty: &ast::Type) -> (String, Vec<Type>) {
     let ast::TypeKind::Named(named) = ty.kind.as_ref() else {
         return (String::new(), Vec::new());
     };
-    let base = named
-        .path
-        .last()
-        .map(|id| id.name.clone())
-        .unwrap_or_default();
-    let args = named
-        .generics
-        .as_ref()
-        .into_iter()
-        .flatten()
-        .map(Type::from_ast)
-        .collect::<Vec<_>>();
+    let base = named.path.last().map(|id| id.name.clone()).unwrap_or_default();
+    let args =
+        named.generics.as_ref().into_iter().flatten().map(Type::from_ast).collect::<Vec<_>>();
     (mangle_name(&base, &args), args)
 }
 
@@ -2213,18 +2239,11 @@ pub fn mangle_name(base: &str, args: &[Type]) -> String {
     for arg in args {
         parts.push(crate::mangling::sanitize_type_key(&arg.canonical_key()));
     }
-    if parts.is_empty() {
-        base.to_string()
-    } else {
-        format!("{}__{}", base, parts.join("_"))
-    }
+    if parts.is_empty() { base.to_string() } else { format!("{}__{}", base, parts.join("_")) }
 }
 
 fn ordered_args(type_params: &[String], mapping: &HashMap<String, Type>) -> Vec<Type> {
-    type_params
-        .iter()
-        .filter_map(|name| mapping.get(name).cloned())
-        .collect()
+    type_params.iter().filter_map(|name| mapping.get(name).cloned()).collect()
 }
 
 /// Compute the full mangled function name including parameter type signature,
@@ -2238,10 +2257,7 @@ pub(crate) fn mangle_function_instance(
     args: &[Type],
     mapping: &HashMap<String, Type>,
 ) -> String {
-    let arg_keys = args
-        .iter()
-        .map(|arg| arg.canonical_key())
-        .collect::<Vec<_>>();
+    let arg_keys = args.iter().map(|arg| arg.canonical_key()).collect::<Vec<_>>();
     let param_keys = source
         .parameters
         .iter()
@@ -2288,17 +2304,18 @@ fn find_generic_fn<'a>(
     type_arg_count: usize,
     param_count: usize,
 ) -> Option<&'a ast::FunctionItem> {
-    let mut found = program.items.iter().chain(imported_items).filter_map(|item| match &item.kind {
-        ast::ItemKind::Function(func)
-            if func.name.name == name
-                && func.generics.is_some()
-                && func.parameters.len() == param_count
-                && template_type_params(func).len() == type_arg_count =>
-        {
-            Some(func)
-        }
-        _ => None,
-    });
+    let mut found =
+        program.items.iter().chain(imported_items).filter_map(|item| match &item.kind {
+            ast::ItemKind::Function(func)
+                if func.name.name == name
+                    && func.generics.is_some()
+                    && func.parameters.len() == param_count
+                    && template_type_params(func).len() == type_arg_count =>
+            {
+                Some(func)
+            }
+            _ => None,
+        });
     let first = found.next()?;
     found.all(|other| signature(other) == signature(first)).then_some(first)
 }
@@ -2345,10 +2362,9 @@ fn is_concrete(ty: &Type) -> bool {
         Type::Task(inner) => is_concrete(inner),
         Type::Optional { inner } => is_concrete(inner),
         Type::Tuple(items) => items.iter().all(is_concrete),
-        Type::Function {
-            params,
-            return_type,
-        } => params.iter().all(is_concrete) && is_concrete(return_type),
+        Type::Function { params, return_type } => {
+            params.iter().all(is_concrete) && is_concrete(return_type)
+        }
         Type::Array { element, .. } => is_concrete(element),
         Type::Null | Type::Unknown => false,
     }
@@ -2367,7 +2383,9 @@ fn collect_remaining_function_requests(
     let mut calls = RemainingCalls { generic_fns, found: Vec::new() };
     items.iter().for_each(|item| calls.item(item));
     for (fn_name, concrete_args, call_span, param_count) in calls.found {
-        if let Some(source) = find_generic_fn(program, imported_items, &fn_name, concrete_args.len(), param_count) {
+        if let Some(source) =
+            find_generic_fn(program, imported_items, &fn_name, concrete_args.len(), param_count)
+        {
             let mapping = build_mapping_from_generics(source.generics.as_ref(), &concrete_args);
             let full_mangled = mangle_function_instance(source, &concrete_args, &mapping);
             let key = format!("fn::{full_mangled}");
@@ -2383,9 +2401,7 @@ fn collect_remaining_function_requests(
                         .iter()
                         .filter_map(|p| {
                             if let ast::GenericParam::Type(tp) = p {
-                                mapping
-                                    .contains_key(&tp.name.name)
-                                    .then(|| tp.name.name.clone())
+                                mapping.contains_key(&tp.name.name).then(|| tp.name.name.clone())
                             } else {
                                 None
                             }
@@ -2396,11 +2412,7 @@ fn collect_remaining_function_requests(
             // Only add if all type params are covered and at least one exists
             if !type_params.is_empty()
                 && type_params.len()
-                    == source
-                        .generics
-                        .as_ref()
-                        .map(|g| g.params.len())
-                        .unwrap_or(0)
+                    == source.generics.as_ref().map(|g| g.params.len()).unwrap_or(0)
             {
                 requests.push(MonomorphRequest::Function {
                     source: Rc::new(source.clone()),
@@ -2432,10 +2444,7 @@ pub(crate) fn type_mentions_vars(ty: &Type, vars: &HashSet<String>) -> bool {
         }
         Type::Array { element, .. } => type_mentions_vars(element, vars),
         Type::Tuple(items) => items.iter().any(|t| type_mentions_vars(t, vars)),
-        Type::Function {
-            params,
-            return_type,
-        } => {
+        Type::Function { params, return_type } => {
             params.iter().any(|t| type_mentions_vars(t, vars))
                 || type_mentions_vars(return_type, vars)
         }
@@ -2465,21 +2474,10 @@ fn unify_call_arg(
     }
     match (pattern, concrete) {
         (
-            Type::Reference {
-                is_mutable: pm,
-                inner: pi,
-            },
-            Type::Reference {
-                is_mutable: cm,
-                inner: ci,
-            },
+            Type::Reference { is_mutable: pm, inner: pi },
+            Type::Reference { is_mutable: cm, inner: ci },
         ) => (!*pm || *cm) && unify_call_arg(pi, ci, vars, mapping),
-        (
-            Type::Reference { inner, .. },
-            Type::Pointer {
-                inner: found_inner, ..
-            },
-        ) => {
+        (Type::Reference { inner, .. }, Type::Pointer { inner: found_inner, .. }) => {
             // Mirrors typeck inference: a pointer to a reference
             // dereferences through before binding.
             match found_inner.as_ref() {
@@ -2487,40 +2485,17 @@ fn unify_call_arg(
                 _ => unify_call_arg(inner, found_inner, vars, mapping),
             }
         }
+        (Type::Pointer { inner, .. }, Type::Reference { inner: found_inner, .. }) => {
+            unify_call_arg(inner, found_inner, vars, mapping)
+        }
         (
-            Type::Pointer { inner, .. },
-            Type::Reference {
-                inner: found_inner, ..
-            },
-        ) => unify_call_arg(inner, found_inner, vars, mapping),
-        (
-            Type::Pointer {
-                is_mutable: pm,
-                is_volatile: pv,
-                inner: pi,
-            },
-            Type::Pointer {
-                is_mutable: cm,
-                is_volatile: cv,
-                inner: ci,
-            },
+            Type::Pointer { is_mutable: pm, is_volatile: pv, inner: pi },
+            Type::Pointer { is_mutable: cm, is_volatile: cv, inner: ci },
         ) => pm == cm && pv == cv && unify_call_arg(pi, ci, vars, mapping),
-        (
-            Type::Named {
-                path: pp,
-                generics: pg,
-            },
-            Type::Named {
-                path: cp,
-                generics: cg,
-            },
-        ) => {
+        (Type::Named { path: pp, generics: pg }, Type::Named { path: cp, generics: cg }) => {
             pp == cp
                 && pg.len() == cg.len()
-                && pg
-                    .iter()
-                    .zip(cg.iter())
-                    .all(|(a, b)| unify_call_arg(a, b, vars, mapping))
+                && pg.iter().zip(cg.iter()).all(|(a, b)| unify_call_arg(a, b, vars, mapping))
         }
         (Type::Primitive(a), Type::Primitive(b)) => a == b,
         (Type::Unit, Type::Unit) => true,
@@ -2528,37 +2503,19 @@ fn unify_call_arg(
         (Type::Slice { element: a }, Type::Slice { element: b })
         | (Type::Optional { inner: a }, Type::Optional { inner: b })
         | (Type::Task(a), Type::Task(b)) => unify_call_arg(a, b, vars, mapping),
-        (
-            Type::Array {
-                element: a,
-                size: sa,
-            },
-            Type::Array {
-                element: b,
-                size: sb,
-            },
-        ) => sa == sb && unify_call_arg(a, b, vars, mapping),
+        (Type::Array { element: a, size: sa }, Type::Array { element: b, size: sb }) => {
+            sa == sb && unify_call_arg(a, b, vars, mapping)
+        }
         (Type::Tuple(a), Type::Tuple(b)) => {
             a.len() == b.len()
-                && a.iter()
-                    .zip(b.iter())
-                    .all(|(x, y)| unify_call_arg(x, y, vars, mapping))
+                && a.iter().zip(b.iter()).all(|(x, y)| unify_call_arg(x, y, vars, mapping))
         }
         (
-            Type::Function {
-                params: ap,
-                return_type: ar,
-            },
-            Type::Function {
-                params: bp,
-                return_type: br,
-            },
+            Type::Function { params: ap, return_type: ar },
+            Type::Function { params: bp, return_type: br },
         ) => {
             ap.len() == bp.len()
-                && ap
-                    .iter()
-                    .zip(bp.iter())
-                    .all(|(x, y)| unify_call_arg(x, y, vars, mapping))
+                && ap.iter().zip(bp.iter()).all(|(x, y)| unify_call_arg(x, y, vars, mapping))
                 && unify_call_arg(ar, br, vars, mapping)
         }
         _ => false,
@@ -2598,7 +2555,11 @@ struct MethodCalls<'a> {
 type FoundRequests = (Vec<MonomorphRequest>, Vec<MethodRequest>);
 
 impl<'a> MethodCalls<'a> {
-    fn new(templates: &'a MethodTemplates, checker: &'a mut TypeChecker, lineage: &'a mut Lineage) -> Self {
+    fn new(
+        templates: &'a MethodTemplates,
+        checker: &'a mut TypeChecker,
+        lineage: &'a mut Lineage,
+    ) -> Self {
         Self {
             templates,
             checker,
@@ -2619,16 +2580,26 @@ impl<'a> MethodCalls<'a> {
     /// has another type than the body was checked with. The body is right for
     /// other types, so the error is at the call that led to this instance.
     fn operator(&mut self, expr: &ast::Expression, left: &Type, result: &Type) {
-        let ast::ExpressionKind::Binary { left: operand, operator, right } = expr.kind.as_ref() else { return };
+        let ast::ExpressionKind::Binary { left: operand, operator, right } = expr.kind.as_ref()
+        else {
+            return;
+        };
         // A literal takes the type of the operand next to it.
-        if [operand, right].into_iter().any(|operand| TypeChecker::is_context_typed_literal(operand)) && matches!(result, Type::Primitive(_)) {
+        if [operand, right]
+            .into_iter()
+            .any(|operand| TypeChecker::is_context_typed_literal(operand))
+            && matches!(result, Type::Primitive(_))
+        {
             return;
         }
         let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
-        let Some(message) = self.checker.check_instance_operator(&operator, left, result) else { return };
+        let Some(message) = self.checker.check_instance_operator(&operator, left, result) else {
+            return;
+        };
         let call = self.caller.as_deref().and_then(|caller| self.lineage.origin(caller));
         let error = Diagnostic::error(call.unwrap_or(expr.span), message);
-        let origin = call.map(|_| msg::implicit_guard_origin(TypeChecker::binary_operator_symbol(&operator)));
+        let origin = call
+            .map(|_| msg::implicit_guard_origin(TypeChecker::binary_operator_symbol(&operator)));
         self.errors.push(error.with_note(Some(expr.span), origin));
     }
 
@@ -2648,7 +2619,9 @@ impl<'a> MethodCalls<'a> {
                             method
                         }
                         Err(errors) => {
-                            let errors = errors.into_iter().map(|error| Diagnostic::error(error.span, error.message));
+                            let errors = errors
+                                .into_iter()
+                                .map(|error| Diagnostic::error(error.span, error.message));
                             self.errors.extend(errors);
                             continue;
                         }
@@ -2663,18 +2636,27 @@ impl<'a> MethodCalls<'a> {
                     });
                     continue;
                 }
-                self.errors.push(Diagnostic::error(expr.span, msg::missing_generic_instance(&callee.name)));
+                self.errors.push(Diagnostic::error(
+                    expr.span,
+                    msg::missing_generic_instance(&callee.name),
+                ));
                 continue;
             };
-            let name = point_at_instance(expr, &callee.name, &instance, is_target).unwrap_or(callee.name);
+            let name =
+                point_at_instance(expr, &callee.name, &instance, is_target).unwrap_or(callee.name);
             let symbol = instance.symbol();
             if self.seen.insert(symbol.clone()) {
                 match self.lineage.add_method(self.caller.as_deref(), &instance, expr.span) {
-                    Ok(_) => self.methods.push(MethodRequest { method: method.clone(), symbol, call_span: expr.span }),
+                    Ok(_) => self.methods.push(MethodRequest {
+                        method: method.clone(),
+                        symbol,
+                        call_span: expr.span,
+                    }),
                     Err(message) => self.errors.push(Diagnostic::error(expr.span, message)),
                 }
             }
-            expr.methods.set(ast::MethodCallee { name, choice: ast::MethodChoice::Declared(method) });
+            expr.methods
+                .set(ast::MethodCallee { name, choice: ast::MethodChoice::Declared(method) });
         }
     }
 }
@@ -2724,7 +2706,9 @@ fn point_at_instance(
                 *receiver.kind = ast::ExpressionKind::TypeName(type_to_ast(&owner, receiver.span));
             }
         }
-        ast::ExpressionKind::Index { object, index } if !is_target && instance.method.generics.is_some() => {
+        ast::ExpressionKind::Index { object, index }
+            if !is_target && instance.method.generics.is_some() =>
+        {
             let method = ast::Identifier { name: instance.name(), span };
             let (receiver, arguments) = (object.clone(), vec![(**index).clone()]);
             *expr.kind = ast::ExpressionKind::MethodCall { receiver, method, arguments };
@@ -2735,10 +2719,13 @@ fn point_at_instance(
 }
 
 /// The indexed target of an assignment and the value it gets.
-fn indexed_assignment(expr: &mut ast::Expression) -> Option<(&mut ast::Expression, &mut ast::Expression)> {
+fn indexed_assignment(
+    expr: &mut ast::Expression,
+) -> Option<(&mut ast::Expression, &mut ast::Expression)> {
     match expr.kind.as_mut() {
         ast::ExpressionKind::Binary { left, operator, right }
-            if assignment(operator).is_some() && matches!(left.kind.as_ref(), ast::ExpressionKind::Index { .. }) =>
+            if assignment(operator).is_some()
+                && matches!(left.kind.as_ref(), ast::ExpressionKind::Index { .. }) =>
         {
             Some((left, right))
         }
@@ -2798,8 +2785,14 @@ impl<'a> CallDiscoverer<'a> {
         for member in &mut impl_item.items {
             match member {
                 ast::ImplItemKind::Function(func) => {
-                    self.called.caller = Some(method_instance(&owner, &func.name.name, func.name.span));
-                    self.function(func.generics.as_ref(), &mut func.parameters, func.return_type.as_mut(), Some(&mut func.body));
+                    self.called.caller =
+                        Some(method_instance(&owner, &func.name.name, func.name.span));
+                    self.function(
+                        func.generics.as_ref(),
+                        &mut func.parameters,
+                        func.return_type.as_mut(),
+                        Some(&mut func.body),
+                    );
                 }
                 ast::ImplItemKind::Cast(cast) => {
                     self.called.caller = Some(format!("{} cast", owner.canonical_key()));
@@ -2813,7 +2806,9 @@ impl<'a> CallDiscoverer<'a> {
     fn request(&mut self, request: MonomorphRequest) {
         match self.called.lineage.add(self.called.caller.as_deref(), &request) {
             Ok(_) => self.called.requests.push(request),
-            Err(message) => self.called.errors.push(Diagnostic::error(request.call_span(), message)),
+            Err(message) => {
+                self.called.errors.push(Diagnostic::error(request.call_span(), message))
+            }
         }
     }
 
@@ -2827,7 +2822,12 @@ impl<'a> CallDiscoverer<'a> {
         arguments: &[ast::Expression],
         span: Span,
     ) -> Option<(&ast::FunctionItem, bool)> {
-        let resolved = self.called.checker.resolved_callables().get(&(span.file, span.start, span.end, span.expansion));
+        let resolved = self.called.checker.resolved_callables().get(&(
+            span.file,
+            span.start,
+            span.end,
+            span.expansion,
+        ));
         let imported = self.imported.templates.chosen(span);
         let fits = |func: &ast::FunctionItem| {
             func.parameters.len() == arguments.len()
@@ -2843,7 +2843,8 @@ impl<'a> CallDiscoverer<'a> {
         let mut found: Vec<&ast::FunctionItem> = local.filter(|func| fits(func)).collect();
         let is_imported = found.is_empty();
         if is_imported {
-            let imported = self.imported.functions.get(name).into_iter().flatten().map(|(func, _)| func);
+            let imported =
+                self.imported.functions.get(name).into_iter().flatten().map(|(func, _)| func);
             found.extend(imported.filter(|func| fits(func)));
         }
         // Without a choice, one of several overloads would be a guess.
@@ -2862,13 +2863,17 @@ impl<'a> CallDiscoverer<'a> {
         span: Span,
     ) {
         let Some((name, args)) = written_type_arguments(function) else { return };
-        let Some((template, is_imported)) = self.template(name, &args, arguments, span) else { return };
+        let Some((template, is_imported)) = self.template(name, &args, arguments, span) else {
+            return;
+        };
         let type_params = template_type_params(template);
-        if template.is_variadic || type_params.len() != args.len() || !args.iter().all(is_concrete) {
+        if template.is_variadic || type_params.len() != args.len() || !args.iter().all(is_concrete)
+        {
             return;
         }
         let source = template.clone();
-        let mapping: HashMap<String, Type> = type_params.iter().cloned().zip(args.iter().cloned()).collect();
+        let mapping: HashMap<String, Type> =
+            type_params.iter().cloned().zip(args.iter().cloned()).collect();
         let mangled = mangle_function_instance(&source, &args, &mapping);
         rename_callee(function, mangled.clone());
         let key = format!("fn::{mangled}");
@@ -2906,8 +2911,7 @@ impl VisitMut for CallDiscoverer<'_> {
             Some(ast::NumericCast::GenericLiteral)
         ) {
             for error in TypeChecker::check_cast_instance(expr) {
-                self.called.errors
-                    .push(Diagnostic::error(error.span, error.message));
+                self.called.errors.push(Diagnostic::error(error.span, error.message));
             }
         }
         if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_mut() {

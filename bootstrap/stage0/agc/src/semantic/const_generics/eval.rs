@@ -21,24 +21,13 @@ pub(super) enum Data {
 
 impl Value {
     pub fn integer(n: i128, span: Span) -> Self {
-        Self {
-            ty: primitive(P::I64, span),
-            data: Data::Scalar(L::Integer(n)),
-        }
+        Self { ty: primitive(P::I64, span), data: Data::Scalar(L::Integer(n)) }
     }
     pub fn as_int(&self) -> Option<i128> {
-        if let Data::Scalar(L::Integer(n)) = self.data {
-            Some(n)
-        } else {
-            None
-        }
+        if let Data::Scalar(L::Integer(n)) = self.data { Some(n) } else { None }
     }
     pub fn boolean(&self) -> Option<bool> {
-        if let Data::Scalar(L::Bool(v)) = self.data {
-            Some(v)
-        } else {
-            None
-        }
+        if let Data::Scalar(L::Bool(v)) = self.data { Some(v) } else { None }
     }
     pub fn key(&self) -> String {
         let payload = match &self.data {
@@ -46,15 +35,12 @@ impl Value {
             Data::Scalar(L::Float(n)) => format!("f{:016x}", n.to_bits()),
             Data::Scalar(L::Complex(r, i)) => format!("c{:016x}{:016x}", r.to_bits(), i.to_bits()),
             Data::Scalar(lit) => format!("{lit:?}"),
-            Data::Fields(items) => format!(
-                "{:?}",
-                items.iter().map(|(n, v)| (n, v.key())).collect::<Vec<_>>()
-            ),
-            Data::Variant(_, variant, fields) => format!(
-                "{}{:?}",
-                variant.name,
-                fields.iter().map(Value::key).collect::<Vec<_>>()
-            ),
+            Data::Fields(items) => {
+                format!("{:?}", items.iter().map(|(n, v)| (n, v.key())).collect::<Vec<_>>())
+            }
+            Data::Variant(_, variant, fields) => {
+                format!("{}{:?}", variant.name, fields.iter().map(Value::key).collect::<Vec<_>>())
+            }
         };
         format!("{}={payload}", key(&self.ty))
     }
@@ -80,10 +66,7 @@ impl Value {
         };
         let kind = match &self.data {
             Data::Symbol(name) => {
-                let id = E::Identifier(Identifier {
-                    name: name.clone(),
-                    span,
-                });
+                let id = E::Identifier(Identifier { name: name.clone(), span });
                 if let K::Reference(r) = self.ty.kind.as_ref() {
                     E::Reference {
                         is_mutable: false,
@@ -114,20 +97,14 @@ impl Value {
                 }
             }
             Data::Fields(items) => match self.ty.kind.as_ref() {
-                K::Tuple(_) => E::Tuple(
-                    items
-                        .iter()
-                        .map(|(_, v)| v.expression(span, typed))
-                        .collect(),
-                ),
+                K::Tuple(_) => {
+                    E::Tuple(items.iter().map(|(_, v)| v.expression(span, typed)).collect())
+                }
                 K::Named(_) => E::Initializer {
                     items: items
                         .iter()
                         .map(|(name, v)| InitializerItem::Field {
-                            name: Identifier {
-                                name: name.clone(),
-                                span,
-                            },
+                            name: Identifier { name: name.clone(), span },
                             value: v.expression(span, typed),
                         })
                         .collect(),
@@ -140,23 +117,14 @@ impl Value {
                 },
             },
             Data::Variant(path, variant, fields) => {
-                let owner = Box::new(with_ty(
-                    expr(E::Identifier(path[0].clone()), span),
-                    &self.ty,
-                ));
+                let owner = Box::new(with_ty(expr(E::Identifier(path[0].clone()), span), &self.ty));
                 if fields.is_empty() {
-                    E::FieldAccess {
-                        object: owner,
-                        field: variant.clone(),
-                    }
+                    E::FieldAccess { object: owner, field: variant.clone() }
                 } else {
                     E::MethodCall {
                         receiver: owner,
                         method: variant.clone(),
-                        arguments: fields
-                            .iter()
-                            .map(|v| v.expression(span, typed))
-                            .collect(),
+                        arguments: fields.iter().map(|v| v.expression(span, typed)).collect(),
                     }
                 }
             }
@@ -253,7 +221,8 @@ impl Value {
                 // A value already typed as `u128` stores values >= 2^127 as
                 // negative `i128` bit patterns, which are already in range.
                 let already_u128 = same_type && shape.unsigned && shape.bits == 128;
-                if !explicit && !already_u128 && (shape.wrap(*n) != *n || shape.unsigned && *n < 0) {
+                if !explicit && !already_u128 && (shape.wrap(*n) != *n || shape.unsigned && *n < 0)
+                {
                     return fail(span, msg::RANGE);
                 }
                 *n = shape.wrap(*n);
@@ -285,13 +254,7 @@ fn stamp_integer_type(e: &Expression, ty: &Type) {
 /// its magnitude, since a negative literal payload means lexer overflow.
 pub(super) fn integer(n: i128, span: Span) -> Expression {
     let minus = |operand: Expression| {
-        expr(
-            E::Unary {
-                operator: U::Minus,
-                operand: Box::new(operand),
-            },
-            span,
-        )
+        expr(E::Unary { operator: U::Minus, operand: Box::new(operand) }, span)
     };
     match n.checked_neg() {
         _ if n >= 0 => expr(E::Literal(L::Integer(n)), span),
@@ -308,13 +271,8 @@ pub(super) fn integer(n: i128, span: Span) -> Expression {
 }
 
 fn literal(lit: &L, span: Span, hint: Option<&Type>) -> Result<Value> {
-    let context = hint.and_then(|t| {
-        if let K::Primitive(p) = t.kind.as_ref() {
-            Some(p)
-        } else {
-            None
-        }
-    });
+    let context =
+        hint.and_then(|t| if let K::Primitive(p) = t.kind.as_ref() { Some(p) } else { None });
     let p = match lit {
         L::Integer(n) if matches!(context, Some(P::F32 | P::F64 | P::F80)) => {
             let target_prim = context.unwrap();
@@ -332,29 +290,22 @@ fn literal(lit: &L, span: Span, hint: Option<&Type>) -> Result<Value> {
             }
             return literal(&L::Float(*n as f64), span, hint);
         }
-        L::Integer(_) => context
-            .filter(|p| !matches!(p, P::Bool | P::Char))
-            .cloned()
-            .unwrap_or(P::I64),
-        L::Float(_) => context
-            .filter(|p| matches!(p, P::F32 | P::F64 | P::F80))
-            .cloned()
-            .unwrap_or(P::F64),
-        L::Complex(..) => context
-            .filter(|p| matches!(p, P::C32 | P::C64 | P::C80))
-            .cloned()
-            .unwrap_or(P::C64),
+        L::Integer(_) => {
+            context.filter(|p| !matches!(p, P::Bool | P::Char)).cloned().unwrap_or(P::I64)
+        }
+        L::Float(_) => {
+            context.filter(|p| matches!(p, P::F32 | P::F64 | P::F80)).cloned().unwrap_or(P::F64)
+        }
+        L::Complex(..) => {
+            context.filter(|p| matches!(p, P::C32 | P::C64 | P::C80)).cloned().unwrap_or(P::C64)
+        }
         L::String(_) => P::Str,
         L::Char(_) => P::Char,
         L::Bool(_) => P::Bool,
         L::Null => return fail(span, msg::UNSUPPORTED),
     };
     let ty = primitive(p, span);
-    Value {
-        ty: ty.clone(),
-        data: Data::Scalar(lit.clone()),
-    }
-    .convert(Some(&ty), false, span)
+    Value { ty: ty.clone(), data: Data::Scalar(lit.clone()) }.convert(Some(&ty), false, span)
 }
 
 fn binary(left: Value, op: &B, right: Value, span: Span) -> Result<Value> {
@@ -403,10 +354,7 @@ fn binary(left: Value, op: &B, right: Value, span: Span) -> Result<Value> {
             return literal(&L::Bool(eq == (*op == B::Equal)), span, None);
         }
         (L::Float(a), L::Float(b))
-            if matches!(
-                op,
-                B::Less | B::Greater | B::GreaterEqual | B::LessEqual
-            ) =>
+            if matches!(op, B::Less | B::Greater | B::GreaterEqual | B::LessEqual) =>
         {
             return comparison(*a, *b, op, span);
         }
@@ -468,17 +416,14 @@ impl Engine {
                     .map(|v| v.ty.clone())
                     .or_else(|| self.globals.get(&id.name).map(|g| g.item.var_type.clone())),
             },
-            E::Unary {
-                operator: U::Not, ..
-            } => Some(primitive(P::Bool, s)),
-            E::Unary {
-                operator: U::Dereference,
-                operand,
-            } => match self.unalias(&self.static_type(operand, None, env)?).kind.as_ref() {
-                K::Reference(r) => Some(*r.inner.clone()),
-                K::Pointer(p) => Some(*p.inner.clone()),
-                _ => None,
-            },
+            E::Unary { operator: U::Not, .. } => Some(primitive(P::Bool, s)),
+            E::Unary { operator: U::Dereference, operand } => {
+                match self.unalias(&self.static_type(operand, None, env)?).kind.as_ref() {
+                    K::Reference(r) => Some(*r.inner.clone()),
+                    K::Pointer(p) => Some(*p.inner.clone()),
+                    _ => None,
+                }
+            }
             E::Unary { operand, .. } => self.static_type(operand, expected, env),
             // The declared return type, so a call that does not run is not
             // evaluated to learn it.
@@ -505,11 +450,7 @@ impl Engine {
                 }
                 _ => None,
             },
-            E::Binary {
-                left,
-                operator,
-                right,
-            } => match operator {
+            E::Binary { left, operator, right } => match operator {
                 B::Equal
                 | B::NotEqual
                 | B::Less
@@ -567,10 +508,7 @@ impl Engine {
             E::Identifier(id) => match env.values.get(&id.name) {
                 Some(v) => v.clone(),
                 None if !env.locals.contains_key(&id.name)
-                    && self
-                        .function_types
-                        .get(&id.name)
-                        .is_some_and(Option::is_some) =>
+                    && self.function_types.get(&id.name).is_some_and(Option::is_some) =>
                 {
                     Value {
                         ty: self.function_types[&id.name].clone().unwrap(),
@@ -578,10 +516,7 @@ impl Engine {
                     }
                 }
                 None if !env.locals.contains_key(&id.name) => {
-                    let decl = self
-                        .globals
-                        .get(&id.name)
-                        .ok_or_else(|| error(s, msg::UNKNOWN))?;
+                    let decl = self.globals.get(&id.name).ok_or_else(|| error(s, msg::UNKNOWN))?;
                     if decl.visibility.is_inaccessible_from(s.file) {
                         let kind = if decl.item.is_mutable { "global" } else { "constant" };
                         return fail(s, messages::private_item(kind, &id.name));
@@ -596,34 +531,24 @@ impl Engine {
                     // Only a completed value is cached; a cycle still reaches
                     // the depth limit.
                     let v = self.evaluate(
-                        g.initializer
-                            .as_ref()
-                            .ok_or_else(|| error(s, msg::UNKNOWN))?,
+                        g.initializer.as_ref().ok_or_else(|| error(s, msg::UNKNOWN))?,
                         Some(&g.var_type),
                         &Env::default(),
                         depth + 1,
                     )?;
-                    self.global_values
-                        .borrow_mut()
-                        .insert(id.name.clone(), v.clone());
+                    self.global_values.borrow_mut().insert(id.name.clone(), v.clone());
                     v
                 }
                 None => return fail(s, msg::UNKNOWN),
             },
-            E::Reference {
-                is_mutable: false,
-                expression,
-            } => {
+            E::Reference { is_mutable: false, expression } => {
                 let E::Identifier(id) = expression.kind.as_ref() else {
                     return fail(s, msg::UNSUPPORTED);
                 };
                 if env.locals.contains_key(&id.name) {
                     return fail(s, msg::UNKNOWN);
                 }
-                let decl = self
-                    .globals
-                    .get(&id.name)
-                    .ok_or_else(|| error(s, msg::UNKNOWN))?;
+                let decl = self.globals.get(&id.name).ok_or_else(|| error(s, msg::UNKNOWN))?;
                 if decl.visibility.is_inaccessible_from(id.span.file) {
                     let kind = if decl.item.is_mutable { "global" } else { "constant" };
                     return fail(id.span, messages::private_item(kind, &id.name));
@@ -645,23 +570,14 @@ impl Engine {
                 }
             }
             E::Comptime(inner) => sub(inner, expected)?,
-            E::Cast {
-                expression,
-                target_type,
-            } => sub(expression, None)?.convert(Some(target_type), true, s)?,
-            E::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                let yes = sub(condition, None)?
-                    .boolean()
-                    .ok_or_else(|| error(s, msg::CONVERSION))?;
-                let (chosen, other) = if yes {
-                    (then_expr, else_expr)
-                } else {
-                    (else_expr, then_expr)
-                };
+            E::Cast { expression, target_type } => {
+                sub(expression, None)?.convert(Some(target_type), true, s)?
+            }
+            E::Ternary { condition, then_expr, else_expr } => {
+                let yes =
+                    sub(condition, None)?.boolean().ok_or_else(|| error(s, msg::CONVERSION))?;
+                let (chosen, other) =
+                    if yes { (then_expr, else_expr) } else { (else_expr, then_expr) };
                 let value = sub(chosen, expected)?;
                 // The arms share a type, as in ordinary checking, but the
                 // other arm never runs, so its type is read from its form: a
@@ -677,11 +593,7 @@ impl Engine {
                 }
                 value
             }
-            E::Binary {
-                left,
-                operator,
-                right,
-            } => {
+            E::Binary { left, operator, right } => {
                 let hint = if matches!(
                     operator,
                     B::Equal | B::NotEqual | B::Greater | B::Less | B::GreaterEqual | B::LessEqual
@@ -707,11 +619,7 @@ impl Engine {
                     }
                     let r = sub(
                         right,
-                        if matches!(*right.kind, E::Literal(_)) {
-                            Some(&l.ty)
-                        } else {
-                            None
-                        },
+                        if matches!(*right.kind, E::Literal(_)) { Some(&l.ty) } else { None },
                     )?;
                     (l, r)
                 };
@@ -753,34 +661,22 @@ impl Engine {
                     fields.push((i.to_string(), sub(x, hint)?));
                 }
                 Value {
-                    ty: ty(
-                        K::Tuple(fields.iter().map(|(_, v)| v.ty.clone()).collect()),
-                        s,
-                    ),
+                    ty: ty(K::Tuple(fields.iter().map(|(_, v)| v.ty.clone()).collect()), s),
                     data: Data::Fields(fields),
                 }
             }
             E::FieldAccess { object, field }
-            | E::MethodCall {
-                receiver: object,
-                method: field,
-                ..
-            } if matches!(object.kind.as_ref(), E::Identifier(id) if self.enums.contains_key(&id.name) && !env.locals.contains_key(&id.name)) =>
+            | E::MethodCall { receiver: object, method: field, .. }
+                if matches!(object.kind.as_ref(), E::Identifier(id) if self.enums.contains_key(&id.name) && !env.locals.contains_key(&id.name)) =>
             {
-                let E::Identifier(id) = object.kind.as_ref() else {
-                    unreachable!()
-                };
+                let E::Identifier(id) = object.kind.as_ref() else { unreachable!() };
                 let fields = if let E::MethodCall { arguments, .. } = e.kind.as_ref() {
                     arguments.clone()
                 } else {
                     vec![]
                 };
                 let constructor = expr(
-                    E::EnumVariant {
-                        path: vec![id.clone()],
-                        variant: field.clone(),
-                        fields,
-                    },
+                    E::EnumVariant { path: vec![id.clone()], variant: field.clone(), fields },
                     s,
                 );
                 self.aggregate(&constructor, Some(&named(&id.name, s)), env, depth + 1)?
@@ -791,11 +687,11 @@ impl Engine {
             {
                 let target_ty = match object.kind.as_ref() {
                     E::TypeName(t) => Some(t.clone()),
-                    E::Identifier(id) if !env.locals.contains_key(&id.name) => env
-                        .types
-                        .get(&id.name)
-                        .cloned()
-                        .or_else(|| crate::types::parse_primitive_name(&id.name).map(|p| primitive(p, s))),
+                    E::Identifier(id) if !env.locals.contains_key(&id.name) => {
+                        env.types.get(&id.name).cloned().or_else(|| {
+                            crate::types::parse_primitive_name(&id.name).map(|p| primitive(p, s))
+                        })
+                    }
                     _ => None,
                 };
                 if let Some(ty) = target_ty
@@ -876,29 +772,19 @@ impl Engine {
                     _ => return fail(s, msg::UNSUPPORTED),
                 };
                 let t = self.concrete_arrays(&t, env, depth + 1)?;
-                Value::integer(
-                    self.layout(&t).ok_or_else(|| error(s, msg::UNKNOWN))? as i128,
-                    s,
-                )
+                Value::integer(self.layout(&t).ok_or_else(|| error(s, msg::UNKNOWN))? as i128, s)
             }
-            E::Call {
-                function,
-                arguments,
-            } if matches!(function.kind.as_ref(), E::Identifier(id)
+            E::Call { function, arguments }
+                if matches!(function.kind.as_ref(), E::Identifier(id)
                 if crate::types::parse_primitive_name(&id.name).is_some()) =>
             {
-                let E::Identifier(id) = function.kind.as_ref() else {
-                    unreachable!()
-                };
+                let E::Identifier(id) = function.kind.as_ref() else { unreachable!() };
                 let [arg] = arguments.as_slice() else {
                     return fail(s, msg::ARG_COUNT);
                 };
                 let target = primitive(crate::types::parse_primitive_name(&id.name).unwrap(), s);
                 if let Some((negated, magnitude)) = TypeChecker::literal_sign_and_magnitude(arg)
-                    && !matches!(
-                        *target.kind,
-                        K::Primitive(P::Bool | P::Char | P::Str | P::Void)
-                    )
+                    && !matches!(*target.kind, K::Primitive(P::Bool | P::Char | P::Str | P::Void))
                 {
                     if let K::Primitive(p) = target.kind.as_ref()
                         && let Some((mantissa, _)) = TypeChecker::float_layout(p)
@@ -920,10 +806,7 @@ impl Engine {
                     sub(arg, Some(&target))?
                 } else {
                     let float_literal = match arg.kind.as_ref() {
-                        E::Unary {
-                            operator: U::Minus,
-                            operand,
-                        } => operand.kind.as_ref(),
+                        E::Unary { operator: U::Minus, operand } => operand.kind.as_ref(),
                         other => other,
                     };
                     if *target.kind == K::Primitive(P::F32)
@@ -946,16 +829,11 @@ impl Engine {
                     value.convert(Some(&target), true, s)?
                 }
             }
-            E::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } if matches!(method.name.as_str(), "low_bits" | "same_bits")
-                && matches!(*receiver.kind, E::TypeName(_)) =>
+            E::MethodCall { receiver, method, arguments }
+                if matches!(method.name.as_str(), "low_bits" | "same_bits")
+                    && matches!(*receiver.kind, E::TypeName(_)) =>
             {
-                let E::TypeName(target) = receiver.kind.as_ref() else {
-                    unreachable!()
-                };
+                let E::TypeName(target) = receiver.kind.as_ref() else { unreachable!() };
                 let [arg] = arguments.as_slice() else {
                     return fail(s, msg::ARG_COUNT);
                 };
@@ -969,10 +847,7 @@ impl Engine {
                     .map_err(|message| error(s, message))?;
                 value.convert(Some(target), true, s)?
             }
-            E::Call {
-                function,
-                arguments,
-            } => {
+            E::Call { function, arguments } => {
                 let E::Identifier(id) = function.kind.as_ref() else {
                     return fail(s, msg::UNSUPPORTED);
                 };
@@ -982,10 +857,11 @@ impl Engine {
                 // A parameter bound to a function calls that function, not a
                 // global of the parameter's name.
                 let callee = match env.values.get(&id.name) {
-                    Some(Value {
-                        ty: bound,
-                        data: Data::Symbol(target),
-                    }) if matches!(bound.kind.as_ref(), K::Function(_)) => target,
+                    Some(Value { ty: bound, data: Data::Symbol(target) })
+                        if matches!(bound.kind.as_ref(), K::Function(_)) =>
+                    {
+                        target
+                    }
                     Some(_) => return fail(s, msg::UNKNOWN),
                     None => &id.name,
                 };
@@ -1010,10 +886,8 @@ impl Engine {
                             let PatternKind::Identifier(id) = &l.pattern.kind else {
                                 return fail(s, msg::UNSUPPORTED);
                             };
-                            let init = l
-                                .initializer
-                                .as_ref()
-                                .ok_or_else(|| error(s, msg::UNKNOWN))?;
+                            let init =
+                                l.initializer.as_ref().ok_or_else(|| error(s, msg::UNKNOWN))?;
                             let val =
                                 self.evaluate(init, l.type_annotation.as_ref(), &scope, depth + 1)?;
                             scope.values.insert(id.name.clone(), val);
@@ -1056,10 +930,7 @@ impl Engine {
                         let e = expr(
                             E::Identifier(
                                 bare(length)
-                                    .map(|n| Identifier {
-                                        name: n.into(),
-                                        span: s,
-                                    })
+                                    .map(|n| Identifier { name: n.into(), span: s })
                                     .ok_or_else(|| error(s, msg::LENGTH))?,
                             ),
                             s,
@@ -1095,21 +966,12 @@ impl Engine {
     ) -> Result<Value> {
         let s = e.span;
         let ty = match e.kind.as_ref() {
-            E::StructLiteral { path, .. } => ty(
-                K::Named(NamedType {
-                    path: path.clone(),
-                    generics: None,
-                }),
-                s,
-            ),
+            E::StructLiteral { path, .. } => {
+                ty(K::Named(NamedType { path: path.clone(), generics: None }), s)
+            }
             _ => expected.cloned().ok_or_else(|| error(s, msg::AGGREGATE))?,
         };
-        if let E::EnumVariant {
-            path,
-            variant,
-            fields,
-        } = e.kind.as_ref()
-        {
+        if let E::EnumVariant { path, variant, fields } = e.kind.as_ref() {
             let def = self
                 .enums
                 .get(&key(&ty))
@@ -1128,10 +990,7 @@ impl Engine {
                 .zip(ts)
                 .map(|(x, t)| self.evaluate(x, Some(t), env, depth))
                 .collect::<Result<_>>()?;
-            return Ok(Value {
-                ty,
-                data: Data::Variant(path.clone(), variant.clone(), args),
-            });
+            return Ok(Value { ty, data: Data::Variant(path.clone(), variant.clone(), args) });
         }
         let mut supplied = vec![];
         match e.kind.as_ref() {
@@ -1146,11 +1005,9 @@ impl Engine {
                     }
                 }
             }
-            E::StructLiteral { fields, .. } => supplied.extend(
-                fields
-                    .iter()
-                    .map(|f| (Some(f.name.name.as_str()), &f.value)),
-            ),
+            E::StructLiteral { fields, .. } => {
+                supplied.extend(fields.iter().map(|f| (Some(f.name.name.as_str()), &f.value)))
+            }
             E::Array(items) => supplied.extend(items.iter().map(|x| (None, x))),
             _ => return fail(s, msg::UNSUPPORTED),
         }
@@ -1161,17 +1018,11 @@ impl Engine {
                     if name.is_some() {
                         return fail(s, msg::AGGREGATE);
                     }
-                    out.push((
-                        i.to_string(),
-                        self.evaluate(x, Some(&a.element_type), env, depth)?,
-                    ));
+                    out.push((i.to_string(), self.evaluate(x, Some(&a.element_type), env, depth)?));
                 }
             }
             K::Named(_) => {
-                let fields = self
-                    .fields
-                    .get(&key(&ty))
-                    .ok_or_else(|| error(s, msg::AGGREGATE))?;
+                let fields = self.fields.get(&key(&ty)).ok_or_else(|| error(s, msg::AGGREGATE))?;
                 if fields.len() != supplied.len() {
                     return fail(s, msg::AGGREGATE);
                 }
@@ -1183,17 +1034,11 @@ impl Engine {
                         .or_else(|| supplied.get(i).filter(|(n, _)| n.is_none()))
                         .ok_or_else(|| error(s, msg::AGGREGATE))?
                         .1;
-                    out.push((
-                        name.to_owned(),
-                        self.evaluate(x, Some(&f.field_type), env, depth)?,
-                    ));
+                    out.push((name.to_owned(), self.evaluate(x, Some(&f.field_type), env, depth)?));
                 }
             }
             _ => return fail(s, msg::AGGREGATE),
         }
-        Ok(Value {
-            ty,
-            data: Data::Fields(out),
-        })
+        Ok(Value { ty, data: Data::Fields(out) })
     }
 }

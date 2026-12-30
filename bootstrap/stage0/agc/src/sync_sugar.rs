@@ -37,11 +37,7 @@ pub fn desugar(tokens: Vec<LexToken>) -> Result<Vec<LexToken>, SugarError> {
 const MAX_LOCK_NESTING: usize = 256;
 
 fn token(kind: Token, text: &str, span: Span) -> LexToken {
-    LexToken {
-        kind,
-        span,
-        text: text.to_string(),
-    }
+    LexToken { kind, span, text: text.to_string() }
 }
 
 fn identifier(name: &str, span: Span) -> LexToken {
@@ -166,10 +162,7 @@ enum Role {
 /// spans and span-keyed analyses keep matching.
 fn synthesized(span: Span, role: Role) -> Span {
     let slot = (span.start as u32).wrapping_mul(4).wrapping_add(role as u32);
-    Span {
-        expansion: SUGAR_EXPANSION_BASE | (slot & !SUGAR_EXPANSION_BASE),
-        ..span
-    }
+    Span { expansion: SUGAR_EXPANSION_BASE | (slot & !SUGAR_EXPANSION_BASE), ..span }
 }
 
 /// `Mutex<` + `ty` + `>`, every synthesized token at `span`.
@@ -198,9 +191,8 @@ fn desugar_shared(tokens: &[LexToken]) -> Vec<LexToken> {
             .filter(|&start| is_type_start(&tokens[start].kind))
             .map(|start| (start, type_end(tokens, start)))
             .filter(|&(_, end)| {
-                next_significant(tokens, end - 1).is_some_and(|n| {
-                    matches!(tokens[n].kind, Token::Identifier(_) | Token::Star)
-                })
+                next_significant(tokens, end - 1)
+                    .is_some_and(|n| matches!(tokens[n].kind, Token::Identifier(_) | Token::Star))
             });
         let Some((start, end)) = declared else {
             out.push(current.clone());
@@ -249,10 +241,9 @@ fn is_reference_type(tokens: &[LexToken], index: usize) -> bool {
 fn starts_statement(tokens: &[LexToken], index: usize) -> bool {
     match previous_significant(tokens, index) {
         None => true,
-        Some(p) => matches!(
-            tokens[p].kind,
-            Token::Semicolon | Token::LeftBrace | Token::RightBrace
-        ),
+        Some(p) => {
+            matches!(tokens[p].kind, Token::Semicolon | Token::LeftBrace | Token::RightBrace)
+        }
     }
 }
 
@@ -292,11 +283,7 @@ fn lock_head(tokens: &[LexToken], index: usize) -> Result<Option<LockHead>, Suga
         return Ok(None);
     }
     let place = place_start..cursor;
-    let single = place
-        .clone()
-        .filter(|&i| !is_comment(&tokens[i]))
-        .count()
-        == 1;
+    let single = place.clone().filter(|&i| !is_comment(&tokens[i])).count() == 1;
     if matches!(tokens[cursor].kind, Token::As) {
         let name = next_significant(tokens, cursor);
         let open = name.and_then(|n| next_significant(tokens, n));
@@ -305,12 +292,7 @@ fn lock_head(tokens: &[LexToken], index: usize) -> Result<Option<LockHead>, Suga
                 if matches!(tokens[o].kind, Token::LeftBrace)
                     && matches!(tokens[n].kind, Token::Identifier(_)) =>
             {
-                Ok(Some(LockHead {
-                    place,
-                    name: tokens[n].text.clone(),
-                    alias: Some(n),
-                    open: o,
-                }))
+                Ok(Some(LockHead { place, name: tokens[n].text.clone(), alias: Some(n), open: o }))
             }
             _ => Err(SugarError {
                 message: msg::LOCK_EXPECTED_AS.to_string(),
@@ -324,21 +306,12 @@ fn lock_head(tokens: &[LexToken], index: usize) -> Result<Option<LockHead>, Suga
             span: tokens[place_start].span,
         });
     }
-    Ok(Some(LockHead {
-        name: tokens[place_start].text.clone(),
-        alias: None,
-        place,
-        open: cursor,
-    }))
+    Ok(Some(LockHead { name: tokens[place_start].text.clone(), alias: None, place, open: cursor }))
 }
 
 /// The spelling of each non-comment token in `tokens`.
 fn significant_text(tokens: &[LexToken]) -> Vec<&str> {
-    tokens
-        .iter()
-        .filter(|token| !is_comment(token))
-        .map(|token| token.text.as_str())
-        .collect()
+    tokens.iter().filter(|token| !is_comment(token)).map(|token| token.text.as_str()).collect()
 }
 
 /// True for the span of code that `shared` or `lock` stands for.
@@ -465,9 +438,7 @@ fn desugar_locks(
         out.push(identifier(&guard, guard_span));
         out.push(token(Token::Assign, "=", guard_span));
         let place = &tokens[head.place];
-        let wrap = place
-            .first()
-            .is_some_and(|t| matches!(t.kind, Token::Star | Token::BitwiseAnd));
+        let wrap = place.first().is_some_and(|t| matches!(t.kind, Token::Star | Token::BitwiseAnd));
         if wrap {
             out.push(token(Token::LeftParen, "(", guard_span));
         }

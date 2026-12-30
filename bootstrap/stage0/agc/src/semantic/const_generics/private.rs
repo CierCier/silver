@@ -14,11 +14,7 @@ pub(super) fn private_use<'a>(item: &Item, private: &'a Set<String>) -> Option<&
     if private.is_empty() {
         return None;
     }
-    let mut scan = Scan {
-        private,
-        bound: vec![],
-        found: None,
-    };
+    let mut scan = Scan { private, bound: vec![], found: None };
     scan.item(item);
     scan.found
 }
@@ -143,7 +139,11 @@ impl<'a> Scan<'a> {
                 self.expression(start);
                 self.expression(end);
             }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+            PatternKind::Literal(_)
+            | PatternKind::Wildcard
+            | PatternKind::NegativeInteger(_)
+            | PatternKind::Nan
+            | PatternKind::Inf { .. } => {}
         }
     }
 }
@@ -194,7 +194,8 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                     });
                 }
             }
-            ExpressionKind::StructLiteral { path, .. } | ExpressionKind::EnumVariant { path, .. } => {
+            ExpressionKind::StructLiteral { path, .. }
+            | ExpressionKind::EnumVariant { path, .. } => {
                 self.uses_path(path);
                 walk_expression(self, e);
             }
@@ -275,7 +276,11 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                     match member {
                         TraitItemKind::Function(f) => s.scoped(|s| {
                             s.generics(&f.generics);
-                            s.signature(&f.parameters, f.return_type.as_ref(), f.default_body.as_ref());
+                            s.signature(
+                                &f.parameters,
+                                f.return_type.as_ref(),
+                                f.default_body.as_ref(),
+                            );
                         }),
                         TraitItemKind::AssociatedType(a) => {
                             a.bounds.iter().for_each(|b| s.trait_ref(&b.trait_ref));

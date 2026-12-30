@@ -34,7 +34,8 @@ pub(super) fn run(cli: &Cli) -> ! {
     println!("\nrunning {count} test{}", if count == 1 { "" } else { "s" });
 
     let started = Instant::now();
-    let report = |target: &TestTarget, (result, output, time): (Result<(), String>, String, Duration)| {
+    let report = |target: &TestTarget,
+                  (result, output, time): (Result<(), String>, String, Duration)| {
         if cli.nocapture {
             print!("{output}");
         }
@@ -70,12 +71,18 @@ pub(super) fn run(cli: &Cli) -> ! {
     let seconds = started.elapsed().as_secs_f64();
     let passed = count - failures.len();
     if failures.is_empty() {
-        println!("\ntest result: {}. {passed} passed; 0 failed; finished in {seconds:.2}s\n", "ok".green());
+        println!(
+            "\ntest result: {}. {passed} passed; 0 failed; finished in {seconds:.2}s\n",
+            "ok".green()
+        );
         std::process::exit(0);
     }
     println!("\nfailures:\n");
     for (name, output) in &failures {
-        println!("---- {name} stdout/stderr ----\n{}", if output.is_empty() { "<no output>" } else { output });
+        println!(
+            "---- {name} stdout/stderr ----\n{}",
+            if output.is_empty() { "<no output>" } else { output }
+        );
     }
     println!("failures:");
     failures.iter().for_each(|(name, _)| println!("    {name}"));
@@ -113,8 +120,10 @@ fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// targets and every file with a `#[test]` function in the root directory and
 /// under its `src`. The other inputs select tests by name or path.
 fn discover(cli: &Cli) -> Vec<TestTarget> {
-    let stem = |path: &Path| path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("test").to_string();
-    let (files, filters): (Vec<&PathBuf>, Vec<&PathBuf>) = cli.inputs.iter().partition(|input| is_source(input));
+    let stem =
+        |path: &Path| path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("test").to_string();
+    let (files, filters): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        cli.inputs.iter().partition(|input| is_source(input));
     let mut targets: Vec<TestTarget> = files
         .iter()
         .map(|&path| TestTarget { name: stem(path), path: path.clone(), sanitize: None })
@@ -122,17 +131,17 @@ fn discover(cli: &Cli) -> Vec<TestTarget> {
     if targets.is_empty() {
         let root = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
         let manifest = root.join(MANIFEST_FILE);
-        let graph = manifest.is_file().then(|| PackageGraph::resolve(&manifest, None).ok()).flatten();
+        let graph =
+            manifest.is_file().then(|| PackageGraph::resolve(&manifest, None).ok()).flatten();
         let mut sanitize = None;
         if let Some(graph) = graph {
             sanitize = graph.package(graph.root()).and_then(|package| package.sanitize.clone());
-            targets.extend(graph.test_targets(graph.root()).into_iter().flatten().map(|target| TestTarget {
-                name: target.name,
-                path: target.entry,
-                sanitize: target.sanitize,
+            targets.extend(graph.test_targets(graph.root()).into_iter().flatten().map(|target| {
+                TestTarget { name: target.name, path: target.entry, sanitize: target.sanitize }
             }));
         }
-        let mut seen: FxHashSet<PathBuf> = targets.iter().map(|target| canonical(&target.path)).collect();
+        let mut seen: FxHashSet<PathBuf> =
+            targets.iter().map(|target| canonical(&target.path)).collect();
         let mut sources = Vec::new();
         collect_sources(&root.join("src"), &mut sources);
         let in_src = sources.len();
@@ -140,12 +149,14 @@ fn discover(cli: &Cli) -> Vec<TestTarget> {
         for (index, path) in sources.into_iter().enumerate() {
             if seen.insert(canonical(&path)) && has_test_functions(&path) {
                 let relative = path.strip_prefix(&root).unwrap_or(&path);
-                let name = if index < in_src { relative.display().to_string() } else { stem(&path) };
+                let name =
+                    if index < in_src { relative.display().to_string() } else { stem(&path) };
                 targets.push(TestTarget { name, path, sanitize: sanitize.clone() });
             }
         }
     }
-    let filters: Vec<String> = filters.iter().map(|term| term.to_string_lossy().to_lowercase()).collect();
+    let filters: Vec<String> =
+        filters.iter().map(|term| term.to_string_lossy().to_lowercase()).collect();
     if !filters.is_empty() {
         targets.retain(|target| {
             let names = [target.name.to_lowercase(), target.path.to_string_lossy().to_lowercase()];
@@ -192,7 +203,9 @@ fn run_test(
     // The child compiles a bare source path and never reads the manifest, so
     // the target's manifest default comes first; CLI flags then override it.
     let default = test.sanitize.as_ref().filter(|list| !list.is_empty()).map(|list| (true, list));
-    for (enable, list) in default.into_iter().chain(cli.sanitize_ops.iter().map(|(enable, list)| (*enable, list))) {
+    for (enable, list) in
+        default.into_iter().chain(cli.sanitize_ops.iter().map(|(enable, list)| (*enable, list)))
+    {
         compile.arg(if enable { "--sanitize" } else { "--no-sanitize" }).arg(list);
     }
     for (is_set, flag) in [(cli.leak_check, "--leak-check"), (cli.no_cache, "--no-cache")] {
@@ -205,8 +218,10 @@ fn run_test(
             compile.arg(flag).arg(value);
         }
     }
-    let single = [("--sysroot", &cli.sysroot), ("--root", &cli.root), ("--cache-dir", &cli.cache_dir)];
-    let single = single.into_iter().flat_map(|(flag, path)| path.iter().map(move |path| (flag, path)));
+    let single =
+        [("--sysroot", &cli.sysroot), ("--root", &cli.root), ("--cache-dir", &cli.cache_dir)];
+    let single =
+        single.into_iter().flat_map(|(flag, path)| path.iter().map(move |path| (flag, path)));
     let include = cli.include_dirs.iter().map(|dir| ("-I", dir));
     let lib = cli.lib_dirs.iter().map(|dir| ("-L", dir));
     for (flag, path) in single.chain(include).chain(lib) {
@@ -215,16 +230,20 @@ fn run_test(
     if let Some(target) = &cli.target {
         compile.arg("--target").arg(target);
     }
-    compile.args(directives(&source, &["compile_flags:", "flags:"]).flat_map(str::split_whitespace));
+    compile
+        .args(directives(&source, &["compile_flags:", "flags:"]).flat_map(str::split_whitespace));
 
-    let compiled = compile.output().map_err(|error| format!("failed to spawn compiler: {error}"))?;
+    let compiled =
+        compile.output().map_err(|error| format!("failed to spawn compiler: {error}"))?;
     if !compiled.status.success() {
         append_output(log, &compiled);
         return Err("compilation failed".to_string());
     }
     let mut command = target::run_command(&binary, cli.target.as_deref())?;
-    let finished =
-        command.args(&cli.run_args).output().map_err(|error| format!("failed to execute test binary: {error}"))?;
+    let finished = command
+        .args(&cli.run_args)
+        .output()
+        .map_err(|error| format!("failed to execute test binary: {error}"))?;
     append_output(log, &finished);
     match exit_code(&finished) {
         actual if actual == expected => Ok(()),

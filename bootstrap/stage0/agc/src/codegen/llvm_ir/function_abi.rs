@@ -91,10 +91,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 PassMode::Direct => llvm_params.push(ty.into()),
                 PassMode::Fields(struct_ty) => {
                     llvm_params.extend(
-                        struct_ty
-                            .get_field_types()
-                            .into_iter()
-                            .map(BasicMetadataTypeEnum::from),
+                        struct_ty.get_field_types().into_iter().map(BasicMetadataTypeEnum::from),
                     );
                 }
                 PassMode::Indirect => llvm_params.push(pointer.into()),
@@ -184,9 +181,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ) => {
                     for field in 0..struct_ty.count_fields() {
                         llvm_args.push(
-                            self.extract_field(value, field, "call.arg")
-                                .map_err(error)?
-                                .into(),
+                            self.extract_field(value, field, "call.arg").map_err(error)?.into(),
                         );
                     }
                 }
@@ -220,9 +215,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let call = match callee {
             Callee::Direct(function) => self.builder.build_call(function, &llvm_args, name),
-            Callee::Indirect(ty, pointer) => self
-                .builder
-                .build_indirect_call(ty, pointer, &llvm_args, name),
+            Callee::Indirect(ty, pointer) => {
+                self.builder.build_indirect_call(ty, pointer, &llvm_args, name)
+            }
         }
         .map_err(error)?;
         let value = match (result, result_slot) {
@@ -263,10 +258,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let Some(sig) = signature.filter(|sig| matches!(sig.linkage, Some(ast::ExternLinkage::C)))
         else {
-            let call = self
-                .builder
-                .build_call(function, &args, name)
-                .map_err(error)?;
+            let call = self.builder.build_call(function, &args, name).map_err(error)?;
             return Ok((call, call.try_as_basic_value().basic()));
         };
         let result_slot =
@@ -282,23 +274,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 None => None,
             };
-        let call = self
-            .builder
-            .build_call(function, &args, name)
-            .map_err(error)?;
+        let call = self.builder.build_call(function, &args, name).map_err(error)?;
         for (index, attribute) in self.c_abi_attributes(&sig.params, sig.return_type.as_ref())? {
             call.add_attribute(AttributeLoc::Param(index), attribute);
         }
-        let value = match (
-            result_slot,
-            call.try_as_basic_value().basic(),
-            &sig.return_type,
-        ) {
-            (Some((struct_ty, slot)), _, _) => Some(
-                self.builder
-                    .build_load(struct_ty, slot, name)
-                    .map_err(error)?,
-            ),
+        let value = match (result_slot, call.try_as_basic_value().basic(), &sig.return_type) {
+            (Some((struct_ty, slot)), _, _) => {
+                Some(self.builder.build_load(struct_ty, slot, name).map_err(error)?)
+            }
             (None, Some(value), Some(ret)) => Some(self.uncoerce_value_from_abi(
                 value,
                 ret,
@@ -384,9 +367,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.extract_field(value, 0, "ret").map_err(error)?
             }
             (PassMode::Fields(_), _) => {
-                return Err(CodegenError::new(
-                    "returned value is not the declared struct",
-                ));
+                return Err(CodegenError::new("returned value is not the declared struct"));
             }
             (_, value) => value,
         }))
@@ -403,14 +384,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let error = |e: inkwell::builder::BuilderError| {
             CodegenError::new(format!("failed to read parameter: {e}"))
         };
-        let mut llvm_params = function
-            .get_param_iter()
-            .skip(usize::from(returns_in_memory));
-        let mut next = || {
-            llvm_params
-                .next()
-                .ok_or_else(|| CodegenError::new("missing LLVM parameter"))
-        };
+        let mut llvm_params = function.get_param_iter().skip(usize::from(returns_in_memory));
+        let mut next =
+            || llvm_params.next().ok_or_else(|| CodegenError::new("missing LLVM parameter"));
         let mut operands = Vec::with_capacity(types.len());
         for &ty in types {
             operands.push(match PassMode::of(ty) {
@@ -426,10 +402,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                     Operand::Value(value.into())
                 }
-                PassMode::Indirect => Operand::Memory {
-                    ptr: next()?.into_pointer_value(),
-                    ty,
-                },
+                PassMode::Indirect => Operand::Memory { ptr: next()?.into_pointer_value(), ty },
             });
         }
         Ok(operands)
@@ -451,21 +424,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let internal = self.callable_entry(value, false)?;
         let foreign = self.callable_entry(value, true)?;
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("callback outside function"))?;
-        let internal_block = self
-            .context
-            .append_basic_block(function, "callable.internal");
-        let foreign_block = self
-            .context
-            .append_basic_block(function, "callable.foreign");
+        let function =
+            self.current_fn.ok_or_else(|| CodegenError::new("callback outside function"))?;
+        let internal_block = self.context.append_basic_block(function, "callable.internal");
+        let foreign_block = self.context.append_basic_block(function, "callable.foreign");
         let after = self.context.append_basic_block(function, "callable.result");
-        let has_internal = self
-            .builder
-            .build_is_not_null(internal, "callable.has_internal")?;
-        self.builder
-            .build_conditional_branch(has_internal, internal_block, foreign_block)?;
+        let has_internal = self.builder.build_is_not_null(internal, "callable.has_internal")?;
+        self.builder.build_conditional_branch(has_internal, internal_block, foreign_block)?;
         self.builder.position_at_end(internal_block);
         let internal_type = self.lower_function_type(
             &signature.parameters,
@@ -482,10 +447,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             "",
         )?;
         self.builder.build_unconditional_branch(after)?;
-        let internal_end = self
-            .builder
-            .get_insert_block()
-            .expect("internal call block");
+        let internal_end = self.builder.get_insert_block().expect("internal call block");
         self.builder.position_at_end(foreign_block);
         let foreign_type = self.lower_function_type(
             &signature.parameters,
@@ -518,8 +480,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?));
         }
         let foreign_call =
-            self.builder
-                .build_indirect_call(foreign_type, foreign, &foreign_args, "")?;
+            self.builder.build_indirect_call(foreign_type, foreign, &foreign_args, "")?;
         // An indirect call has no declaration, so `sret` and `byval` must sit
         // on the call site for LLVM to pass them as C expects.
         for (index, attribute) in
@@ -548,9 +509,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.position_at_end(after);
         match (result, foreign_result) {
             (Some(internal), Some(foreign)) => {
-                let phi = self
-                    .builder
-                    .build_phi(internal.get_type(), "callable.result")?;
+                let phi = self.builder.build_phi(internal.get_type(), "callable.result")?;
                 phi.add_incoming(&[(&internal, internal_end), (&foreign, foreign_end)]);
                 Ok(Some(phi.as_basic_value()))
             }
@@ -563,28 +522,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         params: &[ast::Type],
         result: Option<&ast::Type>,
     ) -> bool {
-        params
-            .iter()
-            .chain(result)
-            .any(|ty| match ty.kind.as_ref() {
-                ast::TypeKind::Reference(_) => true,
-                ast::TypeKind::Function(function) => Self::function_has_reference_abi(
-                    &function.parameters,
-                    Some(&function.return_type),
-                ),
-                _ => false,
-            })
+        params.iter().chain(result).any(|ty| match ty.kind.as_ref() {
+            ast::TypeKind::Reference(_) => true,
+            ast::TypeKind::Function(function) => {
+                Self::function_has_reference_abi(&function.parameters, Some(&function.return_type))
+            }
+            _ => false,
+        })
     }
 
     pub(crate) fn callable_type(&self) -> StructType<'ctx> {
-        self.context
-            .get_struct_type("__silver_callable")
-            .unwrap_or_else(|| {
-                let ty = self.context.opaque_struct_type("__silver_callable");
-                let ptr = self.context.ptr_type(AddressSpace::default());
-                ty.set_body(&[ptr.into(), ptr.into()], false);
-                ty
-            })
+        self.context.get_struct_type("__silver_callable").unwrap_or_else(|| {
+            let ty = self.context.opaque_struct_type("__silver_callable");
+            let ptr = self.context.ptr_type(AddressSpace::default());
+            ty.set_body(&[ptr.into(), ptr.into()], false);
+            ty
+        })
     }
 
     pub(crate) fn build_callable(
@@ -609,13 +562,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         value: BasicValueEnum<'ctx>,
         foreign: bool,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        self.extract_field(
-            value.into_struct_value(),
-            u32::from(foreign),
-            "callable.entry",
-        )
-        .map(|v| v.into_pointer_value())
-        .map_err(|e| CodegenError::new(e.to_string()))
+        self.extract_field(value.into_struct_value(), u32::from(foreign), "callable.entry")
+            .map(|v| v.into_pointer_value())
+            .map_err(|e| CodegenError::new(e.to_string()))
     }
 
     pub(crate) fn named_callable_value(
@@ -632,10 +581,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let internal = self.imported_reference_function_value(function, name, signature)?;
             return self.build_callable(internal.as_global_value().as_pointer_value(), pointer);
         }
-        let adapter_name = format!(
-            "__silver_reference_callback.{}",
-            function.get_name().to_string_lossy()
-        );
+        let adapter_name =
+            format!("__silver_reference_callback.{}", function.get_name().to_string_lossy());
         let adapter = if let Some(adapter) = self.module.get_function(&adapter_name) {
             adapter
         } else {
@@ -645,9 +592,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 false,
                 Some(ast::ExternLinkage::C),
             )?;
-            let adapter = self
-                .module
-                .add_function(&adapter_name, ty, Some(Linkage::Internal));
+            let adapter = self.module.add_function(&adapter_name, ty, Some(Linkage::Internal));
             for (index, attribute) in
                 self.c_abi_attributes(&signature.params, signature.return_type.as_ref())?
             {
@@ -655,8 +600,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             let saved_block = self.builder.get_insert_block();
             let saved_function = self.current_fn.replace(adapter);
-            self.builder
-                .position_at_end(self.context.append_basic_block(adapter, "entry"));
+            self.builder.position_at_end(self.context.append_basic_block(adapter, "entry"));
             let emitted = (|| -> CodegenResult<()> {
                 let mut args = Vec::with_capacity(signature.params.len());
                 let sret = ty.get_return_type().is_none()

@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 
 use crate::attributes::collect_program_link_libraries;
 use crate::diagnostics::{Diagnostic, Severity, messages as msg};
-use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, TraitDefaults, hash_source_text, published_templates};
+use crate::module_artifact::{
+    ModuleArtifact, ModuleCodeArtifacts, TraitDefaults, hash_source_text, published_templates,
+};
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression};
 use crate::semantic::monomorph::ImportedTemplates;
 use crate::semantic::{
-    analyzer::Analyzer,
     self,
+    analyzer::Analyzer,
     const_generics::Published,
     init_plan::ProgramInitPlan,
     linter::WarningConfig,
@@ -25,8 +27,8 @@ use crate::semantic::{
 };
 use crate::symbol_table::CompilerSymbolTable;
 use crate::template_facts::{self, TemplateFacts};
-use crate::{cfg, lexer, parser, profiler};
 use crate::types::{Type, TypeContext, field_offsets, parse_struct_attributes, struct_layout};
+use crate::{cfg, lexer, parser, profiler};
 use inkwell::targets::TargetMachine;
 use rustc_hash::FxHashMap;
 
@@ -88,7 +90,10 @@ pub struct Placement {
 }
 
 /// The layouts `@size` sees. A generic struct has none of its own.
-fn placements(program: &ast::Program, context: &TypeContext) -> Vec<((u32, usize, usize), Placement)> {
+fn placements(
+    program: &ast::Program,
+    context: &TypeContext,
+) -> Vec<((u32, usize, usize), Placement)> {
     let mut found = Vec::new();
     let key = |name: &ast::Identifier| (name.span.file, name.span.start, name.span.end);
     for item in &program.items {
@@ -103,7 +108,9 @@ fn placements(program: &ast::Program, context: &TypeContext) -> Vec<((u32, usize
         }
         found.push((key(&definition.name), Placement { offset: None, size, align }));
         let offsets = field_offsets(context, &fields, &attributes);
-        for ((field, ty), offset) in definition.fields.iter().zip(&fields).zip(offsets.into_iter().flatten()) {
+        for ((field, ty), offset) in
+            definition.fields.iter().zip(&fields).zip(offsets.into_iter().flatten())
+        {
             let layout = context.layout_of(ty);
             if let (Some(size), Some(align)) = (layout.size, layout.align) {
                 found.push((key(&field.name), Placement { offset: Some(offset), size, align }));
@@ -336,11 +343,15 @@ impl Frontend {
     fn run(&mut self, input: &Path, loader: &ModuleLoader, options: &FrontendOptions) -> Phase {
         self.lower_imports(input, loader, options)?;
         let cfg_set = self.configure(loader)?;
-        let mut declaration_errors = semantic::methods::hidden_params(&self.program, &self.imported_modules);
+        let mut declaration_errors =
+            semantic::methods::hidden_params(&self.program, &self.imported_modules);
         if options.tooling.is_none() && !declaration_errors.is_empty() {
             return Err(declaration_errors);
         }
-        semantic::trait_defaults::materialize_trait_defaults(&mut self.program, &self.imported_modules);
+        semantic::trait_defaults::materialize_trait_defaults(
+            &mut self.program,
+            &self.imported_modules,
+        );
         self.link_libs = collect_program_link_libraries(&self.program)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.expand_macros()?;
@@ -380,7 +391,10 @@ impl Frontend {
         let name_errors = match self.resolve_names() {
             Err(errors) if options.tooling.is_none() => return Err(errors),
             // An editor still wants the types of everything else.
-            result => declaration_errors.into_iter().chain(result.err().unwrap_or_default()).collect::<Vec<_>>(),
+            result => declaration_errors
+                .into_iter()
+                .chain(result.err().unwrap_or_default())
+                .collect::<Vec<_>>(),
         };
         let mut checker = TypeChecker::new().with_imported_modules(&self.imported_modules);
         checker.const_obligations = const_generics.obligations;
@@ -418,11 +432,8 @@ impl Frontend {
         self.check_sanitizers(&cfg_set, options);
         self.check_safety(&checker, options.module)?;
 
-        let warnings = semantic::linter::lint_with_const_reads(
-            &self.program,
-            &options.warnings,
-            &const_reads,
-        );
+        let warnings =
+            semantic::linter::lint_with_const_reads(&self.program, &options.warnings, &const_reads);
         self.diagnostics.extend(warnings.into_iter().map(|warning| {
             if options.warnings.warnings_as_errors {
                 Diagnostic::error(warning.span, warning.message)
@@ -522,10 +533,7 @@ impl Frontend {
         let mut errors = cfg::expand_cfg_blocks(&mut self.program, &cfg_set);
         errors.extend(cfg::gate_items(&mut self.program, &cfg_set));
         ensure_none(
-            errors
-                .into_iter()
-                .map(|error| Diagnostic::error(error.span, error.message))
-                .collect(),
+            errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
         )?;
         semantic::cfg_hook::fold_and_prune(&mut self.program, &cfg_set);
         profiler::end_phase("cfg");
@@ -588,10 +596,7 @@ impl Frontend {
         let errors = analyzer.analyze_program(&self.program);
         profiler::end_phase("semantic");
         ensure_none(
-            errors
-                .into_iter()
-                .map(|error| Diagnostic::error(error.span, error.message))
-                .collect(),
+            errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
         )
     }
 
@@ -614,7 +619,8 @@ impl Frontend {
             // source does not declare.
             let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
             self.template_spans = templates.iter().map(|item| item.span).collect();
-            let (defaults, foreign) = TraitDefaults::collect(&templates, program, &self.imported_modules);
+            let (defaults, foreign) =
+                TraitDefaults::collect(&templates, program, &self.imported_modules);
             self.trait_defaults = defaults;
             self.template_facts = template_facts::collect(&templates, &foreign, checker, &rewrites);
         }
@@ -633,10 +639,7 @@ impl Frontend {
         // Request bodies were cloned before these rewrites.
         semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, program);
         ensure_none(
-            errors
-                .into_iter()
-                .map(|error| Diagnostic::error(error.span, error.message))
-                .collect(),
+            errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
         )?;
         profiler::end_phase("type check");
 
@@ -705,8 +708,12 @@ impl Frontend {
         if !leaks && !cfg_set.contains("sanitize.address") {
             return;
         }
-        let mut findings =
-            semantic::sanitizer_check::check_program(&self.program, self.file, self.source_items, leaks);
+        let mut findings = semantic::sanitizer_check::check_program(
+            &self.program,
+            self.file,
+            self.source_items,
+            leaks,
+        );
         if options.warnings.warnings_as_errors {
             findings.iter_mut().for_each(|finding| finding.severity = Severity::Error);
         }
@@ -731,21 +738,19 @@ impl Frontend {
         self.view_flows = borrows.flows;
         ensure_none(
             borrows
-            .errors
-            .into_iter()
-            .map(|error| {
-                Diagnostic::error(error.span, error.message)
-                    .with_note(error.note_span, error.note_message)
-            })
-            .collect(),
+                .errors
+                .into_iter()
+                .map(|error| {
+                    Diagnostic::error(error.span, error.message)
+                        .with_note(error.note_span, error.note_message)
+                })
+                .collect(),
         )?;
         ensure_none(
             semantic::scoped_launch::check_program(program, resolved_callables)
                 .into_iter()
                 .map(|error| {
-                    let note = error
-                        .launched_at
-                        .map(|_| msg::NOTE_TASK_LAUNCHED_HERE.to_string());
+                    let note = error.launched_at.map(|_| msg::NOTE_TASK_LAUNCHED_HERE.to_string());
                     Diagnostic::error(error.span, error.message).with_note(error.launched_at, note)
                 })
                 .collect(),
@@ -775,7 +780,10 @@ impl Frontend {
 }
 
 /// Why a precompiled module cannot be used in this build.
-pub(crate) fn artifact_compatibility_error(module: &ModuleArtifact, target: Option<&str>) -> Option<String> {
+pub(crate) fn artifact_compatibility_error(
+    module: &ModuleArtifact,
+    target: Option<&str>,
+) -> Option<String> {
     let expected_target = target.map_or_else(host_triple, str::to_string);
 
     if module.target_triple != "unknown" && module.target_triple != expected_target {

@@ -66,19 +66,11 @@ pub(crate) struct Parser<'t> {
 }
 
 pub(super) fn expr(kind: ExpressionKind, span: Span) -> Expression {
-    Expression {
-        kind: Box::new(kind),
-        span,
-        ty: Default::default(),
-        methods: Default::default(),
-    }
+    Expression { kind: Box::new(kind), span, ty: Default::default(), methods: Default::default() }
 }
 
 pub(super) fn ident(name: impl Into<String>, span: Span) -> Identifier {
-    Identifier {
-        name: name.into(),
-        span,
-    }
+    Identifier { name: name.into(), span }
 }
 
 impl<'t> Parser<'t> {
@@ -141,11 +133,7 @@ impl<'t> Parser<'t> {
 
     /// The span of the token at the cursor, or of the last token.
     pub fn here(&self) -> Span {
-        self.tokens
-            .get(self.pos)
-            .or(self.tokens.last())
-            .map(|token| token.span)
-            .unwrap_or_default()
+        self.tokens.get(self.pos).or(self.tokens.last()).map(|token| token.span).unwrap_or_default()
     }
 
     /// The span of the last token read.
@@ -159,10 +147,7 @@ impl<'t> Parser<'t> {
     }
 
     pub fn error_at<T>(&self, span: Span, message: impl Into<String>) -> Result<T, ParseError> {
-        Err(ParseError {
-            message: message.into(),
-            span,
-        })
+        Err(ParseError { message: message.into(), span })
     }
 
     pub fn error<T>(&self, message: impl Into<String>) -> Result<T, ParseError> {
@@ -170,7 +155,10 @@ impl<'t> Parser<'t> {
     }
 
     /// Runs `parse` one level deeper.
-    pub fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, ParseError>) -> Result<T, ParseError> {
+    pub fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
         let siblings = self.deepest;
         self.nesting += 1;
         self.deepest = self.nesting;
@@ -319,7 +307,9 @@ impl<'t> Parser<'t> {
         for index in open..self.end {
             match self.tokens[index].kind {
                 Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
-                Token::RightParen | Token::RightBracket | Token::RightBrace => group = group.checked_sub(1)?,
+                Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                    group = group.checked_sub(1)?
+                }
                 Token::Semicolon if group == 0 => return None,
                 Token::Less if group == 0 => angle += 1,
                 Token::Greater if group == 0 => {

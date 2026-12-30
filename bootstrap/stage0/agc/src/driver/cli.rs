@@ -52,7 +52,12 @@ pub struct Cli {
     pub(crate) inputs: Vec<PathBuf>,
 
     /// Write output to <file>
-    #[arg(short = 'o', long = "output", value_name = "FILE", help_heading = "Output & Compilation")]
+    #[arg(
+        short = 'o',
+        long = "output",
+        value_name = "FILE",
+        help_heading = "Output & Compilation"
+    )]
     pub(crate) output: Option<PathBuf>,
 
     /// Compile and assemble, but do not link (emit .o)
@@ -114,7 +119,12 @@ pub struct Cli {
     pub(crate) lib: Option<String>,
 
     /// Build the package described by this manifest (silver.toml).
-    #[arg(long = "manifest", value_name = "PATH", conflicts_with = "inputs", help_heading = "Package")]
+    #[arg(
+        long = "manifest",
+        value_name = "PATH",
+        conflicts_with = "inputs",
+        help_heading = "Package"
+    )]
     pub(crate) manifest: Option<PathBuf>,
 
     /// Initialize a package in the current directory or a target directory.
@@ -229,7 +239,13 @@ pub struct Cli {
     pub(crate) cache_prune: Option<String>,
 
     /// Number of parallel compilation jobs (defaults to CPU count)
-    #[arg(short = 'j', long = "jobs", value_name = "N", default_value_t = 0, help_heading = "Cache & Performance")]
+    #[arg(
+        short = 'j',
+        long = "jobs",
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Cache & Performance"
+    )]
     pub(crate) jobs: usize,
 
     /// Enable AST-level dead code elimination / tree-shaking
@@ -300,7 +316,9 @@ impl Cli {
         let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
         let mut ops: Vec<(usize, bool, String)> = Vec::new();
         for (id, enable) in [("sanitize_flags", true), ("no_sanitize_flags", false)] {
-            if let (Some(indices), Some(lists)) = (matches.indices_of(id), matches.get_many::<String>(id)) {
+            if let (Some(indices), Some(lists)) =
+                (matches.indices_of(id), matches.get_many::<String>(id))
+            {
                 ops.extend(indices.zip(lists).map(|(index, list)| (index, enable, list.clone())));
             }
         }
@@ -368,7 +386,9 @@ fn normalize(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
                 "-g0" => "--g0".to_string(),
                 "-nc" => "--no-cache".to_string(),
                 _ => match text.strip_prefix("-f") {
-                    Some(rest) if rest.starts_with("sanitize") || rest.starts_with("no-sanitize") => {
+                    Some(rest)
+                        if rest.starts_with("sanitize") || rest.starts_with("no-sanitize") =>
+                    {
                         format!("--{rest}")
                     }
                     _ => text.to_string(),
@@ -378,7 +398,8 @@ fn normalize(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
                 || matches!(text, "-O" | "--bin" | "--lib")
                     && args.peek().and_then(|next| next.to_str()).is_some_and(|next| {
                         // `agc -O run f.ag` names a command; `agc run --bin run` a target.
-                        !next.starts_with('-') && !(before_command && text == "-O" && command_flag(next).is_some())
+                        !next.starts_with('-')
+                            && !(before_command && text == "-O" && command_flag(next).is_some())
                     });
             before_command &= text != "--";
             out.push(if renamed == text { arg } else { renamed.into() });
@@ -417,7 +438,10 @@ mod tests {
     use super::*;
 
     fn normalized(args: &[&str]) -> Vec<String> {
-        normalize(args.iter().map(OsString::from)).into_iter().map(|arg| arg.into_string().unwrap()).collect()
+        normalize(args.iter().map(OsString::from))
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect()
     }
 
     #[test]

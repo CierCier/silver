@@ -49,21 +49,14 @@ impl BuildManifest {
         read_root: impl Fn(&CacheKey) -> Option<Vec<Vec<u8>>>,
     ) -> Option<ReusedBuild> {
         let manifest = Self::decode(&store.get_manifest(key)?)?;
-        if !manifest
-            .inputs
-            .iter()
-            .all(|(path, fact)| fact.still_holds(path))
-        {
+        if !manifest.inputs.iter().all(|(path, fact)| fact.still_holds(path)) {
             return None;
         }
         let mut root_objects = Vec::new();
         for hash in &manifest.root_objects {
             root_objects.extend(read_root(&CacheKey::new("root", hash.clone()))?);
         }
-        Some(ReusedBuild {
-            manifest,
-            root_objects,
-        })
+        Some(ReusedBuild { manifest, root_objects })
     }
 
     /// `None` when a path is not UTF-8; such builds are not recorded.
@@ -118,9 +111,8 @@ mod tests {
         let source = dir.join("main.ag");
         std::fs::write(&source, "i32 main() { return 0; }").unwrap();
 
-        let content = InputFact::Content(crate::cache_store::Sha256::digest(
-            b"i32 main() { return 0; }",
-        ));
+        let content =
+            InputFact::Content(crate::cache_store::Sha256::digest(b"i32 main() { return 0; }"));
         assert!(content.still_holds(&source));
         std::fs::write(&source, "i32 main() { return 1; }").unwrap();
         assert!(!content.still_holds(&source));

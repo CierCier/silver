@@ -45,7 +45,9 @@ pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEd
             let value = text.strip_prefix(name)?.trim_start().strip_prefix('=')?;
             let from = statement.1 - value.len();
             let reads = file.index.names.iter().any(|used| {
-                from <= used.span.0 && used.span.1 <= statement.1 && file.text.slice(used.span) == name
+                from <= used.span.0
+                    && used.span.1 <= statement.1
+                    && file.text.slice(used.span) == name
             });
             if value.starts_with('=') || reads || !starts_line {
                 return None;
@@ -88,7 +90,11 @@ pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEd
             // Wrapping a declaration would hide it, a jump would change the
             // flow, and a second statement on the line would move too.
             let jumps = ["return", "break", "continue", "defer"];
-            if declares || !starts_line || !ends_line || jumps.iter().any(|jump| text.starts_with(jump)) {
+            if declares
+                || !starts_line
+                || !ends_line
+                || jumps.iter().any(|jump| text.starts_with(jump))
+            {
                 return None;
             }
             let guarded = format!("if ((i64){name} != 0) {{ {text} }}");

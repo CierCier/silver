@@ -1,8 +1,8 @@
 //! Answers requests from a snapshot. Runs on a worker thread.
 
 use lsp_types::{Position, Range, TextDocumentPositionParams, Url};
-use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use std::sync::Arc;
@@ -275,9 +275,8 @@ fn value(
             Ok(json!(features::implementations(resolver, offset, cancel)?))
         })?,
         "textDocument/references" => {
-            let include = params["context"]["includeDeclaration"]
-                .as_bool()
-                .ok_or(Failure::InvalidParams)?;
+            let include =
+                params["context"]["includeDeclaration"].as_bool().ok_or(Failure::InvalidParams)?;
             resolved(snapshot, params, |resolver, offset| {
                 Ok(json!(features::find_references(resolver, offset, include, cancel)?))
             })?
@@ -293,16 +292,15 @@ fn value(
             Ok(features::prepare_rename(resolver, offset))
         })?,
         "textDocument/rename" => {
-            let new_name =
-                params["newName"].as_str().ok_or(Failure::InvalidParams)?.to_string();
+            let new_name = params["newName"].as_str().ok_or(Failure::InvalidParams)?.to_string();
             resolved(snapshot, params, |resolver, offset| {
                 let changes = features::rename(resolver, offset, &new_name, cancel)?;
                 Ok(edits::workspace_edit(snapshot, client, changes))
             })?
         }
-        "textDocument/moniker" => resolved(snapshot, params, |resolver, offset| {
-            Ok(features::moniker(resolver, offset))
-        })?,
+        "textDocument/moniker" => {
+            resolved(snapshot, params, |resolver, offset| Ok(features::moniker(resolver, offset)))?
+        }
         "textDocument/completion" => {
             let trigger = params["context"]["triggerCharacter"].as_str().map(str::to_string);
             match at(snapshot, params)? {
@@ -318,11 +316,14 @@ fn value(
             None => json!({ "items": [] }),
         },
         "textDocument/signatureHelp" => match at(snapshot, params)? {
-            Some((file, offset)) => json!(completion::signature_help(snapshot, client, &file, offset)),
+            Some((file, offset)) => {
+                json!(completion::signature_help(snapshot, client, &file, offset))
+            }
             None => Value::Null,
         },
         "textDocument/documentSymbol" => {
-            let path = parse::<Url>(params["textDocument"]["uri"].clone()).map(|url| path_of(&url))?;
+            let path =
+                parse::<Url>(params["textDocument"]["uri"].clone()).map(|url| path_of(&url))?;
             match document(params)? {
                 Some(file) => features::document_symbols(snapshot, client, &file),
                 // On disk but not UTF-8 text.
@@ -339,7 +340,8 @@ fn value(
         }
         "textDocument/selectionRange" => selection(snapshot, params)?,
         "textDocument/inlayHint" => list(
-            ranged(params)?.map(|(file, span)| features::inlay_hints(&Resolver::new(snapshot, file), span)),
+            ranged(params)?
+                .map(|(file, span)| features::inlay_hints(&Resolver::new(snapshot, file), span)),
         ),
         "textDocument/semanticTokens/full"
         | "textDocument/semanticTokens/full/delta"
@@ -392,7 +394,10 @@ fn value(
         }
         "textDocument/rangeFormatting" => {
             let options = options(&params)?;
-            list(ranged(params)?.map(|(file, span)| format::range_edits(&file.text, &options, vec![span])))
+            list(
+                ranged(params)?
+                    .map(|(file, span)| format::range_edits(&file.text, &options, vec![span])),
+            )
         }
         "textDocument/rangesFormatting" => {
             let options = options(&params)?;
@@ -407,7 +412,10 @@ fn value(
         }
         "textDocument/onTypeFormatting" => {
             let options = options(&params)?;
-            list(at(snapshot, params)?.map(|(file, offset)| format::on_type_edits(&file.text, &options, offset)))
+            list(
+                at(snapshot, params)?
+                    .map(|(file, offset)| format::on_type_edits(&file.text, &options, offset)),
+            )
         }
         "textDocument/prepareCallHierarchy" => resolved(snapshot, params, |resolver, offset| {
             Ok(list_or_null(hierarchy::prepare_calls(resolver, offset)))
@@ -415,9 +423,13 @@ fn value(
         "textDocument/prepareTypeHierarchy" => resolved(snapshot, params, |resolver, offset| {
             Ok(list_or_null(hierarchy::prepare_types(resolver, offset)))
         })?,
-        "callHierarchy/incomingCalls" => json!(hierarchy::incoming(snapshot, &item(params)?, cancel)?),
+        "callHierarchy/incomingCalls" => {
+            json!(hierarchy::incoming(snapshot, &item(params)?, cancel)?)
+        }
         "callHierarchy/outgoingCalls" => json!(hierarchy::outgoing(snapshot, &item(params)?)?),
-        "typeHierarchy/supertypes" => json!(hierarchy::supertypes(snapshot, &item(params)?, cancel)?),
+        "typeHierarchy/supertypes" => {
+            json!(hierarchy::supertypes(snapshot, &item(params)?, cancel)?)
+        }
         "typeHierarchy/subtypes" => json!(hierarchy::subtypes(snapshot, &item(params)?, cancel)?),
         "workspace/willRenameFiles" => {
             let moves: Vec<(Url, Url)> = parse::<Moved>(params)?

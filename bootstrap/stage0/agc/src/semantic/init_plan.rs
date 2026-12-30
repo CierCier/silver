@@ -30,12 +30,7 @@ pub struct SpanId {
 
 impl From<Span> for SpanId {
     fn from(span: Span) -> Self {
-        Self {
-            file: span.file,
-            start: span.start,
-            end: span.end,
-            expansion: span.expansion,
-        }
+        Self { file: span.file, start: span.start, end: span.end, expansion: span.expansion }
     }
 }
 
@@ -231,8 +226,10 @@ impl OwnerLocalPlan {
             index = (node.first_child..node.first_child + node.child_count as usize)
                 .find(|&child| match self.nodes[child].place.projections.last() {
                     Some(super::place::Projection::Field(name)) => name == component,
-                    Some(super::place::Projection::TupleField(i)
-                        | super::place::Projection::ArrayElement(i)) => element == Some(*i),
+                    Some(
+                        super::place::Projection::TupleField(i)
+                        | super::place::Projection::ArrayElement(i),
+                    ) => element == Some(*i),
                     _ => false,
                 })
                 .ok_or_else(|| InitPlanError::MissingPlace(node.place.clone()))?;

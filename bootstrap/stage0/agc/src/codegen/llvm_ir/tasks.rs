@@ -65,11 +65,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expr.span,
             ));
         };
-        let ast::ExpressionKind::Call {
-            function,
-            arguments,
-        } = inner.kind.as_ref()
-        else {
+        let ast::ExpressionKind::Call { function, arguments } = inner.kind.as_ref() else {
             return Err(CodegenError::with_span(
                 "launch operand must be a call to a named function",
                 expr.span,
@@ -103,10 +99,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if !generics.is_empty() {
                 let type_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
                 let mangled = crate::semantic::monomorph::mangle_name(&fn_name, &type_args);
-                self.imported_function_links
-                    .get(&mangled)
-                    .cloned()
-                    .unwrap_or(mangled)
+                self.imported_function_links.get(&mangled).cloned().unwrap_or(mangled)
             } else {
                 self.imported_function_links
                     .get(&fn_name)
@@ -114,16 +107,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .unwrap_or_else(|| fn_name.clone())
             }
         } else {
-            self.imported_function_links
-                .get(&fn_name)
-                .cloned()
-                .unwrap_or_else(|| fn_name.clone())
+            self.imported_function_links.get(&fn_name).cloned().unwrap_or_else(|| fn_name.clone())
         };
         let callee = self.module.get_function(&llvm_name).ok_or_else(|| {
-            CodegenError::with_span(
-                format!("launch: unknown function `{fn_name}`"),
-                function.span,
-            )
+            CodegenError::with_span(format!("launch: unknown function `{fn_name}`"), function.span)
         })?;
         let signature = self
             .signature_for_name(&llvm_name)
@@ -170,21 +157,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let pack_size = target_data.get_store_size(&pack_struct);
 
         // Allocate the pack: mem_alloc_raw_impl(i64 size, i64 align) -> u8*.
-        let alloc_fn = self
-            .module
-            .get_function("mem_alloc_raw_impl")
-            .ok_or_else(|| {
-                CodegenError::with_span(
-                    "launch requires `import std.mem.alloc;` (mem_alloc_raw_impl)",
-                    expr.span,
-                )
-            })?;
+        let alloc_fn = self.module.get_function("mem_alloc_raw_impl").ok_or_else(|| {
+            CodegenError::with_span(
+                "launch requires `import std.mem.alloc;` (mem_alloc_raw_impl)",
+                expr.span,
+            )
+        })?;
         let size_val = self.context.i64_type().const_int(pack_size, false);
         let pack_align = target_data.get_abi_alignment(&pack_struct).max(16);
-        let align_val = self
-            .context
-            .i64_type()
-            .const_int(u64::from(pack_align), false);
+        let align_val = self.context.i64_type().const_int(u64::from(pack_align), false);
         let raw_pack = self
             .builder
             .build_call(alloc_fn, &[size_val.into(), align_val.into()], "pack.alloc")?
@@ -217,10 +198,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "pack.arg",
             )?;
             self.store_value(slot, casted)?;
-            if !matches!(
-                signature.params[index].kind.as_ref(),
-                ast::TypeKind::Reference(_)
-            ) {
+            if !matches!(signature.params[index].kind.as_ref(), ast::TypeKind::Reference(_)) {
                 self.clear_drop_flag_of(argument)?;
             }
         }
@@ -238,11 +216,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         )?;
 
         // __silver_launch[_scoped](void(i64) tramp, u8* pack) -> i64 (TaskRecord*).
-        let launch_symbol = if scoped {
-            "__silver_launch_scoped"
-        } else {
-            "__silver_launch"
-        };
+        let launch_symbol = if scoped { "__silver_launch_scoped" } else { "__silver_launch" };
         let launch_fn = self.module.get_function(launch_symbol).ok_or_else(|| {
             CodegenError::with_span(
                 "launch requires the thread runtime (`import std.sys.entry;`)",
@@ -251,11 +225,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         })?;
         let pack_u8 = self
             .builder
-            .build_bit_cast(
-                pack_ptr,
-                self.context.ptr_type(AddressSpace::default()),
-                "pack.u8",
-            )?
+            .build_bit_cast(pack_ptr, self.context.ptr_type(AddressSpace::default()), "pack.u8")?
             .into_pointer_value();
         let rec = self
             .builder
@@ -275,12 +245,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let parent = self.current_fn.ok_or_else(|| {
             CodegenError::with_span("launch: no enclosing function for cleanup", expr.span)
         })?;
-        let failed_bb = self
-            .context
-            .append_basic_block(parent, "task.spawn.cleanup");
+        let failed_bb = self.context.append_basic_block(parent, "task.spawn.cleanup");
         let ready_bb = self.context.append_basic_block(parent, "task.spawn.ready");
-        self.builder
-            .build_conditional_branch(is_null, failed_bb, ready_bb)?;
+        self.builder.build_conditional_branch(is_null, failed_bb, ready_bb)?;
 
         self.builder.position_at_end(failed_bb);
         for (index, param_ty) in signature.params.iter().enumerate() {
@@ -292,17 +259,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?;
             self.emit_drop_glue_at_pointer(param_ty, slot)?;
         }
-        let free_fn = self
-            .module
-            .get_function("mem_free_raw_impl")
-            .ok_or_else(|| {
-                CodegenError::with_span(
-                    "launch failure cleanup requires `mem_free_raw_impl`",
-                    expr.span,
-                )
-            })?;
-        self.builder
-            .build_call(free_fn, &[pack_u8.into()], "task.failed.pack.free")?;
+        let free_fn = self.module.get_function("mem_free_raw_impl").ok_or_else(|| {
+            CodegenError::with_span(
+                "launch failure cleanup requires `mem_free_raw_impl`",
+                expr.span,
+            )
+        })?;
+        self.builder.build_call(free_fn, &[pack_u8.into()], "task.failed.pack.free")?;
         self.builder.build_unconditional_branch(ready_bb)?;
         self.builder.position_at_end(ready_bb);
         Ok(rec.into())
@@ -336,22 +299,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.consume_waited_handle(inner)?;
         let zero = self.context.i64_type().const_zero();
         let is_null =
-            self.builder
-                .build_int_compare(IntPredicate::EQ, handle_int, zero, "task.null")?;
+            self.builder.build_int_compare(IntPredicate::EQ, handle_int, zero, "task.null")?;
 
         let null_bb = self.context.append_basic_block(parent, "wait.null");
         let join_bb = self.context.append_basic_block(parent, "wait.join");
         let after_bb = self.context.append_basic_block(parent, "wait.after");
-        self.builder
-            .build_conditional_branch(is_null, null_bb, join_bb)?;
+        self.builder.build_conditional_branch(is_null, null_bb, join_bb)?;
 
         // Null task (spawn failure): there is no result to return, so abort.
         let result_ty_owned = result_ty.clone();
         self.builder.position_at_end(null_bb);
-        let not_started = self
-            .module
-            .get_function("__silver_task_not_started")
-            .ok_or_else(|| {
+        let not_started =
+            self.module.get_function("__silver_task_not_started").ok_or_else(|| {
                 CodegenError::with_span(
                     "wait requires the thread runtime (`import std.sys.entry;`)",
                     expr.span,
@@ -362,21 +321,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         // Live task: __silver_wait_done(task) -> u8* pack, read the result,
         // then free the pack.
-        let wait_done = self
-            .module
-            .get_function("__silver_wait_done")
-            .ok_or_else(|| {
-                CodegenError::with_span(
-                    "wait requires the thread runtime (`import std.sys.entry;`)",
-                    expr.span,
-                )
-            })?;
-        let free_fn = self
-            .module
-            .get_function("mem_free_raw_impl")
-            .ok_or_else(|| {
-                CodegenError::with_span("wait requires `import std.mem.alloc;`", expr.span)
-            })?;
+        let wait_done = self.module.get_function("__silver_wait_done").ok_or_else(|| {
+            CodegenError::with_span(
+                "wait requires the thread runtime (`import std.sys.entry;`)",
+                expr.span,
+            )
+        })?;
+        let free_fn = self.module.get_function("mem_free_raw_impl").ok_or_else(|| {
+            CodegenError::with_span("wait requires `import std.mem.alloc;`", expr.span)
+        })?;
         self.builder.position_at_end(join_bb);
         let pack_u8 = self
             .builder
@@ -390,9 +343,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let join_value = if result_is_void {
             None
         } else {
-            let result_struct = self
-                .context
-                .struct_type(&[self.lower_basic_type(&result_ty_owned)?], false);
+            let result_struct =
+                self.context.struct_type(&[self.lower_basic_type(&result_ty_owned)?], false);
             let pack_ptr = self
                 .builder
                 .build_bit_cast(
@@ -401,22 +353,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     "task.result.pack",
                 )?
                 .into_pointer_value();
-            let slot = self
-                .builder
-                .build_struct_gep(result_struct, pack_ptr, 0, "task.result")?;
+            let slot = self.builder.build_struct_gep(result_struct, pack_ptr, 0, "task.result")?;
             let loaded_ty = self.lower_basic_type(&result_ty_owned)?;
             let loaded = self.load_value(loaded_ty, slot, "wait.result")?;
             Some(loaded)
         };
-        self.builder
-            .build_call(free_fn, &[pack_u8.into()], "pack.free")?;
+        self.builder.build_call(free_fn, &[pack_u8.into()], "pack.free")?;
         self.builder.build_unconditional_branch(after_bb)?;
 
         self.builder.position_at_end(after_bb);
-        Ok(
-            join_value
-                .unwrap_or_else(|| self.context.i64_type().const_zero().as_basic_value_enum()),
-        )
+        Ok(join_value.unwrap_or_else(|| self.context.i64_type().const_zero().as_basic_value_enum()))
     }
 
     /// Emit the per-launch-site trampoline `void __silver_launch_tramp_N(i64 p)`.
@@ -434,13 +380,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let id = self.task_trampoline_counter;
         self.task_trampoline_counter += 1;
         let name = format!("__silver_launch_tramp_{id}");
-        let tramp_ty = self
-            .context
-            .void_type()
-            .fn_type(&[self.context.i64_type().into()], false);
-        let tramp = self
-            .module
-            .add_function(&name, tramp_ty, Some(Linkage::Internal));
+        let tramp_ty = self.context.void_type().fn_type(&[self.context.i64_type().into()], false);
+        let tramp = self.module.add_function(&name, tramp_ty, Some(Linkage::Internal));
         let entry = self.context.append_basic_block(tramp, "entry");
         let saved_block = self.builder.get_insert_block().ok_or_else(|| {
             CodegenError::with_span("launch: no active insert block for trampoline", *span)
@@ -468,16 +409,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "arg.ptr",
             )?;
             let arg_ty = self.lower_basic_type(param_ty)?;
-            args.push(Operand::Memory {
-                ptr: slot,
-                ty: arg_ty,
-            });
+            args.push(Operand::Memory { ptr: slot, ty: arg_ty });
         }
 
-        let result = if let Some(linkage) = signature
-            .linkage
-            .as_ref()
-            .filter(|l| !Self::internal_abi(Some(l)))
+        let result = if let Some(linkage) =
+            signature.linkage.as_ref().filter(|l| !Self::internal_abi(Some(l)))
         {
             // A foreign callee gets C-ABI arguments and, for a large struct
             // result, the hidden `sret` slot that `build_foreign_call` adds.
@@ -489,15 +425,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?;
             for ((arg, param_ty), slot) in args.into_iter().zip(&signature.params).zip(slots) {
                 let value = self.operand_value(arg, "arg")?;
-                values.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
-                    value,
-                    param_ty,
-                    linkage,
-                    slot,
-                )?));
+                values.push(BasicMetadataValueEnum::from(
+                    self.coerce_value_to_abi(value, param_ty, linkage, slot)?,
+                ));
             }
-            self.build_foreign_call(callee, Some(signature), values, "task.call")?
-                .1
+            self.build_foreign_call(callee, Some(signature), values, "task.call")?.1
         } else {
             self.build_internal_call(
                 Callee::Direct(callee),
@@ -512,9 +444,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let result = result.ok_or_else(|| {
                 CodegenError::with_span("launch: callee unexpectedly returned void", *span)
             })?;
-            let slot = self
-                .builder
-                .build_struct_gep(pack_struct, pack_ptr, 0, "result.ptr")?;
+            let slot = self.builder.build_struct_gep(pack_struct, pack_ptr, 0, "result.ptr")?;
             self.store_value(slot, result)?;
         }
         self.builder.build_return(None)?;
@@ -552,8 +482,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
         let (slot, _) = self.resolve_lvalue_ptr(operand)?;
-        self.builder
-            .build_store(slot, self.context.i64_type().const_zero())?;
+        self.builder.build_store(slot, self.context.i64_type().const_zero())?;
         self.clear_drop_flag_of(operand)
     }
 
@@ -569,40 +498,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// The runtime joins only a scoped task; a null or detached handle yields
     /// a null pack, so dropping it stays a no-op.
     pub(crate) fn task_drop_function(&mut self, result_ty: &ast::Type) -> CodegenResult<String> {
-        let name = format!(
-            "__silver_task_drop_{}",
-            Type::from_ast(result_ty).canonical_key()
-        );
+        let name = format!("__silver_task_drop_{}", Type::from_ast(result_ty).canonical_key());
         if self.module.get_function(&name).is_some() {
             return Ok(name);
         }
-        let join_fn = self
-            .module
-            .get_function("__silver_task_join_scoped")
-            .ok_or_else(|| {
-                CodegenError::with_span(
-                    "dropping a Task requires the thread runtime (`import std.sys.entry;`)",
-                    result_ty.span,
-                )
-            })?;
-        let free_fn = self
-            .module
-            .get_function("mem_free_raw_impl")
-            .ok_or_else(|| {
-                CodegenError::with_span(
-                    "dropping a Task requires `import std.mem.alloc;` (mem_free_raw_impl)",
-                    result_ty.span,
-                )
-            })?;
+        let join_fn = self.module.get_function("__silver_task_join_scoped").ok_or_else(|| {
+            CodegenError::with_span(
+                "dropping a Task requires the thread runtime (`import std.sys.entry;`)",
+                result_ty.span,
+            )
+        })?;
+        let free_fn = self.module.get_function("mem_free_raw_impl").ok_or_else(|| {
+            CodegenError::with_span(
+                "dropping a Task requires `import std.mem.alloc;` (mem_free_raw_impl)",
+                result_ty.span,
+            )
+        })?;
         let glue_error =
             |e: inkwell::builder::BuilderError| CodegenError::new(format!("task drop glue: {e}"));
 
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
         let function = self.module.add_function(
             &name,
-            self.context
-                .void_type()
-                .fn_type(&[pointer_ty.into()], false),
+            self.context.void_type().fn_type(&[pointer_ty.into()], false),
             Some(Linkage::Internal),
         );
         // The glue is emitted while another function body is open: park that
@@ -612,9 +530,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let saved_nested = std::mem::replace(&mut self.debug_nested, true);
 
         let entry = self.context.append_basic_block(function, "entry");
-        let joined_bb = self
-            .context
-            .append_basic_block(function, "task.drop.joined");
+        let joined_bb = self.context.append_basic_block(function, "task.drop.joined");
         let done_bb = self.context.append_basic_block(function, "task.drop.done");
         self.builder.position_at_end(entry);
         let slot = function
@@ -633,25 +549,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .basic()
             .ok_or_else(|| CodegenError::new("task drop glue: join returned void"))?
             .into_pointer_value();
-        let joined = self
-            .builder
-            .build_is_not_null(pack, "task.joined")
-            .map_err(glue_error)?;
-        self.builder
-            .build_conditional_branch(joined, joined_bb, done_bb)
-            .map_err(glue_error)?;
+        let joined = self.builder.build_is_not_null(pack, "task.joined").map_err(glue_error)?;
+        self.builder.build_conditional_branch(joined, joined_bb, done_bb).map_err(glue_error)?;
 
         self.builder.position_at_end(joined_bb);
         if !Self::ast_type_is_void(Some(result_ty)) {
             // The result sits at pack field 0, so the pack address is its address.
             self.emit_drop_glue_at_pointer(result_ty, pack)?;
         }
-        self.builder
-            .build_call(free_fn, &[pack.into()], "")
-            .map_err(glue_error)?;
-        self.builder
-            .build_unconditional_branch(done_bb)
-            .map_err(glue_error)?;
+        self.builder.build_call(free_fn, &[pack.into()], "").map_err(glue_error)?;
+        self.builder.build_unconditional_branch(done_bb).map_err(glue_error)?;
         self.builder.position_at_end(done_bb);
         self.builder.build_return(None).map_err(glue_error)?;
 

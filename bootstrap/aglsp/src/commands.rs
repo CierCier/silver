@@ -58,7 +58,11 @@ pub fn execute(
             if let Ok(selection) = serde_json::from_value::<Range>(argument(1)) {
                 shown["selection"] = json!(selection);
             }
-            Ok(if client.shows_documents { Answer::Show(shown) } else { Answer::Value(Value::Null) })
+            Ok(if client.shows_documents {
+                Answer::Show(shown)
+            } else {
+                Answer::Value(Value::Null)
+            })
         }
         SANITIZE => {
             let path = path_of(&url.ok_or(Failure::InvalidParams)?);

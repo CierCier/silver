@@ -39,10 +39,7 @@ use super::LlvmIrGenerator;
 #[derive(Clone, Copy)]
 pub(crate) enum Operand<'ctx> {
     Value(BasicValueEnum<'ctx>),
-    Memory {
-        ptr: PointerValue<'ctx>,
-        ty: BasicTypeEnum<'ctx>,
-    },
+    Memory { ptr: PointerValue<'ctx>, ty: BasicTypeEnum<'ctx> },
 }
 
 /// A struct that travels as SSA scalars: one or two int, float or pointer
@@ -164,10 +161,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             {
                 return None;
             }
-            let place = (
-                PointerValue::new(LLVMGetOperand(value, 0)),
-                LLVMGetAlignment(value),
-            );
+            let place = (PointerValue::new(LLVMGetOperand(value, 0)), LLVMGetAlignment(value));
             if self.stable_places.contains(&place.0) {
                 return Some(place);
             }
@@ -200,22 +194,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let field_ty = struct_ty
                     .get_field_type_at_index(index)
                     .ok_or(BuilderError::ExtractOutOfRange)?;
-                Ok((
-                    field_ty,
-                    self.builder.build_struct_gep(struct_ty, ptr, index, name)?,
-                ))
+                Ok((field_ty, self.builder.build_struct_gep(struct_ty, ptr, index, name)?))
             }
             BasicTypeEnum::ArrayType(array_ty) => {
                 let i32_ty = self.context.i32_type();
-                let indices = [
-                    i32_ty.const_zero(),
-                    i32_ty.const_int(u64::from(index), false),
-                ];
+                let indices = [i32_ty.const_zero(), i32_ty.const_int(u64::from(index), false)];
                 // SAFETY: callers pass an index below the array length.
-                let element = unsafe {
-                    self.builder
-                        .build_in_bounds_gep(array_ty, ptr, &indices, name)?
-                };
+                let element =
+                    unsafe { self.builder.build_in_bounds_gep(array_ty, ptr, &indices, name)? };
                 Ok((array_ty.get_element_type(), element))
             }
             _ => Err(BuilderError::ExtractOutOfRange),
@@ -307,8 +293,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             for index in 0..struct_ty.count_fields() {
                 let field = self.extract_field(value.into_struct_value(), index, "field")?;
                 let field_ptr =
-                    self.builder
-                        .build_struct_gep(struct_ty, ptr, index, "field.ptr")?;
+                    self.builder.build_struct_gep(struct_ty, ptr, index, "field.ptr")?;
                 self.store_value(field_ptr, field)?;
             }
             return Ok(());
@@ -318,10 +303,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let target_data = self.target_data();
         let align = target_data.get_abi_alignment(&ty);
-        let size = self
-            .context
-            .i64_type()
-            .const_int(target_data.get_abi_size(&ty), false);
+        let size = self.context.i64_type().const_int(target_data.get_abi_size(&ty), false);
         // SAFETY: `raw` is a live value of the module being built.
         if unsafe { !LLVMIsAConstant(raw).is_null() } {
             if unsafe { LLVMIsNull(raw) != 0 } {
@@ -345,8 +327,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // Places of one type are equal or disjoint, so `memcpy` is
             // exact; a self-assignment copies nothing.
             if source != ptr {
-                self.builder
-                    .build_memcpy(ptr, align, source, source_align.max(1), size)?;
+                self.builder.build_memcpy(ptr, align, source, source_align.max(1), size)?;
             }
             return Ok(());
         }
@@ -398,13 +379,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Operand::Memory { ptr, .. } => {
                 let target_data = self.target_data();
                 let align = target_data.get_abi_alignment(&ty);
-                let size = self
-                    .context
-                    .i64_type()
-                    .const_int(target_data.get_abi_size(&ty), false);
-                self.builder
-                    .build_memcpy(dest, align, ptr, align, size)
-                    .map(|_| ())
+                let size = self.context.i64_type().const_int(target_data.get_abi_size(&ty), false);
+                self.builder.build_memcpy(dest, align, ptr, align, size).map(|_| ())
             }
         }
     }

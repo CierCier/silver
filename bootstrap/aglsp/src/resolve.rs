@@ -60,7 +60,9 @@ pub fn member_owner(ty: &Type) -> String {
         Type::Optional { .. } => "Optional".to_string(),
         Type::Task(_) => "Task".to_string(),
         Type::Primitive(_) => ty.to_string(),
-        Type::Unit | Type::Never | Type::Function { .. } | Type::Null | Type::Unknown => String::new(),
+        Type::Unit | Type::Never | Type::Function { .. } | Type::Null | Type::Unknown => {
+            String::new()
+        }
     }
 }
 
@@ -69,7 +71,11 @@ impl<'a> Resolver<'a> {
         Self { snapshot, file, analysis: OnceCell::new(), visible: OnceCell::new() }
     }
 
-    pub fn with_analysis(snapshot: &'a Snapshot, file: Arc<SourceFile>, analysis: Arc<Analysis>) -> Self {
+    pub fn with_analysis(
+        snapshot: &'a Snapshot,
+        file: Arc<SourceFile>,
+        analysis: Arc<Analysis>,
+    ) -> Self {
         Self { snapshot, file, analysis: OnceCell::from(analysis), visible: OnceCell::new() }
     }
 
@@ -103,9 +109,8 @@ impl<'a> Resolver<'a> {
             Role::Member { receiver, call } => self.callee(*call, text).unwrap_or_else(|| {
                 let mut members = self.members_of(*receiver, text);
                 // A field and a method can share a name.
-                let is_wanted = |target: &Target| {
-                    (target.decl().kind == DeclKind::Method) == call.is_some()
-                };
+                let is_wanted =
+                    |target: &Target| (target.decl().kind == DeclKind::Method) == call.is_some();
                 if members.iter().any(is_wanted) {
                     members.retain(is_wanted);
                 }
@@ -115,9 +120,8 @@ impl<'a> Resolver<'a> {
                 self.callee(*call, text).unwrap_or_else(|| self.members(owner, text))
             }
             Role::LiteralField { literal, owner } => {
-                let owner = owner
-                    .clone()
-                    .or_else(|| self.analysis().types.get(literal).map(member_owner));
+                let owner =
+                    owner.clone().or_else(|| self.analysis().types.get(literal).map(member_owner));
                 owner.map(|owner| self.members(&owner, text)).unwrap_or_default()
             }
             Role::Variant { scrutinee } => self.members_of(*scrutinee, text),
@@ -132,7 +136,8 @@ impl<'a> Resolver<'a> {
                     .map_or(text, |(original, _)| original.as_str());
                 let mut found = self.exported(original);
                 let module: PathBuf = import.path.iter().collect();
-                let is_from = |target: &Target| target.file.path.with_extension("").ends_with(&module);
+                let is_from =
+                    |target: &Target| target.file.path.with_extension("").ends_with(&module);
                 // A package alias does not spell its file.
                 if found.iter().any(is_from) {
                     found.retain(is_from);
@@ -162,9 +167,10 @@ impl<'a> Resolver<'a> {
                     _ => return text,
                 }
             }
-            Role::StaticMember { arguments, .. } => {
-                arguments.iter().map(|argument| self.file.text.slice(*argument).to_string()).collect()
-            }
+            Role::StaticMember { arguments, .. } => arguments
+                .iter()
+                .map(|argument| self.file.text.slice(*argument).to_string())
+                .collect(),
             _ => return text,
         };
         let member = target.decl().span;
@@ -232,10 +238,10 @@ impl<'a> Resolver<'a> {
         let mut owner = owner.to_string();
         // An alias cycle is an error the checker reports.
         for _ in 0..MAX_ALIASES {
-            let aliased = self
-                .top_level(&owner, |kind| kind == DeclKind::TypeAlias)
-                .first()
-                .and_then(|alias| Some(base_name(alias.decl().signature.split_once('=')?.1.trim())));
+            let aliased =
+                self.top_level(&owner, |kind| kind == DeclKind::TypeAlias).first().and_then(
+                    |alias| Some(base_name(alias.decl().signature.split_once('=')?.1.trim())),
+                );
             match aliased {
                 Some(name) => owner = name,
                 None => break,
@@ -391,14 +397,16 @@ pub fn references(
             .iter()
             .flat_map(|file| &file.index.imports)
             .flat_map(|import| import.selection.iter().flatten());
-        let aliases = selections.filter(|(original, local)| *original == names[0] && local != original);
+        let aliases =
+            selections.filter(|(original, local)| *original == names[0] && local != original);
         let aliases: Vec<String> = aliases.map(|(_, local)| local.clone()).collect();
         names.extend(aliases);
     }
     candidates.retain(|file| names.iter().any(|name| file.text.content.contains(name)));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let found = parking_lot::Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism().map_or(2, |count| count.get() / 2).clamp(1, 8);
+    let workers =
+        std::thread::available_parallelism().map_or(2, |count| count.get() / 2).clamp(1, 8);
     std::thread::scope(|scope| {
         for _ in 0..workers.min(candidates.len()) {
             scope.spawn(|| {
@@ -407,7 +415,9 @@ pub fn references(
                     let Some(file) = candidates.get(index) else { return };
                     let uses = uses_in(snapshot, file, targets, &names);
                     let uses = uses.into_iter();
-                    found.lock().extend(uses.map(|(span, is_ambiguous)| (index, span, is_ambiguous)));
+                    found
+                        .lock()
+                        .extend(uses.map(|(span, is_ambiguous)| (index, span, is_ambiguous)));
                 }
             });
         }
@@ -475,9 +485,8 @@ pub fn family(snapshot: &Snapshot, resolver: &Resolver, targets: Vec<Target>) ->
     else {
         return targets;
     };
-    let is_trait = |name: &str| {
-        !resolver.top_level(name, |kind| kind == DeclKind::Trait).is_empty()
-    };
+    let is_trait =
+        |name: &str| !resolver.top_level(name, |kind| kind == DeclKind::Trait).is_empty();
     let Some(trait_name) = method
         .trait_name
         .clone()

@@ -6,7 +6,8 @@ use crate::attributes::validate_global_attributes;
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer::Span;
 use crate::module_artifact::{
-    ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
+    ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key, synthetic_generics,
+    synthetic_identifier,
 };
 use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
@@ -16,19 +17,18 @@ use crate::semantic::send_check::{self, DefView};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::traits::validate_traits_with_imports;
 use crate::types::{
-    StructAttrError, Type, TypeContext, TypeLayout, choose_enum_backing_type, is_bool, is_integer, is_numeric, is_string,
-    is_void, parse_struct_attributes, struct_layout,
+    StructAttrError, Type, TypeContext, TypeLayout, choose_enum_backing_type, is_bool, is_integer,
+    is_numeric, is_string, is_void, parse_struct_attributes, struct_layout,
 };
-
 
 mod access;
 mod aliases;
 mod bounds;
 mod callback_abi;
 mod calls;
+mod checked_math;
 mod lambda;
 mod matching;
-mod checked_math;
 mod numeric_cast;
 mod operators;
 mod overload;
@@ -80,7 +80,8 @@ pub(crate) fn check_main(program: &ast::Program, modules: &[ModuleArtifact]) -> 
                 || export.is_variadic
                 || !matches!(signature, Ok((params, Type::Primitive(ast::PrimitiveType::I32))) if params.is_empty())
             {
-                errors.push(Diagnostic::unlocated(msg::imported_main_signature(&module.module_path)));
+                errors
+                    .push(Diagnostic::unlocated(msg::imported_main_signature(&module.module_path)));
             }
         }
     }
@@ -109,11 +110,7 @@ fn is_mutex_type(ty: &Type) -> bool {
 /// a Mutex: its identifier when it is one, otherwise a generic description.
 fn shared_operand(left: &Type, right: &Type, expr: &ast::Expression) -> Option<String> {
     let is_mutex = is_mutex_type;
-    let ast::ExpressionKind::Binary {
-        left: left_expr,
-        right: right_expr,
-        ..
-    } = expr.kind.as_ref()
+    let ast::ExpressionKind::Binary { left: left_expr, right: right_expr, .. } = expr.kind.as_ref()
     else {
         return (is_mutex(left) || is_mutex(right)).then(|| "this value".to_string());
     };
@@ -142,7 +139,8 @@ fn lock_block_place(block: &ast::Block) -> Option<&ast::Expression> {
     if !guard_name.name.starts_with("__lock_") || !guard_name.name.ends_with("_guard") {
         return None;
     }
-    let ast::ExpressionKind::MethodCall { receiver, method, .. } = guard.initializer.as_ref()?.kind.as_ref()
+    let ast::ExpressionKind::MethodCall { receiver, method, .. } =
+        guard.initializer.as_ref()?.kind.as_ref()
     else {
         return None;
     };
@@ -493,9 +491,10 @@ impl FunctionSig {
 
 fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
     let type_bound = |predicate: &ast::WherePredicate| match predicate {
-        ast::WherePredicate::Type { bounded_type, bounds } => {
-            Some(TypeBoundPredicate { bounded: Type::from_ast(bounded_type), bounds: bounds.clone() })
-        }
+        ast::WherePredicate::Type { bounded_type, bounds } => Some(TypeBoundPredicate {
+            bounded: Type::from_ast(bounded_type),
+            bounds: bounds.clone(),
+        }),
         ast::WherePredicate::Lifetime { .. } => None,
     };
     predicates.iter().filter_map(type_bound).collect()
@@ -621,7 +620,8 @@ impl TypeChecker {
             .map(|(name, params)| (name.clone(), params.clone()))
             .collect::<Vec<_>>();
         let is_parameter = |name: &str| self.current_type_params.contains(name);
-        if let Err(message) = ast::apply_generic_defaults(&mut normalized, &defaults, &is_parameter) {
+        if let Err(message) = ast::apply_generic_defaults(&mut normalized, &defaults, &is_parameter)
+        {
             self.error(message, source.span);
         }
         Self::expand_imported_type_aliases(Type::from_ast(&normalized), &self.type_aliases)
@@ -701,20 +701,12 @@ impl TypeChecker {
         let mut analyzer = Analyzer::new();
         analyzer.inject_imported_modules(&self.imported_modules);
         for error in analyzer.analyze_program(program) {
-            self.errors.push(TypeError {
-                message: error.message,
-                span: error.span,
-            });
+            self.errors.push(TypeError { message: error.message, span: error.span });
         }
-        for trait_error in validate_traits_with_imports(
-            program,
-            &self.imported_traits,
-            &self.imported_modules,
-        ) {
-            self.errors.push(TypeError {
-                message: trait_error.message,
-                span: trait_error.span,
-            });
+        for trait_error in
+            validate_traits_with_imports(program, &self.imported_traits, &self.imported_modules)
+        {
+            self.errors.push(TypeError { message: trait_error.message, span: trait_error.span });
         }
         self.collect_known_types(program);
         self.known_types.extend(self.imported_types.iter().cloned());
@@ -772,10 +764,8 @@ impl TypeChecker {
                     }
                     if let Some(ref ret) = func.return_type {
                         let ret_ty = Type::from_ast(ret);
-                        if !matches!(
-                            ret_ty,
-                            Type::Unit | Type::Primitive(ast::PrimitiveType::Void)
-                        ) {
+                        if !matches!(ret_ty, Type::Unit | Type::Primitive(ast::PrimitiveType::Void))
+                        {
                             self.errors.push(TypeError {
                                 message: msg::test_fn_must_return_void(&func.name.name),
                                 span: ret.span,
@@ -787,8 +777,7 @@ impl TypeChecker {
                 self.const_literal_cache.clear();
             }
             if let ast::ItemKind::ExternFunction(_) = &item.kind {
-                self.errors
-                    .extend(Self::check_function_attributes(&item.attributes));
+                self.errors.extend(Self::check_function_attributes(&item.attributes));
             }
             if let ast::ItemKind::GlobalVariable(var) = &item.kind {
                 self.check_global_variable(program, var);
@@ -807,8 +796,7 @@ impl TypeChecker {
                 for impl_member in &impl_item.items {
                     match impl_member {
                         ast::ImplItemKind::Function(func) => {
-                            self.errors
-                                .extend(Self::check_function_attributes(&func.attributes));
+                            self.errors.extend(Self::check_function_attributes(&func.attributes));
                             self.check_impl_method(impl_item, &self_ty, func, &type_params);
                             self.const_literal_cache.clear();
                         }
@@ -829,7 +817,8 @@ impl TypeChecker {
         // Each request can lead to a deeper type (`W<W<S>>` from `W<S>`), which
         // the seen-set never stops. The lineage stops it, as in monomorphization.
         let found = std::mem::take(&mut self.monomorph_requests);
-        let mut pending: std::collections::VecDeque<_> = found.into_iter().map(|request| (None, request)).collect();
+        let mut pending: std::collections::VecDeque<_> =
+            found.into_iter().map(|request| (None, request)).collect();
         let mut requests = Vec::new();
         let mut seen = HashSet::default();
         let mut lineage = Lineage::default();
@@ -845,23 +834,12 @@ impl TypeChecker {
                 }
             };
             match &request {
-                MonomorphRequest::Function {
-                    source,
-                    mapping,
-                    call_span,
-                    ..
-                } => {
+                MonomorphRequest::Function { source, mapping, call_span, .. } => {
                     let key = Self::free_fn_key(source);
                     self.check_implicit_guards(&key, mapping, *call_span);
                     self.check_implicit_method_guards(&key, mapping, *call_span);
                 }
-                MonomorphRequest::ImplMethod {
-                    impl_item,
-                    method,
-                    mapping,
-                    call_span,
-                    ..
-                } => {
+                MonomorphRequest::ImplMethod { impl_item, method, mapping, call_span, .. } => {
                     let key = method_declaration(impl_item, method);
                     self.check_implicit_guards(&key, mapping, *call_span);
                     self.check_implicit_method_guards(&key, mapping, *call_span);
@@ -914,10 +892,7 @@ impl TypeChecker {
     }
 
     fn ingest_module(&mut self, index: usize, module: &ModuleArtifact) {
-        if !self
-            .imported_source_hashes
-            .insert(module.source_hash_fnv1a64)
-        {
+        if !self.imported_source_hashes.insert(module.source_hash_fnv1a64) {
             return;
         }
         for export in &module.exports {
@@ -934,7 +909,9 @@ impl TypeChecker {
                     }
                 }
                 ExportKind::TypeAlias => {
-                    if let Some(Ok(ty)) = export.type_key.as_deref().map(ast_type_from_canonical_key) {
+                    if let Some(Ok(ty)) =
+                        export.type_key.as_deref().map(ast_type_from_canonical_key)
+                    {
                         self.type_aliases.insert(export.name.clone(), ty);
                     }
                 }
@@ -953,27 +930,24 @@ impl TypeChecker {
         else {
             return;
         };
-        self.imported_functions
-            .entry(export.name.clone())
-            .or_default()
-            .push(FunctionSig {
-                params: params.clone(),
-                return_type: return_type.clone(),
-                type_params: export.type_params.clone(),
-                bounds: Vec::new(),
-                source: Rc::new(ast::FunctionItem {
-                    name: synthetic_identifier(export.name.clone()),
-                    generics: synthetic_generics(&export.type_params),
-                    is_variadic: export.is_variadic,
-                    parameters: placeholder_parameters(&params),
-                    return_type: placeholder_return(&return_type),
-                    body: placeholder_body(),
-                }),
+        self.imported_functions.entry(export.name.clone()).or_default().push(FunctionSig {
+            params: params.clone(),
+            return_type: return_type.clone(),
+            type_params: export.type_params.clone(),
+            bounds: Vec::new(),
+            source: Rc::new(ast::FunctionItem {
+                name: synthetic_identifier(export.name.clone()),
+                generics: synthetic_generics(&export.type_params),
                 is_variadic: export.is_variadic,
-                is_imported: true,
-                visibility: ast::Visibility::Public,
-                declaring_files: Vec::new(),
-            });
+                parameters: placeholder_parameters(&params),
+                return_type: placeholder_return(&return_type),
+                body: placeholder_body(),
+            }),
+            is_variadic: export.is_variadic,
+            is_imported: true,
+            visibility: ast::Visibility::Public,
+            declaring_files: Vec::new(),
+        });
 
         let Some((owner_name, method_name)) = export.name.split_once("::") else {
             return;
@@ -1004,7 +978,9 @@ impl TypeChecker {
                         export
                             .impl_trait_args
                             .iter()
-                            .filter_map(|key| Type::from_canonical_key(key).ok().map(|ty| ty.to_ast()))
+                            .filter_map(|key| {
+                                Type::from_canonical_key(key).ok().map(|ty| ty.to_ast())
+                            })
                             .collect()
                     }),
                     assoc_bindings: Vec::new(),
@@ -1032,10 +1008,7 @@ impl TypeChecker {
         };
         let symbol_id = (self.method_symbols.len() + 100_000 + self.methods.len()) as u64;
         self.method_symbols.insert(symbol_id, method_sig);
-        self.methods
-            .entry((owner_key, method_name.to_string()))
-            .or_default()
-            .push(symbol_id);
+        self.methods.entry((owner_key, method_name.to_string())).or_default().push(symbol_id);
     }
 
     /// A receiver is a first parameter naming the owner itself (by value,
@@ -1048,9 +1021,7 @@ impl TypeChecker {
             Some(first) if first == owner => ast::MethodKind::InstanceValue,
             Some(
                 Type::Pointer { inner, is_mutable, .. } | Type::Reference { inner, is_mutable },
-            ) if **inner == *owner => ast::MethodKind::InstancePointer {
-                is_mutable: *is_mutable,
-            },
+            ) if **inner == *owner => ast::MethodKind::InstancePointer { is_mutable: *is_mutable },
             _ => ast::MethodKind::Static,
         }
     }
@@ -1082,9 +1053,7 @@ impl TypeChecker {
                     private_fields,
                     thread_safe: export.thread_safe,
                     packed: export.layout.is_some_and(|layout| layout.packed),
-                    aligned: export
-                        .layout
-                        .is_some_and(|layout| layout.declared_align.is_some()),
+                    aligned: export.layout.is_some_and(|layout| layout.declared_align.is_some()),
                     module: Some(module),
                 },
             );
@@ -1120,13 +1089,7 @@ impl TypeChecker {
                     .map(|key| ast_type_from_canonical_key(key))
                     .collect::<Result<_, _>>()
                     .unwrap_or_default();
-                (
-                    variant.name.clone(),
-                    VariantInfo {
-                        payload,
-                        value: variant.value,
-                    },
-                )
+                (variant.name.clone(), VariantInfo { payload, value: variant.value })
             })
             .collect();
         self.register_enum_layout(&export.name, &backing_type);
@@ -1147,10 +1110,7 @@ impl TypeChecker {
                 let symbol_key = format!("imported::{name}::{index}");
                 let symbol_id = table.intern(symbol_key.clone());
                 self.function_symbols.insert(symbol_id, sig.clone());
-                self.functions
-                    .entry(name.clone())
-                    .or_default()
-                    .push(symbol_id);
+                self.functions.entry(name.clone()).or_default().push(symbol_id);
             }
         }
     }
@@ -1159,17 +1119,16 @@ impl TypeChecker {
         for item in &program.items {
             match &item.kind {
                 ast::ItemKind::TypeAlias(alias) => {
-                    self.type_aliases
-                        .insert(alias.name.name.clone(), alias.type_def.clone());
+                    self.type_aliases.insert(alias.name.name.clone(), alias.type_def.clone());
                 }
                 ast::ItemKind::Struct(struct_item) => {
                     self.known_types.insert(struct_item.name.name.clone());
-                    let type_params = Self::type_param_names(struct_item.generics.as_ref()).collect();
-                    self.generic_defaults
-                        .insert(
-                            struct_item.name.name.clone(),
-                            Self::type_param_defaults(struct_item.generics.as_ref()),
-                        );
+                    let type_params =
+                        Self::type_param_names(struct_item.generics.as_ref()).collect();
+                    self.generic_defaults.insert(
+                        struct_item.name.name.clone(),
+                        Self::type_param_defaults(struct_item.generics.as_ref()),
+                    );
                     let fields = struct_item
                         .fields
                         .iter()
@@ -1208,8 +1167,10 @@ impl TypeChecker {
                     );
                 }
                 ast::ItemKind::Enum(enum_item) => {
-                    self.generic_defaults
-                        .insert(enum_item.name.name.clone(), Self::type_param_defaults(enum_item.generics.as_ref()));
+                    self.generic_defaults.insert(
+                        enum_item.name.name.clone(),
+                        Self::type_param_defaults(enum_item.generics.as_ref()),
+                    );
                     self.known_types.insert(enum_item.name.name.clone());
                     if let Some(enum_def) = self.build_enum_def(enum_item) {
                         self.register_enum_layout(&enum_item.name.name, &enum_def.backing_type);
@@ -1255,13 +1216,8 @@ impl TypeChecker {
                     .iter()
                     .filter_map(|bound| {
                         let name = bound.trait_ref.path.last()?.name.clone();
-                        let args = bound
-                            .trait_ref
-                            .generics
-                            .iter()
-                            .flatten()
-                            .map(Type::from_ast)
-                            .collect();
+                        let args =
+                            bound.trait_ref.generics.iter().flatten().map(Type::from_ast).collect();
                         Some((name, args))
                     })
                     .collect();
@@ -1281,11 +1237,7 @@ impl TypeChecker {
         let Some(trait_ref) = &impl_item.trait_ref else {
             return;
         };
-        let name = trait_ref
-            .path
-            .last()
-            .map(|id| id.name.clone())
-            .unwrap_or_default();
+        let name = trait_ref.path.last().map(|id| id.name.clone()).unwrap_or_default();
         if name.is_empty() {
             return;
         }
@@ -1324,18 +1276,13 @@ impl TypeChecker {
                 })
                 .collect(),
         };
-        self.source_trait_impls
-            .entry(name.clone())
-            .or_default()
-            .push(implementation);
+        self.source_trait_impls.entry(name.clone()).or_default().push(implementation);
         // Record the Drop-owner base name for generic templates too.
         // Only a struct or enum is a known type here; a type parameter
         // (`impl<T> Drop for T`) or a trait is not.
         if name == "Drop" {
             match impl_item.self_type.kind.as_ref() {
-                ast::TypeKind::Named(named)
-                    if self.known_types.contains(&named.path[0].name) =>
-                {
+                ast::TypeKind::Named(named) if self.known_types.contains(&named.path[0].name) => {
                     self.drop_owner_bases.insert(named.path[0].name.clone());
                 }
                 _ => self.error(
@@ -1347,7 +1294,9 @@ impl TypeChecker {
                 .items
                 .iter()
                 .filter_map(|item| match item {
-                    ast::ImplItemKind::Function(func) if func.name.name == "drop" => Some(func.as_ref()),
+                    ast::ImplItemKind::Function(func) if func.name.name == "drop" => {
+                        Some(func.as_ref())
+                    }
                     _ => None,
                 })
                 .collect();
@@ -1356,7 +1305,10 @@ impl TypeChecker {
             } else {
                 for func in drop_methods {
                     let returns_void = func.return_type.as_ref().is_none_or(|ret| {
-                        matches!(ret.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::Void))
+                        matches!(
+                            ret.kind.as_ref(),
+                            ast::TypeKind::Primitive(ast::PrimitiveType::Void)
+                        )
                     });
                     let valid = matches!(
                         func.method_kind,
@@ -1443,11 +1395,7 @@ impl TypeChecker {
 
     fn impl_type_parameters(impl_item: &ast::ImplItem) -> Vec<String> {
         let explicit: Vec<_> = Self::type_param_names(impl_item.generics.as_ref()).collect();
-        if explicit.is_empty() {
-            impl_item.implicit_type_params.clone()
-        } else {
-            explicit
-        }
+        if explicit.is_empty() { impl_item.implicit_type_params.clone() } else { explicit }
     }
 
     /// True if `ty` owns resources (base implements Drop). TODO(Phase 5): centralize via `type_properties::{is_copy,needs_drop}`.
@@ -1503,7 +1451,9 @@ impl TypeChecker {
             .collect()
     }
 
-    pub(crate) fn type_param_names(generics: Option<&ast::Generics>) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn type_param_names(
+        generics: Option<&ast::Generics>,
+    ) -> impl Iterator<Item = String> + '_ {
         generics.into_iter().flat_map(|generics| &generics.params).filter_map(|param| match param {
             ast::GenericParam::Type(param) => Some(param.name.name.clone()),
             _ => None,
@@ -1519,8 +1469,13 @@ impl TypeChecker {
         self.end_body();
     }
 
-    fn check_impl_method(&mut self, impl_item: &ast::ImplItem, self_ty: &Type, func: &ast::ImplFunction,
-                         impl_type_params: &HashSet<String>) {
+    fn check_impl_method(
+        &mut self,
+        impl_item: &ast::ImplItem,
+        self_ty: &Type,
+        func: &ast::ImplFunction,
+        impl_type_params: &HashSet<String>,
+    ) {
         self.check_built_in_conflict(self_ty, &func.name);
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
@@ -1536,8 +1491,12 @@ impl TypeChecker {
         self.end_body();
     }
 
-    fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
-                       impl_type_params: &HashSet<String>) {
+    fn check_impl_cast(
+        &mut self,
+        self_ty: &Type,
+        cast: &ast::ImplCast,
+        impl_type_params: &HashSet<String>,
+    ) {
         let operand = match cast.parameters.as_slice() {
             [operand] => self.substitute_self_type(&Type::from_ast(&operand.param_type), self_ty),
             _ => Type::Unknown,
@@ -1566,11 +1525,8 @@ impl TypeChecker {
         body: &ast::Block,
         self_ty: Option<&Type>,
     ) {
-        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
-            parameters,
-            return_type,
-            body,
-        ));
+        self.current_function =
+            Some(crate::semantic::init_plan::FunctionId::for_body(parameters, return_type, body));
         self.current_implicit_reqs = Vec::new();
         self.current_implicit_method_reqs = Vec::new();
         let resolve = |checker: &Self, source: &ast::Type| match self_ty {
@@ -1587,9 +1543,7 @@ impl TypeChecker {
         for param in parameters {
             let mut param_type = resolve(self, &param.param_type);
             if param.is_variadic {
-                param_type = Type::Slice {
-                    element: Box::new(param_type),
-                };
+                param_type = Type::Slice { element: Box::new(param_type) };
             }
             self.reject_plain_void_value_type(&param_type, param.param_type.span);
             self.reject_wasm_extended_float(&param_type, param.param_type.span);
@@ -1619,11 +1573,9 @@ impl TypeChecker {
             | ast::StatementKind::Continue => true,
             ast::StatementKind::Block(block) => Self::block_diverges(block),
             ast::StatementKind::Expression(expr) => match expr.kind.as_ref() {
-                ast::ExpressionKind::If {
-                    then_branch,
-                    else_branch: Some(else_branch),
-                    ..
-                } => Self::block_diverges(then_branch) && Self::block_diverges(else_branch),
+                ast::ExpressionKind::If { then_branch, else_branch: Some(else_branch), .. } => {
+                    Self::block_diverges(then_branch) && Self::block_diverges(else_branch)
+                }
                 ast::ExpressionKind::Block(block) => Self::block_diverges(block),
                 _ => false,
             },
@@ -1704,11 +1656,7 @@ impl TypeChecker {
                     Some(Type::Unit) => self.check_discarded(expr),
                     _ => self.check_expr(expr, expected),
                 };
-                if Self::stmt_diverges(last) {
-                    Type::Never
-                } else {
-                    expr_ty
-                }
+                if Self::stmt_diverges(last) { Type::Never } else { expr_ty }
             }
             // Diverging statements — control flow never reaches the merge point.
             ast::StatementKind::Return(_)
@@ -1719,11 +1667,7 @@ impl TypeChecker {
             }
             _ => {
                 self.check_statement(last);
-                if Self::stmt_diverges(last) {
-                    Type::Never
-                } else {
-                    Type::Unit
-                }
+                if Self::stmt_diverges(last) { Type::Never } else { Type::Unit }
             }
         };
         self.pop_scope();
@@ -1821,11 +1765,9 @@ impl TypeChecker {
                 self.error(msg::VOID_FUNC_CANNOT_RETURN_VALUE, init.span);
                 return;
             }
-            self.inferred_lets.insert(
-                site_key(span),
-                (inferred.clone(), let_stmt.pattern.span),
-            );
-            let is_borrow = matches!(inferred, Type::Pointer { .. }) && self.raw_pointer(init).is_none();
+            self.inferred_lets.insert(site_key(span), (inferred.clone(), let_stmt.pattern.span));
+            let is_borrow =
+                matches!(inferred, Type::Pointer { .. }) && self.raw_pointer(init).is_none();
             self.bind_let_pattern(let_stmt, inferred);
             if let ast::PatternKind::Identifier(name) = &let_stmt.pattern.kind
                 && let Some(scope) = self.borrowed_vars.last_mut().filter(|_| is_borrow)
@@ -1845,13 +1787,17 @@ impl TypeChecker {
                     let place_type = self.check_expr(place, None);
                     // `.lock()` reaches a Mutex through a reference or a pointer.
                     let value_type = match &place_type {
-                        Type::Reference { inner, .. } | Type::Pointer { inner, .. } => inner.as_ref(),
+                        Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
+                            inner.as_ref()
+                        }
                         other => other,
                     };
                     if !is_mutex_type(value_type) {
                         if !matches!(value_type, Type::Unknown) {
-                            let place_name = place_text(place)
-                                .map_or_else(|| "this value".to_string(), |text| format!("`{text}`"));
+                            let place_name = place_text(place).map_or_else(
+                                || "this value".to_string(),
+                                |text| format!("`{text}`"),
+                            );
                             self.error(msg::lock_needs_shared(&place_name, value_type), place.span);
                         }
                         return;
@@ -1871,19 +1817,27 @@ impl TypeChecker {
                 }
                 if !self.lambdas.frames.is_empty() {
                     let expected = self.current_return.clone();
-                    let found = value.as_ref().map(|value| {
-                        let found = self.check_expr(value, expected.as_ref());
-                        let found = if expected.is_none() { lambda::as_reference(value, found) } else { found };
-                        // Without an expected type, the first `return` decides.
-                        let first = self.lambdas.frames.last().and_then(|frame| frame.returns.first());
-                        if let Some(result) = expected.clone().or_else(|| first.cloned()) {
-                            self.record_implicit_cast(value, &found, &result);
-                        }
-                        if !self.type_is_copy(&found) {
-                            self.consume_capture(value);
-                        }
-                        found
-                    }).unwrap_or(Type::Unit);
+                    let found = value
+                        .as_ref()
+                        .map(|value| {
+                            let found = self.check_expr(value, expected.as_ref());
+                            let found = if expected.is_none() {
+                                lambda::as_reference(value, found)
+                            } else {
+                                found
+                            };
+                            // Without an expected type, the first `return` decides.
+                            let first =
+                                self.lambdas.frames.last().and_then(|frame| frame.returns.first());
+                            if let Some(result) = expected.clone().or_else(|| first.cloned()) {
+                                self.record_implicit_cast(value, &found, &result);
+                            }
+                            if !self.type_is_copy(&found) {
+                                self.consume_capture(value);
+                            }
+                            found
+                        })
+                        .unwrap_or(Type::Unit);
                     if let Some(frame) = self.lambdas.frames.last_mut() {
                         frame.returns.push(found);
                     }
@@ -2058,7 +2012,8 @@ impl TypeChecker {
     fn as_else_if_arm(else_branch: Option<&ast::Block>) -> Option<ElseIfArm<'_>> {
         if let [ast::Statement { kind: ast::StatementKind::Expression(next), .. }] =
             else_branch?.statements.as_slice()
-            && let ast::ExpressionKind::If { condition, then_branch, else_branch } = next.kind.as_ref()
+            && let ast::ExpressionKind::If { condition, then_branch, else_branch } =
+                next.kind.as_ref()
         {
             return Some(ElseIfArm {
                 expression: next,
@@ -2136,7 +2091,9 @@ impl TypeChecker {
                                 return_type: Box::new(sig.return_type.clone()),
                             };
                         }
-                        if let Some(sig) = syms.first().and_then(|sym| self.function_symbols.get(sym)) {
+                        if let Some(sig) =
+                            syms.first().and_then(|sym| self.function_symbols.get(sym))
+                        {
                             let fn_ty = Type::Function {
                                 params: sig.params.clone(),
                                 return_type: Box::new(sig.return_type.clone()),
@@ -2160,10 +2117,7 @@ impl TypeChecker {
                         };
                     }
                     let suggestion = self.identifier_suggestion(&ident.name);
-                    self.error(
-                        msg::unknown_identifier(&ident.name, &suggestion),
-                        ident.span,
-                    );
+                    self.error(msg::unknown_identifier(&ident.name, &suggestion), ident.span);
                     Type::Unknown
                 }
             },
@@ -2171,7 +2125,9 @@ impl TypeChecker {
             ast::ExpressionKind::Unary { operator, operand } => {
                 self.check_unary(operator, operand, expr, expected)
             }
-            ast::ExpressionKind::Postfix { operator, operand } => self.check_postfix(operator, operand, expr.span),
+            ast::ExpressionKind::Postfix { operator, operand } => {
+                self.check_postfix(operator, operand, expr.span)
+            }
             ast::ExpressionKind::Binary { .. } => self.check_binary(expr, expected),
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
                 let ty = self.check_ternary(expr, condition, then_expr, else_expr, expected);
@@ -2180,12 +2136,10 @@ impl TypeChecker {
                 self.consume_capture(else_expr);
                 ty
             }
-            ast::ExpressionKind::UnwrapOr { value, fallback } => self.check_unwrap_or(value, fallback),
-            ast::ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
+            ast::ExpressionKind::UnwrapOr { value, fallback } => {
+                self.check_unwrap_or(value, fallback)
+            }
+            ast::ExpressionKind::If { condition, then_branch, else_branch } => {
                 // Check else-if chains iteratively. Statement-level chains
                 // nest If expressions (Silver has no If statement), and
                 // holding one check_expr frame per arm exhausts the 32-deep
@@ -2247,9 +2201,7 @@ impl TypeChecker {
                             );
                         }
                     }
-                    Type::Slice {
-                        element: element.clone(),
-                    }
+                    Type::Slice { element: element.clone() }
                 } else {
                     for element_expr in elements {
                         self.check_expr(element_expr, None);
@@ -2272,10 +2224,7 @@ impl TypeChecker {
                     .collect();
                 Type::Tuple(types)
             }
-            ast::ExpressionKind::Cast {
-                expression,
-                target_type,
-            } => {
+            ast::ExpressionKind::Cast { expression, target_type } => {
                 let to = Type::from_ast(target_type);
                 self.reject_wasm_extended_float(&to, target_type.span);
                 // `Ptr<Node>(null)`, `(Node*)null`, `(str)null` type `null` from the target.
@@ -2304,7 +2253,9 @@ impl TypeChecker {
                 }
                 to
             }
-            ast::ExpressionKind::Reference { expression, .. } => self.check_address_of(expr, expression),
+            ast::ExpressionKind::Reference { expression, .. } => {
+                self.check_address_of(expr, expression)
+            }
             ast::ExpressionKind::Move(inner) => self.check_move(expr, inner),
             ast::ExpressionKind::Comptime(inner) => self.check_expr(inner, None),
             ast::ExpressionKind::Launch(inner) => self.check_launch(inner),
@@ -2319,7 +2270,9 @@ impl TypeChecker {
                     }
                 }
             }
-            ast::ExpressionKind::Call { function, arguments } => self.check_call(expr, function, arguments, expected),
+            ast::ExpressionKind::Call { function, arguments } => {
+                self.check_call(expr, function, arguments, expected)
+            }
             ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
                 self.check_method_call(expr, receiver, method, arguments, expected)
             }
@@ -2328,8 +2281,12 @@ impl TypeChecker {
                 let bounds = [start.as_deref(), end.as_deref(), step.as_deref()];
                 self.check_slice(expr, object, bounds, expected)
             }
-            ast::ExpressionKind::FieldAccess { object, field } => self.check_field_access(object, field, expected),
-            ast::ExpressionKind::Match { expression, arms } => self.check_match(expr, expression, arms, expected),
+            ast::ExpressionKind::FieldAccess { object, field } => {
+                self.check_field_access(object, field, expected)
+            }
+            ast::ExpressionKind::Match { expression, arms } => {
+                self.check_match(expr, expression, arms, expected)
+            }
             ast::ExpressionKind::StructLiteral { .. } => {
                 self.error(
                     "struct literal expressions are not supported here; use a variable \
@@ -2379,25 +2336,17 @@ impl TypeChecker {
                         ];
                         let suggestion =
                             crate::diagnostics::suggestion_suffix(&name.name, known_macros);
-                        self.error(
-                            msg::unknown_builtin_macro(&name.name, &suggestion),
-                            expr.span,
-                        );
+                        self.error(msg::unknown_builtin_macro(&name.name, &suggestion), expr.span);
                         Type::Unknown
                     }
                 }
             }
-            ast::ExpressionKind::ForIn {
-                binding,
-                is_mutable,
-                iterable,
-                body,
-                mode,
-                ..
-            } => {
+            ast::ExpressionKind::ForIn { binding, is_mutable, iterable, body, mode, .. } => {
                 self.push_scope();
                 let item_ty = match iterable.kind.as_ref() {
-                    ast::ExpressionKind::Binary { left, operator, right } if operator.is_range() => {
+                    ast::ExpressionKind::Binary { left, operator, right }
+                        if operator.is_range() =>
+                    {
                         // Code generation counts from bound to bound, without
                         // a `Range`, so the range has the type of its bounds.
                         let element = self.check_range_bounds(left, right, None, iterable.span);
@@ -2411,7 +2360,8 @@ impl TypeChecker {
                             ast::IterAccessMode::ByConstPtr => "into_iter_const_ptr",
                         };
                         let iterable_ty = self.check_expr(iterable, None);
-                        let sequence_problem = if self.is_unaligned_sequence(iterable, &iterable_ty) {
+                        let sequence_problem = if self.is_unaligned_sequence(iterable, &iterable_ty)
+                        {
                             Some(msg::packed_field_view(&iterable_ty))
                         } else {
                             self.missing_slice_view(&iterable_ty, None)
@@ -2424,10 +2374,8 @@ impl TypeChecker {
                             return Type::Unit;
                         }
 
-                        let method_ident = ast::Identifier {
-                            name: method_name.to_string(),
-                            span: iterable.span,
-                        };
+                        let method_ident =
+                            ast::Identifier { name: method_name.to_string(), span: iterable.span };
                         let iterator_ty = self.resolve_method_overload(
                             &iterable_ty,
                             &method_ident,
@@ -2507,11 +2455,7 @@ impl TypeChecker {
                 }
                 Type::Primitive(ast::PrimitiveType::I64)
             }
-            ast::ExpressionKind::EnumVariant {
-                path,
-                variant,
-                fields,
-            } => {
+            ast::ExpressionKind::EnumVariant { path, variant, fields } => {
                 for field in fields {
                     self.check_expr(field, None);
                 }
@@ -2550,8 +2494,7 @@ impl TypeChecker {
                 }
             }
         };
-        self.expr_types
-            .insert((expr.span.start, expr.span.end), ty.to_string());
+        self.expr_types.insert((expr.span.start, expr.span.end), ty.to_string());
         self.record_lambda_type(expr, &ty);
         ty
     }
@@ -2584,11 +2527,7 @@ impl TypeChecker {
                         .variants
                         .values()
                         .map(|variant| {
-                            variant
-                                .payload
-                                .iter()
-                                .map(Type::from_ast)
-                                .collect::<Vec<_>>()
+                            variant.payload.iter().map(Type::from_ast).collect::<Vec<_>>()
                         })
                         .collect(),
                 });
@@ -2604,10 +2543,7 @@ impl TypeChecker {
             Type::Named { generics, .. } => {
                 let mut out = Vec::new();
                 for g in generics {
-                    if let Type::Named {
-                        path,
-                        generics: inner_gs,
-                    } = g
+                    if let Type::Named { path, generics: inner_gs } = g
                         && path.len() == 1
                         && inner_gs.is_empty()
                     {
@@ -2639,9 +2575,10 @@ impl TypeChecker {
             && matches!(object_ty.strip_refs(), Type::Named { path, .. }
                 if path.last().and_then(|name| self.struct_defs.get(name)).is_some_and(|def| def.packed));
         // Storage behind a pointer or a container's index has its own alignment.
-        let is_direct = matches!(object_ty, Type::Named { .. } | Type::Array { .. } | Type::Tuple(_))
-            && (matches!(place.kind.as_ref(), ast::ExpressionKind::FieldAccess { .. })
-                || !matches!(object_ty, Type::Named { .. }));
+        let is_direct =
+            matches!(object_ty, Type::Named { .. } | Type::Array { .. } | Type::Tuple(_))
+                && (matches!(place.kind.as_ref(), ast::ExpressionKind::FieldAccess { .. })
+                    || !matches!(object_ty, Type::Named { .. }));
         is_packed || (is_direct && self.is_in_packed(object))
     }
 
@@ -2655,41 +2592,53 @@ impl TypeChecker {
     }
 
     fn collect_functions(&mut self, program: &ast::Program, table: &mut CompilerSymbolTable) {
-        let extern_stub = |name: &ast::Identifier, signature: &ast::FunctionSignature| ast::FunctionItem {
-            name: name.clone(),
-            generics: None,
-            is_variadic: signature.is_variadic,
-            parameters: signature.parameters.clone(),
-            return_type: signature.return_type.clone(),
-            body: ast::Block {
-                statements: Vec::new(),
-                span: name.span,
-            },
-        };
+        let extern_stub =
+            |name: &ast::Identifier, signature: &ast::FunctionSignature| ast::FunctionItem {
+                name: name.clone(),
+                generics: None,
+                is_variadic: signature.is_variadic,
+                parameters: signature.parameters.clone(),
+                return_type: signature.return_type.clone(),
+                body: ast::Block { statements: Vec::new(), span: name.span },
+            };
         for item in &program.items {
             match &item.kind {
                 ast::ItemKind::Function(func) => {
                     let is_var = func.is_variadic || func.parameters.iter().any(|p| p.is_variadic);
-                    let synthetic = crate::semantic::monomorph::is_monomorph_instance(&item.attributes)
-                        || item.attributes.iter().any(|attr| {
-                            attr.name.name == crate::semantic::monomorph::MODULE_IMPORT_ATTR
-                        });
+                    let synthetic =
+                        crate::semantic::monomorph::is_monomorph_instance(&item.attributes)
+                            || item.attributes.iter().any(|attr| {
+                                attr.name.name == crate::semantic::monomorph::MODULE_IMPORT_ATTR
+                            });
                     // The const-generic resolver checked access before replacing the call.
-                    let visibility = if crate::semantic::monomorph::is_monomorph_instance(&item.attributes) {
-                        ast::Visibility::Public
-                    } else {
-                        item.visibility.clone()
-                    };
+                    let visibility =
+                        if crate::semantic::monomorph::is_monomorph_instance(&item.attributes) {
+                            ast::Visibility::Public
+                        } else {
+                            item.visibility.clone()
+                        };
                     self.collect_function_item(func, is_var, !synthetic, visibility, table);
                 }
                 ast::ItemKind::ExternFunction(func) => {
                     let stub = extern_stub(&func.name, &func.signature);
-                    self.collect_function_item(&stub, func.signature.is_variadic, false, item.visibility.clone(), table);
+                    self.collect_function_item(
+                        &stub,
+                        func.signature.is_variadic,
+                        false,
+                        item.visibility.clone(),
+                        table,
+                    );
                 }
                 ast::ItemKind::ExternBlock(block) => {
                     for func in &block.functions {
                         let stub = extern_stub(&func.name, &func.signature);
-                        self.collect_function_item(&stub, func.signature.is_variadic, false, item.visibility.clone(), table);
+                        self.collect_function_item(
+                            &stub,
+                            func.signature.is_variadic,
+                            false,
+                            item.visibility.clone(),
+                            table,
+                        );
                     }
                 }
                 _ => {}
@@ -2710,8 +2659,7 @@ impl TypeChecker {
             };
             for var in variables {
                 table.intern(format!("extern_var::{}", var.name.name));
-                self.extern_variables
-                    .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
+                self.extern_variables.insert(var.name.name.clone(), Type::from_ast(&var.var_type));
             }
         }
     }
@@ -2727,8 +2675,7 @@ impl TypeChecker {
             };
             let symbol_key = format!("global_var::{}", var.name.name);
             table.intern(symbol_key);
-            self.global_variables
-                .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
+            self.global_variables.insert(var.name.name.clone(), Type::from_ast(&var.var_type));
             if var.is_volatile {
                 self.volatile_globals.insert(var.name.name.clone());
             }
@@ -2752,10 +2699,10 @@ impl TypeChecker {
                 && !self.is_implicitly_castable(&init_type, &declared)
             {
                 self.error(
-                        msg::type_mismatch(&declared, &init_type)
-                            + &self.lossy_conversion_note(&init_type, &declared),
-                        init.span,
-                    );
+                    msg::type_mismatch(&declared, &init_type)
+                        + &self.lossy_conversion_note(&init_type, &declared),
+                    init.span,
+                );
             }
         }
     }
@@ -2775,11 +2722,7 @@ impl TypeChecker {
             .iter()
             .map(|param| Type::from_ast(&param.param_type))
             .collect::<Vec<_>>();
-        let return_type = func
-            .return_type
-            .as_ref()
-            .map(Type::from_ast)
-            .unwrap_or(Type::Unit);
+        let return_type = func.return_type.as_ref().map(Type::from_ast).unwrap_or(Type::Unit);
         if reject_duplicate
             && let Some(existing_ids) = self.functions.get(&func.name.name)
             && existing_ids.iter().any(|id| {
@@ -2792,10 +2735,7 @@ impl TypeChecker {
             })
         {
             self.error(
-                format!(
-                    "duplicate function '{}' with the same parameter types",
-                    func.name.name
-                ),
+                format!("duplicate function '{}' with the same parameter types", func.name.name),
                 func.name.span,
             );
             return;
@@ -2913,7 +2853,10 @@ impl TypeChecker {
                 // A negated literal never fits an unsigned type
                 // (`u8 x = -5`, `u128 x = -1` both error).
                 if negated || magnitude > max {
-                    self.error(msg::integer_literal_does_not_fit(negated, magnitude, expected_ty), *span);
+                    self.error(
+                        msg::integer_literal_does_not_fit(negated, magnitude, expected_ty),
+                        *span,
+                    );
                 }
                 return expected_ty.clone();
             }
@@ -2959,7 +2902,10 @@ impl TypeChecker {
                     }
                 };
                 if !fits {
-                    self.error(msg::integer_literal_does_not_fit(negated, magnitude, expected_ty), *span);
+                    self.error(
+                        msg::integer_literal_does_not_fit(negated, magnitude, expected_ty),
+                        *span,
+                    );
                 }
                 return expected_ty.clone();
             }
@@ -2976,7 +2922,9 @@ impl TypeChecker {
     /// Inclusive maximum for an unsigned integer primitive, or None.
     fn unsigned_prim_max(prim: &ast::PrimitiveType) -> Option<u128> {
         match Self::integer_layout(prim)? {
-            (bits, false) if !matches!(prim, ast::PrimitiveType::Char) => Some(u128::MAX >> (128 - bits)),
+            (bits, false) if !matches!(prim, ast::PrimitiveType::Char) => {
+                Some(u128::MAX >> (128 - bits))
+            }
             _ => None,
         }
     }
@@ -3015,13 +2963,19 @@ impl TypeChecker {
     /// Whether an integer literal has a minus sign, and its value without it.
     pub(crate) fn literal_sign_and_magnitude(expr: &ast::Expression) -> Option<(bool, u128)> {
         let (negated, literal) = match expr.kind.as_ref() {
-            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Minus, operand } => (true, operand.as_ref()),
-            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Plus, operand } => (false, operand.as_ref()),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Minus, operand } => {
+                (true, operand.as_ref())
+            }
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Plus, operand } => {
+                (false, operand.as_ref())
+            }
             _ => (false, expr),
         };
         match literal.kind.as_ref() {
             // A value above i128::MAX is stored as its bits.
-            ast::ExpressionKind::Literal(ast::Literal::Integer(bits)) => Some((negated, *bits as u128)),
+            ast::ExpressionKind::Literal(ast::Literal::Integer(bits)) => {
+                Some((negated, *bits as u128))
+            }
             _ => None,
         }
     }
@@ -3120,11 +3074,12 @@ impl TypeChecker {
         cache: &mut ConstLiteralCache,
     ) -> Option<Result<ConstValues, ConstFoldError>> {
         use ast::BinaryOperator as B;
-        let push_unique = |out: &mut Vec<ConstOutcome>, seen: &mut HashSet<ConstOutcome>, item: ConstOutcome| {
-            if seen.insert(item) {
-                out.push(item);
-            }
-        };
+        let push_unique =
+            |out: &mut Vec<ConstOutcome>, seen: &mut HashSet<ConstOutcome>, item: ConstOutcome| {
+                if seen.insert(item) {
+                    out.push(item);
+                }
+            };
         match expr.kind.as_ref() {
             // Magnitudes above i128::MAX are stored wrapped; the bits are the
             // magnitude.
@@ -3143,13 +3098,11 @@ impl TypeChecker {
             // `@size`/`@align` have no value until layout; the other `?:`
             // selections are still checked.
             ast::ExpressionKind::MacroCall { .. } if Self::is_layout_macro(expr) => {
-                Some(Ok(ConstValues {
-                    ternaries: 0,
-                    outcomes: vec![ConstOutcome::Undefined],
-                }))
+                Some(Ok(ConstValues { ternaries: 0, outcomes: vec![ConstOutcome::Undefined] }))
             }
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-                if let ast::ExpressionKind::Literal(ast::Literal::Bool(b)) = condition.kind.as_ref() {
+                if let ast::ExpressionKind::Literal(ast::Literal::Bool(b)) = condition.kind.as_ref()
+                {
                     let branch = if *b { then_expr } else { else_expr };
                     return Self::eval_const_literal_set(branch, prim, cache);
                 }
@@ -3167,17 +3120,15 @@ impl TypeChecker {
                 if ternaries >= 64 || (1u64 << ternaries) > CONST_MAX_CHOICES {
                     return Some(Err(ConstFoldError::TooManyBranches));
                 }
-                let mut outcomes = Vec::with_capacity(else_set.outcomes.len() + then_set.outcomes.len());
+                let mut outcomes =
+                    Vec::with_capacity(else_set.outcomes.len() + then_set.outcomes.len());
                 let mut seen = HashSet::default();
                 for item in else_set.outcomes.into_iter().chain(then_set.outcomes) {
                     push_unique(&mut outcomes, &mut seen, item);
                 }
                 Some(Ok(ConstValues { ternaries, outcomes }))
             }
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Minus,
-                operand,
-            } => {
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Minus, operand } => {
                 let set = match Self::eval_const_literal_set(operand, prim, cache)? {
                     Ok(set) => set,
                     Err(err) => return Some(Err(err)),
@@ -3193,16 +3144,12 @@ impl TypeChecker {
                 }
                 Some(Ok(ConstValues { ternaries: set.ternaries, outcomes }))
             }
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Plus,
-                operand,
-            } => Self::eval_const_literal_set(operand, prim, cache),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Plus, operand } => {
+                Self::eval_const_literal_set(operand, prim, cache)
+            }
             // `~v` flips the bits of v in the destination type, so v must
             // fit it: `u8 m = ~0x0F` is 0xF0, while `~300` has no u8 value.
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::BitwiseNot,
-                operand,
-            } => {
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::BitwiseNot, operand } => {
                 let prim = prim.filter(|p| Self::integer_layout(p).is_some())?;
                 let set = match Self::eval_const_literal_set(operand, Some(prim), cache)? {
                     Ok(set) => set,
@@ -3353,9 +3300,7 @@ impl TypeChecker {
             return Self::magnitude_fits_mantissa(value.mag, mantissa);
         }
         if matches!(prim, ast::PrimitiveType::Char) {
-            return !value.neg
-                && value.mag <= 0x10FFFF
-                && !(0xD800..=0xDFFF).contains(&value.mag);
+            return !value.neg && value.mag <= 0x10FFFF && !(0xD800..=0xDFFF).contains(&value.mag);
         }
         true
     }
@@ -3394,7 +3339,8 @@ impl TypeChecker {
         let Type::Primitive(prim) = ty else {
             return;
         };
-        match Self::const_literal_values_with_cache(expr, Some(prim), &mut self.const_literal_cache) {
+        match Self::const_literal_values_with_cache(expr, Some(prim), &mut self.const_literal_cache)
+        {
             Some(Ok(values)) => {
                 if let Some(value) = values.into_iter().find(|v| !Self::const_int_fits(prim, *v)) {
                     match value.to_i128() {
@@ -3405,7 +3351,9 @@ impl TypeChecker {
                 }
             }
             // The exact value is beyond every integer type.
-            Some(Err(ConstFoldError::Overflow)) => self.error(msg::constant_overflows(ty), expr.span),
+            Some(Err(ConstFoldError::Overflow)) => {
+                self.error(msg::constant_overflows(ty), expr.span)
+            }
             Some(Err(ConstFoldError::TooManyBranches)) => {
                 self.error(msg::constant_too_many_branches(ty), expr.span)
             }
@@ -3545,7 +3493,11 @@ impl TypeChecker {
 
     /// Whether the bounds that `method` has as a trait's default hold. Without
     /// them the type does not have the method.
-    pub fn default_applies(&self, method: &ast::ImplFunction, mapping: &HashMap<String, Type>) -> bool {
+    pub fn default_applies(
+        &self,
+        method: &ast::ImplFunction,
+        mapping: &HashMap<String, Type>,
+    ) -> bool {
         self.bounds_hold(&type_bounds(&method.body_bounds), mapping, 0)
     }
 
@@ -3586,7 +3538,9 @@ impl TypeChecker {
         for predicate in bounds {
             // An open parameter is no type yet, also when the caller has a
             // parameter of that name.
-            let is_open = |name: &str| type_params.iter().any(|param| param == name) && !mapping.contains_key(name);
+            let is_open = |name: &str| {
+                type_params.iter().any(|param| param == name) && !mapping.contains_key(name)
+            };
             if predicate.bounded.any(&|part| part.bare_name().is_some_and(is_open)) {
                 continue;
             }
@@ -3597,7 +3551,8 @@ impl TypeChecker {
                 // the call signature of the type `F` is mapped to (#217).
                 if let Some(signature) = crate::traits::callable_bound_signature(&bound.trait_ref) {
                     let found = self.callable_bound_of(&bounded);
-                    let Some(found) = found.or_else(|| Some(self.callable_signature(&bounded)?.0)) else {
+                    let Some(found) = found.or_else(|| Some(self.callable_signature(&bounded)?.0))
+                    else {
                         continue;
                     };
                     let expected = Type::from_ast(signature);
@@ -3616,7 +3571,8 @@ impl TypeChecker {
                     continue;
                 };
                 for (name, value) in &bound.trait_ref.assoc_bindings {
-                    let Some(found) = self.associated_type(&trait_name.name, &bounded, &name.name) else {
+                    let Some(found) = self.associated_type(&trait_name.name, &bounded, &name.name)
+                    else {
                         continue;
                     };
                     let value = Type::from_ast(value);
@@ -3639,7 +3595,9 @@ impl TypeChecker {
         if let Some(param) = ty.bare_name().filter(|name| self.current_bounds.contains_key(*name)) {
             return self.declared_associated_type(param, trait_name, assoc);
         }
-        self.is_concrete_type(ty).then(|| self.impl_associated_type(trait_name, ty, assoc)).flatten()
+        self.is_concrete_type(ty)
+            .then(|| self.impl_associated_type(trait_name, ty, assoc))
+            .flatten()
     }
 
     /// The type that `ty`'s impl of `trait_name` gives associated type
@@ -3648,8 +3606,12 @@ impl TypeChecker {
         self.source_trait_impls.get(trait_name)?.iter().find_map(|implementation| {
             let (_, definition) = implementation.associated.iter().find(|(n, _)| n == assoc)?;
             let mut mapping = HashMap::default();
-            if !self.infer_type_params(&implementation.owner, ty, &implementation.params, &mut mapping)
-                || implementation.owner.substitute(&mapping) != *ty
+            if !self.infer_type_params(
+                &implementation.owner,
+                ty,
+                &implementation.params,
+                &mut mapping,
+            ) || implementation.owner.substitute(&mapping) != *ty
             {
                 return None;
             }
@@ -3693,12 +3655,8 @@ impl TypeChecker {
                 continue;
             }
             for bound in &predicate.bounds {
-                let trait_name = bound
-                    .trait_ref
-                    .path
-                    .last()
-                    .map(|id| id.name.clone())
-                    .unwrap_or_default();
+                let trait_name =
+                    bound.trait_ref.path.last().map(|id| id.name.clone()).unwrap_or_default();
                 if trait_name.is_empty() {
                     continue;
                 }
@@ -3714,7 +3672,13 @@ impl TypeChecker {
                 let shown = || -> Vec<Type> {
                     let declared = bound.trait_ref.generics.iter().flatten().map(Type::from_ast);
                     let known = args.iter().zip(declared);
-                    known.map(|(arg, declared)| if arg.contains_unknown() { declared } else { arg.clone() }).collect()
+                    known
+                        .map(
+                            |(arg, declared)| {
+                                if arg.contains_unknown() { declared } else { arg.clone() }
+                            },
+                        )
+                        .collect()
                 };
                 if let Some(parameter) = &parameter {
                     if !self.has_trait_impl(&trait_name, &bounded, &args, 0) {
@@ -3740,10 +3704,13 @@ impl TypeChecker {
                     };
                     self.error(message, span);
                     ok = false;
-                } else if !has_impl && trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
+                } else if !has_impl && trait_name == crate::traits::BUILTIN_COPY && args.is_empty()
+                {
                     self.error(msg::bound_requires_copy(&bounded), span);
                     ok = false;
-                } else if !has_impl && let Some(missing) = self.alias_missing_trait(&trait_name, &bounded, &args) {
+                } else if !has_impl
+                    && let Some(missing) = self.alias_missing_trait(&trait_name, &bounded, &args)
+                {
                     let through = format!(" (through trait alias `{trait_name}`)");
                     let reason = msg::required_bound(callee, &predicate.bounded);
                     self.error(msg::unmet_bound(&bounded, &missing, &through, &reason), span);
@@ -3773,9 +3740,7 @@ impl TypeChecker {
         let indices: Vec<usize> = params
             .iter()
             .enumerate()
-            .filter(|(_, param)| {
-                self.lambda_borrows_in(&param.substitute(mapping)).is_some()
-            })
+            .filter(|(_, param)| self.lambda_borrows_in(&param.substitute(mapping)).is_some())
             .map(|(index, _)| index)
             .collect();
         (!indices.is_empty()).then_some((returned, indices))
@@ -3823,16 +3788,16 @@ impl TypeChecker {
     }
 
     fn mapping_is_concrete(&self, mapping: &HashMap<String, Type>, type_params: &[String]) -> bool {
-        type_params.iter().all(|param| {
-            mapping
-                .get(param)
-                .is_some_and(|ty| self.is_concrete_type(ty))
-        })
+        type_params
+            .iter()
+            .all(|param| mapping.get(param).is_some_and(|ty| self.is_concrete_type(ty)))
     }
 
     /// A type parameter in scope is not concrete, also if a type has its name.
     fn is_concrete_type(&self, ty: &Type) -> bool {
-        let is_open = |name: &String| self.current_type_params.contains(name) || !self.known_types.contains(name);
+        let is_open = |name: &String| {
+            self.current_type_params.contains(name) || !self.known_types.contains(name)
+        };
         !ty.any(&|part| match part {
             Type::Named { path, .. } => path.len() == 1 && is_open(&path[0]),
             part => *part == Type::Unknown,
@@ -3844,10 +3809,7 @@ impl TypeChecker {
     /// pass as a `char*` and a char store would write four bytes into a
     /// one-byte buffer.
     pub(crate) fn is_byte_element(ty: &Type) -> bool {
-        matches!(
-            ty,
-            Type::Primitive(ast::PrimitiveType::U8 | ast::PrimitiveType::I8)
-        )
+        matches!(ty, Type::Primitive(ast::PrimitiveType::U8 | ast::PrimitiveType::I8))
     }
 
     /// True when two distinct primitive pointees differ in layout: a value
@@ -3870,7 +3832,8 @@ impl TypeChecker {
                     Self::is_byte_element(expected_elem)
                 } else if path.last().map(|s| s.as_str()) == Some("Vec") && generics.len() == 1 {
                     self.slice_element_matches(expected_elem, &generics[0])
-                        || (Self::is_byte_element(expected_elem) && Self::is_byte_element(&generics[0]))
+                        || (Self::is_byte_element(expected_elem)
+                            && Self::is_byte_element(&generics[0]))
                 } else {
                     false
                 }
@@ -3899,20 +3862,17 @@ impl TypeChecker {
         match (expected, found) {
             (Type::Primitive(e), Type::Primitive(f)) => e == f,
             (Type::Tuple(e), Type::Tuple(f)) => {
-                e.len() == f.len()
-                    && e.iter().zip(f).all(|(e, f)| self.slice_element_matches(e, f))
+                e.len() == f.len() && e.iter().zip(f).all(|(e, f)| self.slice_element_matches(e, f))
             }
-            (
-                Type::Array { element: e, size: es },
-                Type::Array { element: f, size: fs },
-            ) => es == fs && self.slice_element_matches(e, f),
+            (Type::Array { element: e, size: es }, Type::Array { element: f, size: fs }) => {
+                es == fs && self.slice_element_matches(e, f)
+            }
             // Writable slice views are invariant in pointer mutability:
             // widening `T*` to `const T*` inside a slice would allow storing a
             // `const T*` into a `T*` slot.
-            (
-                Type::Pointer { is_mutable: false, .. },
-                Type::Pointer { is_mutable: true, .. },
-            ) => false,
+            (Type::Pointer { is_mutable: false, .. }, Type::Pointer { is_mutable: true, .. }) => {
+                false
+            }
             _ => self.is_assignable(expected, found),
         }
     }
@@ -3921,11 +3881,13 @@ impl TypeChecker {
     /// A `&T` borrows a value as it is, so no number in it is converted.
     fn lends_same_numbers(found: &Type, expected: &Type) -> bool {
         match (found, expected) {
-            (Type::Primitive(ast::PrimitiveType::Str), _) | (_, Type::Primitive(ast::PrimitiveType::Str)) => true,
+            (Type::Primitive(ast::PrimitiveType::Str), _)
+            | (_, Type::Primitive(ast::PrimitiveType::Str)) => true,
             (Type::Primitive(found), Type::Primitive(expected)) => found == expected,
-            (Type::Tuple(found), Type::Tuple(expected)) => {
-                found.iter().zip(expected).all(|(found, expected)| Self::lends_same_numbers(found, expected))
-            }
+            (Type::Tuple(found), Type::Tuple(expected)) => found
+                .iter()
+                .zip(expected)
+                .all(|(found, expected)| Self::lends_same_numbers(found, expected)),
             _ => true,
         }
     }
@@ -3934,9 +3896,8 @@ impl TypeChecker {
     /// reference to one.
     fn coerces_to_slice_view(&self, from: &Type, to: &Type) -> bool {
         let slice = match to {
-            Type::Reference { is_mutable: false, inner } | Type::Pointer { is_mutable: false, inner, .. } => {
-                inner.as_ref()
-            }
+            Type::Reference { is_mutable: false, inner }
+            | Type::Pointer { is_mutable: false, inner, .. } => inner.as_ref(),
             other => other,
         };
         matches!(slice, Type::Slice { element } if self.can_coerce_to_slice(from, element))
@@ -3952,9 +3913,7 @@ impl TypeChecker {
         }
         if let Type::Pointer { inner: e_inner, .. } | Type::Reference { inner: e_inner, .. } =
             expected
-            && let Type::Array {
-                element: f_elem, ..
-            } = found
+            && let Type::Array { element: f_elem, .. } = found
             && (e_inner == f_elem || self.slice_element_matches(e_inner, f_elem))
         {
             return true;
@@ -3968,11 +3927,7 @@ impl TypeChecker {
         let view_compatible = match (expected, found) {
             (
                 Type::Reference { inner: e_inner, .. },
-                Type::Pointer {
-                    inner: f_inner,
-                    is_volatile,
-                    ..
-                },
+                Type::Pointer { inner: f_inner, is_volatile, .. },
             ) => {
                 // Transparent reborrow (mirrors inference above): a pointer
                 // to a reference used as a reference dereferences through.
@@ -3983,51 +3938,25 @@ impl TypeChecker {
                     }
             }
             (
-                Type::Pointer {
-                    inner: e_inner,
-                    is_volatile,
-                    ..
-                },
+                Type::Pointer { inner: e_inner, is_volatile, .. },
                 Type::Reference { inner: f_inner, .. },
             ) => !is_volatile && e_inner == f_inner,
             // Mutable references coerce to immutable ones.
             (
-                Type::Reference {
-                    is_mutable,
-                    inner: e_inner,
-                },
-                Type::Reference {
-                    is_mutable: f_mut,
-                    inner: f_inner,
-                },
+                Type::Reference { is_mutable, inner: e_inner },
+                Type::Reference { is_mutable: f_mut, inner: f_inner },
             ) => (!*is_mutable || *f_mut) && e_inner == f_inner,
             (
-                Type::Pointer {
-                    is_mutable: false,
-                    is_volatile: to_vol,
-                    inner: to_inner,
-                },
-                Type::Pointer {
-                    is_mutable: true,
-                    is_volatile: from_vol,
-                    inner: from_inner,
-                },
+                Type::Pointer { is_mutable: false, is_volatile: to_vol, inner: to_inner },
+                Type::Pointer { is_mutable: true, is_volatile: from_vol, inner: from_inner },
             ) if to_inner == from_inner => !*to_vol && !*from_vol,
             // Byte pointers (u8*/i8*) convert implicitly; a mutable source
             // may become a const target, never the reverse. Volatile pointees
             // must not silently become plain pointers. `char*` is excluded:
             // a char is four bytes wide, so the pointers do not alias.
             (
-                Type::Pointer {
-                    is_mutable: to_mut,
-                    is_volatile: to_vol,
-                    inner: to_inner,
-                },
-                Type::Pointer {
-                    is_mutable: from_mut,
-                    is_volatile: from_vol,
-                    inner: from_inner,
-                },
+                Type::Pointer { is_mutable: to_mut, is_volatile: to_vol, inner: to_inner },
+                Type::Pointer { is_mutable: from_mut, is_volatile: from_vol, inner: from_inner },
             ) if Self::is_byte_element(to_inner.as_ref())
                 && Self::is_byte_element(from_inner.as_ref()) =>
             {
@@ -4049,8 +3978,7 @@ impl TypeChecker {
                 Self::is_byte_element(element.as_ref())
             }
             (Type::Pointer { inner, .. }, Type::Slice { element }) => {
-                Self::is_byte_element(inner.as_ref())
-                    && Self::is_byte_element(element.as_ref())
+                Self::is_byte_element(inner.as_ref()) && Self::is_byte_element(element.as_ref())
             }
             _ => false,
         };
@@ -4110,7 +4038,10 @@ impl TypeChecker {
         };
         let all = |expected: &[Type], found: &[Type], mapping: &mut HashMap<String, Type>| {
             expected.len() == found.len()
-                && expected.iter().zip(found).all(|(expected, found)| infer(expected, found, mapping))
+                && expected
+                    .iter()
+                    .zip(found)
+                    .all(|(expected, found)| infer(expected, found, mapping))
         };
         match (expected, found) {
             (Type::Array { element, size }, Type::Array { element: other, size: len }) => {
@@ -4135,9 +4066,9 @@ impl TypeChecker {
                 // argument types instead).
                 if generics.len() != found_generics.len() {
                     return found_generics.is_empty()
-                        && generics
-                            .iter()
-                            .all(|g| g.bare_name().is_some_and(|name| type_params.iter().any(|p| p == name)));
+                        && generics.iter().all(|g| {
+                            g.bare_name().is_some_and(|name| type_params.iter().any(|p| p == name))
+                        });
                 }
                 all(generics, found_generics, mapping)
             }
@@ -4163,9 +4094,20 @@ impl TypeChecker {
             }
             (
                 Type::Pointer { is_mutable, is_volatile, inner },
-                Type::Pointer { is_mutable: found_mut, is_volatile: found_volatile, inner: found_inner },
-            ) => is_mutable == found_mut && is_volatile == found_volatile && infer(inner, found_inner, mapping),
-            (Type::Slice { element }, Type::Slice { element: found } | Type::Array { element: found, .. })
+                Type::Pointer {
+                    is_mutable: found_mut,
+                    is_volatile: found_volatile,
+                    inner: found_inner,
+                },
+            ) => {
+                is_mutable == found_mut
+                    && is_volatile == found_volatile
+                    && infer(inner, found_inner, mapping)
+            }
+            (
+                Type::Slice { element },
+                Type::Slice { element: found } | Type::Array { element: found, .. },
+            )
             | (Type::Optional { inner: element }, Type::Optional { inner: found }) => {
                 infer(element, found, mapping)
             }
@@ -4177,7 +4119,9 @@ impl TypeChecker {
             (Type::Slice { .. }, Type::Reference { inner, .. } | Type::Pointer { inner, .. }) => {
                 infer(expected, inner, mapping)
             }
-            (Type::Reference { inner, .. }, found) if matches!(inner.as_ref(), Type::Slice { .. }) => {
+            (Type::Reference { inner, .. }, found)
+                if matches!(inner.as_ref(), Type::Slice { .. }) =>
+            {
                 infer(inner, found, mapping)
             }
             (
@@ -4197,9 +4141,7 @@ impl TypeChecker {
     pub(super) fn is_unchecked_domain_cast(&self, from: &Type, to: &Type) -> bool {
         if from == to
             || matches!(from, Type::Unknown)
-            || from
-                .bare_name()
-                .is_some_and(|name| self.current_type_params.contains(name))
+            || from.bare_name().is_some_and(|name| self.current_type_params.contains(name))
             || self.has_user_cast(from, to)
         {
             return false;
@@ -4217,7 +4159,8 @@ impl TypeChecker {
         }
         // `(T)0` in a generic body: each instance's concrete cast is checked
         // when it is monomorphized.
-        let is_type_param = |ty: &Type| ty.bare_name().is_some_and(|name| self.current_type_params.contains(name));
+        let is_type_param =
+            |ty: &Type| ty.bare_name().is_some_and(|name| self.current_type_params.contains(name));
         if is_type_param(from) || is_type_param(to) {
             return true;
         }
@@ -4236,10 +4179,7 @@ impl TypeChecker {
                     | Type::Array { .. }
             );
         let to_ok = self.enum_backing_type(to).is_some()
-            || matches!(
-                to,
-                Type::Pointer { .. } | Type::Reference { .. } | Type::Function { .. }
-            );
+            || matches!(to, Type::Pointer { .. } | Type::Reference { .. } | Type::Function { .. });
         if from_ok && to_ok {
             return true;
         }
@@ -4279,8 +4219,13 @@ impl TypeChecker {
         {
             let found = pointer.ty.get().map_or(Type::Unknown, |ty| Type::from_ast(&ty));
             let place = place_text(pointer);
-            let message =
-                msg::raw_pointer_as_reference(to, *is_mutable, &found, place.as_deref(), is_argument);
+            let message = msg::raw_pointer_as_reference(
+                to,
+                *is_mutable,
+                &found,
+                place.as_deref(),
+                is_argument,
+            );
             self.error(message, pointer.span);
         } else if let Type::Pointer { is_mutable, is_volatile, inner } = to
             && !matches!(inner.as_ref(), Type::Unknown)
@@ -4322,10 +4267,9 @@ impl TypeChecker {
                     self.reject_tuple_pointer_mismatch(found_item, target_item, span, is_argument);
                 }
             }
-            (
-                Type::Reference { .. },
-                Type::Pointer { is_mutable, is_volatile, inner },
-            ) if !matches!(inner.as_ref(), Type::Unknown) => {
+            (Type::Reference { .. }, Type::Pointer { is_mutable, is_volatile, inner })
+                if !matches!(inner.as_ref(), Type::Unknown) =>
+            {
                 let message = msg::reference_as_raw_pointer(
                     target,
                     inner,
@@ -4337,10 +4281,9 @@ impl TypeChecker {
                 );
                 self.error(message, span);
             }
-            (
-                Type::Pointer { .. },
-                Type::Reference { is_mutable, inner },
-            ) if !matches!(inner.as_ref(), Type::Unknown) => {
+            (Type::Pointer { .. }, Type::Reference { is_mutable, inner })
+                if !matches!(inner.as_ref(), Type::Unknown) =>
+            {
                 let message =
                     msg::raw_pointer_as_reference(target, *is_mutable, found, None, is_argument);
                 self.error(message, span);
@@ -4366,7 +4309,9 @@ impl TypeChecker {
                 return tail(then_branch).or_else(|| else_branch.as_ref().and_then(tail));
             }
             E::Block(block) => return tail(block),
-            E::Match { arms, .. } => return arms.iter().find_map(|arm| self.held_reference(&arm.body)),
+            E::Match { arms, .. } => {
+                return arms.iter().find_map(|arm| self.held_reference(&arm.body));
+            }
             E::UnwrapOr { fallback, .. } => return self.held_reference(fallback),
             E::Move(inner) | E::Comptime(inner) => return self.held_reference(inner),
             _ => {}
@@ -4391,7 +4336,9 @@ impl TypeChecker {
                 return tail(then_branch).or_else(|| else_branch.as_ref().and_then(tail));
             }
             E::Block(block) => return tail(block),
-            E::Match { arms, .. } => return arms.iter().find_map(|arm| self.raw_pointer(&arm.body)),
+            E::Match { arms, .. } => {
+                return arms.iter().find_map(|arm| self.raw_pointer(&arm.body));
+            }
             E::Move(inner) | E::Comptime(inner) => return self.raw_pointer(inner),
             _ => {}
         }
@@ -4406,10 +4353,16 @@ impl TypeChecker {
             }
             // A generic function that takes a borrow as its `T` returns one.
             E::Call { arguments, .. } => {
-                let declared = self.resolved_callables.get(&site_key(value.span)).map(|call| &call.return_type);
+                let declared = self
+                    .resolved_callables
+                    .get(&site_key(value.span))
+                    .map(|call| &call.return_type);
                 !matches!(declared, Some(Type::Pointer { .. }))
                     && arguments.iter().any(|argument| {
-                        argument.ty.get().is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)))
+                        argument
+                            .ty
+                            .get()
+                            .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)))
                             && self.raw_pointer(argument).is_none()
                     })
             }
@@ -4423,11 +4376,16 @@ impl TypeChecker {
     /// is stored as a reference. The elements of a tuple literal are stored one
     /// by one.
     pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) {
-        if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) = (value.kind.as_ref(), from, to) {
+        if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) =
+            (value.kind.as_ref(), from, to)
+        {
             for ((item, from), to) in items.iter().zip(from).zip(to) {
                 self.record_implicit_cast(item, from, to);
             }
-        } else if from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to) {
+        } else if from.strip_refs() != to
+            && self.is_implicitly_castable(from, to)
+            && self.has_user_cast(from, to)
+        {
             self.implicit_casts.insert(site_key(value.span), (from.clone(), to.clone()));
         } else {
             self.reject_raw_pointer(value, to);
@@ -4451,11 +4409,7 @@ impl TypeChecker {
     }
 
     pub(crate) fn validate_kernel_entry_call(&mut self, span: Span, inner: &ast::Expression) {
-        let ast::ExpressionKind::Call {
-            function,
-            arguments,
-        } = inner.kind.as_ref()
-        else {
+        let ast::ExpressionKind::Call { function, arguments } = inner.kind.as_ref() else {
             self.error("@kernel_entry argument must be a function call", inner.span);
             return;
         };
@@ -4476,12 +4430,10 @@ impl TypeChecker {
             );
             return;
         }
-        if !self.functions.contains_key(&id.name) && !self.imported_functions.contains_key(&id.name) {
+        if !self.functions.contains_key(&id.name) && !self.imported_functions.contains_key(&id.name)
+        {
             self.error(
-                format!(
-                    "@kernel_entry callee '{}' does not name a free function",
-                    id.name
-                ),
+                format!("@kernel_entry callee '{}' does not name a free function", id.name),
                 function.span,
             );
             return;
@@ -4583,7 +4535,9 @@ impl TypeChecker {
                         .flat_map(|(variant, info)| {
                             info.payload.iter().map(move |payload| (variant.as_str(), payload))
                         })
-                        .map(|(variant, payload)| ("variant", variant, Type::from_ast(payload).substitute(&mapping)))
+                        .map(|(variant, payload)| {
+                            ("variant", variant, Type::from_ast(payload).substitute(&mapping))
+                        })
                         .collect()
                 } else if let Some(parts) = self.private_import_parts(name, generics) {
                     parts
@@ -4607,11 +4561,16 @@ impl TypeChecker {
     /// What a private struct or enum of an imported module stores, as a public
     /// type of that module can hold one. Two modules can use the same name, so
     /// this lists the parts of each. `None` for an owner or an unknown type.
-    fn private_import_parts(&self, name: &str, generics: &[Type]) -> Option<Vec<(&str, &str, Type)>> {
+    fn private_import_parts(
+        &self,
+        name: &str,
+        generics: &[Type],
+    ) -> Option<Vec<(&str, &str, Type)>> {
         let private = || self.imported_modules.iter().flat_map(|module| &module.internal_exports);
         let drops = |export: &ModuleExport| {
             export.impl_trait.as_deref() == Some("Drop")
-                && export.name.split("::").next().and_then(|owner| owner.split('<').next()) == Some(name)
+                && export.name.split("::").next().and_then(|owner| owner.split('<').next())
+                    == Some(name)
         };
         if private().any(drops) {
             return None;
@@ -4622,7 +4581,8 @@ impl TypeChecker {
                 continue;
             }
             let mapping = type_mapping(&export.type_params, generics);
-            let fields = export.fields.iter().map(|field| ("field", field.name.as_str(), &field.type_key));
+            let fields =
+                export.fields.iter().map(|field| ("field", field.name.as_str(), &field.type_key));
             let payloads = export.enum_variants.iter().flat_map(|variant| {
                 variant.payload_types.iter().map(|key| ("variant", variant.name.as_str(), key))
             });
@@ -4642,7 +4602,9 @@ impl TypeChecker {
 
     pub(crate) fn align_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
         let messages = [msg::ALIGN_EXACTLY_ONE, msg::ALIGN_EXPRESSION];
-        self.layout_typeck(expr, args, messages, ("alignment", "alignment of"), |layout| layout.align)
+        self.layout_typeck(expr, args, messages, ("alignment", "alignment of"), |layout| {
+            layout.align
+        })
     }
 
     /// `@size(T)` and `@align(T)`: both are an `i64`, known now or at monomorphization.
@@ -4725,12 +4687,21 @@ impl TypeChecker {
         self.memory_typeck(expr, args, msg::MEMSET_EXPECTS_THREE)
     }
 
-    pub(crate) fn memmove_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
+    pub(crate) fn memmove_typeck(
+        &mut self,
+        expr: &ast::Expression,
+        args: &[ast::MacroArg],
+    ) -> Type {
         self.memory_typeck(expr, args, msg::MEMMOVE_EXPECTS_THREE)
     }
 
     /// `@memcpy`, `@memset` and `@memmove` return the destination pointer (u8*).
-    fn memory_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg], arity: &str) -> Type {
+    fn memory_typeck(
+        &mut self,
+        expr: &ast::Expression,
+        args: &[ast::MacroArg],
+        arity: &str,
+    ) -> Type {
         if args.len() != 3 {
             self.error(arity, expr.span);
             return Type::Unknown;
@@ -4758,10 +4729,7 @@ impl TypeChecker {
     ) -> Type {
         if args.len() != 2 && args.len() != 3 {
             self.error(
-                format!(
-                    "@drop_in_place expects 2 or 3 arguments, got {}",
-                    args.len()
-                ),
+                format!("@drop_in_place expects 2 or 3 arguments, got {}", args.len()),
                 expr.span,
             );
             return Type::Unknown;
@@ -4787,10 +4755,7 @@ impl TypeChecker {
         let value_ty = self.check_expr(value_expr, None);
         let owner_ty = Self::json_owner_type(&value_ty);
         if !self.has_trait_impl("ToJson", &owner_ty, &[], 0) {
-            self.error(
-                format!("type {} does not implement ToJson", owner_ty),
-                value_expr.span,
-            );
+            self.error(format!("type {} does not implement ToJson", owner_ty), value_expr.span);
         }
 
         if args.len() == 2 {
@@ -4830,10 +4795,7 @@ impl TypeChecker {
                 if let Some(primitive) = crate::types::parse_primitive_name(&identifier.name) {
                     Type::Primitive(primitive)
                 } else if self.known_types.contains(&identifier.name) {
-                    Type::Named {
-                        path: vec![identifier.name.clone()],
-                        generics: Vec::new(),
-                    }
+                    Type::Named { path: vec![identifier.name.clone()], generics: Vec::new() }
                 } else {
                     Type::Unknown
                 }
@@ -4855,19 +4817,13 @@ impl TypeChecker {
             self.error(msg::FROM_JSON_INPUT_TYPE, input.span);
         }
         if !self.has_trait_impl("FromJson", &target_ty, &[], 0) {
-            self.error(
-                format!("type {} does not implement FromJson", target_ty),
-                target.span,
-            );
+            self.error(format!("type {} does not implement FromJson", target_ty), target.span);
         }
         Type::Named {
             path: vec!["Result".to_string()],
             generics: vec![
                 target_ty,
-                Type::Named {
-                    path: vec!["JsonError".to_string()],
-                    generics: Vec::new(),
-                },
+                Type::Named { path: vec!["JsonError".to_string()], generics: Vec::new() },
             ],
         }
     }
@@ -4905,7 +4861,8 @@ impl TypeChecker {
     /// (`Unknown`) match any type.
     fn could_be(&self, wanted: &Type, known: &Type) -> bool {
         wanted == known
-            || wanted.contains_unknown() && self.infer_type_params(wanted, known, &[], &mut HashMap::default())
+            || wanted.contains_unknown()
+                && self.infer_type_params(wanted, known, &[], &mut HashMap::default())
     }
 
     /// Whether `ty` implements the trait. With an argument that is not inferred
@@ -4934,37 +4891,35 @@ impl TypeChecker {
                 self.has_trait_impl(name, ty, &super_args, depth + 1)
             });
         }
-        self.source_trait_impls
-            .get(trait_name)
-            .is_some_and(|implementations| {
-                implementations.iter().any(|implementation| {
-                    if implementation.args.len() != args.len() {
+        self.source_trait_impls.get(trait_name).is_some_and(|implementations| {
+            implementations.iter().any(|implementation| {
+                if implementation.args.len() != args.len() {
+                    return false;
+                }
+                let mut mapping = implementation.fixed.clone();
+                if !self.infer_type_params(
+                    &implementation.owner,
+                    ty,
+                    &implementation.params,
+                    &mut mapping,
+                ) || implementation.owner.substitute(&mapping) != *ty
+                {
+                    return false;
+                }
+                for (param, arg) in implementation.args.iter().zip(args) {
+                    self.infer_type_params(param, arg, &implementation.params, &mut mapping);
+                    if !self.could_be(arg, &param.substitute(&mapping)) {
                         return false;
                     }
-                    let mut mapping = implementation.fixed.clone();
-                    if !self.infer_type_params(
-                        &implementation.owner,
-                        ty,
-                        &implementation.params,
-                        &mut mapping,
-                    ) || implementation.owner.substitute(&mapping) != *ty
-                    {
-                        return false;
+                }
+                if args.iter().any(Type::contains_unknown) {
+                    for param in &implementation.params {
+                        mapping.entry(param.clone()).or_insert(Type::Unknown);
                     }
-                    for (param, arg) in implementation.args.iter().zip(args) {
-                        self.infer_type_params(param, arg, &implementation.params, &mut mapping);
-                        if !self.could_be(arg, &param.substitute(&mapping)) {
-                            return false;
-                        }
-                    }
-                    if args.iter().any(Type::contains_unknown) {
-                        for param in &implementation.params {
-                            mapping.entry(param.clone()).or_insert(Type::Unknown);
-                        }
-                    }
-                    self.bounds_hold(&implementation.bounds, &mapping, depth + 1)
-                })
+                }
+                self.bounds_hold(&implementation.bounds, &mapping, depth + 1)
             })
+        })
     }
 
     /// Whether every predicate holds under `mapping`, without reporting.
@@ -4981,12 +4936,8 @@ impl TypeChecker {
                 return true;
             }
             predicate.bounds.iter().all(|bound| {
-                let name = bound
-                    .trait_ref
-                    .path
-                    .last()
-                    .map(|id| id.name.as_str())
-                    .unwrap_or_default();
+                let name =
+                    bound.trait_ref.path.last().map(|id| id.name.as_str()).unwrap_or_default();
                 let args = bound
                     .trait_ref
                     .generics
@@ -5060,10 +5011,7 @@ impl TypeChecker {
         }
 
         match name {
-            "format" => Type::Named {
-                path: vec!["String".to_string()],
-                generics: Vec::new(),
-            },
+            "format" => Type::Named { path: vec!["String".to_string()], generics: Vec::new() },
             "sprint" => Type::Primitive(ast::PrimitiveType::Str),
             _ => Type::Unit,
         }
@@ -5072,10 +5020,13 @@ impl TypeChecker {
     fn resolve_type_name(&mut self, expr: &ast::Expression) -> Option<Type> {
         match &expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
-                let builtin = crate::types::parse_primitive_name(&ident.name).map(|primitive| match primitive {
-                    ast::PrimitiveType::Void => Type::Unit,
-                    primitive => Type::Primitive(primitive),
-                });
+                let builtin =
+                    crate::types::parse_primitive_name(&ident.name).map(
+                        |primitive| match primitive {
+                            ast::PrimitiveType::Void => Type::Unit,
+                            primitive => Type::Primitive(primitive),
+                        },
+                    );
                 if let Some(ty) = builtin {
                     return Some(ty);
                 }
@@ -5096,11 +5047,7 @@ impl TypeChecker {
             ast::ExpressionKind::TypeName(ty) => Some(self.type_from_ast(ty)),
             _ => {
                 let inner_ty = self.check_expr(expr, None);
-                if inner_ty != Type::Unknown {
-                    Some(inner_ty)
-                } else {
-                    None
-                }
+                if inner_ty != Type::Unknown { Some(inner_ty) } else { None }
             }
         }
     }
@@ -5139,30 +5086,20 @@ impl TypeChecker {
             return true;
         }
         if let Type::Slice { element } = from {
-            if matches!(to, Type::Primitive(ast::PrimitiveType::Str)) && Self::is_byte_element(element)
+            if matches!(to, Type::Primitive(ast::PrimitiveType::Str))
+                && Self::is_byte_element(element)
             {
                 return true;
             }
-            if let Type::Pointer {
-                is_mutable: false,
-                inner,
-                ..
-            } = to
+            if let Type::Pointer { is_mutable: false, inner, .. } = to
                 && (self.is_assignable(inner, element)
                     || (Self::is_byte_element(inner) && Self::is_byte_element(element)))
             {
                 return true;
             }
         }
-        if let Type::Pointer {
-            inner: to_inner, ..
-        }
-        | Type::Reference {
-            inner: to_inner, ..
-        } = to
-            && let Type::Array {
-                element: from_elem, ..
-            } = from
+        if let Type::Pointer { inner: to_inner, .. } | Type::Reference { inner: to_inner, .. } = to
+            && let Type::Array { element: from_elem, .. } = from
             && (to_inner == from_elem || self.slice_element_matches(to_inner, from_elem))
         {
             return true;
@@ -5171,11 +5108,7 @@ impl TypeChecker {
         match (from, to) {
             (
                 Type::Primitive(ast::PrimitiveType::Str),
-                Type::Pointer {
-                    is_mutable,
-                    is_volatile: _,
-                    inner,
-                },
+                Type::Pointer { is_mutable, is_volatile: _, inner },
             ) => {
                 // str is a byte pointer; implicit conversion to const u8* or
                 // const i8* (mutable targets require an explicit cast).
@@ -5189,127 +5122,61 @@ impl TypeChecker {
                 Self::is_byte_element(inner.as_ref())
             }
             (
-                Type::Pointer {
-                    is_mutable: true,
-                    is_volatile: from_vol,
-                    inner: from_inner,
-                },
-                Type::Pointer {
-                    is_mutable: false,
-                    is_volatile: to_vol,
-                    inner: to_inner,
-                },
+                Type::Pointer { is_mutable: true, is_volatile: from_vol, inner: from_inner },
+                Type::Pointer { is_mutable: false, is_volatile: to_vol, inner: to_inner },
             ) if to_inner == from_inner => !*to_vol && !*from_vol,
             // Byte pointers (u8*/i8*) convert implicitly; a mutable source
             // may become a const target, never the reverse. `char*` is
             // excluded: a char is four bytes wide, so the pointers do not
             // alias.
             (
-                Type::Pointer {
-                    is_mutable: from_mut,
-                    is_volatile: from_vol,
-                    inner: from_inner,
-                },
-                Type::Pointer {
-                    is_mutable: to_mut,
-                    is_volatile: to_vol,
-                    inner: to_inner,
-                },
+                Type::Pointer { is_mutable: from_mut, is_volatile: from_vol, inner: from_inner },
+                Type::Pointer { is_mutable: to_mut, is_volatile: to_vol, inner: to_inner },
             ) if Self::is_byte_element(to_inner.as_ref())
                 && Self::is_byte_element(from_inner.as_ref()) =>
             {
                 !*to_vol && !*from_vol && (!*to_mut || *from_mut)
             }
             (
-                Type::Pointer {
-                    is_mutable: from_mut,
-                    ..
-                },
-                Type::Pointer {
-                    is_mutable: to_mut,
-                    is_volatile: _,
-                    inner,
-                },
+                Type::Pointer { is_mutable: from_mut, .. },
+                Type::Pointer { is_mutable: to_mut, is_volatile: _, inner },
             ) if is_void(inner.as_ref()) => !*to_mut || *from_mut,
             (
-                Type::Pointer {
-                    is_mutable: from_mut,
-                    inner: from_inner,
-                    ..
-                },
-                Type::Reference {
-                    is_mutable: to_mut,
-                    inner: to_inner,
-                },
+                Type::Pointer { is_mutable: from_mut, inner: from_inner, .. },
+                Type::Reference { is_mutable: to_mut, inner: to_inner },
             )
             | (
-                Type::Reference {
-                    is_mutable: from_mut,
-                    inner: from_inner,
-                },
-                Type::Pointer {
-                    is_mutable: to_mut,
-                    inner: to_inner,
-                    ..
-                },
+                Type::Reference { is_mutable: from_mut, inner: from_inner },
+                Type::Pointer { is_mutable: to_mut, inner: to_inner, .. },
             )
             | (
-                Type::Reference {
-                    is_mutable: from_mut,
-                    inner: from_inner,
-                },
-                Type::Reference {
-                    is_mutable: to_mut,
-                    inner: to_inner,
-                },
+                Type::Reference { is_mutable: from_mut, inner: from_inner },
+                Type::Reference { is_mutable: to_mut, inner: to_inner },
             ) => {
                 (!*to_mut || *from_mut)
                     && (from_inner == to_inner
                         || (!Self::pointee_layouts_differ(from_inner, to_inner)
                             && self.is_implicitly_castable(from_inner, to_inner)))
             }
-            (
-                from_val,
-                Type::Reference {
-                    is_mutable: false,
-                    inner: to_inner,
-                },
-            ) if self.is_concrete_type(from_val)
-                && (from_val == to_inner.as_ref()
-                    || (Self::lends_same_numbers(from_val, to_inner)
-                        && self.is_implicitly_castable(from_val, to_inner))) =>
+            (from_val, Type::Reference { is_mutable: false, inner: to_inner })
+                if self.is_concrete_type(from_val)
+                    && (from_val == to_inner.as_ref()
+                        || (Self::lends_same_numbers(from_val, to_inner)
+                            && self.is_implicitly_castable(from_val, to_inner))) =>
             {
                 true
             }
-            (
-                Type::Pointer { inner, .. },
-                Type::Function {
-                    params,
-                    return_type,
-                },
-            ) => {
-                if let Type::Function {
-                    params: from_params,
-                    return_type: from_ret,
-                } = inner.as_ref()
+            (Type::Pointer { inner, .. }, Type::Function { params, return_type }) => {
+                if let Type::Function { params: from_params, return_type: from_ret } =
+                    inner.as_ref()
                 {
                     from_params == params && from_ret == return_type
                 } else {
                     false
                 }
             }
-            (
-                Type::Function {
-                    params,
-                    return_type,
-                },
-                Type::Pointer { inner, .. },
-            ) => {
-                if let Type::Function {
-                    params: to_params,
-                    return_type: to_ret,
-                } = inner.as_ref()
-                {
+            (Type::Function { params, return_type }, Type::Pointer { inner, .. }) => {
+                if let Type::Function { params: to_params, return_type: to_ret } = inner.as_ref() {
                     params == to_params && return_type == to_ret
                 } else {
                     false
@@ -5362,7 +5229,9 @@ impl TypeChecker {
     ) -> Option<Option<&'static str>> {
         use ast::PrimitiveType as P;
         let scalar = |p: &P| {
-            Self::integer_layout(p).is_some() || Self::float_layout(p).is_some() || matches!(p, P::Bool)
+            Self::integer_layout(p).is_some()
+                || Self::float_layout(p).is_some()
+                || matches!(p, P::Bool)
         };
         if !scalar(from) || !scalar(to) {
             return None;
@@ -5540,7 +5409,13 @@ impl TypeChecker {
             if let Type::Reference { inner, is_mutable } = param
                 && !Self::lends_same_numbers(arg_ty, inner)
             {
-                return msg::borrowed_argument_type(position_base + index + 1, param, arg_ty, inner, *is_mutable);
+                return msg::borrowed_argument_type(
+                    position_base + index + 1,
+                    param,
+                    arg_ty,
+                    inner,
+                    *is_mutable,
+                );
             }
             let note = self.lossy_conversion_note(arg_ty, param);
             if !note.is_empty() {
@@ -5682,10 +5557,8 @@ impl TypeChecker {
         // Special case: Err(code, message) constructing Result<T, Error> directly.
         if name == "Err" && arguments.len() == 2 {
             let arg0_ty = self.check_expr_with_literal_naturals(arguments[0]);
-            let arg1_ty = self.check_expr(
-                arguments[1],
-                Some(&Type::Primitive(ast::PrimitiveType::Str)),
-            );
+            let arg1_ty =
+                self.check_expr(arguments[1], Some(&Type::Primitive(ast::PrimitiveType::Str)));
             if !crate::types::is_integer(&arg0_ty) {
                 self.error(
                     format!("Err(code, message) expected integer error code, found {arg0_ty}"),
@@ -5705,17 +5578,12 @@ impl TypeChecker {
                 && path.last().map(|s| s.as_str()) != Some("Error")
             {
                 self.error(
-                    format!(
-                        "Err(code, message) produces Error, but expected error type is {e_ty}"
-                    ),
+                    format!("Err(code, message) produces Error, but expected error type is {e_ty}"),
                     *span,
                 );
                 return None;
             }
-            let err_ty = Type::Named {
-                path: vec!["Error".to_string()],
-                generics: Vec::new(),
-            };
+            let err_ty = Type::Named { path: vec!["Error".to_string()], generics: Vec::new() };
             let generics = if !exp_generics.is_empty() {
                 vec![exp_generics[0].clone(), err_ty]
             } else {
@@ -5770,7 +5638,13 @@ impl TypeChecker {
     }
 
     /// Records the rewrite of a bare constructor and gives the type it builds.
-    fn bare_constructor(&mut self, span: Span, enum_name: &str, variant: &str, generics: Vec<Type>) -> Type {
+    fn bare_constructor(
+        &mut self,
+        span: Span,
+        enum_name: &str,
+        variant: &str,
+        generics: Vec<Type>,
+    ) -> Type {
         self.bare_constructors.insert(
             site_key(span),
             BareConstructorRewrite {
@@ -5779,15 +5653,14 @@ impl TypeChecker {
                 generics: generics.iter().map(Type::to_ast).collect(),
             },
         );
-        Type::Named {
-            path: vec![enum_name.to_string()],
-            generics,
-        }
+        Type::Named { path: vec![enum_name.to_string()], generics }
     }
 
     fn substitute_self_type(&self, ty: &Type, receiver: &Type) -> Type {
         ty.rewrite(&mut |ty| match ty {
-            Type::Named { path, .. } if path.len() == 1 && path[0] == "Self" => Some(receiver.clone()),
+            Type::Named { path, .. } if path.len() == 1 && path[0] == "Self" => {
+                Some(receiver.clone())
+            }
             _ => None,
         })
     }
@@ -5839,18 +5712,29 @@ impl TypeChecker {
             ) => true,
             ast::ExpressionKind::Unary {
                 operator:
-                    ast::UnaryOperator::Minus | ast::UnaryOperator::Plus | ast::UnaryOperator::BitwiseNot,
+                    ast::UnaryOperator::Minus
+                    | ast::UnaryOperator::Plus
+                    | ast::UnaryOperator::BitwiseNot,
                 operand,
             } => Self::is_context_typed_literal(operand),
             ast::ExpressionKind::MacroCall { .. } => Self::is_layout_macro(expr),
             ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
-                Self::is_context_typed_literal(then_expr) && Self::is_context_typed_literal(else_expr)
+                Self::is_context_typed_literal(then_expr)
+                    && Self::is_context_typed_literal(else_expr)
             }
             ast::ExpressionKind::Binary {
                 left,
                 operator:
-                    B::Add | B::Subtract | B::Multiply | B::Divide | B::Modulo | B::BitwiseAnd
-                    | B::BitwiseOr | B::BitwiseXor | B::LeftShift | B::RightShift,
+                    B::Add
+                    | B::Subtract
+                    | B::Multiply
+                    | B::Divide
+                    | B::Modulo
+                    | B::BitwiseAnd
+                    | B::BitwiseOr
+                    | B::BitwiseXor
+                    | B::LeftShift
+                    | B::RightShift,
                 right,
             } => Self::is_context_typed_literal(left) && Self::is_context_typed_literal(right),
             _ => false,
@@ -5877,7 +5761,9 @@ impl TypeChecker {
 
     fn contains_float_literal(expr: &ast::Expression) -> bool {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Literal(ast::Literal::Float(_) | ast::Literal::Complex(..)) => true,
+            ast::ExpressionKind::Literal(ast::Literal::Float(_) | ast::Literal::Complex(..)) => {
+                true
+            }
             ast::ExpressionKind::Unary { operand, .. } => Self::contains_float_literal(operand),
             ast::ExpressionKind::Binary { left, right, .. } => {
                 Self::contains_float_literal(left) || Self::contains_float_literal(right)
@@ -5916,12 +5802,7 @@ impl TypeChecker {
 
     fn monomorph_request_key(request: &MonomorphRequest) -> String {
         match request {
-            MonomorphRequest::Function {
-                source,
-                mapping,
-                call_span,
-                ..
-            } => format!(
+            MonomorphRequest::Function { source, mapping, call_span, .. } => format!(
                 "fn:{}:{}:{}:{}:{}:{}",
                 source.name.name,
                 Self::mapping_key(mapping),
@@ -5930,13 +5811,7 @@ impl TypeChecker {
                 call_span.end,
                 call_span.expansion
             ),
-            MonomorphRequest::ImplMethod {
-                impl_item,
-                method,
-                mapping,
-                call_span,
-                ..
-            } => format!(
+            MonomorphRequest::ImplMethod { impl_item, method, mapping, call_span, .. } => format!(
                 "m:{}:{}:{}:{}:{}:{}",
                 method_declaration(impl_item, method),
                 Self::mapping_key(mapping),
@@ -5949,20 +5824,14 @@ impl TypeChecker {
     }
 
     fn mapping_key(mapping: &HashMap<String, Type>) -> String {
-        let mut parts: Vec<String> = mapping
-            .iter()
-            .map(|(name, ty)| format!("{name}={}", ty.canonical_key()))
-            .collect();
+        let mut parts: Vec<String> =
+            mapping.iter().map(|(name, ty)| format!("{name}={}", ty.canonical_key())).collect();
         parts.sort();
         parts.join(",")
     }
 
     fn free_fn_key(func: &ast::FunctionItem) -> String {
-        format!(
-            "fn:{}:{}",
-            func.name.name,
-            Self::params_key(&func.parameters)
-        )
+        format!("fn:{}:{}", func.name.name, Self::params_key(&func.parameters))
     }
 
     fn check_implicit_method_guards(
@@ -5984,15 +5853,34 @@ impl TypeChecker {
                 checker.resolve_method_of_bound(&name, &method, MethodSite::probe(origin_span))
             });
             if found.is_none() {
-                self.error(msg::implicit_method_guard_missing(&name, &method.receiver, &argument_texts(&method)), span);
+                self.error(
+                    msg::implicit_method_guard_missing(
+                        &name,
+                        &method.receiver,
+                        &argument_texts(&method),
+                    ),
+                    span,
+                );
                 self.error(msg::implicit_method_guard_origin(&name), origin_span);
             }
         }
     }
 
     /// The method of a concrete type that a call through a bound means.
-    fn resolve_method_of_bound(&mut self, name: &str, method: &ast::BoundMethod, site: MethodSite) -> Option<Type> {
-        let ast::BoundMethod { receiver, is_static, of_trait, of_trait_args, arguments, type_arguments } = method;
+    fn resolve_method_of_bound(
+        &mut self,
+        name: &str,
+        method: &ast::BoundMethod,
+        site: MethodSite,
+    ) -> Option<Type> {
+        let ast::BoundMethod {
+            receiver,
+            is_static,
+            of_trait,
+            of_trait_args,
+            arguments,
+            type_arguments,
+        } = method;
         let style = if *is_static { MethodCallStyle::Static } else { MethodCallStyle::Instance };
         let site = MethodSite {
             type_arguments,
@@ -6028,19 +5916,25 @@ impl TypeChecker {
         let chosen = ast::MethodSlot::default();
         let site = MethodSite { methods: Some(&chosen), ..MethodSite::probe(expr.span) };
         let known = (self.errors.len(), self.monomorph_requests.len());
-        let found = self.resolve_for_instance(expr.span, |checker| match (expr.kind.as_ref(), method.arguments.as_slice()) {
-            (ast::ExpressionKind::Binary { operator, .. }, [right]) => {
-                let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
-                checker.operator_is_supported(&method.receiver, right, &operator, site)
+        let found = self.resolve_for_instance(expr.span, |checker| {
+            match (expr.kind.as_ref(), method.arguments.as_slice()) {
+                (ast::ExpressionKind::Binary { operator, .. }, [right]) => {
+                    let operator = operator.compound_base().unwrap_or_else(|| operator.clone());
+                    checker.operator_is_supported(&method.receiver, right, &operator, site)
+                }
+                _ => checker.resolve_method_of_bound(name, method, site),
             }
-            _ => checker.resolve_method_of_bound(name, method, site),
         });
         // Monomorphization makes the instance.
         self.monomorph_requests.truncate(known.1);
         let mut errors = self.errors.split_off(known.0);
         if found.is_none() {
             if errors.is_empty() && method.of_trait.is_some() {
-                let message = msg::implicit_method_guard_missing(name, &method.receiver, &argument_texts(method));
+                let message = msg::implicit_method_guard_missing(
+                    name,
+                    &method.receiver,
+                    &argument_texts(method),
+                );
                 errors.push(TypeError { message, span: expr.span });
             }
             return if errors.is_empty() { Ok(InstanceMethod::default()) } else { Err(errors) };
@@ -6069,7 +5963,12 @@ impl TypeChecker {
         let fits = read_back(result) == read_back(checked)
             || is_comparison && self.is_implicitly_castable(result, checked);
         (!fits).then(|| {
-            msg::instance_operator_result(Self::binary_operator_symbol(operator), left, result, checked)
+            msg::instance_operator_result(
+                Self::binary_operator_symbol(operator),
+                left,
+                result,
+                checked,
+            )
         })
     }
 
@@ -6119,8 +6018,7 @@ impl TypeChecker {
             };
             let bounds = self.collect_bounds(Some(&condition.obligation.generics));
             if !self.bounds_hold(&bounds, &condition.obligation.mapping, 0) {
-                self.inapplicable_impls
-                    .push((impl_item.self_type.span, self_ty));
+                self.inapplicable_impls.push((impl_item.self_type.span, self_ty));
             }
         }
         // A specialization whose body failed to lower is not in the program.
@@ -6171,11 +6069,8 @@ impl TypeChecker {
                             .iter()
                             .map(|param| Type::from_ast(&param.param_type))
                             .collect::<Vec<_>>();
-                        let return_type = func
-                            .return_type
-                            .as_ref()
-                            .map(Type::from_ast)
-                            .unwrap_or(Type::Unit);
+                        let return_type =
+                            func.return_type.as_ref().map(Type::from_ast).unwrap_or(Type::Unit);
                         if index >= local_impl_count
                             && type_params.is_empty()
                             && self
@@ -6260,10 +6155,7 @@ impl TypeChecker {
             && let Some(&decl_file) = def.private_fields.get(field_name)
             && decl_file.is_none_or(|file| crate::lexer::outside_file(file, use_span.file))
         {
-            self.error(
-                msg::private_member("field", struct_name, field_name),
-                use_span,
-            );
+            self.error(msg::private_member("field", struct_name, field_name), use_span);
         }
     }
 
@@ -6343,7 +6235,8 @@ impl TypeChecker {
                 .map(|def| def.field_order.clone()),
             _ => None,
         };
-        let named = |item: &ast::InitializerItem| matches!(item, ast::InitializerItem::Field { .. });
+        let named =
+            |item: &ast::InitializerItem| matches!(item, ast::InitializerItem::Field { .. });
         if struct_fields.is_some() && items.iter().any(named) && !items.iter().all(named) {
             self.error(msg::MIXED_STRUCT_INITIALIZER, span);
         }
@@ -6351,9 +6244,8 @@ impl TypeChecker {
             Some(Type::Array { size, .. }) => Some(*size as i128),
             _ => None,
         };
-        let designated = items
-            .iter()
-            .any(|item| matches!(item, ast::InitializerItem::Index { .. }));
+        let designated =
+            items.iter().any(|item| matches!(item, ast::InitializerItem::Index { .. }));
         // The element a positional item fills: the one after the last filled.
         let mut next = 0i128;
         for (position, item) in items.iter().enumerate() {
@@ -6626,7 +6518,9 @@ impl TypeChecker {
             };
             let fields = self.value_field_types(std::slice::from_ref(&name.name), &[]);
             // The type that never ends is itself reported.
-            let is_same = |path: &[String]| self.private_import(path).is_none() && path.last() == Some(&name.name);
+            let is_same = |path: &[String]| {
+                self.private_import(path).is_none() && path.last() == Some(&name.name)
+            };
             if self.holds_in_place(fields, &non_recursive, is_same) {
                 self.error(msg::type_contains_itself(kind, &name.name), name.span);
             } else {
@@ -6672,9 +6566,7 @@ impl TypeChecker {
     /// Whether any generic struct — local, public imported, or private inside
     /// an imported module — is packed.
     pub(crate) fn has_packed_template(&self) -> bool {
-        self.struct_defs
-            .values()
-            .any(|def| def.packed && !def.type_params.is_empty())
+        self.struct_defs.values().any(|def| def.packed && !def.type_params.is_empty())
             || self.imported_modules.iter().any(|module| {
                 module.internal_exports.iter().any(|export| {
                     export.kind == ExportKind::Struct
@@ -6686,7 +6578,9 @@ impl TypeChecker {
 
     fn is_aligned_type(&self, path: &[String]) -> bool {
         match self.private_import(path) {
-            Some((_, export)) => export.layout.is_some_and(|layout| layout.declared_align.is_some()),
+            Some((_, export)) => {
+                export.layout.is_some_and(|layout| layout.declared_align.is_some())
+            }
             None => path
                 .last()
                 .and_then(|name| self.struct_defs.get(name))
@@ -6697,14 +6591,12 @@ impl TypeChecker {
     fn packed_info<'a>(&'a self, path: &'a [String]) -> (bool, &'a str) {
         if let Some((_, export)) = self.private_import(path) {
             (
-                export.kind == ExportKind::Struct && export.layout.is_some_and(|layout| layout.packed),
+                export.kind == ExportKind::Struct
+                    && export.layout.is_some_and(|layout| layout.packed),
                 export.name.as_str(),
             )
         } else if let Some(name) = path.last() {
-            (
-                self.struct_defs.get(name).is_some_and(|def| def.packed),
-                name.as_str(),
-            )
+            (self.struct_defs.get(name).is_some_and(|def| def.packed), name.as_str())
         } else {
             (false, "")
         }
@@ -6878,11 +6770,8 @@ impl TypeChecker {
                         && visited.insert(key.clone())
                         && let Some((params, fields)) = self.decl_value_fields(&path)
                     {
-                        let unknown = params
-                            .iter()
-                            .cloned()
-                            .zip(std::iter::repeat(Type::Unknown))
-                            .collect();
+                        let unknown =
+                            params.iter().cloned().zip(std::iter::repeat(Type::Unknown)).collect();
                         pending.extend(fields.iter().map(|field| field.substitute(&unknown)));
                     }
                     for (index, arg) in generics.into_iter().enumerate() {
@@ -6929,12 +6818,18 @@ impl TypeChecker {
                         }
                         let template = match &key {
                             TypeDeclKey::Public(name) => format!("public:{name}"),
-                            TypeDeclKey::Private(module, name) => format!("private:{module}:{name}"),
+                            TypeDeclKey::Private(module, name) => {
+                                format!("private:{module}:{name}")
+                            }
                         };
                         let display = self.display_type(&named).to_string();
-                        if let Err(growth) =
-                            lineage.insert(holder.as_deref(), &canonical, template, display, generics.iter())
-                        {
+                        if let Err(growth) = lineage.insert(
+                            holder.as_deref(),
+                            &canonical,
+                            template,
+                            display,
+                            generics.iter(),
+                        ) {
                             errors.push(Diagnostic::error(span, growth.type_message()));
                             continue;
                         }
@@ -6943,7 +6838,9 @@ impl TypeChecker {
                         if is_packed {
                             let empty = HashSet::default();
                             for field in &fields {
-                                if self.holds_in_place(vec![field.clone()], &empty, |p| self.is_aligned_type(p)) {
+                                if self.holds_in_place(vec![field.clone()], &empty, |p| {
+                                    self.is_aligned_type(p)
+                                }) {
                                     let field_display = self.display_type(field);
                                     errors.push(Diagnostic::error(
                                         span,
@@ -7006,7 +6903,8 @@ impl TypeChecker {
                     return None;
                 }
                 self.private_type_of(module, name)?;
-                let arguments = generics.iter().map(|ty| self.with_private_types(module, params, ty));
+                let arguments =
+                    generics.iter().map(|ty| self.with_private_types(module, params, ty));
                 Some(Type::Named {
                     path: vec![module.to_string(), name.clone()],
                     generics: arguments.collect(),
@@ -7021,7 +6919,8 @@ impl TypeChecker {
     /// module index.
     fn decl_value_fields(&self, path: &[String]) -> Option<(&[String], Vec<Type>)> {
         let name = path.last()?;
-        let (module, params, mut fields) = if let Some((module, export)) = self.private_import(path) {
+        let (module, params, mut fields) = if let Some((module, export)) = self.private_import(path)
+        {
             let fields = export.fields.iter().map(|field| &field.type_key);
             let payloads = export.enum_variants.iter().flat_map(|variant| &variant.payload_types);
             let types = fields.chain(payloads).filter_map(|key| Type::from_canonical_key(key).ok());
@@ -7061,17 +6960,9 @@ impl TypeChecker {
         let mapping = params
             .iter()
             .cloned()
-            .zip(
-                arguments
-                    .iter()
-                    .cloned()
-                    .chain(std::iter::repeat(Type::Unknown)),
-            )
+            .zip(arguments.iter().cloned().chain(std::iter::repeat(Type::Unknown)))
             .collect();
-        fields
-            .iter()
-            .map(|field| field.substitute(&mapping))
-            .collect()
+        fields.iter().map(|field| field.substitute(&mapping)).collect()
     }
 
     pub(crate) fn variant_payload(variant_data: &ast::EnumVariantData) -> Vec<ast::Type> {
@@ -7100,15 +6991,10 @@ impl TypeChecker {
             let payload = Self::variant_payload(&variant.data);
 
             let Some(value) = variant.discriminant.or(next_value) else {
-                self.error(
-                    msg::enum_discriminant_overflow(&variant.name.name),
-                    variant.span,
-                );
+                self.error(msg::enum_discriminant_overflow(&variant.name.name), variant.span);
                 continue;
             };
-            if variants
-                .insert(variant.name.name.clone(), VariantInfo { payload, value })
-                .is_some()
+            if variants.insert(variant.name.name.clone(), VariantInfo { payload, value }).is_some()
             {
                 self.error(
                     format!(
@@ -7141,12 +7027,7 @@ impl TypeChecker {
 
         if has_payload
             && (min_value < i16::MIN as i128
-                || max_value
-                    > if min_value < 0 {
-                        i16::MAX as i128
-                    } else {
-                        u16::MAX as i128
-                    })
+                || max_value > if min_value < 0 { i16::MAX as i128 } else { u16::MAX as i128 })
         {
             self.error(
                 msg::enum_tag_out_of_range(&enum_item.name.name, min_value < 0),
@@ -7171,8 +7052,7 @@ impl TypeChecker {
             ast::PrimitiveType::I128 | ast::PrimitiveType::U128 => 16,
             _ => return,
         };
-        self.type_ctx
-            .register_named(&[name.to_string()], TypeLayout::known(bytes, bytes));
+        self.type_ctx.register_named(&[name.to_string()], TypeLayout::known(bytes, bytes));
     }
 
     pub(super) fn enum_backing_type(&self, ty: &Type) -> Option<ast::PrimitiveType> {
@@ -7189,11 +7069,7 @@ impl TypeChecker {
 
     fn numeric_type(&self, ty: &Type) -> Option<ast::PrimitiveType> {
         let primitive = self.enum_backing_type(ty)?;
-        if is_numeric(&Type::Primitive(primitive.clone())) {
-            Some(primitive)
-        } else {
-            None
-        }
+        if is_numeric(&Type::Primitive(primitive.clone())) { Some(primitive) } else { None }
     }
 
     fn push_scope(&mut self) {
@@ -7246,25 +7122,16 @@ impl TypeChecker {
 
     /// True if `name` is declared `static` in any enclosing scope.
     fn is_static_var(&self, name: &str) -> bool {
-        self.static_vars
-            .iter()
-            .rev()
-            .any(|scope| scope.contains(name))
+        self.static_vars.iter().rev().any(|scope| scope.contains(name))
     }
 
     /// True if `name` is declared `volatile` in the innermost scope that binds it.
     fn is_volatile_local(&self, name: &str) -> bool {
-        self.volatile_vars
-            .iter()
-            .rev()
-            .any(|scope| scope.contains(name))
+        self.volatile_vars.iter().rev().any(|scope| scope.contains(name))
     }
 
     pub(crate) fn error(&mut self, message: impl Into<String>, span: Span) {
-        self.errors.push(TypeError {
-            message: message.into(),
-            span,
-        });
+        self.errors.push(TypeError { message: message.into(), span });
     }
     fn check_struct_attributes(&mut self, attributes: &[ast::Attribute]) {
         if attributes.is_empty() {
@@ -7338,10 +7205,7 @@ fn placeholder_return(ty: &Type) -> Option<ast::Type> {
 }
 
 fn placeholder_body() -> ast::Block {
-    ast::Block {
-        statements: Vec::new(),
-        span: Span::default(),
-    }
+    ast::Block { statements: Vec::new(), span: Span::default() }
 }
 
 /// Binds each type parameter to the argument at its position.
@@ -7427,7 +7291,9 @@ mod tests {
          i64 keep(Tok value, &Tok other) { return 0; }\n";
 
     fn type_errors(body: &str) -> Vec<String> {
-        type_errors_in(&format!("{OVERLOADS}i32 main() {{\nCell<Tok> c;\nTok t;\n{body}\nreturn 0;\n}}\n"))
+        type_errors_in(&format!(
+            "{OVERLOADS}i32 main() {{\nCell<Tok> c;\nTok t;\n{body}\nreturn 0;\n}}\n"
+        ))
     }
 
     fn type_errors_in(source: &str) -> Vec<String> {
@@ -7451,10 +7317,15 @@ mod tests {
 
     fn check_parsed(mut program: ast::Program) -> (ast::Program, Vec<String>, Checked) {
         let mut checker = TypeChecker::new();
-        let (errors, requests) = checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        let (errors, requests) =
+            checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());
         let rewrites = checker.take_rewrites();
         program.items.iter_mut().for_each(|item| rewrites.write_type_arguments(item));
-        (program, errors.into_iter().map(|error| error.message).collect(), Checked { requests, checker })
+        (
+            program,
+            errors.into_iter().map(|error| error.message).collect(),
+            Checked { requests, checker },
+        )
     }
 
     struct Checked {
@@ -7464,9 +7335,18 @@ mod tests {
 
     impl Checked {
         /// Adds the requested specializations to `program`, and returns them.
-        fn specialize(&mut self, program: &mut ast::Program) -> Result<Vec<ast::Item>, Vec<crate::diagnostics::Diagnostic>> {
+        fn specialize(
+            &mut self,
+            program: &mut ast::Program,
+        ) -> Result<Vec<ast::Item>, Vec<crate::diagnostics::Diagnostic>> {
             monomorph::refresh_monomorph_bodies(&mut self.requests, program);
-            monomorph::append_monomorphs(program, &self.requests, &[], &Default::default(), &mut self.checker)
+            monomorph::append_monomorphs(
+                program,
+                &self.requests,
+                &[],
+                &Default::default(),
+                &mut self.checker,
+            )
         }
     }
 
@@ -7474,7 +7354,8 @@ mod tests {
     fn call_errors(program: &ast::Program) -> Vec<String> {
         let methods = crate::semantic::methods::MethodTemplates::new(program.items.iter());
         let checker = TypeChecker::new();
-        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods, &checker).err();
+        let errors =
+            monomorph::check_instance_calls(program, &Default::default(), &methods, &checker).err();
         errors.into_iter().flatten().map(|error| error.message).collect()
     }
 
@@ -7517,8 +7398,8 @@ mod tests {
         let second_program = parse_tokens(tokens).expect("probe should parse");
         program.items.extend(second_program.items);
         let mut checker = TypeChecker::new();
-        let (type_errors, _) = checker
-            .check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        let (type_errors, _) =
+            checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());
         assert!(type_errors.is_empty(), "probe should type check: {type_errors:?}");
         let sites = checker.resolved_callables().keys().copied().collect::<Vec<_>>();
         assert_eq!(sites.len(), 2, "both files' call sites should resolve: {sites:?}");
@@ -7539,7 +7420,11 @@ mod tests {
              i32 take(u8 v) { return (i32)v; }\n\
              i32 pick(u8 v) { return 1; }\n\
              i32 pick(u16 v) { return 2; }\n";
-        let errors = |body: &str| type_errors_in(&format!("{prelude}i32 main() {{\nbool f = flag();\n{body}\nreturn 0;\n}}\n"));
+        let errors = |body: &str| {
+            type_errors_in(&format!(
+                "{prelude}i32 main() {{\nbool f = flag();\n{body}\nreturn 0;\n}}\n"
+            ))
+        };
         let fits = |body: &str| {
             let found = errors(body);
             assert!(found.is_empty(), "{body}: {found:?}");
@@ -7575,10 +7460,7 @@ mod tests {
              impl S { i32 pick(&self, u8 v) { return 1; } }\n\
              i32 main() { S s = { .x = 1 }; return s.pick(300); }\n";
         let rejected = type_errors_in(only_narrow);
-        assert!(
-            rejected.iter().any(|message| message.contains("pick")),
-            "{rejected:?}"
-        );
+        assert!(rejected.iter().any(|message| message.contains("pick")), "{rejected:?}");
     }
 
     #[test]
@@ -7757,19 +7639,30 @@ mod tests {
         };
         let mut wrong = program.clone();
         edit(&mut wrong, &mut |expr| {
-            let ast::MethodChoice::Declared(mut chosen) = expr.methods.take().remove(0).choice else { unreachable!() };
+            let ast::MethodChoice::Declared(mut chosen) = expr.methods.take().remove(0).choice
+            else {
+                unreachable!()
+            };
             chosen.type_arguments = vec![crate::types::Type::Primitive(ast::PrimitiveType::I64)];
             let templates = crate::semantic::methods::MethodTemplates::new(program.items.iter());
             let name = templates.instance(&chosen).unwrap().name();
-            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else { unreachable!() };
+            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else {
+                unreachable!()
+            };
             method.name = name.clone();
-            expr.methods.set(ast::MethodCallee { name, choice: ast::MethodChoice::Declared(chosen) });
+            expr.methods
+                .set(ast::MethodCallee { name, choice: ast::MethodChoice::Declared(chosen) });
         });
         let errors = call_errors(&wrong);
-        assert!(errors.len() == 1 && errors[0].contains("would run the generic instance"), "{errors:?}");
+        assert!(
+            errors.len() == 1 && errors[0].contains("would run the generic instance"),
+            "{errors:?}"
+        );
         let mut renamed = program.clone();
         edit(&mut renamed, &mut |expr| {
-            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else { unreachable!() };
+            let ast::ExpressionKind::MethodCall { method, .. } = expr.kind.as_mut() else {
+                unreachable!()
+            };
             method.name = "size".to_string();
         });
         let errors = call_errors(&renamed);
@@ -7822,7 +7715,10 @@ mod tests {
         for param in ["T", "W"] {
             let (_, errors, checked) = checked(&source(param));
             assert!(errors.is_empty(), "{errors:?}");
-            let methods = checked.requests.iter().filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
+            let methods = checked
+                .requests
+                .iter()
+                .filter(|request| matches!(request, MonomorphRequest::ImplMethod { .. }));
             assert_eq!(methods.count(), 0, "{param}");
         }
     }
@@ -7850,7 +7746,11 @@ mod tests {
         };
         assert_eq!(instances(64).unwrap().len(), 65 + 1);
         let errors = instances(65).unwrap_err();
-        assert!(errors[0].message.contains("gave up at the limit of 64 larger instances in one chain"), "{}", errors[0].message);
+        assert!(
+            errors[0].message.contains("gave up at the limit of 64 larger instances in one chain"),
+            "{}",
+            errors[0].message
+        );
         assert!(errors[0].message.len() < 600, "{}", errors[0].message);
     }
 
@@ -7858,7 +7758,9 @@ mod tests {
     /// file declares that type.
     #[test]
     fn an_impls_own_type_is_not_a_type_parameter() {
-        let program = parsed("impl Elsewhere<T> { i64 one() { return 1; } }\nimpl Other { i64 one() { return 1; } }\n");
+        let program = parsed(
+            "impl Elsewhere<T> { i64 one() { return 1; } }\nimpl Other { i64 one() { return 1; } }\n",
+        );
         let params: Vec<_> = program
             .items
             .iter()
@@ -7882,7 +7784,11 @@ mod tests {
              impl<A> R for W<A> { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
              i32 main() { S s = { .n = 0 }; s.next(s); return 0; }\n";
         let errors = type_errors_in(source);
-        assert!(errors.iter().any(|message| message.contains("generic recursion keeps needing larger types: W<S>.next<W<W<S>>> -> ")), "{errors:?}");
+        assert!(
+            errors.iter().any(|message| message
+                .contains("generic recursion keeps needing larger types: W<S>.next<W<W<S>>> -> ")),
+            "{errors:?}"
+        );
     }
 
     /// `i32` passed to a fixed `i64` parameter is a conversion the checker
@@ -7952,7 +7858,10 @@ mod tests {
         assert!(
             untyped.is_empty(),
             "{:?}",
-            untyped.iter().map(|entry| format!("{}:{}", entry.kind, entry.span.start)).collect::<Vec<_>>()
+            untyped
+                .iter()
+                .map(|entry| format!("{}:{}", entry.kind, entry.span.start))
+                .collect::<Vec<_>>()
         );
     }
 
@@ -8105,7 +8014,8 @@ mod tests {
         };
         let ok = check("i64 f<T{Child<i64>}>(T t) { i64 v = t.give(5); return v + t.tag(); }");
         assert!(ok.is_empty(), "{ok:?}");
-        let ordered = check("i64 f<T{Pair<i64, bool>}>(T t) { bool b = t.right(); return t.left(); }");
+        let ordered =
+            check("i64 f<T{Pair<i64, bool>}>(T t) { bool b = t.right(); return t.left(); }");
         assert!(ordered.is_empty(), "{ordered:?}");
         let wrong = check("i64 f<T{Child<i64>}>(T t) { bool b = true; return t.give(b); }");
         assert!(
@@ -8131,7 +8041,9 @@ mod tests {
         assert!(selfish.is_empty(), "{selfish:?}");
         let uninferred = check("i64 f<T{Maker}>(T t) { i64 v = t.make(); return v; }");
         assert!(
-            uninferred.iter().any(|m| m.contains("cannot infer type parameter `U` of `Maker.make`")),
+            uninferred
+                .iter()
+                .any(|m| m.contains("cannot infer type parameter `U` of `Maker.make`")),
             "{uninferred:?}"
         );
         let missing = check("i64 f<T>(T t) { return t.id(); }");
@@ -8183,20 +8095,13 @@ mod tests {
         let check = |from: &str, to: &str| {
             type_errors_in(&format!("void g({to} q) {{}}\nvoid f({from} p) {{ g(p); }}\n"))
         };
-        for (from, to) in [
-            ("u8*", "const u8*"),
-            ("i8*", "const i8*"),
-            ("u8*", "const i8*"),
-            ("i8*", "u8*"),
-        ] {
+        for (from, to) in
+            [("u8*", "const u8*"), ("i8*", "const i8*"), ("u8*", "const i8*"), ("i8*", "u8*")]
+        {
             let errors = check(from, to);
             assert!(errors.is_empty(), "{from} -> {to}: {errors:?}");
         }
-        for (from, to) in [
-            ("const u8*", "u8*"),
-            ("const i8*", "i8*"),
-            ("const u8*", "i8*"),
-        ] {
+        for (from, to) in [("const u8*", "u8*"), ("const i8*", "i8*"), ("const u8*", "i8*")] {
             assert!(!check(from, to).is_empty(), "{from} -> {to} should be rejected");
         }
     }
@@ -8241,14 +8146,16 @@ mod tests {
         let recursive = format!("struct Id<T> {{ T held; }}\nstruct R {{ Id<[R, {tail}]> f; }}\n");
         assert_eq!(type_errors_in(&recursive), [msg::type_contains_itself("struct", "R")]);
 
-        let nonrecursive = format!("struct Id<T> {{ T held; }}\nstruct Big {{ Id<[{tail}]> f; }}\n");
+        let nonrecursive =
+            format!("struct Id<T> {{ T held; }}\nstruct Big {{ Id<[{tail}]> f; }}\n");
         assert!(type_errors_in(&nonrecursive).is_empty(), "{:?}", type_errors_in(&nonrecursive));
     }
 
     #[test]
     fn a_packed_field_is_checked_to_its_last_type() {
         // 20,000 types, and only the innermost level holds the aligned one.
-        let mut source = String::from("#[align(16)] struct Aligned { u8 a; }\nstruct W0 { Aligned held; }\n");
+        let mut source =
+            String::from("#[align(16)] struct Aligned { u8 a; }\nstruct W0 { Aligned held; }\n");
         for level in 1..=20 {
             let mut fields = format!("W{} inner;", level - 1);
             for leaf in 0..1000 {
@@ -8258,21 +8165,30 @@ mod tests {
             source.push_str(&format!("struct W{level} {{ {fields} }}\n"));
         }
         source.push_str("#[packed] struct P { W20 held; }\ni32 main() { return 0; }\n");
-        let field = crate::types::Type::Named { path: vec!["W20".to_string()], generics: Vec::new() };
+        let field =
+            crate::types::Type::Named { path: vec!["W20".to_string()], generics: Vec::new() };
         assert_eq!(type_errors_in(&source), [msg::packed_holds_aligned("P", &field)]);
 
         // Deep generic chains are solved exactly, without a size or depth cap.
-        let mut generic_chain = String::from("#[align(16)] struct Aligned { u8 a; }\nstruct D0<T> { T held; }\n");
+        let mut generic_chain =
+            String::from("#[align(16)] struct Aligned { u8 a; }\nstruct D0<T> { T held; }\n");
         for level in 1..=5000 {
             generic_chain.push_str(&format!("struct D{level}<T> {{ D{}<T> held; }}\n", level - 1));
         }
-        let bad_chain = format!("{generic_chain}#[packed] struct P {{ D5000<Aligned> held; }}\ni32 main() {{ return 0; }}\n");
+        let bad_chain = format!(
+            "{generic_chain}#[packed] struct P {{ D5000<Aligned> held; }}\ni32 main() {{ return 0; }}\n"
+        );
         let bad_field = crate::types::Type::Named {
             path: vec!["D5000".to_string()],
-            generics: vec![crate::types::Type::Named { path: vec!["Aligned".to_string()], generics: Vec::new() }],
+            generics: vec![crate::types::Type::Named {
+                path: vec!["Aligned".to_string()],
+                generics: Vec::new(),
+            }],
         };
         assert_eq!(type_errors_in(&bad_chain), [msg::packed_holds_aligned("P", &bad_field)]);
-        let ok_chain = format!("{generic_chain}#[packed] struct P {{ D5000<u8> held; }}\ni32 main() {{ return 0; }}\n");
+        let ok_chain = format!(
+            "{generic_chain}#[packed] struct P {{ D5000<u8> held; }}\ni32 main() {{ return 0; }}\n"
+        );
         assert!(type_errors_in(&ok_chain).is_empty(), "{:?}", type_errors_in(&ok_chain));
 
         // `G` never ends, which is reported without hanging or missing aligned fields.
@@ -8290,10 +8206,19 @@ mod tests {
             ));
             let g_aligned = crate::types::Type::Named {
                 path: vec!["G".to_string()],
-                generics: vec![crate::types::Type::Named { path: vec!["Aligned".to_string()], generics: Vec::new() }],
+                generics: vec![crate::types::Type::Named {
+                    path: vec!["Aligned".to_string()],
+                    generics: Vec::new(),
+                }],
             };
-            assert!(endless_aligned.contains(&msg::type_contains_itself("struct", "G")), "{endless_aligned:?}");
-            assert!(endless_aligned.contains(&msg::packed_holds_aligned("P", &g_aligned)), "{endless_aligned:?}");
+            assert!(
+                endless_aligned.contains(&msg::type_contains_itself("struct", "G")),
+                "{endless_aligned:?}"
+            );
+            assert!(
+                endless_aligned.contains(&msg::packed_holds_aligned("P", &g_aligned)),
+                "{endless_aligned:?}"
+            );
         }
     }
 
@@ -8319,7 +8244,8 @@ mod tests {
             }\n";
         assert!(type_errors_in(ok).is_empty(), "{:?}", type_errors_in(ok));
 
-        let const_leak = "void sink(Ptr<u8> p) {}\nvoid f(Ptr<u8> m) { Ptr<const u8> p = m; sink(p); }\n";
+        let const_leak =
+            "void sink(Ptr<u8> p) {}\nvoid f(Ptr<u8> m) { Ptr<const u8> p = m; sink(p); }\n";
         assert!(!type_errors_in(const_leak).is_empty(), "Ptr<const u8> must not pass to Ptr<u8>");
 
         let ambig = "void f() { let p = null; }\n";
@@ -8328,7 +8254,10 @@ mod tests {
 
         let ref_null = "void f() { &i32 r = null; }\n";
         let errs = type_errors_in(ref_null);
-        assert!(errs.iter().any(|e| e.contains("cannot use `null` for reference type")), "{errs:?}");
+        assert!(
+            errs.iter().any(|e| e.contains("cannot use `null` for reference type")),
+            "{errs:?}"
+        );
     }
 
     #[test]
@@ -8395,11 +8324,7 @@ impl ConstInt {
 
     /// The value as an i128, when it is in range.
     fn to_i128(self) -> Option<i128> {
-        if self.neg {
-            0i128.checked_sub_unsigned(self.mag)
-        } else {
-            i128::try_from(self.mag).ok()
-        }
+        if self.neg { 0i128.checked_sub_unsigned(self.mag) } else { i128::try_from(self.mag).ok() }
     }
 
     /// Exact `self + other`; None past the u128 magnitude range.

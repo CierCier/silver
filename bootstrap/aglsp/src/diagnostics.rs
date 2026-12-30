@@ -65,7 +65,8 @@ fn item(snapshot: &Snapshot, problem: &Problem, client: &Client) -> Option<Value
     }
     if let Some((location, message)) = &problem.note {
         if client.related_information
-            && let (Some(uri), Some(range)) = (snapshot.url(&location.path), range(location)) {
+            && let (Some(uri), Some(range)) = (snapshot.url(&location.path), range(location))
+        {
             item["relatedInformation"] =
                 json!([{ "location": { "uri": uri, "range": range }, "message": message }]);
         } else {

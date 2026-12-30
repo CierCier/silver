@@ -25,9 +25,9 @@ struct PackageImport {
     owner_root: PathBuf,
 }
 
+use crate::cache_store::{CacheKey, CacheKeyBuilder, CacheStore, CachedModule};
 use parking_lot::Mutex;
 use std::sync::Arc;
-use crate::cache_store::{CacheStore, CacheKey, CacheKeyBuilder, CachedModule};
 
 #[derive(Debug)]
 pub struct ModuleLoader {
@@ -160,16 +160,17 @@ impl ModuleLoader {
         owner_root: impl Into<PathBuf>,
     ) {
         let source_path = source_path.into();
-        let (source_path, kind) = if source_path.extension().and_then(|ext| ext.to_str()) == Some("agm") {
-            (source_path, ResolvedSourceImportKind::Module)
-        } else {
-            let artifact_path = source_path.with_extension("agm");
-            if crate::build_record::is_file(&artifact_path) {
-                (artifact_path, ResolvedSourceImportKind::Module)
+        let (source_path, kind) =
+            if source_path.extension().and_then(|ext| ext.to_str()) == Some("agm") {
+                (source_path, ResolvedSourceImportKind::Module)
             } else {
-                (source_path, ResolvedSourceImportKind::File)
-            }
-        };
+                let artifact_path = source_path.with_extension("agm");
+                if crate::build_record::is_file(&artifact_path) {
+                    (artifact_path, ResolvedSourceImportKind::Module)
+                } else {
+                    (source_path, ResolvedSourceImportKind::File)
+                }
+            };
         self.package_imports.push(PackageImport {
             module_path: module_path.into(),
             source_path,
@@ -194,20 +195,19 @@ impl ModuleLoader {
             let resolved = self.find_source_import(&idents, None)?;
             match self.get_cached_module(&resolved.source_path) {
                 Some(cached) => Some(cached.agm_path),
-                None => (resolved.kind == ResolvedSourceImportKind::Module).then_some(resolved.source_path),
+                None => (resolved.kind == ResolvedSourceImportKind::Module)
+                    .then_some(resolved.source_path),
             }
         });
-        let artifact_path = artifact_path.ok_or_else(|| format!("module `{module_path}` not found"))?;
+        let artifact_path =
+            artifact_path.ok_or_else(|| format!("module `{module_path}` not found"))?;
         let result = ModuleArtifact::from_path(&artifact_path);
         cache.insert(module_path.to_string(), result.clone());
         result
     }
 
     pub fn find_module_path(&self, module: &str) -> Option<PathBuf> {
-        let segments = module
-            .split('.')
-            .filter(|segment| !segment.is_empty())
-            .collect::<Vec<_>>();
+        let segments = module.split('.').filter(|segment| !segment.is_empty()).collect::<Vec<_>>();
         if segments.is_empty() {
             return None;
         }
@@ -262,7 +262,11 @@ impl ModuleLoader {
             }
             for dep in &module.module_deps {
                 if let Ok(dep_module) = self.load_cached_module(dep) {
-                    self.resolve_module_closure_dfs(std::slice::from_ref(&dep_module), seen, resolved)?;
+                    self.resolve_module_closure_dfs(
+                        std::slice::from_ref(&dep_module),
+                        seen,
+                        resolved,
+                    )?;
                 }
             }
             resolved.push(module.clone());
@@ -287,17 +291,22 @@ impl ModuleLoader {
             kind,
         };
         let from_import = |import: &PackageImport| found(import.source_path.clone(), import.kind);
-        let in_root = |root: &Path| resolve_source_in_root(root, &segments).map(|(path, kind)| found(path, kind));
+        let in_root = |root: &Path| {
+            resolve_source_in_root(root, &segments).map(|(path, kind)| found(path, kind))
+        };
 
         // Priority 1: relative to the currently compiled file. Priority 2: the
         // working directory of the process.
-        if let Some(import) = base_dir.and_then(in_root).or_else(|| self.cwd.as_deref().and_then(in_root)) {
+        if let Some(import) =
+            base_dir.and_then(in_root).or_else(|| self.cwd.as_deref().and_then(in_root))
+        {
             return Some(import);
         }
 
         // Package aliases are scoped to the package containing the importing
         // source, so nested packages can reuse a dependency name safely.
-        let aliases = || self.package_imports.iter().filter(|import| import.module_path == module_path);
+        let aliases =
+            || self.package_imports.iter().filter(|import| import.module_path == module_path);
         if let Some(import) = aliases()
             .filter(|import| base_dir.is_some_and(|base| base.starts_with(&import.owner_root)))
             .max_by_key(|import| import.owner_root.components().count())
@@ -364,10 +373,7 @@ fn ensure_submodule_built(submodule_config: &Path, output_path: &Path) -> Result
     }
 
     let agsm_bin = find_agsm_binary().ok_or_else(|| {
-        format!(
-            "`agsm` binary not found to compile {}",
-            submodule_config.display()
-        )
+        format!("`agsm` binary not found to compile {}", submodule_config.display())
     })?;
 
     let output = std::process::Command::new(agsm_bin)
@@ -400,7 +406,9 @@ fn resolve_source_in_root(
     }
 
     // Prefer the source file, then the module interface file.
-    for (extension, kind) in [("ag", ResolvedSourceImportKind::File), ("agm", ResolvedSourceImportKind::Module)] {
+    for (extension, kind) in
+        [("ag", ResolvedSourceImportKind::File), ("agm", ResolvedSourceImportKind::Module)]
+    {
         let path = joined.with_extension(extension);
         if crate::build_record::is_file(&path) {
             return Some((path, kind));
@@ -422,10 +430,7 @@ fn resolve_source_in_root(
 }
 
 pub fn import_path_to_string(path: &[ast::Identifier]) -> String {
-    path.iter()
-        .map(|segment| segment.name.as_str())
-        .collect::<Vec<_>>()
-        .join(".")
+    path.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>().join(".")
 }
 
 fn add_dir_unique(dirs: &mut Vec<PathBuf>, path: PathBuf) {
@@ -543,9 +548,7 @@ pub fn validate_import_conflicts<'a>(
                             export_kind_label(*prev_kind)
                         ));
                     }
-                    function_owner
-                        .entry(name.clone())
-                        .or_insert_with(|| module_path.to_string());
+                    function_owner.entry(name.clone()).or_insert_with(|| module_path.to_string());
                     let signatures = function_exports.entry(name.clone()).or_default();
                     let sig_key = (
                         export.signature.clone(),

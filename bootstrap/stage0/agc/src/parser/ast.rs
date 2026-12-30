@@ -55,11 +55,7 @@ impl Program {
                 lines.push(comment.text.trim());
             }
         }
-        if lines.is_empty() {
-            None
-        } else {
-            Some(lines.join("\n"))
-        }
+        if lines.is_empty() { None } else { Some(lines.join("\n")) }
     }
 }
 
@@ -318,14 +314,8 @@ pub struct WhereClause {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WherePredicate {
-    Type {
-        bounded_type: Type,
-        bounds: Vec<TraitBound>,
-    },
-    Lifetime {
-        lifetime: Lifetime,
-        bounds: Vec<Lifetime>,
-    },
+    Type { bounded_type: Type, bounds: Vec<TraitBound> },
+    Lifetime { lifetime: Lifetime, bounds: Vec<Lifetime> },
 }
 
 /// Function parameters
@@ -1302,14 +1292,8 @@ pub struct FieldInit {
 #[derive(Debug, Clone, PartialEq)]
 pub enum InitializerItem {
     Positional(Expression),
-    Field {
-        name: Identifier,
-        value: Expression,
-    },
-    Index {
-        index: Expression,
-        value: Expression,
-    },
+    Field { name: Identifier, value: Expression },
+    Index { index: Expression, value: Expression },
 }
 
 /// Macro arguments

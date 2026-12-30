@@ -6,9 +6,9 @@ mod items;
 mod patterns;
 mod recover;
 mod statements;
-mod types;
 #[cfg(test)]
 mod tests;
+mod types;
 pub mod visit;
 
 pub use ast::*;
@@ -43,9 +43,16 @@ pub fn parse_source(source: &str, file: u32) -> Result<Program, Vec<Diagnostic>>
 }
 
 /// Parses a declaration cut out of a module where `type_names` are types.
-pub fn parse_published(source: &str, file: u32, type_names: &[String]) -> Result<Program, Vec<Diagnostic>> {
+pub fn parse_published(
+    source: &str,
+    file: u32,
+    type_names: &[String],
+) -> Result<Program, Vec<Diagnostic>> {
     let tokens = lex_with_source(source, file).map_err(|errors| {
-        errors.into_iter().map(|error| Diagnostic::error(error.span, error.kind.to_string())).collect::<Vec<_>>()
+        errors
+            .into_iter()
+            .map(|error| Diagnostic::error(error.span, error.kind.to_string()))
+            .collect::<Vec<_>>()
     })?;
     parse_with(tokens, Names::of_types(type_names))
         .map_err(|error| vec![Diagnostic::error(error.span, error.message)])
@@ -78,7 +85,9 @@ fn split_comments(tokens: Vec<LexToken>) -> (Vec<LexToken>, Vec<CommentItem>) {
     let mut code = Vec::with_capacity(tokens.len());
     for token in tokens {
         match token.kind {
-            Token::Comment { kind, text } => comments.push(CommentItem { kind, text, span: token.span }),
+            Token::Comment { kind, text } => {
+                comments.push(CommentItem { kind, text, span: token.span })
+            }
             Token::Eof => {}
             _ => code.push(token),
         }

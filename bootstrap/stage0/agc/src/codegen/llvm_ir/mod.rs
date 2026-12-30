@@ -111,13 +111,9 @@ impl PartialEq for FunctionSig {
             && self.is_slice_variadic == other.is_slice_variadic
             && self.linkage == other.linkage
             && self.params.len() == other.params.len()
-            && self
-                .params
-                .iter()
-                .zip(other.params.iter())
-                .all(|(lhs, rhs)| {
-                    Type::from_ast(lhs).canonical_key() == Type::from_ast(rhs).canonical_key()
-                })
+            && self.params.iter().zip(other.params.iter()).all(|(lhs, rhs)| {
+                Type::from_ast(lhs).canonical_key() == Type::from_ast(rhs).canonical_key()
+            })
             && match (&self.return_type, &other.return_type) {
                 (None, None) => true,
                 (Some(lhs), Some(rhs)) => {
@@ -442,13 +438,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
 pub(crate) mod aggregate;
 pub(crate) mod call;
+mod checked_math;
 pub(crate) mod entry;
 pub(crate) mod expr;
 pub(crate) mod function_abi;
 pub(crate) mod generate;
 pub(crate) mod json;
 pub(crate) mod matching;
-mod checked_math;
 mod numeric_cast;
 pub(crate) mod nvptx;
 pub(crate) mod operators;

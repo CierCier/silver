@@ -147,9 +147,14 @@ fn a_container_uses_its_references_only_where_it_reads_them() {
     );
     let destroyed = "i64 demo() { Bag<&Tok> bag; { Tok t;\nbag.put(&t); } return 0; }";
     // A destructor cannot use a value of an unbounded type parameter.
-    check(&format!("{bag}impl<T> Drop for Bag<T> {{ void drop(&mut self) {{ }} }}\n{destroyed}"), &[]);
     check(
-        &format!("{bag}impl<T{{Show}}> Drop for Bag<T> {{ void drop(&mut self) {{ self.item.show(); }} }}\n{destroyed}"),
+        &format!("{bag}impl<T> Drop for Bag<T> {{ void drop(&mut self) {{ }} }}\n{destroyed}"),
+        &[],
+    );
+    check(
+        &format!(
+            "{bag}impl<T{{Show}}> Drop for Bag<T> {{ void drop(&mut self) {{ self.item.show(); }} }}\n{destroyed}"
+        ),
         &[(7, "before the destructor of 'bag'")],
     );
     check(
@@ -217,7 +222,15 @@ fn a_reference_to_a_pointer_borrows_the_pointer_not_its_pointee() {
          &i32 shadow_ended() { Value slot; if (true) { i32* slot; } return &slot.value; }\n\
          void block() { &i32* escaped; if (true) { i32* slot = &global; escaped = &slot; }\n\
          i32* loaded = *escaped; }",
-        &[(3, ESCAPES), (4, ESCAPES), (5, ESCAPES), (6, ESCAPES), (7, ESCAPES), (8, ESCAPES), (10, EXPIRED)],
+        &[
+            (3, ESCAPES),
+            (4, ESCAPES),
+            (5, ESCAPES),
+            (6, ESCAPES),
+            (7, ESCAPES),
+            (8, ESCAPES),
+            (10, EXPIRED),
+        ],
     );
     check(
         "i32 global = 7; i32* global_pointer = &global;\n\
@@ -235,7 +248,11 @@ fn a_reference_to_a_pointer_borrows_the_pointer_not_its_pointee() {
          void held() { i32* slot = &first; Holder holder = { .slot = &mut slot }; slot = &second; i32* loaded = *holder.slot; }\n\
          void local() { i32* slot = &first; let held = &mut slot; slot = &second; i32* loaded = *held; }\n\
          void compound() { i32 n = 1; &i32 view = &n; n += 1; i32 seen = *view; }",
-        &[(2, "cannot assign to 'slot'"), (3, "cannot assign to 'slot'"), (4, "cannot assign to 'n'")],
+        &[
+            (2, "cannot assign to 'slot'"),
+            (3, "cannot assign to 'slot'"),
+            (4, "cannot assign to 'n'"),
+        ],
     );
 }
 
@@ -303,7 +320,10 @@ fn a_lock_block_keeps_the_place_it_locks_borrowed() {
              {lock} take(move owner); return 0; }}"
         )
     };
-    for lock in ["let __lock_0__n_guard = get(&owner).lock();", "&Mutex view = &owner.inner; let __lock_0__n_guard = view.lock();"] {
+    for lock in [
+        "let __lock_0__n_guard = get(&owner).lock();",
+        "&Mutex view = &owner.inner; let __lock_0__n_guard = view.lock();",
+    ] {
         check(&program(lock), &[(5, "cannot move out of 'owner'")]);
     }
 }

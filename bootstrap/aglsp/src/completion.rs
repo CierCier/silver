@@ -48,7 +48,10 @@ enum Context {
     /// `import std.me|`: the finished segments.
     Module(Vec<String>),
     /// `import std.io { print, pr|`: the module and the names already taken.
-    Selection { path: Vec<String>, taken: Vec<String> },
+    Selection {
+        path: Vec<String>,
+        taken: Vec<String>,
+    },
     /// `import std.io { print a|`.
     As,
     /// `value.na|`: the offset of the dot.
@@ -300,7 +303,12 @@ struct Items<'a> {
 
 impl Items<'_> {
     /// Adds `label` if it matches what is typed. `group` orders equal matches.
-    fn add(&mut self, label: &str, kind: CompletionItemKind, group: u32) -> Option<&mut CompletionItem> {
+    fn add(
+        &mut self,
+        label: &str,
+        kind: CompletionItemKind,
+        group: u32,
+    ) -> Option<&mut CompletionItem> {
         if self.hidden.contains(label) {
             return None;
         }
@@ -319,7 +327,12 @@ impl Items<'_> {
         self.items.last_mut()
     }
 
-    fn add_decl(&mut self, source: &SourceFile, index: usize, group: u32) -> Option<&mut CompletionItem> {
+    fn add_decl(
+        &mut self,
+        source: &SourceFile,
+        index: usize,
+        group: u32,
+    ) -> Option<&mut CompletionItem> {
         let decl = &source.index.decls[index];
         let snippet = (self.client.completion_snippets && !self.is_called).then(|| call(decl));
         let origin = Origin {
@@ -331,7 +344,11 @@ impl Items<'_> {
             module: None,
         };
         let client = self.client;
-        let label = if decl.kind == DeclKind::Macro { format!("@{}", decl.name) } else { decl.name.clone() };
+        let label = if decl.kind == DeclKind::Macro {
+            format!("@{}", decl.name)
+        } else {
+            decl.name.clone()
+        };
         let item = self.add(&label, protocol_kinds(decl.kind).1, group)?;
         if !client.deferred_detail {
             item.detail = Some(decl.signature.clone());
@@ -357,10 +374,11 @@ impl Items<'_> {
 
 /// The arguments of a call to `decl`, as a snippet.
 fn call(decl: &Decl) -> Option<String> {
-    let is_call = decl.kind.is_callable()
-        || (decl.kind == DeclKind::Variant && !decl.parameters.is_empty());
+    let is_call =
+        decl.kind.is_callable() || (decl.kind == DeclKind::Variant && !decl.parameters.is_empty());
     is_call.then(|| {
-        let names = if decl.parameter_names.is_empty() { &decl.parameters } else { &decl.parameter_names };
+        let names =
+            if decl.parameter_names.is_empty() { &decl.parameters } else { &decl.parameter_names };
         let arguments: Vec<String> = names
             .iter()
             .enumerate()
@@ -397,7 +415,8 @@ fn find(
     cancel: &Cancel,
 ) -> Result<List, Cancelled> {
     let text = &file.text.content;
-    let word = file.text.word_at(offset).filter(|word| word.0 <= offset).unwrap_or((offset, offset));
+    let word =
+        file.text.word_at(offset).filter(|word| word.0 <= offset).unwrap_or((offset, offset));
     let context = context(text, word.0);
     let start = if context == Context::Macro { word.0 - 1 } else { word.0 };
     let mut items = Items {
@@ -418,9 +437,8 @@ fn find(
         }
         Context::Selection { path, taken } => {
             items.is_called = true;
-            if let Some(module) = Imports::new(snapshot)
-                .find(&file.path, &path)
-                .and_then(|path| snapshot.file(&path))
+            if let Some(module) =
+                Imports::new(snapshot).find(&file.path, &path).and_then(|path| snapshot.file(&path))
             {
                 for (index, decl) in module.index.top_level() {
                     if !decl.is_private && !taken.contains(&decl.name) {
@@ -430,7 +448,9 @@ fn find(
             }
         }
         Context::Member(dot) => {
-            if let Some((owner, is_type, analysis)) = receiver(snapshot, file, dot, items.replaced.1) {
+            if let Some((owner, is_type, analysis)) =
+                receiver(snapshot, file, dot, items.replaced.1)
+            {
                 let resolver = Resolver::with_analysis(snapshot, file.clone(), analysis);
                 members(&resolver, &owner, is_type, &mut items);
             }
@@ -446,7 +466,8 @@ fn find(
             }
             items.end_scope();
             for (name, summary) in BUILTIN_MACROS {
-                if let Some(item) = items.add(&format!("@{name}"), CompletionItemKind::FUNCTION, 1) {
+                if let Some(item) = items.add(&format!("@{name}"), CompletionItemKind::FUNCTION, 1)
+                {
                     item.detail = Some(summary.to_string());
                 }
             }
@@ -678,7 +699,10 @@ fn modules(snapshot: &Snapshot, file: &Arc<SourceFile>, path: &[String], items: 
         }
         for (name, module, is_directory) in found {
             let holds_modules = || entries(&module).iter().any(|(_, _, nested)| !nested);
-            if (is_directory && !holds_modules()) || module == file.path || !seen.insert(name.clone()) {
+            if (is_directory && !holds_modules())
+                || module == file.path
+                || !seen.insert(name.clone())
+            {
                 continue;
             }
             items.add(&name, CompletionItemKind::MODULE, 0);
@@ -787,7 +811,12 @@ fn generic_start(text: &str, end: usize) -> usize {
 }
 
 /// The declarations the unfinished call at `callee` may name.
-fn callees(snapshot: &Snapshot, file: &Arc<SourceFile>, callee: Bytes, offset: usize) -> Vec<Target> {
+fn callees(
+    snapshot: &Snapshot,
+    file: &Arc<SourceFile>,
+    callee: Bytes,
+    offset: usize,
+) -> Vec<Target> {
     let text = &file.text.content;
     let name = file.text.slice(callee);
     // A complete call is resolved as the checker sees it.

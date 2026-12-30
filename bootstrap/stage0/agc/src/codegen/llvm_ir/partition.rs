@@ -78,11 +78,7 @@ impl SplitPlan {
             .filter(|&function| is_definition(function))
             .map(|function| (function, instruction_count(function)))
             .collect();
-        let weight_factor = if level == OptimizationLevel::None {
-            1
-        } else {
-            OPTIMIZED_WEIGHT
-        };
+        let weight_factor = if level == OptimizationLevel::None { 1 } else { OPTIMIZED_WEIGHT };
         let total: usize = defined.iter().map(|&(_, count)| count).sum();
         if total * weight_factor < SPLIT_THRESHOLD {
             return None;
@@ -238,11 +234,7 @@ fn assign(
     let mut group_of_comdat: HashMap<LLVMComdatRef, usize> = HashMap::default();
     for &(function, count) in defined {
         let comdat = unsafe { LLVMGetComdat(function) };
-        let index = if comdat.is_null() {
-            None
-        } else {
-            group_of_comdat.get(&comdat).copied()
-        };
+        let index = if comdat.is_null() { None } else { group_of_comdat.get(&comdat).copied() };
         let index = index.unwrap_or_else(|| {
             groups.push(Group {
                 weight: 0,
@@ -266,11 +258,8 @@ fn assign(
     let mut load = [0usize; PARTS];
     let mut owner = HashMap::default();
     for group in groups {
-        let part = if group.pinned {
-            0
-        } else {
-            (0..PARTS).min_by_key(|&part| load[part]).unwrap_or(0)
-        };
+        let part =
+            if group.pinned { 0 } else { (0..PARTS).min_by_key(|&part| load[part]).unwrap_or(0) };
         load[part] += group.weight;
         for function in group.members {
             owner.insert(function, part);

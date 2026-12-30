@@ -1,7 +1,7 @@
 //! Whitespace layout. Tokens and comments are never changed.
 
-use agc::parser::source_tokens;
 use agc::lexer::{CommentKind, LexToken, Token};
+use agc::parser::source_tokens;
 use lsp_types::TextEdit;
 use serde::Deserialize;
 
@@ -34,7 +34,11 @@ impl Options {
     }
 
     fn indentation(&self, depth: usize) -> String {
-        if self.insert_spaces { " ".repeat(depth * self.tab_size as usize) } else { "\t".repeat(depth) }
+        if self.insert_spaces {
+            " ".repeat(depth * self.tab_size as usize)
+        } else {
+            "\t".repeat(depth)
+        }
     }
 }
 
@@ -125,7 +129,9 @@ fn wants_space(previous: &LexToken, current: &LexToken) -> bool {
         ) => false,
         // `a ? b : c` and `case : value`.
         (_, Token::Colon) => as_written,
-        (Token::If | Token::While | Token::For | Token::Match | Token::Return | Token::In, _) => true,
+        (Token::If | Token::While | Token::For | Token::Match | Token::Return | Token::In, _) => {
+            true
+        }
         (before, Token::LeftParen | Token::LeftBracket) if is_operand_end(before) => false,
         (before, after) if keeps_spacing(before) || keeps_spacing(after) => as_written,
         (_, Token::LeftParen | Token::LeftBracket) => as_written,

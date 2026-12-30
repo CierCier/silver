@@ -36,7 +36,8 @@ pub(crate) fn is_linux(triple: &str) -> bool {
 pub(crate) fn is_foreign_linux(triple: &str) -> bool {
     let host_abi = if cfg!(target_env = "gnu") { "gnu" } else { "musl" };
     linux_arch(triple) != Some(std::env::consts::ARCH)
-        || linux_abi(triple).is_some_and(|abi| !abi.is_empty() && !abi.eq_ignore_ascii_case(host_abi))
+        || linux_abi(triple)
+            .is_some_and(|abi| !abi.is_empty() && !abi.eq_ignore_ascii_case(host_abi))
 }
 
 /// Checks that LLVM knows `target`.
@@ -49,7 +50,9 @@ pub(super) fn validate(target: &str) -> Result<(), String> {
         .map(|target| {
             let name = target.get_name().to_str().unwrap_or("<invalid>");
             match target.get_description().to_str() {
-                Ok(description) if !description.is_empty() => format!("\n  - {name} ({description})"),
+                Ok(description) if !description.is_empty() => {
+                    format!("\n  - {name} ({description})")
+                }
                 _ => format!("\n  - {name}"),
             }
         })
@@ -135,8 +138,9 @@ fn node_wasi_command() -> Result<Command, String> {
     }
     let shim = std::env::temp_dir().join("silver-wasm-run.mjs");
     if !std::fs::read_to_string(&shim).is_ok_and(|existing| existing == WASM_RUNNER_SHIM) {
-        std::fs::write(&shim, WASM_RUNNER_SHIM)
-            .map_err(|error| format!("failed to write wasm runner shim to {}: {error}", shim.display()))?;
+        std::fs::write(&shim, WASM_RUNNER_SHIM).map_err(|error| {
+            format!("failed to write wasm runner shim to {}: {error}", shim.display())
+        })?;
     }
     let mut command = Command::new("node");
     command.arg("--no-warnings").arg(shim);

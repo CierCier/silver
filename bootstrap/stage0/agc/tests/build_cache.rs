@@ -71,10 +71,7 @@ impl Project {
         let root = std::env::temp_dir().join(format!("agc-manifest-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let project = Self {
-            root,
-            compiler: PathBuf::from(env!("CARGO_BIN_EXE_agc")),
-        };
+        let project = Self { root, compiler: PathBuf::from(env!("CARGO_BIN_EXE_agc")) };
         project.write("helper.ag", "i32 helper_value() {\n    return 4;\n}\n");
         project.write(
             "main.ag",
@@ -101,15 +98,7 @@ impl Project {
         // `std/` still wins: the project root is searched first.
         let output = Command::new(compiler)
             .current_dir(&self.root)
-            .args([
-                "build",
-                "main.ag",
-                "-c",
-                "-o",
-                "out.o",
-                "--no-progress",
-                "--profile",
-            ])
+            .args(["build", "main.ag", "-c", "-o", "out.o", "--no-progress", "--profile"])
             .arg("-I")
             .arg(checkout())
             .args(cache)
@@ -154,20 +143,9 @@ impl Project {
     fn assert_rebuilt_like_fresh(&self, args: &[&str]) {
         let cached = self.cached(args);
         let fresh = self.fresh(args);
-        assert!(
-            !cached.reused(),
-            "stale manifest reused:\n{}",
-            cached.stderr
-        );
-        assert_eq!(
-            cached.success, fresh.success,
-            "{}\n---\n{}",
-            cached.stderr, fresh.stderr
-        );
-        assert!(
-            cached.object == fresh.object,
-            "cached object differs from a fresh build"
-        );
+        assert!(!cached.reused(), "stale manifest reused:\n{}", cached.stderr);
+        assert_eq!(cached.success, fresh.success, "{}\n---\n{}", cached.stderr, fresh.stderr);
+        assert!(cached.object == fresh.object, "cached object differs from a fresh build");
         assert_eq!(cached.diagnostics(), fresh.diagnostics());
     }
 
@@ -176,11 +154,7 @@ impl Project {
         let first = self.cached(args);
         assert!(first.success, "{}", first.stderr);
         let second = self.cached(args);
-        assert!(
-            second.reused(),
-            "unchanged build was not reused:\n{}",
-            second.stderr
-        );
+        assert!(second.reused(), "unchanged build was not reused:\n{}", second.stderr);
         assert!(second.object == first.object, "reused object differs");
     }
 }
@@ -198,7 +172,11 @@ fn imported_main_is_checked_from_source_and_module() {
     p.write("main.ag", "import helper;\n");
     let check = || {
         let build = p.compile(&p.compiler, &["--no-cache"], &[]);
-        assert!(!build.success && build.stderr.contains("defined as `i32 main()`"), "{}", build.stderr);
+        assert!(
+            !build.success && build.stderr.contains("defined as `i32 main()`"),
+            "{}",
+            build.stderr
+        );
     };
     check();
     let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
@@ -210,7 +188,9 @@ fn imported_main_is_checked_from_source_and_module() {
 #[test]
 fn const_templates_survive_source_removal_and_cache_reuse() {
     let p = Project::new("const-templates");
-    p.write("helper.ag", r#"
+    p.write(
+        "helper.ag",
+        r#"
 struct Block<T, const i64 N> { T data[N]; }
 i64 length<T, const i64 N>(&Block<T, N> _a) { return N; }
 i64 extent<const i64 N>() { return N; }
@@ -230,7 +210,8 @@ i64 area<const [i64, i64] Shape>() {
     let [w, h] = Shape;
     return w * h;
 }
-"#);
+"#,
+    );
     let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
     let module = agc(&p, &emit).output().unwrap();
     assert_success(&module, "module");
@@ -444,7 +425,9 @@ i32 main() {
 #[test]
 fn generic_pointer_return_keeps_the_pointee_escaped() {
     let project = Project::new("generic-pointer-escape");
-    project.write("main.ag", r#"
+    project.write(
+        "main.ag",
+        r#"
 T* relay<T>(T* p) { return p; }
 i64 extent<const i64 N>() { return N; }
 i32 main() {
@@ -454,9 +437,14 @@ i32 main() {
     *p = 4;
     return (i32)extent<n>();
 }
-"#);
+"#,
+    );
     let build = project.cached(&[]);
-    assert!(!build.success && build.stderr.contains("value is unknown at this use"), "{}", build.stderr);
+    assert!(
+        !build.success && build.stderr.contains("value is unknown at this use"),
+        "{}",
+        build.stderr
+    );
 }
 
 #[test]
@@ -568,8 +556,14 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
         )
     };
     runs(&nested("i32 a[2] = { 1, 2 }; return a[0] + 6;"), 7, "gated default");
-    fails(&nested("S b[1] = { { .v = 1 } }; return (i32)b.deep();"), "division or remainder by zero");
-    fails(&nested("i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];"), "does not implement `Other`");
+    fails(
+        &nested("S b[1] = { { .v = 1 } }; return (i32)b.deep();"),
+        "division or remainder by zero",
+    );
+    fails(
+        &nested("i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];"),
+        "does not implement `Other`",
+    );
     // A losing overload that names the same specialization is rolled back
     // without dropping its bounds.
     fails(
@@ -622,10 +616,7 @@ fn reused_build_replays_warnings_and_matches_fresh_output() {
     assert!(reused.reused(), "{}", reused.stderr);
     assert!(first.diagnostics().contains("unused variable 'unused'"));
     assert_eq!(reused.diagnostics(), first.diagnostics());
-    assert!(
-        reused.object == project.fresh(&[]).object,
-        "reused object differs from a fresh build"
-    );
+    assert!(reused.object == project.fresh(&[]).object, "reused object differs from a fresh build");
 }
 
 #[test]
@@ -656,14 +647,8 @@ fn added_and_removed_import_files_invalidate() {
     // `lib.helper` resolves through the include dir until a file next to the
     // input shadows it.
     std::fs::remove_file(project.path("helper.ag")).unwrap();
-    project.write(
-        "inc/lib/helper.ag",
-        "i32 helper_value() {\n    return 4;\n}\n",
-    );
-    project.write(
-        "main.ag",
-        "import lib.helper;\n\ni32 main() {\n    return helper_value();\n}\n",
-    );
+    project.write("inc/lib/helper.ag", "i32 helper_value() {\n    return 4;\n}\n");
+    project.write("main.ag", "import lib.helper;\n\ni32 main() {\n    return helper_value();\n}\n");
     let args = ["-I", "inc"];
     project.warm(&args);
 
@@ -760,7 +745,8 @@ fn an_invalid_published_declaration_fails_the_import() {
     let valid = std::fs::read(&interface).unwrap();
     let check = |main: &str| {
         p.write("main.ag", main);
-        let output = agc(&p, &["check", "main.ag", "--no-cache", "-I"]).arg(checkout()).output().unwrap();
+        let output =
+            agc(&p, &["check", "main.ag", "--no-cache", "-I"]).arg(checkout()).output().unwrap();
         (output.status.success(), text(&output.stderr).into_owned())
     };
     // The error does not depend on whether the program uses the declaration.
@@ -780,10 +766,17 @@ fn an_invalid_published_declaration_fails_the_import() {
         assert_success(&agc(&p, &emit).output().unwrap(), "tell");
         std::fs::remove_file(p.path("tell.ag")).unwrap();
         assert!(check("import tell;\ni32 main() { return 0; }\n").0);
-        edit_interface(&p.path("tell.agm"), "i64 twice(&self) { return self.tell() * 2; }", "i64 twice(&self);");
+        edit_interface(
+            &p.path("tell.agm"),
+            "i64 twice(&self) { return self.tell() * 2; }",
+            "i64 twice(&self);",
+        );
         check("import tell;\ni32 main() { return 0; }\n")
     };
-    assert!(!success && stderr.contains("copies a default method") && stderr.contains("tell.agm"), "{stderr}");
+    assert!(
+        !success && stderr.contains("copies a default method") && stderr.contains("tell.agm"),
+        "{stderr}"
+    );
 
     let same = "i64 same<T>(T n) { return (i64)n; }";
     let broken_same = "i64 same<T>(T n) { return (i64)n; ";
@@ -812,8 +805,14 @@ fn an_invalid_published_declaration_fails_the_import() {
     edit_interface(&interface, "@twice((i64)n)", "@twice((i64)n, 1)");
     for main in [uses, unused] {
         let (success, stderr) = check(main);
-        assert!(!success && stderr.contains("twice") && !stderr.contains("unknown builtin"), "{stderr}");
-        assert!(stderr.contains("main.ag:1:8") && stderr.contains("cannot import `helper`"), "{stderr}");
+        assert!(
+            !success && stderr.contains("twice") && !stderr.contains("unknown builtin"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("main.ag:1:8") && stderr.contains("cannot import `helper`"),
+            "{stderr}"
+        );
     }
 }
 
@@ -855,7 +854,9 @@ fn cached_modules_keep_private_declarations_out_of_reach() {
         assert_success(&build, "public method");
         assert_exit(&bin, 42, "private implementation");
     }
-    for expr in ["double_secret(1)", "secret_number", "v.read_code()", "v.code", "renamed_secret(1)"] {
+    for expr in
+        ["double_secret(1)", "secret_number", "v.read_code()", "v.code", "renamed_secret(1)"]
+    {
         p.write("main.ag", &format!(
             "import helper {{ double_secret as renamed_secret }}; i32 main() {{ Vault v = make_vault(); return {expr}; }}"
         ));
@@ -904,12 +905,16 @@ fn a_packed_struct_cannot_hold_a_private_aligned_one() {
     check("module");
 
     // Each module and the importer can have a type called `Hidden`.
-    p.write("other.ag", "private struct Hidden { u8 a; }\nstruct Other { private Hidden hidden; }\n");
+    p.write(
+        "other.ag",
+        "private struct Hidden { u8 a; }\nstruct Other { private Hidden hidden; }\n",
+    );
     let emit = ["build", "other.ag", "--emit=module", "--no-cache", "-o", "other.agm"];
     assert_success(&agc(&p, &emit).output().unwrap(), "other module");
     std::fs::remove_file(p.path("other.ag")).unwrap();
     let main = std::fs::read_to_string(p.path("main.ag")).unwrap();
-    let fine = "struct Hidden { u8 a; }\n#[packed] struct Fine2 { u8 tag; Other value; Hidden own; }\n";
+    let fine =
+        "struct Hidden { u8 a; }\n#[packed] struct Fine2 { u8 tag; Other value; Hidden own; }\n";
     p.write("main.ag", &format!("import other;\n{main}{fine}"));
     check("same names");
 }
@@ -1010,7 +1015,10 @@ fn a_module_preserves_private_field_visibility() {
     p.write("main.ag", "import helper; i32 read(&Vault v) { return v.code; }\n");
     let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && stderr.contains("field 'code' on 'Vault' is private"), "{stderr}");
+    assert!(
+        !output.status.success() && stderr.contains("field 'code' on 'Vault' is private"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1105,7 +1113,10 @@ fn merged_private_extern_declarations_stay_accessible_in_each_file() {
     p.write("main.ag", "import left; import right; i32 main() { return shared_c_helper(1); }\n");
     let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && stderr.contains("function 'shared_c_helper' is private"), "{stderr}");
+    assert!(
+        !output.status.success() && stderr.contains("function 'shared_c_helper' is private"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1128,7 +1139,11 @@ fn a_module_publishes_only_what_its_source_declares() {
     assert_success(&agc(&p, &emit).output().unwrap(), "module");
     let interface = std::fs::read(p.path("helper.agm")).unwrap();
     let interface = agc::module_artifact::ModuleArtifact::from_bytes(&interface).unwrap();
-    let starts: Vec<_> = interface.generic_templates.iter().map(|text| text.split(['(', '{']).next().unwrap()).collect();
+    let starts: Vec<_> = interface
+        .generic_templates
+        .iter()
+        .map(|text| text.split(['(', '{']).next().unwrap())
+        .collect();
     assert_eq!(starts, ["struct Box<T> ", "impl<T", "i64 apply<F"]);
     std::fs::remove_file(p.path("helper.agm")).unwrap();
     for cache in [&["--no-cache"][..], &["--cache-dir", "cache"]] {
@@ -1148,17 +1163,22 @@ fn an_interface_names_the_symbols_of_method_instances() {
          i64 used() { S s = { .v = 1 }; i64 n = 4; return s.same(n) + s.get(); }\n",
     );
     for (emit, out) in [("--emit=module", "helper.agm"), ("--emit=obj", "helper.o")] {
-        let built = agc(&p, &["build", "helper.ag", emit, "--no-cache", "-o", out]).output().unwrap();
+        let built =
+            agc(&p, &["build", "helper.ag", emit, "--no-cache", "-o", out]).output().unwrap();
         assert_success(&built, emit);
     }
     let interface = std::fs::read(p.path("helper.agm")).unwrap();
     let interface = agc::module_artifact::ModuleArtifact::from_bytes(&interface).unwrap();
     let object = std::fs::read(p.path("helper.o")).unwrap();
-    let methods: Vec<_> = interface.exports.iter().filter(|export| export.name.starts_with("S::")).collect();
+    let methods: Vec<_> =
+        interface.exports.iter().filter(|export| export.name.starts_with("S::")).collect();
     assert_eq!(methods.len(), 2, "{methods:?}");
     for method in methods {
         let symbol = method.link_name.as_ref().unwrap();
-        assert!(object.windows(symbol.len()).any(|name| name == symbol.as_bytes()), "no symbol {symbol}");
+        assert!(
+            object.windows(symbol.len()).any(|name| name == symbol.as_bytes()),
+            "no symbol {symbol}"
+        );
     }
 }
 
@@ -1510,7 +1530,11 @@ i32 main() {
         assert_success(&build, &format!("{cache:?}"));
         let run = Command::new(&program).output().expect("run program");
         assert_success(&run, &format!("{cache:?}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "named Box { value: 1 } pair\n", "{cache:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "named Box { value: 1 } pair\n",
+            "{cache:?}"
+        );
     }
 }
 
@@ -1625,7 +1649,10 @@ i32 main() { Source source = { .n = 1 }; let open = source.tagged(); return (i32
         let (build, _) = project.link(&args, "program");
         assert!(!build.status.success(), "{cache:?}");
         let errors = text(&build.stderr);
-        for message in ["cannot infer type parameter `T` of `blank`", "cannot infer type parameter `U` of `tagged`"] {
+        for message in [
+            "cannot infer type parameter `T` of `blank`",
+            "cannot infer type parameter `U` of `tagged`",
+        ] {
             assert!(errors.contains(message), "{cache:?}: {errors}");
         }
     }
@@ -1714,7 +1741,11 @@ i32 main() {
         assert_success(&build, &format!("{cache:?}"));
         let run = Command::new(&program).output().expect("run program");
         assert_success(&run, &format!("{cache:?}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "419629 21\n103\n544 200 107 7\n200200 200103 87\n", "{cache:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "419629 21\n103\n544 200 107 7\n200200 200103 87\n",
+            "{cache:?}"
+        );
     }
 }
 
@@ -1812,7 +1843,11 @@ i32 main() {
         assert_success(&build, &format!("{cache:?}"));
         let run = Command::new(&program).output().expect("run program");
         assert_success(&run, &format!("{cache:?}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "22000000006 42\n9 33 12 8589934595 44\n", "{cache:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "22000000006 42\n9 33 12 8589934595 44\n",
+            "{cache:?}"
+        );
     }
 }
 
@@ -1888,7 +1923,9 @@ i32 main() {
     let expected = "1202 3424\n4 48 64\n306 372 21006\n6012 2\ndrop 101\ndrop 7001\n2 2684\n";
     // The second cached build reads the modules that the first one made.
     let cached = &["--cache-dir", "cache"][..];
-    for (case, cache, end) in [("cold", cached, ""), ("warm", cached, "// again\n"), ("no cache", &["--no-cache"], "")] {
+    for (case, cache, end) in
+        [("cold", cached, ""), ("warm", cached, "// again\n"), ("no cache", &["--no-cache"], "")]
+    {
         project.write("main.ag", &format!("{main}{end}"));
         let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
         assert_success(&build, case);
@@ -1950,7 +1987,8 @@ i32 main() { S<i64> s = { .v = 1 }; return (i32)inner(&s); }
     assert_exit(&program, 2, "before adding a competing method");
 
     // Adding an inherent `name` on `S<T>` does not break calls through `T{Named}`.
-    project.write("main.ag", &format!("{main}impl<T> S<T> {{ i64 name(&self) {{ return 1; }} }}\n"));
+    project
+        .write("main.ag", &format!("{main}impl<T> S<T> {{ i64 name(&self) {{ return 1; }} }}\n"));
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         let (build, program) = project.link(cache, "program");
         assert_success(&build, &format!("{cache:?}"));
@@ -1966,7 +2004,10 @@ i32 main() { S<i64> s = { .v = 1 }; return (i32)inner(&s); }
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         let (build, _) = project.link(cache, "program");
         let errors = text(&build.stderr);
-        assert!(!build.status.success() && errors.contains("ambiguous overload for 'name'"), "{cache:?}: {errors}");
+        assert!(
+            !build.status.success() && errors.contains("ambiguous overload for 'name'"),
+            "{cache:?}: {errors}"
+        );
     }
 }
 
@@ -2135,7 +2176,8 @@ i32 main() {
     // `deep` has an object of its own, whose interface needs neither source.
     for module in ["base", "deep"] {
         let (source, interface) = (format!("{module}.ag"), format!("{module}.agm"));
-        let mut emit = agc(&project, &["build", &source, "--emit=module", "--no-cache", "-o", &interface]);
+        let mut emit =
+            agc(&project, &["build", &source, "--emit=module", "--no-cache", "-o", &interface]);
         assert_success(&emit.arg("-I").arg(checkout()).output().unwrap(), module);
         std::fs::remove_file(project.path(&source)).unwrap();
     }
@@ -2267,17 +2309,11 @@ fn imported_const_generic_values_specialize_from_the_module_artifact() {
             text(&run.stderr)
         );
 
-        project.write(
-            "main.ag",
-            &format!("{library}i32 main() {{ i32 n = nines(); return n; }}\n"),
-        );
+        project
+            .write("main.ag", &format!("{library}i32 main() {{ i32 n = nines(); return n; }}\n"));
         let rejected = project.compile(&project.compiler, cache, &[]);
         assert!(!rejected.success);
-        assert!(
-            rejected.stderr.contains("found Buf<i64, 3>"),
-            "{cache:?}: {}",
-            rejected.stderr
-        );
+        assert!(rejected.stderr.contains("found Buf<i64, 3>"), "{cache:?}: {}", rejected.stderr);
     }
 }
 
@@ -2301,28 +2337,16 @@ fn new_compiler_build_invalidates() {
     let first = project.cached_with(&compiler, &[]);
     assert!(first.success, "{}", first.stderr);
     assert!(project.cached_with(&compiler, &[]).reused());
-    let objects_before = std::fs::read_dir(project.path("cache/obj"))
-        .unwrap()
-        .count();
+    let objects_before = std::fs::read_dir(project.path("cache/obj")).unwrap().count();
 
     // A rebuilt binary at the same path gets a new modification time.
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-    std::fs::File::options()
-        .write(true)
-        .open(&compiler)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
+    std::fs::File::options().write(true).open(&compiler).unwrap().set_modified(later).unwrap();
     let rebuilt = project.cached_with(&compiler, &[]);
     assert!(rebuilt.success, "{}", rebuilt.stderr);
-    assert!(
-        !rebuilt.reused(),
-        "manifest of another compiler build reused"
-    );
+    assert!(!rebuilt.reused(), "manifest of another compiler build reused");
     // Module and root objects are keyed by the binary too, so none is reused.
-    let objects_after = std::fs::read_dir(project.path("cache/obj"))
-        .unwrap()
-        .count();
+    let objects_after = std::fs::read_dir(project.path("cache/obj")).unwrap().count();
     assert_eq!(objects_after, 2 * objects_before);
     assert!(rebuilt.object == first.object, "rebuilt object differs");
 }
@@ -2372,7 +2396,10 @@ fn a_cached_function_keeps_the_borrow_that_it_stores() {
             let (build, _) = p.link(mode, "stores");
             let errors = text(&build.stderr);
             assert!(!build.status.success(), "{mode:?} {call} builds");
-            assert!(errors.contains("reference to a block-local value escapes its scope"), "{mode:?} {call}: {errors}");
+            assert!(
+                errors.contains("reference to a block-local value escapes its scope"),
+                "{mode:?} {call}: {errors}"
+            );
         }
         for call in ["p.use()", "use_pair(&mut p)"] {
             p.write("main.ag", &main(call));
@@ -2584,7 +2611,11 @@ i32 main() {
 "#,
     );
     // Run twice with the cache so the second build links against the binary `.agm`.
-    for args in [&["--no-progress", "--cache-dir", "cache"][..], &["--no-progress", "--cache-dir", "cache"], &["--no-progress", "--no-cache"]] {
+    for args in [
+        &["--no-progress", "--cache-dir", "cache"][..],
+        &["--no-progress", "--cache-dir", "cache"],
+        &["--no-progress", "--no-cache"],
+    ] {
         let (build, program) = project.link(args, "program");
         assert_success(&build, &format!("{args:?}"));
         assert_exit(&program, 0, &format!("{args:?}"));

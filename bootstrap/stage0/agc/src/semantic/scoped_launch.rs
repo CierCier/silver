@@ -143,11 +143,7 @@ const COLLECTION_WAIT_METHODS: &[&str] = &["pop", "take", "swap_remove", "get"];
 
 /// The single launch argument of `holder.push(launch ...)`, with the holder.
 fn pushed_launch(expression: &ast::Expression) -> Option<(&ast::Identifier, &ast::Expression)> {
-    let ast::ExpressionKind::MethodCall {
-        receiver,
-        method,
-        arguments,
-    } = expression.kind.as_ref()
+    let ast::ExpressionKind::MethodCall { receiver, method, arguments } = expression.kind.as_ref()
     else {
         return None;
     };
@@ -155,8 +151,9 @@ fn pushed_launch(expression: &ast::Expression) -> Option<(&ast::Identifier, &ast
         return None;
     };
     match arguments.as_slice() {
-        [launch] if method.name == "push"
-            && matches!(launch.kind.as_ref(), ast::ExpressionKind::Launch(_)) =>
+        [launch]
+            if method.name == "push"
+                && matches!(launch.kind.as_ref(), ast::ExpressionKind::Launch(_)) =>
         {
             Some((holder, launch))
         }
@@ -187,14 +184,14 @@ fn borrowed_roots(
         .unwrap_or_default();
     for (index, argument) in arguments.iter().enumerate() {
         let (mut place, mutable) = match argument.kind.as_ref() {
-            ast::ExpressionKind::Reference {
-                is_mutable,
-                expression,
-            } => (expression.as_ref(), *is_mutable),
-            ast::ExpressionKind::Identifier(forwarded)
-                if reference_parameters.contains(&index) =>
-            {
-                (argument, facts.reference_at(&forwarded.name, argument.span.start).unwrap_or(false))
+            ast::ExpressionKind::Reference { is_mutable, expression } => {
+                (expression.as_ref(), *is_mutable)
+            }
+            ast::ExpressionKind::Identifier(forwarded) if reference_parameters.contains(&index) => {
+                (
+                    argument,
+                    facts.reference_at(&forwarded.name, argument.span.start).unwrap_or(false),
+                )
             }
             _ => continue,
         };
@@ -254,7 +251,9 @@ impl FunctionFacts<'_> {
             .get(name)?
             .iter()
             .filter(|declaration| {
-                declaration.start < at && declaration.scope.start <= at && at < declaration.scope.end
+                declaration.start < at
+                    && declaration.scope.start <= at
+                    && at < declaration.scope.end
             })
             .max_by_key(|declaration| declaration.start)
     }
@@ -265,10 +264,7 @@ impl FunctionFacts<'_> {
             && let ast::PatternKind::Identifier(name) = &binding.pattern.kind
             && is_scoped_launch(initializer, self.resolved_callables)
         {
-            self.holders.insert(
-                name.name.clone(),
-                (initializer.span, borrowed_name(initializer)),
-            );
+            self.holders.insert(name.name.clone(), (initializer.span, borrowed_name(initializer)));
             self.placed_launches.insert(span_key(initializer.span));
         }
     }
@@ -313,11 +309,7 @@ impl FunctionFacts<'_> {
                 self.record_declaration(init, expression.span);
                 self.record_block(body);
             }
-            ast::ExpressionKind::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
+            ast::ExpressionKind::If { then_branch, else_branch, .. } => {
                 self.record_block(then_branch);
                 if let Some(body) = else_branch {
                     self.record_block(body);
@@ -328,19 +320,17 @@ impl FunctionFacts<'_> {
                     self.allowed_uses.insert(span_key(operand.span));
                 } else if is_scoped_launch(operand, self.resolved_callables) {
                     self.placed_launches.insert(span_key(operand.span));
-                } else if let ast::ExpressionKind::MethodCall {
-                    receiver, method, ..
-                } = operand.kind.as_ref()
+                } else if let ast::ExpressionKind::MethodCall { receiver, method, .. } =
+                    operand.kind.as_ref()
                     && COLLECTION_WAIT_METHODS.contains(&method.name.as_str())
                     && matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(_))
                 {
                     self.collection_uses.insert(span_key(receiver.span));
                 }
             }
-            ast::ExpressionKind::MethodCall {
-                receiver, method, ..
-            } if COLLECTION_METHODS.contains(&method.name.as_str())
-                && matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(_)) =>
+            ast::ExpressionKind::MethodCall { receiver, method, .. }
+                if COLLECTION_METHODS.contains(&method.name.as_str())
+                    && matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(_)) =>
             {
                 self.collection_uses.insert(span_key(receiver.span));
                 if let Some((holder, launch)) = pushed_launch(expression)
@@ -354,13 +344,10 @@ impl FunctionFacts<'_> {
                     ));
                 }
             }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } if method.name == "started"
-                && arguments.is_empty()
-                && matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(_)) =>
+            ast::ExpressionKind::MethodCall { receiver, method, arguments }
+                if method.name == "started"
+                    && arguments.is_empty()
+                    && matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(_)) =>
             {
                 self.allowed_uses.insert(span_key(receiver.span));
             }
@@ -405,10 +392,7 @@ fn check_borrowed_arguments(
         // so it needs a mutable loan, not the shared one `&x` would take.
         let needs_mut = callable.mutable_parameters.contains(&index);
         let message = match argument.kind.as_ref() {
-            ast::ExpressionKind::Reference {
-                expression,
-                is_mutable,
-            } if is_place(expression) => {
+            ast::ExpressionKind::Reference { expression, is_mutable } if is_place(expression) => {
                 if needs_mut && !is_mutable {
                     msg::LAUNCH_MUTABLE_ARGUMENT_NEEDS_MUT.to_string()
                 } else {
@@ -426,11 +410,7 @@ fn check_borrowed_arguments(
             }
             _ => msg::SCOPED_LAUNCH_ARGUMENT_NOT_A_PLACE.to_string(),
         };
-        errors.push(ScopedLaunchError {
-            message,
-            span: argument.span,
-            launched_at: None,
-        });
+        errors.push(ScopedLaunchError { message, span: argument.span, launched_at: None });
     }
 }
 
@@ -516,11 +496,10 @@ fn check_function(
             if !facts.placed_launches.contains(&span_key(launch.span)) {
                 return;
             }
-            let holder_declared =
-                facts.declaration(&holder.name, holder.span.start).map(|declaration| declaration.start);
-            for (root, mutable) in
-                borrowed_roots(launch, resolved_callables, &facts)
-            {
+            let holder_declared = facts
+                .declaration(&holder.name, holder.span.start)
+                .map(|declaration| declaration.start);
+            for (root, mutable) in borrowed_roots(launch, resolved_callables, &facts) {
                 if mutable {
                     errors.push(ScopedLaunchError {
                         message: msg::task_collection_mutable_borrow(&root),
@@ -528,8 +507,9 @@ fn check_function(
                         launched_at: None,
                     });
                 }
-                let root_declared =
-                    facts.declaration(&root, launch.span.start).map(|declaration| declaration.start);
+                let root_declared = facts
+                    .declaration(&root, launch.span.start)
+                    .map(|declaration| declaration.start);
                 let joined_first = match (holder_declared, root_declared) {
                     (Some(holder_at), Some(root_at)) => holder_at > root_at,
                     // A parameter outlives every local.
@@ -558,16 +538,31 @@ pub fn check_program(
     for item in &program.items {
         match &item.kind {
             ast::ItemKind::Function(function) => {
-                check_function(&function.parameters, &function.body, resolved_callables, &mut errors);
+                check_function(
+                    &function.parameters,
+                    &function.body,
+                    resolved_callables,
+                    &mut errors,
+                );
             }
             ast::ItemKind::Impl(implementation) => {
                 for member in &implementation.items {
                     match member {
                         ast::ImplItemKind::Function(function) => {
-                            check_function(&function.parameters, &function.body, resolved_callables, &mut errors);
+                            check_function(
+                                &function.parameters,
+                                &function.body,
+                                resolved_callables,
+                                &mut errors,
+                            );
                         }
                         ast::ImplItemKind::Cast(cast) => {
-                            check_function(&cast.parameters, &cast.body, resolved_callables, &mut errors);
+                            check_function(
+                                &cast.parameters,
+                                &cast.body,
+                                resolved_callables,
+                                &mut errors,
+                            );
                         }
                         _ => {}
                     }
@@ -582,7 +577,8 @@ pub fn check_program(
 #[cfg(test)]
 mod tests {
     use crate::{
-        lexer, parser::parse_tokens, semantic::typeck::TypeChecker, symbol_table::CompilerSymbolTable,
+        lexer, parser::parse_tokens, semantic::typeck::TypeChecker,
+        symbol_table::CompilerSymbolTable,
     };
 
     /// A stand-in for std's Vec: the checks key on the `push` method.
@@ -671,9 +667,7 @@ mod tests {
              tasks.push(launch read(&value)); value += 1; }",
         );
         assert!(pushed.is_empty(), "{pushed:?}");
-        let other = launch_errors(
-            "i64 value = 1;\nForgetful bag;\nbag.push(launch read(&value));",
-        );
+        let other = launch_errors("i64 value = 1;\nForgetful bag;\nbag.push(launch read(&value));");
         assert_eq!(
             other,
             ["a launch that borrows 'value' can only be pushed into a local `Vec<Task<T>>`, \
@@ -683,27 +677,24 @@ mod tests {
 
     #[test]
     fn a_reference_is_the_declaration_visible_at_the_launch() {
-        let earlier = launch_errors(
-            "i64 x = 1;\n&i64 r = &x;\nwait launch read(r);\n{ i64 r = 0; }",
-        );
+        let earlier =
+            launch_errors("i64 x = 1;\n&i64 r = &x;\nwait launch read(r);\n{ i64 r = 0; }");
         assert!(earlier.is_empty(), "{earlier:?}");
         let later = launch_errors(
             "i64 other = 9;\ni64 x = 1;\nTask<void> t = launch read(x);\n\
              { &i64 x = &other; }\nwait t;",
         );
-        assert!(
-            later.iter().any(|message| message.starts_with("launch passes `x`")),
-            "{later:?}"
-        );
+        assert!(later.iter().any(|message| message.starts_with("launch passes `x`")), "{later:?}");
     }
 
     #[test]
     fn a_for_initializer_cannot_hold_a_borrowing_launch() {
-        let errors = launch_errors(
-            "i64 x = 1;\nfor (Task<void> t = launch read(&x); x < 3; x += 1) { }",
-        );
+        let errors =
+            launch_errors("i64 x = 1;\nfor (Task<void> t = launch read(&x); x < 3; x += 1) { }");
         assert!(
-            errors.iter().any(|message| message.starts_with("a launch that borrows 'x' must be bound")),
+            errors
+                .iter()
+                .any(|message| message.starts_with("a launch that borrows 'x' must be bound")),
             "{errors:?}"
         );
     }

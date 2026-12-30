@@ -5,12 +5,12 @@
 //! standalone functions and method bodies inlined from imported modules before
 //! monomorphization and LLVM codegen.
 
-use rustc_hash::FxHashSet as HashSet;
 use crate::parser::ast::*;
 use crate::parser::visit::{
     Visit, walk_expression, walk_function, walk_item, walk_statement, walk_type,
 };
 use crate::semantic::monomorph::MonomorphRequest;
+use rustc_hash::FxHashSet as HashSet;
 
 /// Prune unreferenced standalone functions and impl methods from `program`.
 ///
@@ -32,11 +32,7 @@ pub fn eliminate_dead_ast_items(
                 collector.names.insert(source.name.name.clone());
                 collector.function_item(source);
             }
-            MonomorphRequest::ImplMethod {
-                impl_item,
-                method,
-                ..
-            } => {
+            MonomorphRequest::ImplMethod { impl_item, method, .. } => {
                 collector.names.insert(method.name.name.clone());
                 if let Some(owner) = base_type_name(&impl_item.self_type) {
                     collector.names.insert(owner);
@@ -85,14 +81,17 @@ pub fn eliminate_dead_ast_items(
             }
             match &item.kind {
                 ItemKind::Function(f) => {
-                    if collector.names.contains(&f.name.name) && live_function_indices.insert(item_idx) {
+                    if collector.names.contains(&f.name.name)
+                        && live_function_indices.insert(item_idx)
+                    {
                         collector.function_item(f);
                     }
                 }
                 ItemKind::Impl(imp) => {
                     let owner = base_type_name(&imp.self_type);
                     let owner_live = owner.as_ref().is_some_and(|o| collector.names.contains(o))
-                        || root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
+                        || root_file_id
+                            .is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
 
                     if owner_live {
                         let is_generic = is_generic_impl(imp);
@@ -152,7 +151,9 @@ pub fn eliminate_dead_ast_items(
                 let owner_live = owner.as_ref().is_some_and(|o| collector.names.contains(o))
                     || root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
 
-                if !owner_live && !root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id)) {
+                if !owner_live
+                    && !root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id))
+                {
                     pruned_count += imp.items.len().max(1);
                     continue;
                 }
@@ -162,18 +163,16 @@ pub fn eliminate_dead_ast_items(
                 } else {
                     let original_count = imp.items.len();
                     let of_trait = imp.trait_ref.is_some();
-                    imp.items.retain(|member| {
-                        match member {
-                            ImplItemKind::Function(f) => {
-                                let keep = is_kept_method(of_trait, f, root_file_id)
-                                    || collector.names.contains(&f.name.name);
-                                if !keep {
-                                    pruned_count += 1;
-                                }
-                                keep
+                    imp.items.retain(|member| match member {
+                        ImplItemKind::Function(f) => {
+                            let keep = is_kept_method(of_trait, f, root_file_id)
+                                || collector.names.contains(&f.name.name);
+                            if !keep {
+                                pruned_count += 1;
                             }
-                            _ => true,
+                            keep
                         }
+                        _ => true,
                     });
 
                     if !imp.items.is_empty() || imp.trait_ref.is_some() || original_count == 0 {
@@ -227,11 +226,12 @@ fn is_root_item(item: &Item, root_file_id: Option<u32>, is_module: bool) -> bool
     match &item.kind {
         ItemKind::Function(f) => is_root_function_name(&f.name.name),
         ItemKind::GlobalVariable(g) => is_root_function_name(&g.name.name),
-        ItemKind::ExternFunction(_) | ItemKind::ExternVariable(_) | ItemKind::ExternBlock(_) => true,
+        ItemKind::ExternFunction(_) | ItemKind::ExternVariable(_) | ItemKind::ExternBlock(_) => {
+            true
+        }
         _ => false,
     }
 }
-
 
 fn is_root_function_name(name: &str) -> bool {
     name == "main"
@@ -333,7 +333,10 @@ impl NameCollector {
             PatternKind::Tuple(items) => items.iter().for_each(|item| self.pattern(item)),
             PatternKind::Struct { path, fields } => {
                 self.add_path(path);
-                fields.iter().filter_map(|field| field.pattern.as_ref()).for_each(|p| self.pattern(p));
+                fields
+                    .iter()
+                    .filter_map(|field| field.pattern.as_ref())
+                    .for_each(|p| self.pattern(p));
             }
             PatternKind::Enum { path, variant, data } => {
                 self.add_path(path);
@@ -384,9 +387,25 @@ fn binary_operator_methods(operator: &BinaryOperator) -> &'static [&'static str]
 fn builtin_macro_uses(name: &str) -> &'static [&'static str] {
     match name {
         "print" | "println" | "eprint" | "eprintln" | "format" => &[
-            "write_str", "write_i64", "write_u64", "write_f64", "write_bool", "write_u8", "write_char",
-            "write_i128", "write_u128", "write_ptr", "flush", "Stdout", "Stderr", "BufWriter", "stdout",
-            "stderr", "STDOUT", "STDERR", "__promote_in_memory",
+            "write_str",
+            "write_i64",
+            "write_u64",
+            "write_f64",
+            "write_bool",
+            "write_u8",
+            "write_char",
+            "write_i128",
+            "write_u128",
+            "write_ptr",
+            "flush",
+            "Stdout",
+            "Stderr",
+            "BufWriter",
+            "stdout",
+            "stderr",
+            "STDOUT",
+            "STDERR",
+            "__promote_in_memory",
         ],
         "vec" => &["Vec", "new", "push"],
         "json" => &["JsonWriter", "new", "write_raw", "to_json", "finish"],
@@ -439,9 +458,7 @@ impl<'ast> Visit<'ast> for NameCollector {
 
     fn expression(&mut self, expr: &'ast Expression) {
         match expr.ty.numeric_cast.borrow().as_deref() {
-            Some(NumericCast::Format) => {
-                self.add_all(builtin_macro_uses("format"))
-            }
+            Some(NumericCast::Format) => self.add_all(builtin_macro_uses("format")),
             Some(NumericCast::Parse(name)) => self.add(name),
             _ => {}
         }
@@ -456,7 +473,9 @@ impl<'ast> Visit<'ast> for NameCollector {
                 Literal::Bool(_) => "bool",
                 Literal::Null => "null",
             }),
-            ExpressionKind::Binary { operator, .. } => self.add_all(binary_operator_methods(operator)),
+            ExpressionKind::Binary { operator, .. } => {
+                self.add_all(binary_operator_methods(operator))
+            }
             ExpressionKind::Unary { operator, .. } | ExpressionKind::Postfix { operator, .. } => {
                 self.add_all(match operator {
                     UnaryOperator::Minus => &["__neg"],
@@ -470,7 +489,9 @@ impl<'ast> Visit<'ast> for NameCollector {
             ExpressionKind::Index { .. } => self.add_all(&["__index_get", "__index_set"]),
             ExpressionKind::Slice { .. } => self.add("__slice"),
             ExpressionKind::ForIn { .. } => self.add_all(&["__next", "next"]),
-            ExpressionKind::Match { arms, .. } => arms.iter().for_each(|arm| self.pattern(&arm.pattern)),
+            ExpressionKind::Match { arms, .. } => {
+                arms.iter().for_each(|arm| self.pattern(&arm.pattern))
+            }
             ExpressionKind::StructLiteral { path, fields } => {
                 self.add_path(path);
                 fields.iter().for_each(|field| self.add(&field.name.name));

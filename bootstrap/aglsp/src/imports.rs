@@ -78,7 +78,9 @@ fn insertion(file: &SourceFile, module: &str) -> TextEdit {
 fn types(decl: &Decl) -> Vec<&str> {
     let parameters = decl.parameters.iter().zip(&decl.parameter_names);
     parameters
-        .map(|(parameter, name)| parameter.strip_suffix(name.as_str()).unwrap_or(parameter).trim_end())
+        .map(|(parameter, name)| {
+            parameter.strip_suffix(name.as_str()).unwrap_or(parameter).trim_end()
+        })
         .collect()
 }
 
@@ -121,7 +123,11 @@ impl<'a> Search<'a> {
     }
 
     /// `known`, then `file` and everything it imports beyond them.
-    fn closure(&mut self, file: &Arc<SourceFile>, known: &[Arc<SourceFile>]) -> Vec<Arc<SourceFile>> {
+    fn closure(
+        &mut self,
+        file: &Arc<SourceFile>,
+        known: &[Arc<SourceFile>],
+    ) -> Vec<Arc<SourceFile>> {
         let mut found = vec![file.clone()];
         let mut next = 0;
         while next < found.len() {
@@ -171,7 +177,9 @@ impl<'a> Search<'a> {
         let own = visible.first().map_or(0, |file| exported(file).len());
         let mut must_check = false;
         for (_, decl) in added.iter().flat_map(&exported) {
-            for (index, other) in seen.iter().enumerate().filter(|(_, other)| other.name == decl.name) {
+            for (index, other) in
+                seen.iter().enumerate().filter(|(_, other)| other.name == decl.name)
+            {
                 let overloads = decl.kind == DeclKind::Function && other.kind == DeclKind::Function;
                 let is_same = types(&decl) == types(other);
                 // The checker lets this pass, but no call could choose.

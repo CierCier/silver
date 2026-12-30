@@ -16,15 +16,14 @@ impl Pool {
         let (jobs, queue) = unbounded::<Job>();
         for _ in 0..threads {
             let queue = queue.clone();
-            std::thread::Builder::new()
-                .name(name.to_string())
-                .stack_size(STACK_BYTES)
-                .spawn(move || {
+            std::thread::Builder::new().name(name.to_string()).stack_size(STACK_BYTES).spawn(
+                move || {
                     for job in queue {
                         // The job's owner notices the missing answer.
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     }
-                })?;
+                },
+            )?;
         }
         Ok(Self { jobs })
     }

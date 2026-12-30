@@ -91,31 +91,15 @@ fn is_self_receiver(ty: &Type) -> bool {
 fn split_receiver(params: Vec<Type>, return_type: Type) -> BoundMethodSig {
     let has_receiver = params.first().is_some_and(is_self_receiver);
     let receiver_param = has_receiver.then(|| params[0].clone());
-    let params = if has_receiver {
-        params[1..].to_vec()
-    } else {
-        params
-    };
-    BoundMethodSig {
-        receiver_param,
-        params,
-        return_type,
-        has_receiver,
-        type_params: Vec::new(),
-    }
+    let params = if has_receiver { params[1..].to_vec() } else { params };
+    BoundMethodSig { receiver_param, params, return_type, has_receiver, type_params: Vec::new() }
 }
 
 fn declared_bound(bound: &ast::TraitBound) -> Option<DeclaredBound> {
     let trait_name = bound.trait_ref.path.last()?.name.clone();
     Some(DeclaredBound {
         trait_name,
-        generics: bound
-            .trait_ref
-            .generics
-            .iter()
-            .flatten()
-            .map(Type::from_ast)
-            .collect(),
+        generics: bound.trait_ref.generics.iter().flatten().map(Type::from_ast).collect(),
         assoc_bindings: bound
             .trait_ref
             .assoc_bindings
@@ -186,11 +170,7 @@ impl TypeChecker {
                         _ => None,
                     })
                     .collect(),
-                super_traits: trait_item
-                    .super_traits
-                    .iter()
-                    .filter_map(declared_bound)
-                    .collect(),
+                super_traits: trait_item.super_traits.iter().filter_map(declared_bound).collect(),
                 ..BoundTraitSig::default()
             };
             for member in &trait_item.items {
@@ -203,19 +183,14 @@ impl TypeChecker {
                         .iter()
                         .map(|param| Type::from_ast(&param.param_type))
                         .collect();
-                    let ret = func
-                        .return_type
-                        .as_ref()
-                        .map(Type::from_ast)
-                        .unwrap_or(Type::Unit);
+                    let ret = func.return_type.as_ref().map(Type::from_ast).unwrap_or(Type::Unit);
                     let mut method_sig = split_receiver(params, ret);
-                    method_sig.type_params = Self::type_param_names(func.generics.as_ref())
-                        .collect();
+                    method_sig.type_params =
+                        Self::type_param_names(func.generics.as_ref()).collect();
                     sig.methods.entry(func.name.name.clone()).or_default().push(method_sig);
                 }
             }
-            self.bound_trait_sigs
-                .insert(trait_item.name.name.clone(), sig);
+            self.bound_trait_sigs.insert(trait_item.name.name.clone(), sig);
         }
     }
 
@@ -236,10 +211,7 @@ impl TypeChecker {
         for generics in generics.iter().flatten() {
             for param in &generics.params {
                 if let ast::GenericParam::Type(param) = param {
-                    let entry = self
-                        .current_bounds
-                        .entry(param.name.name.clone())
-                        .or_default();
+                    let entry = self.current_bounds.entry(param.name.name.clone()).or_default();
                     entry.extend(param.bounds.iter().filter_map(declared_bound));
                 }
             }
@@ -253,11 +225,7 @@ impl TypeChecker {
     /// impl's own parameters) to the bounds in scope.
     pub(super) fn add_body_bounds(&mut self, predicates: &[ast::WherePredicate]) {
         for predicate in predicates {
-            let ast::WherePredicate::Type {
-                bounded_type,
-                bounds,
-            } = predicate
-            else {
+            let ast::WherePredicate::Type { bounded_type, bounds } = predicate else {
                 continue;
             };
             if let Some(name) = Type::from_ast(bounded_type).bare_name() {
@@ -279,15 +247,23 @@ impl TypeChecker {
 
     /// The associated type `assoc` that a bound gives the type parameter
     /// `param` (`Item` in `I{Iterator<Item = i64>}`).
-    pub(super) fn declared_associated_type(&self, param: &str, trait_name: &str, assoc: &str) -> Option<Type> {
-        let bound = self.expanded_bounds(param).into_iter().find(|bound| bound.trait_name == trait_name)?;
+    pub(super) fn declared_associated_type(
+        &self,
+        param: &str,
+        trait_name: &str,
+        assoc: &str,
+    ) -> Option<Type> {
+        let bound =
+            self.expanded_bounds(param).into_iter().find(|bound| bound.trait_name == trait_name)?;
         bound.assoc_bindings.into_iter().find(|(name, _)| name == assoc).map(|(_, ty)| ty)
     }
 
     /// The bounded parameter a method receiver names (`T`, `&T`, `T*`).
     pub(super) fn bounded_receiver_name(&self, ty: &Type) -> Option<String> {
         match ty {
-            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => self.bounded_receiver_name(inner),
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
+                self.bounded_receiver_name(inner)
+            }
             _ => ty
                 .bare_name()
                 .filter(|name| self.current_bounds.contains_key(*name))
@@ -331,10 +307,7 @@ impl TypeChecker {
         let mut mapping: HashMap<String, Type> = HashMap::default();
         mapping.insert(
             "Self".to_string(),
-            Type::Named {
-                path: vec![param.to_string()],
-                generics: Vec::new(),
-            },
+            Type::Named { path: vec![param.to_string()], generics: Vec::new() },
         );
         for (name, ty) in sig.type_params.iter().zip(&bound.generics) {
             mapping.insert(name.clone(), ty.clone());
@@ -387,7 +360,11 @@ impl TypeChecker {
             return false;
         };
         let matches = |declared: &[Type]| {
-            declared.is_empty() || declared.iter().zip(args).all(|(declared, wanted)| self.could_be(wanted, declared))
+            declared.is_empty()
+                || declared
+                    .iter()
+                    .zip(args)
+                    .all(|(declared, wanted)| self.could_be(wanted, declared))
         };
         generics.is_empty()
             && self.current_bounds.contains_key(param)
@@ -484,10 +461,10 @@ impl TypeChecker {
         site: MethodSite,
     ) {
         let is_static = style == MethodCallStyle::Static;
-        let (of_trait, of_trait_args, type_arguments) = chosen.map_or(
-            (None, Vec::new(), Vec::new()),
-            |(trait_name, trait_args, type_args)| (Some(trait_name), trait_args, type_args),
-        );
+        let (of_trait, of_trait_args, type_arguments) = chosen
+            .map_or((None, Vec::new(), Vec::new()), |(trait_name, trait_args, type_args)| {
+                (Some(trait_name), trait_args, type_args)
+            });
         let method = ast::BoundMethod {
             receiver: receiver.clone(),
             is_static,
@@ -501,7 +478,11 @@ impl TypeChecker {
             methods.set(ast::MethodCallee { name: name.to_string(), choice });
         }
         let name = name.to_string();
-        self.current_implicit_method_reqs.push(ImplicitMethodReq { name, method, origin_span: site.span });
+        self.current_implicit_method_reqs.push(ImplicitMethodReq {
+            name,
+            method,
+            origin_span: site.span,
+        });
     }
 
     /// Resolves `Trait.method(x, rest...)` when `x` has bounded type-parameter
@@ -519,10 +500,8 @@ impl TypeChecker {
         site: MethodSite,
     ) -> Type {
         let span = site.span;
-        let rest_types: Vec<Type> = rest_args
-            .iter()
-            .map(|arg| self.check_expr_with_literal_naturals(arg))
-            .collect();
+        let rest_types: Vec<Type> =
+            rest_args.iter().map(|arg| self.check_expr_with_literal_naturals(arg)).collect();
         let bounds: Vec<DeclaredBound> = self
             .expanded_bounds(param)
             .into_iter()
@@ -536,10 +515,8 @@ impl TypeChecker {
             return Type::Unknown;
         }
         if bounds.len() > 1 {
-            let names: Vec<String> = bounds
-                .iter()
-                .map(|b| msg::bound_text(&b.trait_name, &b.generics))
-                .collect();
+            let names: Vec<String> =
+                bounds.iter().map(|b| msg::bound_text(&b.trait_name, &b.generics)).collect();
             self.error(msg::bound_method_ambiguous(param, &method.name, &names), span);
             return Type::Unknown;
         }
@@ -569,11 +546,8 @@ impl TypeChecker {
             overloads.swap(0, fitting.unwrap_or(0));
         }
         let method_sig = overloads.remove(0);
-        let fresh_params: Vec<String> = method_sig
-            .type_params
-            .iter()
-            .map(|name| format!("{name}#method"))
-            .collect();
+        let fresh_params: Vec<String> =
+            method_sig.type_params.iter().map(|name| format!("{name}#method")).collect();
         for (name, fresh) in method_sig.type_params.iter().zip(&fresh_params) {
             mapping.insert(
                 name.clone(),
@@ -585,11 +559,8 @@ impl TypeChecker {
             .as_ref()
             .map(|p| p.substitute(&mapping))
             .unwrap_or_else(|| arg0_ty.clone());
-        let mut params: Vec<Type> = method_sig
-            .params
-            .iter()
-            .map(|p| p.substitute(&mapping))
-            .collect();
+        let mut params: Vec<Type> =
+            method_sig.params.iter().map(|p| p.substitute(&mapping)).collect();
         let mut inferred: HashMap<String, Type> = HashMap::default();
         if !fresh_params.is_empty() {
             for (param_ty, arg_ty) in params.iter().zip(&rest_types) {
@@ -597,10 +568,7 @@ impl TypeChecker {
             }
             for (name, fresh) in method_sig.type_params.iter().zip(&fresh_params) {
                 if !inferred.contains_key(fresh) {
-                    self.error(
-                        msg::bound_method_uninferred(&method.name, trait_name, name),
-                        span,
-                    );
+                    self.error(msg::bound_method_uninferred(&method.name, trait_name, name), span);
                     return Type::Unknown;
                 }
             }
@@ -693,18 +661,27 @@ impl TypeChecker {
         span: Span,
     ) -> (Type, Option<TraitMethod>) {
         let bounds = self.expanded_bounds(param);
-        let is_callable = |sig: &&BoundMethodSig| sig.has_receiver == (style == MethodCallStyle::Instance);
+        let is_callable =
+            |sig: &&BoundMethodSig| sig.has_receiver == (style == MethodCallStyle::Instance);
         let mut found: Vec<(DeclaredBound, BoundMethodSig, Vec<String>)> = Vec::new();
         for bound in &bounds {
             let Some(sig) = self.bound_trait_sigs.get(&bound.trait_name) else {
                 continue;
             };
             let type_params = sig.type_params.clone();
-            let mut overloads: Vec<BoundMethodSig> =
-                sig.methods.get(&method.name).into_iter().flatten().filter(is_callable).cloned().collect();
+            let mut overloads: Vec<BoundMethodSig> = sig
+                .methods
+                .get(&method.name)
+                .into_iter()
+                .flatten()
+                .filter(is_callable)
+                .cloned()
+                .collect();
             if overloads.len() > 1 {
                 let mapping = bound_mapping(receiver_ty, bound, &type_params);
-                let fitting = overloads.iter().position(|sig| self.bound_overload_fits(sig, &mapping, arguments, arg_types));
+                let fitting = overloads
+                    .iter()
+                    .position(|sig| self.bound_overload_fits(sig, &mapping, arguments, arg_types));
                 overloads.swap(0, fitting.unwrap_or(0));
             }
             found.extend(overloads.into_iter().next().map(|sig| (bound.clone(), sig, type_params)));
@@ -716,13 +693,20 @@ impl TypeChecker {
                     .bound_trait_sigs
                     .iter()
                     .filter(|(_, sig)| {
-                        sig.methods.get(&method.name).is_some_and(|overloads| overloads.iter().any(|sig| is_callable(&sig)))
+                        sig.methods
+                            .get(&method.name)
+                            .is_some_and(|overloads| overloads.iter().any(|sig| is_callable(&sig)))
                     })
                     .map(|(name, _)| name.clone())
                     .collect();
                 providers.sort();
                 self.errors.push(TypeError {
-                    message: msg::method_not_in_bounds(param, &method.name, &bound_names, &providers),
+                    message: msg::method_not_in_bounds(
+                        param,
+                        &method.name,
+                        &bound_names,
+                        &providers,
+                    ),
                     span,
                 });
                 (Type::Unknown, None)
@@ -742,11 +726,8 @@ impl TypeChecker {
                         Type::Named { path: vec![fresh.clone()], generics: Vec::new() },
                     );
                 }
-                let mut params: Vec<Type> = method_sig
-                    .params
-                    .iter()
-                    .map(|p| p.substitute(&mapping))
-                    .collect();
+                let mut params: Vec<Type> =
+                    method_sig.params.iter().map(|p| p.substitute(&mapping)).collect();
                 // The method's own type parameters are inferred from the
                 // arguments, as for any generic call. One left uninferred
                 // keeps its declared name.
@@ -808,11 +789,13 @@ impl TypeChecker {
                 let ret = method_sig.return_type.substitute(&mapping);
                 let ret = if inferred.is_empty() { ret } else { ret.substitute(&inferred) };
                 let own = method_sig.type_params.into_iter().zip(&fresh_params);
-                let type_arguments = own.map(|(name, fresh)| (name, inferred[fresh].clone())).collect();
+                let type_arguments =
+                    own.map(|(name, fresh)| (name, inferred[fresh].clone())).collect();
                 (ret, Some((bound.trait_name, bound.generics, type_arguments)))
             }
             _ => {
-                let names: Vec<String> = found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();
+                let names: Vec<String> =
+                    found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();
                 self.errors.push(TypeError {
                     message: msg::bound_method_ambiguous(param, &method.name, &names),
                     span,
@@ -850,7 +833,11 @@ impl TypeChecker {
 
 /// What a bound's method signature says in terms of the caller: `Self`, the
 /// trait's arguments and its associated types.
-fn bound_mapping(receiver: &Type, bound: &DeclaredBound, trait_params: &[String]) -> HashMap<String, Type> {
+fn bound_mapping(
+    receiver: &Type,
+    bound: &DeclaredBound,
+    trait_params: &[String],
+) -> HashMap<String, Type> {
     let mut receiver = receiver;
     while let Type::Pointer { inner, .. } | Type::Reference { inner, .. } = receiver {
         receiver = inner;

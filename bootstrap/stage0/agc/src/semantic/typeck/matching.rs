@@ -39,9 +39,8 @@ impl TypeChecker {
         }
         if scrutinee_ty != Type::Unknown
             && !is_integer(&scrutinee_ty)
-            && let Some(arm) = arms
-                .iter()
-                .find(|arm| matches!(arm.pattern.kind, ast::PatternKind::Range { .. }))
+            && let Some(arm) =
+                arms.iter().find(|arm| matches!(arm.pattern.kind, ast::PatternKind::Range { .. }))
         {
             self.error(msg::range_pattern_non_ordered_scrutinee(&scrutinee_ty), arm.pattern.span);
             return self.check_unmatched_arms(arms);
@@ -51,17 +50,21 @@ impl TypeChecker {
         // A non-enum type with `__eq(&self, str) -> bool` (`Slice<u8>`,
         // `String`) matches string-literal patterns through that overload,
         // like a `str` value.
-        let string_pattern = arms
-            .iter()
-            .find(|arm| matches!(arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_))));
+        let string_pattern = arms.iter().find(|arm| {
+            matches!(arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_)))
+        });
         // The match compares, so the record is its own: the scrutinee can be a
         // call of another `__eq`.
         let site = MethodSite::of(expr, expression.span);
-        let site = MethodSite { methods: site.methods.filter(|_| string_pattern.is_some()), ..site };
+        let site =
+            MethodSite { methods: site.methods.filter(|_| string_pattern.is_some()), ..site };
         let str_eq = self.has_str_eq_overload(&scrutinee_ty, site);
         let catches_all = arms.iter().any(|arm| {
             arm.guard.is_none()
-                && matches!(arm.pattern.kind, ast::PatternKind::Wildcard | ast::PatternKind::Identifier(_))
+                && matches!(
+                    arm.pattern.kind,
+                    ast::PatternKind::Wildcard | ast::PatternKind::Identifier(_)
+                )
         });
         if string_pattern.is_some() && !catches_all {
             self.error(msg::NON_EXHAUSTIVE_STRING_MATCH, expr.span);
@@ -69,14 +72,22 @@ impl TypeChecker {
 
         let scrutinee = match &scrutinee_ty {
             Type::Named { path, generics } if !str_eq => {
-                match path.first().filter(|_| path.len() == 1).and_then(|name| Some((name, self.enum_defs.get(name)?))) {
+                match path
+                    .first()
+                    .filter(|_| path.len() == 1)
+                    .and_then(|name| Some((name, self.enum_defs.get(name)?)))
+                {
                     Some((name, def)) => {
-                        let arguments = def.type_params.iter().cloned().zip(generics.iter().cloned()).collect();
+                        let arguments =
+                            def.type_params.iter().cloned().zip(generics.iter().cloned()).collect();
                         Some(Scrutinee::Enum(name.clone(), arguments))
                     }
                     None => {
                         if let Some(arm) = string_pattern {
-                            self.error(msg::string_pattern_needs_eq(&scrutinee_ty), arm.pattern.span);
+                            self.error(
+                                msg::string_pattern_needs_eq(&scrutinee_ty),
+                                arm.pattern.span,
+                            );
                         } else {
                             let suggestion = self.type_suggestion(&path[0]);
                             self.error(msg::unknown_enum_type(&path[0], &suggestion), expr.span);
@@ -91,9 +102,9 @@ impl TypeChecker {
             _ => None,
         };
         use ast::PrimitiveType as P;
-        let Some(scrutinee) = scrutinee
-            .filter(|kind| !matches!(kind, Scrutinee::Value(P::F80 | P::C32 | P::C64 | P::C80 | P::Void)))
-        else {
+        let Some(scrutinee) = scrutinee.filter(|kind| {
+            !matches!(kind, Scrutinee::Value(P::F80 | P::C32 | P::C64 | P::C80 | P::Void))
+        }) else {
             self.error("match expression requires an enum type or a primitive int/float/bool/char/str value", expr.span);
             return self.check_unmatched_arms(arms);
         };
@@ -220,7 +231,10 @@ impl TypeChecker {
             if let Some(guard) = &arm.guard {
                 let ty = self.check_expr(guard, Some(&BOOL));
                 if !matches!(scrutinee, Scrutinee::Tuple) && ty != BOOL && ty != Type::Unknown {
-                    self.error(format!("match guard expression must have type 'bool', found '{ty}'"), guard.span);
+                    self.error(
+                        format!("match guard expression must have type 'bool', found '{ty}'"),
+                        guard.span,
+                    );
                 }
             }
             // `null` takes the type of the other arms, which can come later.
@@ -228,7 +242,8 @@ impl TypeChecker {
             arm_types.push(if is_open_null {
                 Type::Null
             } else {
-                let known: Vec<Type> = arm_types.iter().filter(|ty| **ty != Type::Null).cloned().collect();
+                let known: Vec<Type> =
+                    arm_types.iter().filter(|ty| **ty != Type::Null).cloned().collect();
                 self.check_match_arm_body(&arm.body, &known, expected)
             });
             // Yielding an owning payload binding would give the match result a
@@ -272,8 +287,12 @@ impl TypeChecker {
             .map(|info| info.payload.clone())
             .unwrap_or_default();
         let bindings = match &data.kind {
-            ast::PatternKind::Identifier(_) | ast::PatternKind::Move(_) if payload.is_empty() => &[],
-            ast::PatternKind::Identifier(_) | ast::PatternKind::Move(_) => std::slice::from_ref(data),
+            ast::PatternKind::Identifier(_) | ast::PatternKind::Move(_) if payload.is_empty() => {
+                &[]
+            }
+            ast::PatternKind::Identifier(_) | ast::PatternKind::Move(_) => {
+                std::slice::from_ref(data)
+            }
             ast::PatternKind::Tuple(bindings) => bindings.as_slice(),
             _ => {
                 self.error(msg::PAYLOAD_PATTERN, data.span);
@@ -337,11 +356,15 @@ impl TypeChecker {
             _ => false,
         };
         if !matches_type {
-            self.error(format!("match pattern type does not match scrutinee type {scrutinee_ty}"), span);
+            self.error(
+                format!("match pattern type does not match scrutinee type {scrutinee_ty}"),
+                span,
+            );
         } else if let L::Integer(n) = literal {
             // An integer pattern must fit the scrutinee, or a truncated
             // compare picks the wrong arm.
-            let fits = if *n < 0 { *primitive == P::U128 } else { Self::const_value_fits(primitive, *n) };
+            let fits =
+                if *n < 0 { *primitive == P::U128 } else { Self::const_value_fits(primitive, *n) };
             if !fits {
                 let shown = if *n < 0 { (*n as u128).to_string() } else { n.to_string() };
                 self.error(msg::pattern_does_not_fit(&shown, scrutinee_ty), span);
@@ -365,9 +388,13 @@ impl TypeChecker {
         scrutinee_ty: &Type,
         span: Span,
     ) {
-        let is_int = is_integer(&Type::Primitive(primitive.clone())) && *primitive != ast::PrimitiveType::Char;
+        let is_int = is_integer(&Type::Primitive(primitive.clone()))
+            && *primitive != ast::PrimitiveType::Char;
         if !is_int {
-            self.error(format!("match pattern type does not match scrutinee type {scrutinee_ty}"), span);
+            self.error(
+                format!("match pattern type does not match scrutinee type {scrutinee_ty}"),
+                span,
+            );
         } else if !Self::const_value_fits(primitive, value) {
             self.error(msg::pattern_does_not_fit(&value.to_string(), scrutinee_ty), span);
         }
@@ -382,8 +409,10 @@ impl TypeChecker {
         span: Span,
     ) {
         use ast::PrimitiveType as P;
-        let start_char = matches!(start.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Char(_)));
-        let end_char = matches!(end.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Char(_)));
+        let start_char =
+            matches!(start.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Char(_)));
+        let end_char =
+            matches!(end.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Char(_)));
         if *primitive == P::U8 && start_char != end_char {
             self.error(msg::RANGE_PATTERN_MIXED_CHAR, span);
         }

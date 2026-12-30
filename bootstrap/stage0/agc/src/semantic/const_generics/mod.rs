@@ -27,10 +27,7 @@ use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
 type Result<T> = std::result::Result<T, TypeError>;
 fn error(span: Span, message: impl Into<String>) -> TypeError {
-    TypeError {
-        span,
-        message: message.into(),
-    }
+    TypeError { span, message: message.into() }
 }
 fn fail<T>(span: Span, message: impl Into<String>) -> Result<T> {
     Err(error(span, message))
@@ -39,31 +36,17 @@ fn key(t: &Type) -> String {
     Resolved::from_ast(t).canonical_key()
 }
 fn ty(kind: K, span: Span) -> Type {
-    Type {
-        kind: Box::new(kind),
-        span,
-    }
+    Type { kind: Box::new(kind), span }
 }
 fn primitive(p: P, s: Span) -> Type {
     ty(K::Primitive(p), s)
 }
 fn expr(kind: E, span: Span) -> Expression {
-    Expression {
-        kind: Box::new(kind),
-        span,
-        ty: Default::default(),
-        methods: Default::default(),
-    }
+    Expression { kind: Box::new(kind), span, ty: Default::default(), methods: Default::default() }
 }
 fn named(name: &str, span: Span) -> Type {
     ty(
-        K::Named(NamedType {
-            path: vec![Identifier {
-                name: name.into(),
-                span,
-            }],
-            generics: None,
-        }),
+        K::Named(NamedType { path: vec![Identifier { name: name.into(), span }], generics: None }),
         span,
     )
 }
@@ -81,8 +64,7 @@ fn params(g: &Option<Generics>) -> Vec<G> {
         .collect()
 }
 fn has_const(g: &Option<Generics>) -> bool {
-    g.as_ref()
-        .is_some_and(|g| g.params.iter().any(|p| matches!(p, G::Const { .. })))
+    g.as_ref().is_some_and(|g| g.params.iter().any(|p| matches!(p, G::Const { .. })))
 }
 
 #[derive(Default, Clone)]
@@ -139,10 +121,7 @@ struct Actual {
 impl Actual {
     fn new(e: &Expression, ty: Option<Type>) -> Self {
         let number = match e.kind.as_ref() {
-            E::Unary {
-                operator: UnaryOperator::Minus,
-                operand,
-            } => operand,
+            E::Unary { operator: UnaryOperator::Minus, operand } => operand,
             _ => e,
         };
         Self {
@@ -156,10 +135,7 @@ impl Actual {
                 _ => None,
             },
             span: e.span,
-            literal: matches!(
-                *number.kind,
-                E::Literal(Literal::Integer(_) | Literal::Float(_))
-            ),
+            literal: matches!(*number.kind, E::Literal(Literal::Integer(_) | Literal::Float(_))),
         }
     }
 }
@@ -350,29 +326,16 @@ impl Engine {
         let s = Span::default();
         let array = vec![
             G::Type(TypeParam {
-                name: Identifier {
-                    name: "T".into(),
-                    span: s,
-                },
+                name: Identifier { name: "T".into(), span: s },
                 bounds: vec![],
                 default: None,
                 span: s,
             }),
-            G::Const {
-                name: Identifier {
-                    name: "N".into(),
-                    span: s,
-                },
-                ty: primitive(P::I64, s),
-            },
+            G::Const { name: Identifier { name: "N".into(), span: s }, ty: primitive(P::I64, s) },
         ];
         Self {
             context: TypeContext::new(pointer_size),
-            max_size: if pointer_size == 4 {
-                i32::MAX as usize
-            } else {
-                i64::MAX as usize
-            },
+            max_size: if pointer_size == 4 { i32::MAX as usize } else { i64::MAX as usize },
             globals: Map::default(),
             global_values: Default::default(),
             pure: Map::default(),
@@ -453,10 +416,7 @@ impl Engine {
     ) -> Option<Obligation> {
         let g = generics.as_ref()?;
         if g.where_clause.is_none()
-            && !g
-                .params
-                .iter()
-                .any(|p| matches!(p, G::Type(t) if !t.bounds.is_empty()))
+            && !g.params.iter().any(|p| matches!(p, G::Type(t) if !t.bounds.is_empty()))
         {
             return None;
         }
@@ -472,11 +432,7 @@ impl Engine {
             }
         }
         for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
-            if let WherePredicate::Type {
-                bounded_type,
-                bounds,
-            } = w
-            {
+            if let WherePredicate::Type { bounded_type, bounds } = w {
                 types.push(bounded_type);
                 for b in bounds {
                     types.extend(b.trait_ref.generics.iter_mut().flatten());
@@ -491,11 +447,7 @@ impl Engine {
         }
         Some(Obligation {
             generics: g,
-            mapping: env
-                .types
-                .iter()
-                .map(|(n, t)| (n.clone(), Resolved::from_ast(t)))
-                .collect(),
+            mapping: env.types.iter().map(|(n, t)| (n.clone(), Resolved::from_ast(t))).collect(),
             span,
             kernel_element: None,
         })
@@ -503,8 +455,7 @@ impl Engine {
 
     fn layout(&self, t: &Type) -> Option<usize> {
         if let K::Array(a) = t.kind.as_ref() {
-            self.layout(&a.element_type)?
-                .checked_mul(usize::try_from(a.size).ok()?)
+            self.layout(&a.element_type)?.checked_mul(usize::try_from(a.size).ok()?)
         } else {
             self.context.layout_of(&Resolved::from_ast(t)).size
         }
@@ -526,13 +477,8 @@ impl Engine {
                     } else {
                         GlobalVisibility::Public
                     };
-                    self.globals.insert(
-                        g.name.name.clone(),
-                        GlobalDecl {
-                            item: g.clone(),
-                            visibility,
-                        },
-                    );
+                    self.globals
+                        .insert(g.name.name.clone(), GlobalDecl { item: g.clone(), visibility });
                 }
                 ItemKind::TypeAlias(a) => {
                     self.aliases.insert(a.name.name.clone(), a.type_def.clone());
@@ -561,10 +507,8 @@ impl Engine {
                             });
                     }
                     self.declare_return(f.name.name.clone(), &f.generics, &f.return_type);
-                    self.pure
-                        .entry(f.name.name.clone())
-                        .and_modify(|v| *v = None)
-                        .or_insert_with(|| {
+                    self.pure.entry(f.name.name.clone()).and_modify(|v| *v = None).or_insert_with(
+                        || {
                             (f.generics.is_none()
                                 && f.body.statements.iter().all(|s| {
                                     matches!(
@@ -573,7 +517,8 @@ impl Engine {
                                     )
                                 }))
                             .then(|| f.clone())
-                        });
+                        },
+                    );
                 }
                 ItemKind::Impl(d) if d.generics.is_none() && bare(&d.self_type).is_some() => {
                     for member in &d.items {
@@ -590,7 +535,12 @@ impl Engine {
 
     /// Records what ordinary function `name` returns, or `None` when that
     /// depends on its own type parameters, which only a call binds.
-    fn declare_return(&mut self, name: String, generics: &Option<Generics>, declared: &Option<Type>) {
+    fn declare_return(
+        &mut self,
+        name: String,
+        generics: &Option<Generics>,
+        declared: &Option<Type>,
+    ) {
         let own = Env {
             open: params(generics).iter().map(|p| resolve::parameter(p).to_string()).collect(),
             ..Env::default()
@@ -640,10 +590,7 @@ impl Engine {
                     export.name.clone(),
                     GlobalDecl {
                         item: GlobalVariableItem {
-                            name: Identifier {
-                                name: export.name.clone(),
-                                span,
-                            },
+                            name: Identifier { name: export.name.clone(), span },
                             var_type: resolved.to_ast(),
                             initializer: Some(initializer),
                             is_mutable: false,
@@ -675,10 +622,7 @@ impl Engine {
                 let span = Span::default();
                 let fields = export.fields.iter().filter_map(|field| {
                     Some(Field {
-                        name: Identifier {
-                            name: field.name.clone(),
-                            span,
-                        },
+                        name: Identifier { name: field.name.clone(), span },
                         field_type: parse(&field.type_key)?,
                         visibility: Visibility::Public,
                         tags: Default::default(),
@@ -768,12 +712,8 @@ impl Engine {
                 if env.open.is_empty() {
                     continue;
                 }
-                let mut probe = UsesConst {
-                    data: &self.const_data_names,
-                    fns: &empty_fns,
-                    env,
-                    found: false,
-                };
+                let mut probe =
+                    UsesConst { data: &self.const_data_names, fns: &empty_fns, env, found: false };
                 walk_item(&mut probe, item);
                 if probe.found {
                     self.const_data_names.insert(name.clone());
@@ -894,12 +834,17 @@ impl Engine {
             {
                 // Checked once here rather than in every array type it would
                 // specialize for.
-                if d.trait_ref.as_ref().and_then(|t| t.path.last()).is_some_and(|t| t.name == "Drop")
+                if d.trait_ref
+                    .as_ref()
+                    .and_then(|t| t.path.last())
+                    .is_some_and(|t| t.name == "Drop")
                     && resolve::owner(&d.self_type) == "Array"
                 {
                     return fail(
                         d.self_type.span,
-                        messages::drop_needs_named_type(&Resolved::from_ast(&d.self_type).to_string()),
+                        messages::drop_needs_named_type(
+                            &Resolved::from_ast(&d.self_type).to_string(),
+                        ),
                     );
                 }
                 self.implementations.push(item);
@@ -960,13 +905,8 @@ impl Engine {
             ItemKind::Function(f) => {
                 self.signature(&mut f.parameters, &mut f.return_type, &mut env)?;
                 if f.parameters.iter().any(|p| {
-                    matches!(
-                        Resolved::from_ast(&p.param_type).strip_refs(),
-                        Resolved::Array { .. }
-                    )
-                }) && !self
-                    .array_signatures
-                    .insert((f.name.name.clone(), resolve::signature(f)))
+                    matches!(Resolved::from_ast(&p.param_type).strip_refs(), Resolved::Array { .. })
+                }) && !self.array_signatures.insert((f.name.name.clone(), resolve::signature(f)))
                 {
                     return fail(f.name.span, msg::DUPLICATE);
                 }
@@ -983,13 +923,8 @@ impl Engine {
                 } else {
                     GlobalVisibility::Public
                 };
-                self.globals.insert(
-                    g.name.name.clone(),
-                    GlobalDecl {
-                        item: g.clone(),
-                        visibility,
-                    },
-                );
+                self.globals
+                    .insert(g.name.name.clone(), GlobalDecl { item: g.clone(), visibility });
             }
             ItemKind::Struct(d) => {
                 self.defaults(&mut d.generics, &env)?;
@@ -1054,11 +989,9 @@ impl Engine {
                 // Later uses see `Array<T, 3>` as the array type it names.
                 self.aliases.insert(a.name.name.clone(), a.type_def.clone());
             }
-            ItemKind::ExternFunction(f) => self.signature(
-                &mut f.signature.parameters,
-                &mut f.signature.return_type,
-                &mut env,
-            )?,
+            ItemKind::ExternFunction(f) => {
+                self.signature(&mut f.signature.parameters, &mut f.signature.return_type, &mut env)?
+            }
             ItemKind::ExternVariable(v) => self.resolve(&mut v.var_type, &env)?,
             ItemKind::ExternBlock(b) => {
                 for f in &mut b.functions {
@@ -1090,10 +1023,7 @@ impl Engine {
     /// explicit argument. One that names an earlier parameter keeps it.
     fn defaults(&mut self, generics: &mut Option<Generics>, env: &Env) -> Result<()> {
         for p in generics.iter_mut().flat_map(|g| &mut g.params) {
-            if let G::Type(TypeParam {
-                default: Some(t), ..
-            }) = p
-            {
+            if let G::Type(TypeParam { default: Some(t), .. }) = p {
                 self.resolve(t, env)?
             }
         }
@@ -1108,8 +1038,7 @@ impl Engine {
         for p in ps {
             self.tag(&mut p.name.span, env.expansion);
             self.resolve(&mut p.param_type, env)?;
-            env.locals
-                .insert(p.name.name.clone(), Some(p.param_type.clone()));
+            env.locals.insert(p.name.name.clone(), Some(p.param_type.clone()));
         }
         if let Some(t) = ret {
             self.resolve(t, env)?
@@ -1197,20 +1126,14 @@ pub fn lower(
     }
     for (span, item) in published {
         if let Some(name) = private::private_use(&item, &private) {
-            engine
-                .lowered
-                .private_uses
-                .push(error(span, msg::private_dependency(name)));
+            engine.lowered.private_uses.push(error(span, msg::private_dependency(name)));
         } else if let Some(fn_name) = template_name(&item)
             && let Some(name) = KERNEL_BODY_PREFIXES.iter().find_map(|prefix| {
                 let body = local_kernel_bodies.get(&format!("{prefix}{}", fn_name.name))?;
                 private::private_use(body, &private)
             })
         {
-            engine
-                .lowered
-                .private_uses
-                .push(error(span, msg::private_dependency(name)));
+            engine.lowered.private_uses.push(error(span, msg::private_dependency(name)));
         }
     }
     for item in &mut ordinary {
@@ -1277,10 +1200,7 @@ pub fn lower(
                 // Inherited defaults wait for the impl's bounds as its own
                 // body does, with a distinct expansion tag so span-keyed
                 // analyses never collide across specialized trait impls.
-                let copy_env = Env {
-                    expansion: engine.next_expansion(),
-                    ..Env::default()
-                };
+                let copy_env = Env { expansion: engine.next_expansion(), ..Env::default() };
                 if !engine.lower_conditioned(&mut copies, copy_env)? {
                     continue;
                 }

@@ -47,7 +47,9 @@ pub fn cast_method(target: &Type) -> String {
     let target = match target {
         Type::Primitive(_) => target.canonical_key(),
         // A generic instance goes by its arguments or by its mangled name.
-        Type::Named { path, generics } => crate::semantic::monomorph::mangle_name(&path.join("::"), generics),
+        Type::Named { path, generics } => {
+            crate::semantic::monomorph::mangle_name(&path.join("::"), generics)
+        }
         _ => array_owner(&target.canonical_key()),
     };
     format!("{CAST_PREFIX}{target}")
@@ -92,12 +94,7 @@ pub fn free_function_key(
     ret: Option<&str>,
     variadic: bool,
 ) -> String {
-    format!(
-        "{name}({}{}) -> {}",
-        params.join(","),
-        variadic_marker(variadic),
-        ret_key(ret)
-    )
+    format!("{name}({}{}) -> {}", params.join(","), variadic_marker(variadic), ret_key(ret))
 }
 
 /// Canonical hash key for a generic function instance (concrete type args).
@@ -142,25 +139,11 @@ pub fn generic_instance_symbol(
     ret: Option<&str>,
     variadic: bool,
 ) -> String {
-    let args_part = args
-        .iter()
-        .map(|arg| sanitize_type_key(arg))
-        .collect::<Vec<_>>()
-        .join("_");
-    let params_part = params
-        .iter()
-        .map(|param| sanitize_type_key(param))
-        .collect::<Vec<_>>()
-        .join("_");
+    let args_part = args.iter().map(|arg| sanitize_type_key(arg)).collect::<Vec<_>>().join("_");
+    let params_part =
+        params.iter().map(|param| sanitize_type_key(param)).collect::<Vec<_>>().join("_");
     let hash = signature_hash(&generic_function_key(name, args, params, ret, variadic));
-    format!(
-        "{name}__{}_{}__{}_{}__{}",
-        args.len(),
-        args_part,
-        params.len(),
-        params_part,
-        hash
-    )
+    format!("{name}__{}_{}__{}_{}__{}", args.len(), args_part, params.len(), params_part, hash)
 }
 
 /// Symbol for an overloaded non-generic free function: `{name}__{hash}`.
@@ -171,10 +154,7 @@ pub fn overloaded_free_function_symbol(
     ret: Option<&str>,
     variadic: bool,
 ) -> String {
-    format!(
-        "{name}__{}",
-        signature_hash(&free_function_key(name, params, ret, variadic))
-    )
+    format!("{name}__{}", signature_hash(&free_function_key(name, params, ret, variadic)))
 }
 
 /// Symbol for an impl method: `{owner}__{method}__{hash}`. Every method is

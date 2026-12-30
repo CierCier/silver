@@ -81,11 +81,7 @@ struct ForInTypes<'a>(&'a HashMap<CallSiteKey, IterationType>);
 
 impl VisitMut for ForInTypes<'_> {
     fn expression(&mut self, expr: &mut ast::Expression) {
-        if let ast::ExpressionKind::ForIn {
-            iterator_type,
-            item_type,
-            ..
-        } = expr.kind.as_mut()
+        if let ast::ExpressionKind::ForIn { iterator_type, item_type, .. } = expr.kind.as_mut()
             && let Some(types) = self.0.get(&site_key(expr.span))
         {
             *iterator_type = Some(Box::new(types.iterator.clone()));
@@ -166,13 +162,16 @@ pub fn remove_same_type_casts(program: &mut ast::Program, imported_modules: &[Mo
         let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
         let owner = Type::from_ast(&impl_item.self_type);
         user_defined.extend(impl_item.items.iter().filter_map(|member| match member {
-            ast::ImplItemKind::Cast(cast) if Type::from_ast(&cast.target_type) == owner => Some(owner.canonical_key()),
+            ast::ImplItemKind::Cast(cast) if Type::from_ast(&cast.target_type) == owner => {
+                Some(owner.canonical_key())
+            }
             _ => None,
         }));
     }
     for export in imported_modules.iter().flat_map(|module| &module.exports) {
         if let Some((owner, method)) = export.name.rsplit_once("::")
-            && Type::from_canonical_key(owner).is_ok_and(|owner| method == crate::mangling::cast_method(&owner))
+            && Type::from_canonical_key(owner)
+                .is_ok_and(|owner| method == crate::mangling::cast_method(&owner))
         {
             user_defined.insert(owner.to_string());
         }
@@ -188,7 +187,9 @@ struct SameTypeCasts {
 impl VisitMut for SameTypeCasts {
     fn expression(&mut self, expr: &mut ast::Expression) {
         walk_expression_mut(self, expr);
-        let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() else { return };
+        let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() else {
+            return;
+        };
         let place = matches!(
             expression.kind.as_ref(),
             ast::ExpressionKind::Identifier(_)
@@ -227,10 +228,7 @@ fn typed(kind: ast::ExpressionKind, ty: ast::Type, span: Span) -> ast::Expressio
 fn named_type(name: &str, generics: Vec<ast::Type>, span: Span) -> ast::Type {
     ast::Type {
         kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-            path: vec![ast::Identifier {
-                name: name.to_string(),
-                span,
-            }],
+            path: vec![ast::Identifier { name: name.to_string(), span }],
             generics: (!generics.is_empty()).then_some(generics),
         })),
         span,
@@ -242,10 +240,8 @@ fn named_type(name: &str, generics: Vec<ast::Type>, span: Span) -> ast::Type {
 fn error_value(code: ast::Expression, message: ast::Expression, span: Span) -> ast::Expression {
     record_literal_type(&code, &Type::Primitive(ast::PrimitiveType::I64));
     record_literal_type(&message, &Type::Primitive(ast::PrimitiveType::Str));
-    let i64_type = ast::Type {
-        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::I64)),
-        span,
-    };
+    let i64_type =
+        ast::Type { kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::I64)), span };
     let code = typed(
         ast::ExpressionKind::Cast {
             expression: Box::new(code),
@@ -255,18 +251,12 @@ fn error_value(code: ast::Expression, message: ast::Expression, span: Span) -> a
         span,
     );
     let error_type = named_type("Error", Vec::new(), span);
-    let receiver = typed(
-        ast::ExpressionKind::TypeName(error_type.clone()),
-        error_type.clone(),
-        span,
-    );
+    let receiver =
+        typed(ast::ExpressionKind::TypeName(error_type.clone()), error_type.clone(), span);
     typed(
         ast::ExpressionKind::MethodCall {
             receiver: Box::new(receiver),
-            method: ast::Identifier {
-                name: "new".to_string(),
-                span,
-            },
+            method: ast::Identifier { name: "new".to_string(), span },
             arguments: vec![code, message],
         },
         error_type,
@@ -310,17 +300,11 @@ impl VisitMut for BareConstructors<'_> {
             let code = arguments.pop().expect("two arguments");
             arguments.push(error_value(code, message, span));
         }
-        let name = ast::Identifier {
-            name: rewrite.variant.clone(),
-            span,
-        };
+        let name = ast::Identifier { name: rewrite.variant.clone(), span };
         *expr.kind = if arguments.is_empty()
             && matches!(expr.kind.as_ref(), ast::ExpressionKind::Identifier(_))
         {
-            ast::ExpressionKind::FieldAccess {
-                object: Box::new(receiver),
-                field: name,
-            }
+            ast::ExpressionKind::FieldAccess { object: Box::new(receiver), field: name }
         } else {
             ast::ExpressionKind::MethodCall {
                 receiver: Box::new(receiver),

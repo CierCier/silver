@@ -26,18 +26,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return self.print_codegen(
                 "format",
                 expr,
-                &[
-                    ast::MacroArg::Expression(fmt),
-                    ast::MacroArg::Expression(arg.clone()),
-                ],
+                &[ast::MacroArg::Expression(fmt), ast::MacroArg::Expression(arg.clone())],
             );
         }
         if let Cast::Parse(name) = cast {
             let function = super::entry::synthetic(
-                E::Identifier(ast::Identifier {
-                    name: name.clone(),
-                    span: expr.span,
-                }),
+                E::Identifier(ast::Identifier { name: name.clone(), span: expr.span }),
                 expr.span,
             );
             return self
@@ -59,8 +53,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let float_ty = self.lower_basic_type(&ty)?.into_float_type();
                 let magnitude = (*value as u128).to_string();
                 // Decimal digits from `u128::to_string` are always a valid LLVM float literal.
-                return Ok(unsafe { float_ty.const_float_from_string(&magnitude) }
-                    .as_basic_value_enum());
+                return Ok(
+                    unsafe { float_ty.const_float_from_string(&magnitude) }.as_basic_value_enum()
+                );
             }
             let magnitude = self
                 .context
@@ -97,9 +92,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Cast::User => return self.apply_user_cast(source, arg, &ty, &expr.span),
             _ => {}
         }
-        let ast::TypeKind::Named(result) = ty.kind.as_ref() else {
-            unreachable!()
-        };
+        let ast::TypeKind::Named(result) = ty.kind.as_ref() else { unreachable!() };
         let target = &result.generics.as_ref().unwrap()[0];
         let int = self.lower_basic_type(target)?.into_int_type();
         let bits = int.get_bit_width();
@@ -136,10 +129,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?;
                 (ok, converted)
             }
-            Cast::Integer {
-                signed,
-                target_signed,
-            } => {
+            Cast::Integer { signed, target_signed } => {
                 let x = source.into_int_value();
                 let converted = b.build_int_cast_sign_flag(x, int, *signed, "cast.int")?;
                 let back = b.build_int_cast_sign_flag(
@@ -206,28 +196,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let slot = self.create_entry_alloca(self.insertion_function()?, &name, layout.into())?;
         self.store_value(slot, layout.const_zero())?;
         let tags = &self.enum_variants[&name];
-        let tag = |variant: &str| {
-            self.context
-                .i16_type()
-                .const_int(tags[variant] as u64, false)
-        };
-        let tag_value = self
-            .builder
-            .build_select(valid, tag("Ok"), tag("Err"), "cast.tag")?;
-        let tag_ptr = self
-            .builder
-            .build_struct_gep(layout, slot, 0, "cast.tag.ptr")?;
+        let tag = |variant: &str| self.context.i16_type().const_int(tags[variant] as u64, false);
+        let tag_value = self.builder.build_select(valid, tag("Ok"), tag("Err"), "cast.tag")?;
+        let tag_ptr = self.builder.build_struct_gep(layout, slot, 0, "cast.tag.ptr")?;
         self.builder.build_store(tag_ptr, tag_value)?;
-        let data = self
-            .builder
-            .build_struct_gep(layout, slot, 1, "cast.payload")?;
+        let data = self.builder.build_struct_gep(layout, slot, 1, "cast.payload")?;
         // CastError.OutOfRange is zero, including any unused payload bytes.
-        let payload = self
-            .builder
-            .build_select(valid, value, int.const_zero(), "cast.data")?;
+        let payload = self.builder.build_select(valid, value, int.const_zero(), "cast.data")?;
         self.store_value(data, payload.as_basic_value_enum())?;
-        self.load_stable_value(layout.into(), slot, &name)
-            .map_err(Into::into)
+        self.load_stable_value(layout.into(), slot, &name).map_err(Into::into)
     }
 
     /// Exact round-to-nearest-even conversion from `i128` or `u128` to `f32`,
@@ -258,10 +235,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "i128f.neg",
             )?;
             let negated = self.builder.build_int_neg(value, "i128f.abs")?;
-            let mag = self
-                .builder
-                .build_select(is_neg, negated, value, "i128f.mag")?
-                .into_int_value();
+            let mag =
+                self.builder.build_select(is_neg, negated, value, "i128f.mag")?.into_int_value();
             (Some(is_neg), mag)
         } else {
             (None, value)
@@ -282,24 +257,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let small_bb = self.context.append_basic_block(func, "i128f.small");
         let wide_bb = self.context.append_basic_block(func, "i128f.wide");
         let merge_bb = self.context.append_basic_block(func, "i128f.merge");
-        self.builder
-            .build_conditional_branch(is_small, small_bb, wide_bb)?;
+        self.builder.build_conditional_branch(is_small, small_bb, wide_bb)?;
 
         // Fits in u64: LLVM's native uitofp i64 -> f32/f64/f80 rounds once.
         self.builder.position_at_end(small_bb);
-        let small_val = self
-            .builder
-            .build_unsigned_int_to_float(lo, float_ty, "i128f.lo.f")?;
+        let small_val = self.builder.build_unsigned_int_to_float(lo, float_ty, "i128f.lo.f")?;
         self.builder.build_unconditional_branch(merge_bb)?;
         let small_end = self.builder.get_insert_block().unwrap();
 
         // hi != 0: round mag directly to `prec` bits (ties to even), then scale by 2^exp.
         self.builder.position_at_end(wide_bb);
         let ctlz = self.module.get_function("llvm.ctlz.i64").unwrap_or_else(|| {
-            let fn_ty = i64_ty.fn_type(
-                &[i64_ty.into(), self.context.bool_type().into()],
-                false,
-            );
+            let fn_ty = i64_ty.fn_type(&[i64_ty.into(), self.context.bool_type().into()], false);
             self.module.add_function("llvm.ctlz.i64", fn_ty, None)
         });
         let lz = self
@@ -313,16 +282,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .basic()
             .ok_or_else(|| CodegenError::with_span("llvm.ctlz.i64 returned void", *span))?
             .into_int_value();
-        let bits = self
-            .builder
-            .build_int_sub(i64_ty.const_int(128, false), lz, "i128f.bits")?;
-        let shift = self
-            .builder
-            .build_int_sub(bits, i64_ty.const_int(prec, false), "i128f.shift")?;
+        let bits = self.builder.build_int_sub(i64_ty.const_int(128, false), lz, "i128f.bits")?;
+        let shift =
+            self.builder.build_int_sub(bits, i64_ty.const_int(prec, false), "i128f.shift")?;
         let shift128 = self.builder.build_int_z_extend(shift, i128_ty, "i128f.shift128")?;
-        let top128 = self
-            .builder
-            .build_right_shift(mag, shift128, false, "i128f.top128")?;
+        let top128 = self.builder.build_right_shift(mag, shift128, false, "i128f.top128")?;
         let top = self.builder.build_int_truncate(top128, i64_ty, "i128f.top")?;
         let one128 = i128_ty.const_int(1, false);
         let mask = self.builder.build_int_sub(
@@ -333,21 +297,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let discarded = self.builder.build_and(mag, mask, "i128f.disc")?;
         let half_shift = self.builder.build_int_sub(shift128, one128, "i128f.hshift")?;
         let half = self.builder.build_left_shift(one128, half_shift, "i128f.half")?;
-        let gt_half = self.builder.build_int_compare(
-            IntPredicate::UGT,
-            discarded,
-            half,
-            "i128f.gt",
-        )?;
-        let eq_half = self.builder.build_int_compare(
-            IntPredicate::EQ,
-            discarded,
-            half,
-            "i128f.eq",
-        )?;
-        let lsb = self
-            .builder
-            .build_and(top, i64_ty.const_int(1, false), "i128f.lsb")?;
+        let gt_half =
+            self.builder.build_int_compare(IntPredicate::UGT, discarded, half, "i128f.gt")?;
+        let eq_half =
+            self.builder.build_int_compare(IntPredicate::EQ, discarded, half, "i128f.eq")?;
+        let lsb = self.builder.build_and(top, i64_ty.const_int(1, false), "i128f.lsb")?;
         let is_odd = self.builder.build_int_compare(
             IntPredicate::NE,
             lsb,
@@ -366,22 +320,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             "i128f.carry",
         )?;
         let leading = i64_ty.const_int(1u64 << (prec - 1), false);
-        let mantissa = self
-            .builder
-            .build_select(carry, leading, rounded, "i128f.mant")?
-            .into_int_value();
+        let mantissa =
+            self.builder.build_select(carry, leading, rounded, "i128f.mant")?.into_int_value();
         let carry_i64 = self.builder.build_int_z_extend(carry, i64_ty, "i128f.carry64")?;
         let exp = self.builder.build_int_add(shift, carry_i64, "i128f.exp")?;
 
-        let mant_f = self
-            .builder
-            .build_unsigned_int_to_float(mantissa, float_ty, "i128f.mant.f")?;
+        let mant_f =
+            self.builder.build_unsigned_int_to_float(mantissa, float_ty, "i128f.mant.f")?;
         let scale = match target_ty.kind.as_ref() {
             ast::TypeKind::Primitive(ast::PrimitiveType::F32) => {
                 let exp32 = self.builder.build_int_truncate(exp, i32_ty, "i128f.exp32")?;
-                let biased = self
-                    .builder
-                    .build_int_add(exp32, i32_ty.const_int(127, false), "i128f.biased")?;
+                let biased = self.builder.build_int_add(
+                    exp32,
+                    i32_ty.const_int(127, false),
+                    "i128f.biased",
+                )?;
                 let bits32 = self.builder.build_left_shift(
                     biased,
                     i32_ty.const_int(23, false),
@@ -392,9 +345,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .into_float_value()
             }
             ast::TypeKind::Primitive(ast::PrimitiveType::F64) => {
-                let biased = self
-                    .builder
-                    .build_int_add(exp, i64_ty.const_int(1023, false), "i128f.biased")?;
+                let biased = self.builder.build_int_add(
+                    exp,
+                    i64_ty.const_int(1023, false),
+                    "i128f.biased",
+                )?;
                 let bits64 = self.builder.build_left_shift(
                     biased,
                     i64_ty.const_int(52, false),
@@ -405,9 +360,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .into_float_value()
             }
             ast::TypeKind::Primitive(ast::PrimitiveType::F80) => {
-                let biased = self
-                    .builder
-                    .build_int_add(exp, i64_ty.const_int(1023, false), "i128f.biased")?;
+                let biased = self.builder.build_int_add(
+                    exp,
+                    i64_ty.const_int(1023, false),
+                    "i128f.biased",
+                )?;
                 let bits64 = self.builder.build_left_shift(
                     biased,
                     i64_ty.const_int(52, false),
@@ -417,8 +374,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .builder
                     .build_bit_cast(bits64, self.context.f64_type(), "i128f.scale64")?
                     .into_float_value();
-                self.builder
-                    .build_float_ext(scale64, float_ty, "i128f.scale")?
+                self.builder.build_float_ext(scale64, float_ty, "i128f.scale")?
             }
             _ => unreachable!(),
         };
@@ -432,8 +388,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let magnitude_f = phi.as_basic_value().into_float_value();
         let result = if let Some(is_neg) = neg {
             let neg_f = self.builder.build_float_neg(magnitude_f, "i128f.negf")?;
-            self.builder
-                .build_select(is_neg, neg_f, magnitude_f, "i128f.signed")?
+            self.builder.build_select(is_neg, neg_f, magnitude_f, "i128f.signed")?
         } else {
             magnitude_f.as_basic_value_enum()
         };
@@ -458,55 +413,38 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 "f80i.neg",
             )?;
             let negated = self.builder.build_float_neg(value, "f80i.abs")?;
-            let mag = self
-                .builder
-                .build_select(is_neg, negated, value, "f80i.mag")?
-                .into_float_value();
+            let mag =
+                self.builder.build_select(is_neg, negated, value, "f80i.mag")?.into_float_value();
             (Some(is_neg), mag)
         } else {
             (None, value)
         };
 
         let two64 = ft.const_float(18446744073709551616.0);
-        let is_large = self
-            .builder
-            .build_float_compare(FloatPredicate::OGE, mag_f, two64, "f80i.large")?;
+        let is_large =
+            self.builder.build_float_compare(FloatPredicate::OGE, mag_f, two64, "f80i.large")?;
         let func = self.insertion_function()?;
         let small_bb = self.context.append_basic_block(func, "f80i.small");
         let large_bb = self.context.append_basic_block(func, "f80i.large");
         let merge_bb = self.context.append_basic_block(func, "f80i.merge");
-        self.builder
-            .build_conditional_branch(is_large, large_bb, small_bb)?;
+        self.builder.build_conditional_branch(is_large, large_bb, small_bb)?;
 
         self.builder.position_at_end(small_bb);
-        let small_lo = self
-            .builder
-            .build_float_to_unsigned_int(mag_f, i64_ty, "f80i.lo")?;
-        let small_val = self
-            .builder
-            .build_int_z_extend(small_lo, i128_ty, "f80i.small128")?;
+        let small_lo = self.builder.build_float_to_unsigned_int(mag_f, i64_ty, "f80i.lo")?;
+        let small_val = self.builder.build_int_z_extend(small_lo, i128_ty, "f80i.small128")?;
         self.builder.build_unconditional_branch(merge_bb)?;
         let small_end = self.builder.get_insert_block().unwrap();
 
         self.builder.position_at_end(large_bb);
         let scaled = self.builder.build_float_div(mag_f, two64, "f80i.scaled")?;
-        let hi = self
-            .builder
-            .build_float_to_unsigned_int(scaled, i64_ty, "f80i.hi")?;
-        let hi_f = self
-            .builder
-            .build_unsigned_int_to_float(hi, ft, "f80i.hif")?;
+        let hi = self.builder.build_float_to_unsigned_int(scaled, i64_ty, "f80i.hi")?;
+        let hi_f = self.builder.build_unsigned_int_to_float(hi, ft, "f80i.hif")?;
         let hi_scaled = self.builder.build_float_mul(hi_f, two64, "f80i.hiscaled")?;
         let rem_f = self.builder.build_float_sub(mag_f, hi_scaled, "f80i.rem")?;
-        let lo = self
-            .builder
-            .build_float_to_unsigned_int(rem_f, i64_ty, "f80i.remlo")?;
+        let lo = self.builder.build_float_to_unsigned_int(rem_f, i64_ty, "f80i.remlo")?;
         let hi128 = self.builder.build_int_z_extend(hi, i128_ty, "f80i.hi128")?;
-        let hi_shifted = self.builder.build_left_shift(
-            hi128,
-            i128_ty.const_int(64, false),
-            "f80i.hishift",
-        )?;
+        let hi_shifted =
+            self.builder.build_left_shift(hi128, i128_ty.const_int(64, false), "f80i.hishift")?;
         let lo128 = self.builder.build_int_z_extend(lo, i128_ty, "f80i.lo128")?;
         let large_val = self.builder.build_or(hi_shifted, lo128, "f80i.large128")?;
         self.builder.build_unconditional_branch(merge_bb)?;
@@ -518,10 +456,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mag = phi.as_basic_value().into_int_value();
         if let Some(is_neg) = neg {
             let neg_mag = self.builder.build_int_neg(mag, "f80i.negmag")?;
-            Ok(self
-                .builder
-                .build_select(is_neg, neg_mag, mag, "f80i.signed")?
-                .into_int_value())
+            Ok(self.builder.build_select(is_neg, neg_mag, mag, "f80i.signed")?.into_int_value())
         } else {
             Ok(mag)
         }
@@ -546,8 +481,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let wide = if ft == f64_ty {
                 value
             } else {
-                self.builder
-                    .build_float_cast(value, f64_ty, "cast.f128.fcast")?
+                self.builder.build_float_cast(value, f64_ty, "cast.f128.fcast")?
             };
             let helper = if signed { "__fixdfti" } else { "__fixunsdfti" };
             let r = self
@@ -558,17 +492,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     &[wide.as_basic_value_enum()],
                     span,
                 )?
-                .ok_or_else(|| CodegenError::with_span("128-bit float cast returned void", *span))?;
+                .ok_or_else(|| {
+                    CodegenError::with_span("128-bit float cast returned void", *span)
+                })?;
             return Ok(r.into_int_value());
         }
         if signed {
-            self.builder
-                .build_float_to_signed_int(value, int_ty, "cast.f2i")
-                .map_err(|e| CodegenError::with_span(format!("float-to-int cast failed: {e}"), *span))
+            self.builder.build_float_to_signed_int(value, int_ty, "cast.f2i").map_err(|e| {
+                CodegenError::with_span(format!("float-to-int cast failed: {e}"), *span)
+            })
         } else {
-            self.builder
-                .build_float_to_unsigned_int(value, int_ty, "cast.f2u")
-                .map_err(|e| CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span))
+            self.builder.build_float_to_unsigned_int(value, int_ty, "cast.f2u").map_err(|e| {
+                CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span)
+            })
         }
     }
 
@@ -589,19 +525,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .builder
                 .build_float_compare(FloatPredicate::UNE, value, zero_f, "cast.f2b")
                 .map(|v| v.as_basic_value_enum())
-                .map_err(|e| CodegenError::with_span(format!("float-to-bool cast failed: {e}"), *span));
+                .map_err(|e| {
+                    CodegenError::with_span(format!("float-to-bool cast failed: {e}"), *span)
+                });
         }
         let zero_i = int_ty.const_zero();
         if !signed {
             // `2^bits` is exact in f64/f80 for all widths, exact in f32 up to
             // 64 bits, and +inf in f32 for 128 bits (larger than every finite f32).
             let limit = ft.const_float(2f64.powi(bits as i32));
-            let is_high = self
-                .builder
-                .build_float_compare(FloatPredicate::OGE, value, limit, "sat.high")?;
-            let is_low_or_nan = self
-                .builder
-                .build_float_compare(FloatPredicate::ULE, value, zero_f, "sat.low")?;
+            let is_high =
+                self.builder.build_float_compare(FloatPredicate::OGE, value, limit, "sat.high")?;
+            let is_low_or_nan =
+                self.builder.build_float_compare(FloatPredicate::ULE, value, zero_f, "sat.low")?;
             let out_of_range = self.builder.build_or(is_high, is_low_or_nan, "sat.oob")?;
             let safe = self
                 .builder
@@ -613,30 +549,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .builder
                 .build_select(is_high, max_val, converted, "sat.clamped_hi")?
                 .into_int_value();
-            let result = self
-                .builder
-                .build_select(is_low_or_nan, zero_i, clamped_high, "sat.res")?;
+            let result =
+                self.builder.build_select(is_low_or_nan, zero_i, clamped_high, "sat.res")?;
             return Ok(result);
         }
         // `2^(bits - 1)` and `-2^(bits - 1)` are exact in f32, f64, and f80
         // for every signed integer width `8..=128`.
         let limit = ft.const_float(2f64.powi((bits - 1) as i32));
         let neg_limit = self.builder.build_float_neg(limit, "sat.neg_limit")?;
-        let is_nan = self
-            .builder
-            .build_float_compare(FloatPredicate::UNO, value, value, "sat.nan")?;
-        let is_high = self
-            .builder
-            .build_float_compare(FloatPredicate::OGE, value, limit, "sat.high")?;
-        let is_low = self
-            .builder
-            .build_float_compare(FloatPredicate::OLE, value, neg_limit, "sat.low")?;
+        let is_nan =
+            self.builder.build_float_compare(FloatPredicate::UNO, value, value, "sat.nan")?;
+        let is_high =
+            self.builder.build_float_compare(FloatPredicate::OGE, value, limit, "sat.high")?;
+        let is_low =
+            self.builder.build_float_compare(FloatPredicate::OLE, value, neg_limit, "sat.low")?;
         let oob1 = self.builder.build_or(is_nan, is_high, "sat.oob1")?;
         let out_of_range = self.builder.build_or(oob1, is_low, "sat.oob")?;
-        let safe = self
-            .builder
-            .build_select(out_of_range, zero_f, value, "sat.safe")?
-            .into_float_value();
+        let safe =
+            self.builder.build_select(out_of_range, zero_f, value, "sat.safe")?.into_float_value();
         let converted = self.emit_in_range_float_to_int(safe, int_ty, true, span)?;
         let (min_val, max_val) = if bits == 128 {
             (
@@ -657,9 +587,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .builder
             .build_select(is_low, min_val, clamped_high, "sat.clamped_lo")?
             .into_int_value();
-        let result = self
-            .builder
-            .build_select(is_nan, zero_i, clamped_low, "sat.res")?;
+        let result = self.builder.build_select(is_nan, zero_i, clamped_low, "sat.res")?;
         Ok(result)
     }
 }

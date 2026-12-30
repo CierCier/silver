@@ -33,30 +33,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if node == self.initialized_reference_state() {
             return Ok(());
         }
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("C reference outside function"))?;
-        let tracked = self
-            .context
-            .append_basic_block(function, "c.reference.tracked");
-        let initialized = self
-            .context
-            .append_basic_block(function, "c.reference.initialized");
-        let invalid = self
-            .context
-            .append_basic_block(function, "c.reference.uninitialized");
+        let function =
+            self.current_fn.ok_or_else(|| CodegenError::new("C reference outside function"))?;
+        let tracked = self.context.append_basic_block(function, "c.reference.tracked");
+        let initialized = self.context.append_basic_block(function, "c.reference.initialized");
+        let invalid = self.context.append_basic_block(function, "c.reference.uninitialized");
         let foreign = self.builder.build_int_compare(
             inkwell::IntPredicate::EQ,
             node,
             self.initialized_reference_state(),
             "c.reference.foreign",
         )?;
-        self.builder
-            .build_conditional_branch(foreign, initialized, tracked)?;
+        self.builder.build_conditional_branch(foreign, initialized, tracked)?;
         self.builder.position_at_end(tracked);
         let state =
-            self.builder
-                .build_struct_gep(self.owner_node_type(), node, 3, "c.reference.state")?;
+            self.builder.build_struct_gep(self.owner_node_type(), node, 3, "c.reference.state")?;
         let state = self
             .builder
             .build_load(self.context.i8_type(), state, "c.reference.state.value")?
@@ -64,13 +55,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let full = self.builder.build_int_compare(
             inkwell::IntPredicate::EQ,
             state,
-            self.context
-                .i8_type()
-                .const_int(super::owner_state::INIT, false),
+            self.context.i8_type().const_int(super::owner_state::INIT, false),
             "c.reference.full",
         )?;
-        self.builder
-            .build_conditional_branch(full, initialized, invalid)?;
+        self.builder.build_conditional_branch(full, initialized, invalid)?;
         self.builder.position_at_end(invalid);
         let trap = self.module.get_function("llvm.trap").unwrap_or_else(|| {
             self.module.add_function(
@@ -146,9 +134,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             false,
             None,
         )?;
-        let adapter = self
-            .module
-            .add_function(&name, ty, Some(inkwell::module::Linkage::Internal));
+        let adapter = self.module.add_function(&name, ty, Some(inkwell::module::Linkage::Internal));
         let saved_block = self.builder.get_insert_block();
         let saved_function = self.current_fn.replace(adapter);
         let block = self.context.append_basic_block(adapter, "entry");
@@ -181,8 +167,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let (_, value) = self.build_foreign_call(function, Some(signature), arguments, "")?;
             if let (Some(value), Some(result_type)) = (value, result_type) {
                 let value = self.internal_return_value(result_type, Operand::Value(value))?;
-                self.builder
-                    .build_return(value.as_ref().map(|value| value as &dyn BasicValue))?;
+                self.builder.build_return(value.as_ref().map(|value| value as &dyn BasicValue))?;
             } else {
                 self.builder.build_return(None)?;
             }
@@ -293,7 +278,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Whether a user-defined cast makes the value that `argument` lends.
-    fn lends_cast(&mut self, argument: &ast::Expression, source: &ast::Type, target: &ast::Type) -> bool {
+    fn lends_cast(
+        &mut self,
+        argument: &ast::Expression,
+        source: &ast::Type,
+        target: &ast::Type,
+    ) -> bool {
         !matches!(source.kind.as_ref(), ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_))
             && self.is_cast_to_parameter(argument, target)
     }
@@ -303,7 +293,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         argument: &ast::Expression,
         parameter: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        if let Some(value) = parameter.map(|ty| self.borrow_reference_slot(argument, ty)).transpose()?.flatten() {
+        if let Some(value) =
+            parameter.map(|ty| self.borrow_reference_slot(argument, ty)).transpose()?.flatten()
+        {
             return Ok(value);
         }
         let ty = self.resolve_argument_type(argument).ok_or_else(|| {
@@ -313,7 +305,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )
         })?;
         if let Some(ast::TypeKind::Reference(target)) = parameter.map(|ty| ty.kind.as_ref())
-            && (Self::lends_converted_value(&ty, &target.inner) || self.lends_cast(argument, &ty, &target.inner))
+            && (Self::lends_converted_value(&ty, &target.inner)
+                || self.lends_cast(argument, &ty, &target.inner))
         {
             let value = self.emit_value_with_target(argument, Some(&target.inner))?;
             let value = self.convert_argument(value, argument, &target.inner, None)?;
@@ -346,12 +339,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<ResolvedPlace<'ctx>> {
         let value = self.emit_expression_value(expression)?;
         let (temp, state) = self.spill_owned_value(value, &ty, expression.span)?;
-        Ok(ResolvedPlace {
-            ptr: temp,
-            ty,
-            state,
-            raw: false,
-        })
+        Ok(ResolvedPlace { ptr: temp, ty, state, raw: false })
     }
 
     /// Stores `value` into an entry alloca and registers block-exit cleanup,
@@ -411,12 +399,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Initialized external ranges have no node array. Do not attach
         // inbounds to the unused arithmetic on their capability token.
         let node = unsafe {
-            self.builder.build_gep(
-                self.owner_node_type(),
-                state,
-                &[index],
-                "reference.range.node",
-            )
+            self.builder.build_gep(self.owner_node_type(), state, &[index], "reference.range.node")
         }?;
         self.builder
             .build_select(external, state, node, "reference.range.state")
@@ -426,8 +409,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn reference_type(&self) -> StructType<'ctx> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        self.context
-            .struct_type(&[pointer.into(), pointer.into()], false)
+        self.context.struct_type(&[pointer.into(), pointer.into()], false)
     }
 
     pub(crate) fn initialized_reference_state(&self) -> PointerValue<'ctx> {

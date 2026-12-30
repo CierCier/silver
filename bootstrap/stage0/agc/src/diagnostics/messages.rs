@@ -22,7 +22,8 @@ pub mod const_generics {
     pub const VALUE: &str = "expected a compile-time value in this generic argument";
     pub const TYPE: &str = "expected a type in this generic argument";
     pub const HOLE: &str = "a generic argument may be skipped only on a function parameter";
-    pub const LENGTH: &str = "array length must be a nonnegative integer representable on the target";
+    pub const LENGTH: &str =
+        "array length must be a nonnegative integer representable on the target";
     pub const LAYOUT: &str = "array size exceeds the target layout limit";
     pub const IMPORT: &str = "invalid const generic declaration in module interface";
     pub const WRITE: &str = "cannot modify a const generic parameter";
@@ -73,7 +74,9 @@ pub fn reference_carrier_expected() -> &'static str {
 }
 
 pub fn asm_unsupported_arch(target: &str) -> String {
-    format!("inline asm() has no register model for target `{target}`; supported architectures are x86_64 and aarch64")
+    format!(
+        "inline asm() has no register model for target `{target}`; supported architectures are x86_64 and aarch64"
+    )
 }
 
 pub fn c_struct_abi_unsupported(target: &str) -> String {
@@ -118,7 +121,8 @@ pub const CAPTURING_LAMBDA_NOT_FUNCTION_POINTER: &str =
 pub const LAMBDA_PARAMETER_NAME_EXPECTED: &str = "expected lambda parameter name";
 pub const LAMBDA_PARAMETER_INVALID_TYPE: &str = "invalid lambda parameter type";
 pub const LAMBDA_BODY_UNTERMINATED: &str = "unterminated lambda body";
-pub const LAMBDA_IN_GENERIC_SCOPE: &str = "lambdas in generic functions or impls are not supported yet";
+pub const LAMBDA_IN_GENERIC_SCOPE: &str =
+    "lambdas in generic functions or impls are not supported yet";
 
 pub fn clear_moved_value_drop_flag(error: impl std::fmt::Display) -> String {
     format!("clear moved value drop flag: {error}")
@@ -166,8 +170,7 @@ pub fn drop_needs_named_type(owner: &str) -> String {
     format!("Drop can only be implemented for a struct or enum, not '{owner}'")
 }
 
-pub const DROP_SIGNATURE: &str =
-    "Drop requires 'void drop(*self)' or 'void drop(&mut self)'";
+pub const DROP_SIGNATURE: &str = "Drop requires 'void drop(*self)' or 'void drop(&mut self)'";
 
 pub const INHERENT_DROP_NOT_TRAIT_IMPL: &str =
     "inherent method 'drop' is not a Drop trait impl; consider 'impl Drop<T> for T' instead";
@@ -199,7 +202,8 @@ pub fn unknown_field(field: &str, ty: &impl Display, suggestion: &str) -> String
     format!("unknown field '{field}' on type {ty}{suggestion}")
 }
 
-pub const MIXED_STRUCT_INITIALIZER: &str = "cannot mix positional/indexed items with named struct initializer";
+pub const MIXED_STRUCT_INITIALIZER: &str =
+    "cannot mix positional/indexed items with named struct initializer";
 
 pub fn too_many_initializer_entries(ty: &impl Display) -> String {
     format!("too many initializer entries for {ty}")
@@ -213,7 +217,8 @@ pub fn array_designator_out_of_bounds(index: i128, count: i128) -> String {
     format!("array initializer index {index} is out of bounds for {count} elements")
 }
 
-pub const GLOBAL_INITIALIZER_NOT_CONSTANT: &str = "global initializer must be a compile-time constant expression";
+pub const GLOBAL_INITIALIZER_NOT_CONSTANT: &str =
+    "global initializer must be a compile-time constant expression";
 
 pub fn unknown_method(method: &str, ty: &impl Display, suggestion: &str) -> String {
     format!("unknown method '{method}' on type {ty}{suggestion}")
@@ -245,7 +250,8 @@ pub fn raw_pointer_as_reference(
     is_argument: bool,
 ) -> String {
     let borrow = if is_mutable { "&mut *" } else { "&*" };
-    let written = place.map_or_else(|| format!("{borrow}(pointer)"), |place| format!("{borrow}{place}"));
+    let written =
+        place.map_or_else(|| format!("{borrow}(pointer)"), |place| format!("{borrow}{place}"));
     let change = if is_argument { "the parameter or the argument" } else { "one of the two types" };
     format!(
         "type mismatch: expected the reference {target}, found the raw pointer {pointer}; \
@@ -268,7 +274,10 @@ pub fn reference_as_raw_pointer(
         (false, true) => format!("Ptr<volatile {inner}>"),
         (false, false) => format!("Ptr<{inner}>"),
     };
-    let written = place.map_or_else(|| format!("{target_ptr}(reference)"), |place| format!("{target_ptr}({place})"));
+    let written = place.map_or_else(
+        || format!("{target_ptr}(reference)"),
+        |place| format!("{target_ptr}({place})"),
+    );
     let change = if is_argument { "the parameter or the argument" } else { "one of the two types" };
     format!(
         "type mismatch: expected the raw pointer {target}, found the reference {reference}; \
@@ -285,7 +294,8 @@ pub fn return_type_mismatch_unit(expected: &impl Display) -> String {
 }
 
 pub const VOID_FUNC_CANNOT_RETURN_VALUE: &str = "void function cannot return a value";
-pub const RETURN_NOT_ALLOWED_IN_DEFER: &str = "return statement is not allowed inside a defer block";
+pub const RETURN_NOT_ALLOWED_IN_DEFER: &str =
+    "return statement is not allowed inside a defer block";
 
 pub fn loop_control_in_defer(keyword: &str) -> String {
     format!("{keyword} statement is not allowed inside a defer block")
@@ -297,7 +307,9 @@ pub fn loop_control_outside_loop(keyword: &str) -> String {
 
 pub fn non_exhaustive_match(ty: &str, missing: &[&str]) -> String {
     let missing = missing.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
-    format!("non-exhaustive match on '{ty}': no arm covers {missing}; add the missing arms or a '_' arm")
+    format!(
+        "non-exhaustive match on '{ty}': no arm covers {missing}; add the missing arms or a '_' arm"
+    )
 }
 
 /// For a type with too many values to list.
@@ -314,8 +326,10 @@ pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) 
     }
 }
 
-pub const IGNORED_RESULT: &str = "ignored Result: handle the failure or use `let _ = ...;` to discard it explicitly";
-pub const NON_EXHAUSTIVE_STRING_MATCH: &str = "non-exhaustive match on string patterns: add a '_' arm";
+pub const IGNORED_RESULT: &str =
+    "ignored Result: handle the failure or use `let _ = ...;` to discard it explicitly";
+pub const NON_EXHAUSTIVE_STRING_MATCH: &str =
+    "non-exhaustive match on string patterns: add a '_' arm";
 
 pub fn string_pattern_needs_eq(ty: &impl Display) -> String {
     format!(
@@ -377,14 +391,17 @@ pub fn enum_variant_field_count_mismatch(
     format!("enum variant '{variant}' of '{enum_name}' expects {expected} fields, got {got}")
 }
 
-pub const ENUM_MEMBERS_TYPE_SCOPED: &str = "enum members must be accessed through the enum type name";
+pub const ENUM_MEMBERS_TYPE_SCOPED: &str =
+    "enum members must be accessed through the enum type name";
 
 pub fn numeric_bound_on_value(field: &str, ty: impl Display) -> String {
     format!("'{field}' is accessed on the numeric type, not a value; write '{ty}.{field}'")
 }
 
 pub fn numeric_bound_needs_trait(param: &str, field: &str) -> String {
-    format!("'{param}.{field}' requires '{param}' to be bounded by Numeric, Integer, or SignedInteger")
+    format!(
+        "'{param}.{field}' requires '{param}' to be bounded by Numeric, Integer, or SignedInteger"
+    )
 }
 
 pub fn generic_requests_did_not_converge(generations: usize) -> String {
@@ -431,23 +448,38 @@ fn shortened(name: &str) -> String {
 
 /// `written` tells whether the call can spell out its type arguments, and
 /// `in_result` whether the result's type would decide all of `params`.
-pub fn uninferred_type_arguments(callee: &str, params: &[&str], written: bool, in_result: bool) -> String {
+pub fn uninferred_type_arguments(
+    callee: &str,
+    params: &[&str],
+    written: bool,
+    in_result: bool,
+) -> String {
     let names = params.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
     let fix = match (written, in_result) {
-        (true, true) => format!("write the type arguments, as in `{callee}<i32>(...)`, or give the result a type"),
+        (true, true) => format!(
+            "write the type arguments, as in `{callee}<i32>(...)`, or give the result a type"
+        ),
         (true, false) => format!("write the type arguments, as in `{callee}<i32>(...)`"),
         (false, true) => String::from("give the result a type"),
-        (false, false) => String::from("a method call cannot write type arguments, so a parameter has to use them"),
+        (false, false) => String::from(
+            "a method call cannot write type arguments, so a parameter has to use them",
+        ),
     };
-    format!("cannot infer type parameter {names} of `{callee}`: no argument and no expected type decides it; {fix}")
+    format!(
+        "cannot infer type parameter {names} of `{callee}`: no argument and no expected type decides it; {fix}"
+    )
 }
 
 pub fn expected_type_breaks_bound(callee: &str, expected: &impl Display) -> String {
-    format!("the result of `{callee}` cannot be {expected}: a bound of its type parameters rules it out")
+    format!(
+        "the result of `{callee}` cannot be {expected}: a bound of its type parameters rules it out"
+    )
 }
 
 pub fn missing_generic_instance(callee: &str) -> String {
-    format!("compiler bug: no instance of `{callee}` was made for the type arguments of this call; please report it")
+    format!(
+        "compiler bug: no instance of `{callee}` was made for the type arguments of this call; please report it"
+    )
 }
 
 pub fn wrong_generic_instance(checked: &str, instance: &str) -> String {
@@ -478,11 +510,16 @@ pub fn cannot_move_out_of_indexed_element(container: &str) -> String {
 
 pub fn cannot_move_out_of_reference(ty: &str, exclusive: bool) -> String {
     let (kind, instead) = if exclusive {
-        ("a '&mut'", "write 'move' to take it and leave that place empty, clone it, or pass the reference on")
+        (
+            "a '&mut'",
+            "write 'move' to take it and leave that place empty, clone it, or pass the reference on",
+        )
     } else {
         ("a shared", "clone it or pass the reference on")
     };
-    format!("cannot take a '{ty}' out of {kind} reference: its owner would drop it a second time; {instead}")
+    format!(
+        "cannot take a '{ty}' out of {kind} reference: its owner would drop it a second time; {instead}"
+    )
 }
 
 pub fn use_of_moved_value(name: &str) -> String {
@@ -502,7 +539,9 @@ pub fn use_of_partially_moved_value(name: &str, part: &str, maybe: bool) -> Stri
 /// of `holder`.
 pub fn use_after_computed_move(name: &str, part: &str, holder: &str, maybe: bool) -> String {
     let used = use_of_partially_moved_value(name, part, maybe);
-    format!("{used}, and only the same unchanged index, or all of '{holder}', can give it a value again")
+    format!(
+        "{used}, and only the same unchanged index, or all of '{holder}', can give it a value again"
+    )
 }
 
 pub fn cannot_move_partially_moved_value(name: &str) -> String {
@@ -515,7 +554,9 @@ pub fn use_before_initialized(name: &str, part: &str) -> String {
 
 /// `name` is a global or a `static`, which nothing assigns before it is read.
 pub fn needs_an_initializer(name: &str, ty: &impl Display) -> String {
-    format!("'{name}' needs an initializer: without one it is all zero bytes, which '{ty}' has no value for")
+    format!(
+        "'{name}' needs an initializer: without one it is all zero bytes, which '{ty}' has no value for"
+    )
 }
 
 pub fn reference_left_empty(place: &str) -> String {
@@ -530,15 +571,18 @@ pub fn reference_left_dropped(place: &str) -> String {
     )
 }
 
-pub const MOVE_THROUGH_UNNAMED_REFERENCE: &str =
-    "cannot take a value out of a reference that no variable holds, because nothing could put one back; store the reference in a variable first";
+pub const MOVE_THROUGH_UNNAMED_REFERENCE: &str = "cannot take a value out of a reference that no variable holds, because nothing could put one back; store the reference in a variable first";
 
 pub fn global_task_cannot_be_waited_for(place: &impl Display) -> String {
-    format!("`wait` takes the task out of '{place}', but a global keeps its value; keep the task in a local, or in a `Vec` and wait for `pop()`")
+    format!(
+        "`wait` takes the task out of '{place}', but a global keeps its value; keep the task in a local, or in a `Vec` and wait for `pop()`"
+    )
 }
 
 pub fn initializer_leaves_no_value(ty: &impl Display) -> String {
-    format!("this initializer leaves out part of a '{ty}': the rest would be zero bytes, which it has no value for")
+    format!(
+        "this initializer leaves out part of a '{ty}': the rest would be zero bytes, which it has no value for"
+    )
 }
 
 pub fn use_of_uninitialized_value(name: &str) -> String {
@@ -551,11 +595,12 @@ pub fn use_of_possibly_uninitialized_value(name: &str) -> String {
 
 /// `own.move-hint`: the fix depends on whether the place is used again.
 pub fn owned_value_needs_move(name: &str) -> String {
-    format!("'{name}' owns its value, which is not copied implicitly; write `move {name}` to hand it over")
+    format!(
+        "'{name}' owns its value, which is not copied implicitly; write `move {name}` to hand it over"
+    )
 }
 
-pub const ASSIGNED_VALUE_USED: &str =
-    "the value of this assignment belongs to the place on its left, so it cannot be used as well; assign in a statement of its own";
+pub const ASSIGNED_VALUE_USED: &str = "the value of this assignment belongs to the place on its left, so it cannot be used as well; assign in a statement of its own";
 
 pub fn global_cannot_be_moved(name: &str) -> String {
     format!(
@@ -605,11 +650,15 @@ pub fn lock_nesting_too_deep(limit: usize) -> String {
 pub const LOCK_NEVER_CLOSED: &str = "this lock block is never closed";
 
 pub fn lock_already_held(place: &str) -> String {
-    format!("`{place}` is already locked by an enclosing lock block; locking it again would deadlock")
+    format!(
+        "`{place}` is already locked by an enclosing lock block; locking it again would deadlock"
+    )
 }
 
 pub fn lock_name_redeclared(name: &str) -> String {
-    format!("`{name}` names the locked value inside `lock {name} {{ ... }}`; declare a different name")
+    format!(
+        "`{name}` names the locked value inside `lock {name} {{ ... }}`; declare a different name"
+    )
 }
 
 /// `place` is quoted source text such as "`total`", or "this value".
@@ -691,8 +740,7 @@ pub fn cannot_drop_locked_owner(name: &str) -> String {
 
 pub const NOTE_LOCKED_HERE: &str = "locked here";
 pub const NOTE_TASK_BORROW_HERE: &str = "borrowed by a task launched here";
-pub const LAUNCH_REFERENCE_NEEDS_REFERENCE_PARAMETER: &str =
-    "a reference crosses a thread boundary only through a `&T` or `&mut T` parameter of the launched function";
+pub const LAUNCH_REFERENCE_NEEDS_REFERENCE_PARAMETER: &str = "a reference crosses a thread boundary only through a `&T` or `&mut T` parameter of the launched function";
 pub const NOTE_TASK_HANDLE_CONSUMED: &str = "task handle consumed by wait";
 
 /// Generic "value moved here" note — canonical phrase for move site.
@@ -710,7 +758,9 @@ pub fn cannot_write_cast_operand(name: &str) -> String {
 }
 
 pub fn cannot_move_out_of_cast_operand(name: &str) -> String {
-    format!("cannot move out of '{name}': a cast borrows its operand, which its owner still drops; clone it")
+    format!(
+        "cannot move out of '{name}': a cast borrows its operand, which its owner still drops; clone it"
+    )
 }
 
 pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
@@ -744,7 +794,9 @@ pub fn cannot_assign_to_borrowed(name: &str) -> String {
 }
 
 pub fn move_out_of_lock(name: &str) -> String {
-    format!("cannot move '{name}' out of its lock block: the shared value still owns it; clone it instead")
+    format!(
+        "cannot move '{name}' out of its lock block: the shared value still owns it; clone it instead"
+    )
 }
 
 pub fn cannot_move_out_of_borrowed(name: &str) -> String {
@@ -759,8 +811,7 @@ pub fn note_previous_borrow_here(kind: &str) -> String {
     format!("previous {kind} borrow occurs here")
 }
 
-pub const RETURNED_REFERENCE_ESCAPES: &str =
-    "returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)";
+pub const RETURNED_REFERENCE_ESCAPES: &str = "returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)";
 pub const REFERENCE_ESCAPES_SCOPE: &str = "reference to a block-local value escapes its scope";
 
 // =========================================================================
@@ -796,8 +847,7 @@ pub fn macro_return_not_final(name: &str) -> String {
     )
 }
 
-pub const MACRO_VARIADIC_LOOP_EXIT: &str =
-    "`break` and `continue` do not work in a loop over variadic arguments, because the loop is unrolled";
+pub const MACRO_VARIADIC_LOOP_EXIT: &str = "`break` and `continue` do not work in a loop over variadic arguments, because the loop is unrolled";
 
 pub fn macro_variadic_must_be_last(name: &str) -> String {
     format!("macro '@{name}' requires its variadic parameter to be last")
@@ -845,9 +895,12 @@ pub fn invalid_cast(from: &impl Display, to: &impl Display) -> String {
     format!("invalid cast: {from} -> {to}")
 }
 pub fn unchecked_domain_cast(from: &impl Display, to: &impl Display) -> String {
-    format!("unchecked cast from {from} to {to} is not allowed; use '{to}(value)' for a checked conversion")
+    format!(
+        "unchecked cast from {from} to {to} is not allowed; use '{to}(value)' for a checked conversion"
+    )
 }
-pub const MOVE_OPERAND_PLACE: &str = "move operand must be a place (identifier, field, index, or dereference)";
+pub const MOVE_OPERAND_PLACE: &str =
+    "move operand must be a place (identifier, field, index, or dereference)";
 pub fn unknown_task_method(method: &str) -> String {
     format!("Task has no method '{method}'; its only method is started()")
 }
@@ -952,7 +1005,9 @@ pub fn duplicate_generic_parameter(name: &str) -> String {
 }
 
 pub fn hidden_generic_parameter(name: &str, method: &str, owner: &str) -> String {
-    format!("generic parameter '{name}' of `{method}` hides the one of its {owner}; rename one of them")
+    format!(
+        "generic parameter '{name}' of `{method}` hides the one of its {owner}; rename one of them"
+    )
 }
 
 pub fn duplicate_lifetime_parameter(name: &str) -> String {
@@ -997,16 +1052,19 @@ pub const FILE_EXPECTS_ZERO: &str = "@file() takes 0 arguments";
 pub const LINE_EXPECTS_ZERO: &str = "@line() takes 0 arguments";
 pub const COLUMN_EXPECTS_ZERO: &str = "@column() takes 0 arguments";
 pub const DBG_EXPECTS_ONE: &str = "@dbg expects exactly 1 argument";
-pub const C_CALLBACK_UNSUPPORTED: &str =
-    "unsupported C callback signature: use ABI-compatible scalars (not bool, narrow/128-bit integers, or f80), or pointers to aggregates";
-pub const C_FUNCTION_VALUE_UNSUPPORTED: &str =
-    "cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers";
+pub const C_CALLBACK_UNSUPPORTED: &str = "unsupported C callback signature: use ABI-compatible scalars (not bool, narrow/128-bit integers, or f80), or pointers to aggregates";
+pub const C_FUNCTION_VALUE_UNSUPPORTED: &str = "cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers";
 pub fn owner_init_plan_error(detail: &str) -> String {
     format!("invalid owner initialization layout: {detail}")
 }
 
 /// A method called on a type parameter that none of its bounds declares.
-pub fn method_not_in_bounds(param: &str, method: &str, bounds: &[String], providers: &[String]) -> String {
+pub fn method_not_in_bounds(
+    param: &str,
+    method: &str,
+    bounds: &[String],
+    providers: &[String],
+) -> String {
     let declared = if bounds.is_empty() {
         format!("`{param}` has no bounds")
     } else {
@@ -1039,7 +1097,9 @@ pub fn unmet_bound(ty: &impl Display, required: &str, through: &str, reason: &st
 }
 
 pub fn parameter_lacks_bound(param: &str, required: &str, reason: &str) -> String {
-    format!("`{param}` does not implement `{required}`{reason}; add it to the bound set of `{param}`")
+    format!(
+        "`{param}` does not implement `{required}`{reason}; add it to the bound set of `{param}`"
+    )
 }
 
 pub fn packed_holds_aligned(name: &str, field: &impl Display) -> String {
@@ -1057,7 +1117,9 @@ pub fn no_type_of_alignment(align: u32) -> String {
 }
 
 pub fn packed_field_view(ty: &impl Display) -> String {
-    format!("cannot view packed field {ty}: its elements may be unaligned; copy it to a local first")
+    format!(
+        "cannot view packed field {ty}: its elements may be unaligned; copy it to a local first"
+    )
 }
 
 pub fn packed_field_method(method: &str, ty: &impl Display) -> String {
@@ -1133,7 +1195,12 @@ pub fn bound_method_arity(method: &str, trait_name: &str, expected: usize, found
 }
 
 /// A bound method argument whose type does not match the trait signature.
-pub fn bound_method_argument(method: &str, trait_name: &str, expected: &str, found: &str) -> String {
+pub fn bound_method_argument(
+    method: &str,
+    trait_name: &str,
+    expected: &str,
+    found: &str,
+) -> String {
     format!("argument to `{trait_name}.{method}` expects {expected}, found {found}")
 }
 
@@ -1143,7 +1210,6 @@ pub fn bound_method_uninferred(method: &str, trait_name: &str, param: &str) -> S
         "cannot infer type parameter `{param}` of `{trait_name}.{method}`: no argument determines it"
     )
 }
-
 
 /// `T{A, B` without its closing brace.
 pub fn bound_set_unterminated(param: &str) -> String {
@@ -1197,7 +1263,9 @@ pub fn mixed_numeric_operands(left: impl Display, right: impl Display) -> String
 }
 
 pub fn lossy_conversion_note(from: impl Display, to: impl Display, reason: &str) -> String {
-    format!("; implicit conversion from {from} to {to} is not allowed because {reason}, write `({to})value`")
+    format!(
+        "; implicit conversion from {from} to {to} is not allowed because {reason}, write `({to})value`"
+    )
 }
 
 pub fn checked_conversion_note(from: impl Display, to: impl Display, reason: &str) -> String {
@@ -1208,7 +1276,9 @@ pub fn checked_conversion_note(from: impl Display, to: impl Display, reason: &st
 
 pub fn enum_integer_conversion_note(to: impl Display, to_is_enum: bool) -> String {
     if to_is_enum {
-        format!("; enums and integers convert only explicitly, use `{to}(value)` (which returns a `Result`)")
+        format!(
+            "; enums and integers convert only explicitly, use `{to}(value)` (which returns a `Result`)"
+        )
     } else {
         format!("; enums and integers convert only explicitly, write `({to})value`")
     }
@@ -1235,7 +1305,9 @@ pub fn float_pattern_on_non_float(pattern: &str, ty: impl Display) -> String {
 }
 
 pub fn float_pattern_overflows(ty: impl Display) -> String {
-    format!("floating-point pattern literal overflows '{ty}'; use 'inf' or '-inf' to match infinity")
+    format!(
+        "floating-point pattern literal overflows '{ty}'; use 'inf' or '-inf' to match infinity"
+    )
 }
 
 pub fn range_pattern_non_ordered_scrutinee(ty: impl Display) -> String {
@@ -1253,9 +1325,13 @@ pub fn empty_range_pattern(lo: &str, hi: &str, inclusive: bool) -> String {
     if !inclusive && lo == hi {
         format!("empty range pattern `{lo}..{hi}` matches nothing; use `{lo}..={hi}` or `{lo}`")
     } else if inclusive {
-        format!("empty range pattern `{lo}..={hi}`: start is greater than end; swap the bounds to `{hi}..={lo}`")
+        format!(
+            "empty range pattern `{lo}..={hi}`: start is greater than end; swap the bounds to `{hi}..={lo}`"
+        )
     } else {
-        format!("empty range pattern `{lo}..{hi}`: start is greater than end; swap the bounds to `{hi}..{lo}`")
+        format!(
+            "empty range pattern `{lo}..{hi}`: start is greater than end; swap the bounds to `{hi}..{lo}`"
+        )
     }
 }
 
@@ -1276,8 +1352,14 @@ pub fn borrowed_argument_type(
     inner: impl Display,
     is_mutable: bool,
 ) -> String {
-    let convert = if is_mutable { String::new() } else { format!("; convert it first, as in `{inner}(value)`") };
-    format!("; argument {position}: {param} borrows a value of type {inner}, and this one has type {found}{convert}")
+    let convert = if is_mutable {
+        String::new()
+    } else {
+        format!("; convert it first, as in `{inner}(value)`")
+    };
+    format!(
+        "; argument {position}: {param} borrows a value of type {inner}, and this one has type {found}{convert}"
+    )
 }
 
 /// `note` is a `lossy_conversion_note`, which starts with "; ".
@@ -1305,12 +1387,16 @@ pub fn range_bounds_mismatch(requirement: &str, left: impl Display, right: impl 
 
 /// A range value in a program whose own type hides the one of `std.range`.
 pub fn range_type_missing(name: &str) -> String {
-    format!("a range value is a `{name}` of `std.range`, which this program does not import or replaces with a type of its own")
+    format!(
+        "a range value is a `{name}` of `std.range`, which this program does not import or replaces with a type of its own"
+    )
 }
 
 /// `for i in 5..1`: `start`, `operator` and `end` are the source text.
 pub fn reversed_range(start: &str, operator: &str, end: &str) -> String {
-    format!("range `{start}{operator}{end}` is empty: its start is greater than its end; to count down, use `({end}{operator}{start}).reverse()`")
+    format!(
+        "range `{start}{operator}{end}` is empty: its start is greater than its end; to count down, use `({end}{operator}{start}).reverse()`"
+    )
 }
 
 pub fn constant_too_many_branches(ty: impl Display) -> String {
@@ -1328,12 +1414,18 @@ pub fn callable_bound_call_once(bound: &impl std::fmt::Display) -> String {
 }
 
 /// A callable whose signature differs from its callable bound (#217).
-pub fn callable_bound_mismatch(bound: &impl std::fmt::Display, found: &impl std::fmt::Display) -> String {
+pub fn callable_bound_mismatch(
+    bound: &impl std::fmt::Display,
+    found: &impl std::fmt::Display,
+) -> String {
     format!("callable of type `{found}` does not match the callable bound `{bound}`")
 }
 
 /// A value that is not callable passed for a callable bound (#217).
-pub fn callable_bound_not_callable(bound: &impl std::fmt::Display, found: &impl std::fmt::Display) -> String {
+pub fn callable_bound_not_callable(
+    bound: &impl std::fmt::Display,
+    found: &impl std::fmt::Display,
+) -> String {
     format!("`{found}` is not callable; the callable bound `{bound}` takes a function or a lambda")
 }
 
@@ -1354,7 +1446,9 @@ pub fn invalid_published_declaration(text: &str, reason: &str) -> String {
 
 /// The note says what is wrong.
 pub fn invalid_published_use(module: &str) -> String {
-    format!("cannot import `{module}`: a declaration that it publishes is invalid; rebuild the module")
+    format!(
+        "cannot import `{module}`: a declaration that it publishes is invalid; rebuild the module"
+    )
 }
 
 pub fn published_syntax_error(line: u32, column: u32, error: &str) -> String {
@@ -1366,11 +1460,15 @@ pub fn published_declaration_count(found: usize) -> String {
 }
 
 pub fn invalid_copied_default(template: usize) -> String {
-    format!("invalid module interface: published declaration {template} copies a default method that its trait does not have")
+    format!(
+        "invalid module interface: published declaration {template} copies a default method that its trait does not have"
+    )
 }
 
 pub fn invalid_template_fact(fact: &str) -> String {
-    format!("invalid module interface: it records a decision about a published declaration that cannot be read: {fact}")
+    format!(
+        "invalid module interface: it records a decision about a published declaration that cannot be read: {fact}"
+    )
 }
 
 pub fn untyped_expression(kind: &str) -> String {
@@ -1384,8 +1482,7 @@ pub fn view_escapes_local(name: &str) -> String {
 }
 
 pub const VIEW_OF_TEMPORARY_ESCAPES: &str = "a view of a temporary is stored where it outlives it";
-pub const VIEW_OF_PARAMETER_KEPT: &str =
-    "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call";
+pub const VIEW_OF_PARAMETER_KEPT: &str = "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call";
 
 pub const LAMBDA_KEEPS_PARAMETER: &str =
     "this lambda keeps a view that it is lent only for one call: store a copy of the value instead";
@@ -1449,7 +1546,8 @@ pub fn unsafe_memory_builtin(name: &str) -> String {
     format!("unsafe operation: `@{name}` writes raw memory")
 }
 
-pub const UNSAFE_DROP_IN_PLACE: &str = "unsafe operation: `@drop_in_place` drops values through a raw pointer";
+pub const UNSAFE_DROP_IN_PLACE: &str =
+    "unsafe operation: `@drop_in_place` drops values through a raw pointer";
 pub const UNSAFE_ASM: &str = "unsafe operation: inline `@asm`";
 
 pub fn unsafe_extern_call(name: &str) -> String {
@@ -1478,9 +1576,9 @@ pub fn sanitizer_bounds_note(length: i64) -> String {
     )
 }
 
-pub const SANITIZER_NULL_LITERAL: &str = "sanitizer[null-deref]: dereferencing a literal null pointer";
-pub const SANITIZER_NULL_LITERAL_NOTE: &str =
-    "review: dereferencing `null` traps immediately with SEGV; fix: check `ptr != null` before dereferencing or use `Optional<T>`";
+pub const SANITIZER_NULL_LITERAL: &str =
+    "sanitizer[null-deref]: dereferencing a literal null pointer";
+pub const SANITIZER_NULL_LITERAL_NOTE: &str = "review: dereferencing `null` traps immediately with SEGV; fix: check `ptr != null` before dereferencing or use `Optional<T>`";
 
 pub fn sanitizer_null(name: &str) -> String {
     format!("sanitizer[null-deref]: dereferencing null raw pointer '{name}'")
@@ -1596,8 +1694,7 @@ pub const GENERIC_LITERAL_TARGET: &str =
     "a generic literal cast must give its target type directly";
 
 pub const MISSING_CHECKED_MATH_TYPE: &str = "checked arithmetic call has no recorded type";
-pub const INVALID_MATH_ERROR: &str =
-    "`MathError` must define unit variants `Overflow`, `Underflow`, and `DivisionByZero` for checked arithmetic";
+pub const INVALID_MATH_ERROR: &str = "`MathError` must define unit variants `Overflow`, `Underflow`, and `DivisionByZero` for checked arithmetic";
 
 pub fn checked_math_non_integer(method: &str, receiver: &impl Display) -> String {
     format!("`{method}` is only defined on integer types, not `{receiver}`")

@@ -17,19 +17,15 @@ pub(crate) use plan::CompilePlan;
 pub(crate) use target::is_foreign_linux;
 
 use crate::attributes::{collect_program_link_libraries, extend_unique_libs};
-use crate::build_manifest::BuildManifest;
 use crate::build_graph::{BuildCounts, DependencyGraph};
+use crate::build_manifest::BuildManifest;
 use crate::cache_store::{CacheKey, CacheStore};
 use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator};
-use crate::module_artifact::{
-    ModuleArtifact, ModuleCodeArtifacts, module_name_from_path,
-};
+use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, module_name_from_path};
 use crate::module_loader::{ModuleLoader, module_loader_default_dirs};
 use crate::package;
 use crate::semantic::methods::LateMethods;
-use crate::semantic::{
-    self,
-};
+use crate::semantic::{self};
 use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use inkwell::targets::FileType;
 use owo_colors::OwoColorize;
@@ -42,9 +38,8 @@ fn read_input_source(input: &Path) -> String {
         Ok(s) => s,
         Err(e) => {
             report(format_args!("failed to read {}: {e}", input.display()));
-            let looks_like_command = input.extension().is_none()
-                && input.components().count() == 1
-                && !input.exists();
+            let looks_like_command =
+                input.extension().is_none() && input.components().count() == 1 && !input.exists();
             if looks_like_command {
                 eprintln!(
                     "agc: hint: '{}' is not a known command and no such file exists; see `agc --help`",
@@ -118,11 +113,7 @@ fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
     }
 
     for import in &plan.package_imports {
-        loader.add_package_import(
-            &import.name,
-            &import.source,
-            &import.owner_root,
-        );
+        loader.add_package_import(&import.name, &import.source, &import.owner_root);
     }
 
     for dir in module_loader_default_dirs(plan.cli.sysroot.as_deref()) {
@@ -168,11 +159,7 @@ fn module_binary_output_path(manifest_path: &Path, shared: bool, target: Option<
 /// them (it also accepts ELF objects, but the extension keeps the temp dir
 /// readable).
 fn exe_object_extension(target: Option<&str>) -> &'static str {
-    if crate::codegen::abi::target_is_wasm(target) {
-        "o.wasm"
-    } else {
-        "o"
-    }
+    if crate::codegen::abi::target_is_wasm(target) { "o.wasm" } else { "o" }
 }
 
 /// Reports an error that has no source location.
@@ -215,17 +202,23 @@ fn root_cache_key(
     let mut dependencies: Vec<(String, String)> = Vec::new();
     for (name, path) in &graph.source_paths {
         if !roots.contains(&canonical(path)) {
-            let key = loader.lookup_computed_cache_key(path).or_else(|| loader.compute_cache_key(path, &[]));
+            let key = loader
+                .lookup_computed_cache_key(path)
+                .or_else(|| loader.compute_cache_key(path, &[]));
             dependencies.extend(key.map(|key| (name.clone(), key.hash_hex)));
         }
     }
-    for path in unit.source_files.iter().map(|path| canonical(path)).filter(|path| !in_graph.contains(path)) {
+    for path in
+        unit.source_files.iter().map(|path| canonical(path)).filter(|path| !in_graph.contains(path))
+    {
         let name = format!("source:{}", path.display());
         let key = loader.compute_cache_key(&path, &[]);
         dependencies.extend(key.map(|key| (name, key.hash_hex)));
     }
     dependencies.extend(
-        unit.imported_modules.iter().map(|module| (module.module_path.clone(), module_artifact_content_hash(module))),
+        unit.imported_modules
+            .iter()
+            .map(|module| (module.module_path.clone(), module_artifact_content_hash(module))),
     );
     loader.compute_cache_key(input, &dependencies)
 }
@@ -235,7 +228,12 @@ fn cached_root_objects(store: &CacheStore, key: &CacheKey, is_exe: bool) -> Opti
     if is_exe { store.get_objs(key) } else { Some(vec![std::fs::read(store.get_obj(key)?).ok()?]) }
 }
 
-fn cache_root_objects(store: &CacheStore, key: &CacheKey, objects: &[PathBuf], is_exe: bool) -> std::io::Result<()> {
+fn cache_root_objects(
+    store: &CacheStore,
+    key: &CacheKey,
+    objects: &[PathBuf],
+    is_exe: bool,
+) -> std::io::Result<()> {
     let objects = objects.iter().map(std::fs::read).collect::<Result<Vec<_>, _>>()?;
     match objects.as_slice() {
         [object] if !is_exe => store.put_obj(key, object).map(drop),
@@ -278,11 +276,7 @@ fn collect_dependency_link_artifacts(
         if let Some(error) = frontend::artifact_compatibility_error(&module, plan.target()) {
             return Err(error);
         }
-        let path = if shared {
-            module.shared_library_path()
-        } else {
-            module.static_library_path()
-        };
+        let path = if shared { module.shared_library_path() } else { module.static_library_path() };
         let Some(path) = path else {
             continue;
         };
@@ -344,7 +338,10 @@ pub fn run(cli: Cli) {
                 fail("the input has lexer errors")
             });
             for token in tokens {
-                println!("{:?} [{}..{}] {}", token.kind, token.span.start, token.span.end, token.text);
+                println!(
+                    "{:?} [{}..{}] {}",
+                    token.kind, token.span.start, token.span.end, token.text
+                );
             }
         }),
         EmitKind::Ast => dump(&plan, |source| {
@@ -448,7 +445,9 @@ fn manage_cache(plan: &CompilePlan) {
         match std::fs::remove_dir_all(store.root_dir()).and_then(|()| store.ensure_dirs()) {
             Ok(()) if plan.cli.verbose => eprintln!("agc: cleaned cache directory {root}"),
             Ok(()) => {}
-            Err(error) => eprintln!("agc: warning: failed to clean cache directory {root} ({error})"),
+            Err(error) => {
+                eprintln!("agc: warning: failed to clean cache directory {root} ({error})")
+            }
         }
     }
     if plan.cli.cache_info {
@@ -457,10 +456,22 @@ fn manage_cache(plan: &CompilePlan) {
                 println!("{}", "=== Silver Compiler Cache ===".bold().cyan());
                 println!("  {:<18} {root}", "Location:".bold());
                 let size = mb(stats.total_bytes);
-                println!("  {:<18} {} files ({size:.2} MB)", "Total Size:".bold(), stats.total_files.bold());
+                println!(
+                    "  {:<18} {} files ({size:.2} MB)",
+                    "Total Size:".bold(),
+                    stats.total_files.bold()
+                );
                 let metadata = stats.agm_bytes as f64 / 1024.0;
-                println!("    • {:<14} {} files ({metadata:.1} KB)", "Metadata (.agm):", stats.agm_count);
-                println!("    • {:<14} {} files ({:.2} MB)", "Objects (.o):", stats.obj_count, mb(stats.obj_bytes));
+                println!(
+                    "    • {:<14} {} files ({metadata:.1} KB)",
+                    "Metadata (.agm):", stats.agm_count
+                );
+                println!(
+                    "    • {:<14} {} files ({:.2} MB)",
+                    "Objects (.o):",
+                    stats.obj_count,
+                    mb(stats.obj_bytes)
+                );
                 if let Some(oldest) = stats.oldest_entry_age_secs {
                     println!("  {:<18} {} hours ago", "Oldest entry:".dimmed(), oldest / 3600);
                 }
@@ -471,7 +482,9 @@ fn manage_cache(plan: &CompilePlan) {
     if let Some(size) = &plan.cli.cache_prune {
         let limit = crate::cache_store::parse_size_to_bytes(size).unwrap_or(500 * 1024 * 1024);
         match store.prune_to_max_size(limit) {
-            Ok((deleted, freed)) => eprintln!("agc: pruned {deleted} files, freed {:.2} MB", mb(freed)),
+            Ok((deleted, freed)) => {
+                eprintln!("agc: pruned {deleted} files, freed {:.2} MB", mb(freed))
+            }
             Err(error) => eprintln!("agc: error pruning cache: {error}"),
         }
     }
@@ -501,8 +514,13 @@ impl LinkInputs {
                 }
             }
         }
-        let artifacts = collect_dependency_link_artifacts(loader, &unit.imported_modules, plan, plan.cli.shared)
-            .unwrap_or_else(|error| fail(error));
+        let artifacts = collect_dependency_link_artifacts(
+            loader,
+            &unit.imported_modules,
+            plan,
+            plan.cli.shared,
+        )
+        .unwrap_or_else(|error| fail(error));
         for path in artifacts {
             if !self.artifacts.contains(&path) {
                 self.artifacts.push(path);
@@ -540,7 +558,8 @@ fn compile(mut plan: CompilePlan) {
     let builds_objects = matches!(plan.emit, EmitKind::Exe | EmitKind::Obj);
     // Verbose and graph output describe frontend work that a reused build
     // skips, so those builds always run in full.
-    let may_reuse = !plan.cli.no_cache && builds_objects && !plan.cli.verbose && !plan.cli.show_graph;
+    let may_reuse =
+        !plan.cli.no_cache && builds_objects && !plan.cli.verbose && !plan.cli.show_graph;
     if may_reuse {
         // Loader construction probes package import paths, so the recording
         // starts before it.
@@ -557,7 +576,9 @@ fn compile(mut plan: CompilePlan) {
         .zip(loader.cache_store.as_deref())
         .and_then(|(key, store)| {
             profiler::phase("build manifest", || {
-                BuildManifest::load_current(store, key, |root| cached_root_objects(store, root, is_exe))
+                BuildManifest::load_current(store, key, |root| {
+                    cached_root_objects(store, root, is_exe)
+                })
             })
         });
     if reused.is_some() || manifest_key.is_none() {
@@ -574,11 +595,15 @@ fn compile(mut plan: CompilePlan) {
         graph.display_graph();
     }
     let inputs: Vec<PathBuf> = plan.inputs.iter().map(|input| canonical(input)).collect();
-    let dependencies = graph.nodes.values().filter(|node| !inputs.contains(&canonical(&node.source_path))).count();
+    let dependencies =
+        graph.nodes.values().filter(|node| !inputs.contains(&canonical(&node.source_path))).count();
     let own_steps = if builds_objects { plan.inputs.len() } else { 0 };
     // Only the parallel executor reports dependency progress; without it the
     // progress tree would show every dependency as waiting for the whole build.
-    let executor_store = loader.cache_store.as_ref().filter(|_| !plan.cli.no_cache && reused.is_none() && builds_objects);
+    let executor_store = loader
+        .cache_store
+        .as_ref()
+        .filter(|_| !plan.cli.no_cache && reused.is_none() && builds_objects);
     let progress = crate::build_graph::BuildProgress::new(
         &graph,
         &plan.inputs,
@@ -588,24 +613,36 @@ fn compile(mut plan: CompilePlan) {
         executor_store.is_some(),
     );
     let mut counts = match executor_store {
-        Some(store) => crate::build_graph::build_dependencies(&graph, &loader, store, plan.cli.jobs, &progress, &plan.inputs)
-            .unwrap_or_else(|errors| {
-                errors.iter().for_each(|error| eprintln!("agc: {error}"));
-                std::process::exit(2)
-            }),
+        Some(store) => crate::build_graph::build_dependencies(
+            &graph,
+            &loader,
+            store,
+            plan.cli.jobs,
+            &progress,
+            &plan.inputs,
+        )
+        .unwrap_or_else(|errors| {
+            errors.iter().for_each(|error| eprintln!("agc: {error}"));
+            std::process::exit(2)
+        }),
         None => BuildCounts::default(),
     };
 
     let temp_dir = is_exe.then(|| TempDir::new("agc-exe"));
-    let mut link =
-        LinkInputs { native_libs: plan.cli.libs.clone(), lib_dirs: plan.cli.lib_dirs.clone(), ..LinkInputs::default() };
+    let mut link = LinkInputs {
+        native_libs: plan.cli.libs.clone(),
+        lib_dirs: plan.cli.lib_dirs.clone(),
+        ..LinkInputs::default()
+    };
     let mut objects: Vec<PathBuf> = Vec::new();
     if let Some(reused) = reused {
         let manifest = reused.manifest;
         manifest.diagnostics.iter().for_each(|diagnostic| eprintln!("{diagnostic}"));
         for (index, object) in reused.root_objects.iter().enumerate() {
             let path = match &temp_dir {
-                Some(dir) => dir.0.join(format!("root{index}.{}", exe_object_extension(plan.target()))),
+                Some(dir) => {
+                    dir.0.join(format!("root{index}.{}", exe_object_extension(plan.target())))
+                }
                 // An obj build has a single root object.
                 None => plan.output.clone(),
             };
@@ -665,7 +702,12 @@ fn compile(mut plan: CompilePlan) {
         progress.on_link(&plan.output);
         profiler::phase("link", || link_exe(&plan, &objects, &link.artifacts, &link.native_libs))
             .unwrap_or_else(|error| fail(error));
-        progress.on_complete(graph.nodes.len(), &graph.total_codegen_elements(), counts.cached, counts.compiled);
+        progress.on_complete(
+            graph.nodes.len(),
+            &graph.total_codegen_elements(),
+            counts.cached,
+            counts.compiled,
+        );
         drop(temp_dir);
         if plan.cli.run_mode {
             run_output(&plan);
@@ -691,7 +733,8 @@ fn compile_input(
     let source = profiler::phase("read source", || read_input_source(input));
     let is_module = plan.emit == EmitKind::Module;
     let options = frontend::FrontendOptions {
-        entry_import: !matches!(plan.package_target, Some((package::TargetKind::Lib, _))) && !is_module,
+        entry_import: !matches!(plan.package_target, Some((package::TargetKind::Lib, _)))
+            && !is_module,
         module: is_module,
         test_harness: plan.cli.test_harness,
         warnings: plan.warning_config,
@@ -716,7 +759,10 @@ fn compile_input(
     }
     link.add(&unit, loader, plan);
     let artifact = is_module.then(|| {
-        let code = ModuleCodeArtifacts { has_static_library: !plan.cli.shared, has_shared_library: plan.cli.shared };
+        let code = ModuleCodeArtifacts {
+            has_static_library: !plan.cli.shared,
+            has_shared_library: plan.cli.shared,
+        };
         let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
         unit.publish(names, (input, &source), plan.target(), code, link.native_libs.clone())
     });
@@ -729,7 +775,12 @@ fn compile_input(
         let before = unit.program.items.len();
         let pruned = profiler::phase("tree-shake", || {
             let file = Some(unit.file);
-            semantic::tree_shake::eliminate_dead_ast_items(&mut unit.program, file, is_module, &unit.monomorphs)
+            semantic::tree_shake::eliminate_dead_ast_items(
+                &mut unit.program,
+                file,
+                is_module,
+                &unit.monomorphs,
+            )
         });
         if plan.cli.verbose {
             let after = unit.program.items.len();
@@ -747,7 +798,11 @@ fn compile_input(
         inline_global_owner: None,
         split: false,
     };
-    let methods = LateMethods::new(&unit.program, &unit.imported_templates.items, std::mem::take(&mut unit.checker));
+    let methods = LateMethods::new(
+        &unit.program,
+        &unit.imported_templates.items,
+        std::mem::take(&mut unit.checker),
+    );
     let codegen = |options| CodegenInput {
         program: &unit.program,
         imported_modules: &unit.imported_modules,
@@ -760,23 +815,35 @@ fn compile_input(
 
     if let Some(mut artifact) = artifact {
         let output = module_binary_output_path(&plan.output, plan.cli.shared, plan.target());
-        let object = if plan.cli.shared { plan.output.with_extension("module.tmp.o") } else { output.clone() };
+        let object = if plan.cli.shared {
+            plan.output.with_extension("module.tmp.o")
+        } else {
+            output.clone()
+        };
         // Only a shared library is linked here, so only it needs the
         // process-global backtrace tables.
         let input = codegen(CodegenOptions { emit_bt_tables: plan.cli.shared, ..options });
-        let (_, device_bitcode, device_trap_symbols) = LlvmIrGenerator::emit_module_file(&input, FileType::Object, &object)
-            .unwrap_or_else(|error| fail_codegen(&error));
+        let (_, device_bitcode, device_trap_symbols) =
+            LlvmIrGenerator::emit_module_file(&input, FileType::Object, &object)
+                .unwrap_or_else(|error| fail_codegen(&error));
         artifact.device_bitcode = device_bitcode;
         artifact.device_trap_symbols = device_trap_symbols;
-        let bytes = artifact
-            .to_bytes()
-            .unwrap_or_else(|error| fail(format_args!("failed to encode module artifact: {error}")));
+        let bytes = artifact.to_bytes().unwrap_or_else(|error| {
+            fail(format_args!("failed to encode module artifact: {error}"))
+        });
         if let Err(error) = std::fs::write(&plan.output, bytes) {
             fail(format_args!("failed to write {}: {error}", plan.output.display()));
         }
         if plan.cli.shared {
-            link_shared_module(plan, &object, &output, &link.artifacts, &link.native_libs, &link.lib_dirs)
-                .unwrap_or_else(|error| fail(error));
+            link_shared_module(
+                plan,
+                &object,
+                &output,
+                &link.artifacts,
+                &link.native_libs,
+                &link.lib_dirs,
+            )
+            .unwrap_or_else(|error| fail(error));
             let _ = std::fs::remove_file(&object);
         }
         return;

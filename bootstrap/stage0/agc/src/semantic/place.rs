@@ -38,10 +38,7 @@ pub enum Projection {
 impl Place {
     /// Bare local `x` (no projections).
     pub fn new(local: impl Into<LocalId>) -> Self {
-        Self {
-            local: local.into(),
-            projections: Vec::new(),
-        }
+        Self { local: local.into(), projections: Vec::new() }
     }
 }
 impl Projection {

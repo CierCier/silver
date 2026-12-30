@@ -42,10 +42,7 @@ const OWNING_CONTAINERS: &[(&str, &[usize])] = &[
 /// boundary, with a human-readable reason.
 const NOT_SEND: &[(&str, &str)] = &[
     ("Rc", "Rc<T> carries a shared non-atomic reference count"),
-    (
-        "Handle",
-        "GC heap handles are not Send (the heap is single-threaded)",
-    ),
+    ("Handle", "GC heap handles are not Send (the heap is single-threaded)"),
     (
         "Guard",
         "a live Guard holds its Mutex locked; drop it (or move the unlocked \
@@ -92,9 +89,7 @@ fn structural_send_inner(
     depth: usize,
 ) -> Result<(), String> {
     if depth >= MAX_SEND_TYPE_DEPTH {
-        return Err(format!(
-            "type nesting exceeds maximum depth ({MAX_SEND_TYPE_DEPTH})"
-        ));
+        return Err(format!("type nesting exceeds maximum depth ({MAX_SEND_TYPE_DEPTH})"));
     }
 
     match ty {

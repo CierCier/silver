@@ -17,10 +17,7 @@ impl TypeChecker {
                     || self.enum_defs.contains_key(&id.name)
                     || id.name == "String"
                 {
-                    Type::Named {
-                        path: vec![id.name.clone()],
-                        generics: vec![],
-                    }
+                    Type::Named { path: vec![id.name.clone()], generics: vec![] }
                 } else {
                     return None;
                 }
@@ -39,14 +36,9 @@ impl TypeChecker {
             self.error(msg::numeric_cast_arity(&to), expr.span);
             return Some(Type::Unknown);
         };
-        let generic = to
-            .bare_name()
-            .is_some_and(|name| self.current_type_params.contains(name));
+        let generic = to.bare_name().is_some_and(|name| self.current_type_params.contains(name));
         let literal = match arg.kind.as_ref() {
-            E::Unary {
-                operator: ast::UnaryOperator::Minus,
-                operand,
-            } => operand.kind.as_ref(),
+            E::Unary { operator: ast::UnaryOperator::Minus, operand } => operand.kind.as_ref(),
             other => other,
         };
         if bits.is_none()
@@ -91,10 +83,7 @@ impl TypeChecker {
                 path: vec!["Result".into()],
                 generics: vec![
                     to,
-                    Type::Named {
-                        path: vec!["CastError".into()],
-                        generics: vec![],
-                    },
+                    Type::Named { path: vec!["CastError".into()], generics: vec![] },
                 ],
             }
         } else {
@@ -105,13 +94,7 @@ impl TypeChecker {
     /// Instances inherit recorded expression types without a second body
     /// check. Only a generic literal needs its concrete target checked here.
     pub(crate) fn check_cast_instance(expr: &ast::Expression) -> Vec<TypeError> {
-        let E::Call {
-            function,
-            arguments,
-        } = expr.kind.as_ref()
-        else {
-            unreachable!()
-        };
+        let E::Call { function, arguments } = expr.kind.as_ref() else { unreachable!() };
         let mut checker = Self::new();
         let result = checker.check_numeric_cast(expr, function, arguments, None);
         if checker.errors.is_empty()
@@ -151,10 +134,10 @@ impl TypeChecker {
                 Cast::Direct
             });
         }
-        if [from, to].iter().any(|ty| {
-            ty.bare_name()
-                .is_some_and(|name| self.current_type_params.contains(name))
-        }) {
+        if [from, to]
+            .iter()
+            .any(|ty| ty.bare_name().is_some_and(|name| self.current_type_params.contains(name)))
+        {
             return Err(msg::GENERIC_CAST.into());
         }
         if to.bare_name() == Some("String")
@@ -194,10 +177,7 @@ impl TypeChecker {
                     if (signed == target_signed && a <= b) || (!signed && target_signed && a < b) {
                         Cast::Direct
                     } else {
-                        Cast::Integer {
-                            signed,
-                            target_signed,
-                        }
+                        Cast::Integer { signed, target_signed }
                     },
                 );
             }
@@ -206,10 +186,7 @@ impl TypeChecker {
                     return Ok(Cast::Direct);
                 }
                 if let Some((precision, false)) = Self::float_layout(p) {
-                    return Ok(Cast::Float {
-                        signed: target_signed,
-                        precision,
-                    });
+                    return Ok(Cast::Float { signed: target_signed, precision });
                 }
             }
             if let Some(values) = tags(from)
@@ -218,25 +195,15 @@ impl TypeChecker {
                 let (_, signed) =
                     Self::integer_layout(&self.enum_backing_type(from).unwrap()).unwrap();
                 if values.iter().all(|&v| Self::integer_value_fits(v, p)) {
-                    return Ok(if signed {
-                        Cast::Direct
-                    } else {
-                        Cast::UnsignedTag
-                    });
+                    return Ok(if signed { Cast::Direct } else { Cast::UnsignedTag });
                 }
-                return Ok(Cast::Integer {
-                    signed,
-                    target_signed,
-                });
+                return Ok(Cast::Integer { signed, target_signed });
             }
             if *from == Type::Primitive(P::Char) {
                 return Ok(if b >= 32 {
                     Cast::Direct
                 } else {
-                    Cast::Integer {
-                        signed: false,
-                        target_signed,
-                    }
+                    Cast::Integer { signed: false, target_signed }
                 });
             }
         }

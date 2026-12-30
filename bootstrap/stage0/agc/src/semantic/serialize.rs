@@ -18,11 +18,16 @@ pub fn check_serialize_attribute(attr: &ast::Attribute) -> Result<(), String> {
             ast::AttributeArg::Identifier(id) => id.name.as_str(),
             ast::AttributeArg::Literal(ast::Literal::String(s)) => s.as_str(),
             _ => {
-                return Err("serialize expects format identifiers or strings (e.g. json, yaml, toml)".to_string());
+                return Err(
+                    "serialize expects format identifiers or strings (e.g. json, yaml, toml)"
+                        .to_string(),
+                );
             }
         };
         if !matches!(format.to_ascii_lowercase().as_str(), "json" | "yaml" | "yml" | "toml") {
-            return Err(format!("unknown serialization format '{format}'; supported formats: json, yaml, toml"));
+            return Err(format!(
+                "unknown serialization format '{format}'; supported formats: json, yaml, toml"
+            ));
         }
     }
     Ok(())
@@ -33,29 +38,16 @@ pub fn check_serialize_attribute(attr: &ast::Attribute) -> Result<(), String> {
 fn type_to_source(ty: &ast::Type) -> String {
     match ty.kind.as_ref() {
         ast::TypeKind::Named(named) => {
-            let base = named
-                .path
-                .iter()
-                .map(|id| id.name.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
+            let base = named.path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join("::");
             if let Some(generics) = &named.generics {
-                let args = generics
-                    .iter()
-                    .map(type_to_source)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let args = generics.iter().map(type_to_source).collect::<Vec<_>>().join(", ");
                 format!("{base}<{args}>")
             } else {
                 base
             }
         }
         ast::TypeKind::Tuple(types) => {
-            let args = types
-                .iter()
-                .map(type_to_source)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let args = types.iter().map(type_to_source).collect::<Vec<_>>().join(", ");
             format!("[{args}]")
         }
         _ => type_to_canonical_name(ty),
@@ -66,7 +58,9 @@ fn type_to_source(ty: &ast::Type) -> String {
 fn type_to_canonical_name(ty: &ast::Type) -> String {
     match ty.kind.as_ref() {
         ast::TypeKind::Primitive(p) => match p {
-            ast::PrimitiveType::C32 | ast::PrimitiveType::C64 | ast::PrimitiveType::C80 => "unknown".to_string(),
+            ast::PrimitiveType::C32 | ast::PrimitiveType::C64 | ast::PrimitiveType::C80 => {
+                "unknown".to_string()
+            }
             _ => format!("{p:?}").to_lowercase(),
         },
         ast::TypeKind::Named(named) => {
@@ -226,11 +220,15 @@ impl<'ast> Visit<'ast> for JsonTargets {
             && let Some(ast::MacroArg::Expression(argument)) = args.first()
         {
             let target = match (name.name.as_str(), argument.kind.as_ref()) {
-                ("json", ast::ExpressionKind::Identifier(id)) => self.var_types.get(&id.name).cloned(),
+                ("json", ast::ExpressionKind::Identifier(id)) => {
+                    self.var_types.get(&id.name).cloned()
+                }
                 ("json", ast::ExpressionKind::StructLiteral { path, .. }) => {
                     Some(path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join("::"))
                 }
-                ("from_json", ast::ExpressionKind::TypeName(ty)) => Some(type_to_canonical_name(ty)),
+                ("from_json", ast::ExpressionKind::TypeName(ty)) => {
+                    Some(type_to_canonical_name(ty))
+                }
                 ("from_json", ast::ExpressionKind::Identifier(id)) => Some(id.name.clone()),
                 _ => None,
             };
@@ -278,7 +276,11 @@ fn to_json_source(s: &ast::StructItem) -> String {
     for field in &s.fields {
         if let Some(key) = json_key(field) {
             body.push_str(&format!("        out.field(\"{key}\");\n"));
-            emit_to_json_value(&format!("(*self).{}", field.name.name), &field.field_type, &mut body);
+            emit_to_json_value(
+                &format!("(*self).{}", field.name.name),
+                &field.field_type,
+                &mut body,
+            );
         }
     }
     body.push_str("        out.end_object();\n    }\n}\n");
@@ -306,7 +308,11 @@ fn emit_json_dispose_value(expr: &str, ty: &ast::Type, body: &mut String) {
 fn json_dispose_source(s: &ast::StructItem) -> String {
     let mut body = format!("impl JsonDispose for {} {{\n    void dispose(*self) {{\n", s.name.name);
     for field in &s.fields {
-        emit_json_dispose_value(&format!("(*self).{}", field.name.name), &field.field_type, &mut body);
+        emit_json_dispose_value(
+            &format!("(*self).{}", field.name.name),
+            &field.field_type,
+            &mut body,
+        );
     }
     body.push_str("    }\n}\n");
     body
@@ -373,7 +379,10 @@ impl Decoder<'_> {
             // the value so partial failures never leave dangling values.
             let source = type_to_source(ty);
             self.line(16, &format!("{source} {element};"));
-            self.line(16, &format!("Result<{source}, JsonError> {result} = {element}.json_decode(input);"));
+            self.line(
+                16,
+                &format!("Result<{source}, JsonError> {result} = {element}.json_decode(input);"),
+            );
             self.guard(16, &format!("{result}.is_err()"));
             self.line(16, &format!("{target} = {result}.unwrap();"));
         }

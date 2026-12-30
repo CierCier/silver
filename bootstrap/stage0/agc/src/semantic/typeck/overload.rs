@@ -59,7 +59,13 @@ pub(super) struct MethodSite<'a> {
 impl<'a> MethodSite<'a> {
     /// `expr` calls the method. Errors point at `span`.
     pub fn of(expr: &'a ast::Expression, span: Span) -> Self {
-        Self { span, methods: Some(&expr.methods), type_arguments: &[], of_trait: None, of_trait_args: None }
+        Self {
+            span,
+            methods: Some(&expr.methods),
+            type_arguments: &[],
+            of_trait: None,
+            of_trait_args: None,
+        }
     }
 
     pub fn probe(span: Span) -> Self {
@@ -73,11 +79,17 @@ impl MethodSig {
     }
 
     fn is_of_trait(&self, name: &str) -> bool {
-        let of_trait = self.source_impl.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
+        let of_trait =
+            self.source_impl.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
         of_trait.is_some_and(|of_trait| of_trait.name == name)
     }
 
-    fn matches_trait(&self, name: &str, expected_args: Option<&[Type]>, mapping: &HashMap<String, Type>) -> bool {
+    fn matches_trait(
+        &self,
+        name: &str,
+        expected_args: Option<&[Type]>,
+        mapping: &HashMap<String, Type>,
+    ) -> bool {
         let Some(trait_ref) = &self.source_impl.trait_ref else {
             return false;
         };
@@ -98,7 +110,8 @@ impl MethodSig {
 
     /// The method as an error lists it: `Named.name(&A)` if a trait has it.
     fn text(&self, name: &str) -> String {
-        let of_trait = self.source_impl.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
+        let of_trait =
+            self.source_impl.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
         let of_trait = of_trait.map(|of_trait| format!("{}.", of_trait.name)).unwrap_or_default();
         format!("{of_trait}{}", signature_text(name, &self.params))
     }
@@ -121,12 +134,14 @@ impl TypeChecker {
             return param.is_nullable().then_some(0);
         }
         if self.is_assignable(param, found) {
-            let borrowed = lends && matches!(param, Type::Reference { inner, .. } if inner.as_ref() == found);
+            let borrowed =
+                lends && matches!(param, Type::Reference { inner, .. } if inner.as_ref() == found);
             return Some(usize::from(param != found && !borrowed));
         }
         if lends
             && let Type::Reference { is_mutable: false, inner } = param
-            && (inner.as_ref() == found || (Self::lends_same_numbers(found, inner) && self.is_assignable(inner, found)))
+            && (inner.as_ref() == found
+                || (Self::lends_same_numbers(found, inner) && self.is_assignable(inner, found)))
         {
             return Some(usize::from(inner.as_ref() != found));
         }
@@ -173,7 +188,12 @@ impl TypeChecker {
             return None;
         }
         if is_inferred
-            && let Some(score) = self.conversion_score(&param.substitute(&inferred), found, expression, arguments.lends)
+            && let Some(score) = self.conversion_score(
+                &param.substitute(&inferred),
+                found,
+                expression,
+                arguments.lends,
+            )
         {
             *mapping = inferred;
             return Some(score);
@@ -221,9 +241,8 @@ impl TypeChecker {
                 params.get(index)?
             };
             let substituted = param.substitute(mapping);
-            let open_param = substituted
-                .bare_name()
-                .is_some_and(|name| type_params.iter().any(|p| p == name));
+            let open_param =
+                substituted.bare_name().is_some_and(|name| type_params.iter().any(|p| p == name));
             if !substituted.is_nullable() && !open_param {
                 return None;
             }
@@ -311,11 +330,16 @@ impl TypeChecker {
             .collect();
         if !open.is_empty() {
             // An argument that has an error of its own has no type to bind.
-            let is_reported = !self.errors.is_empty() && open.iter().all(|param| mapping.contains_key(*param));
+            let is_reported =
+                !self.errors.is_empty() && open.iter().all(|param| mapping.contains_key(*param));
             if !is_reported {
-                let in_result =
-                    open.iter().all(|param| return_type.any(&|part| part.bare_name() == Some(*param)));
-                self.error(msg::uninferred_type_arguments(name, &open, !is_method, in_result), span);
+                let in_result = open
+                    .iter()
+                    .all(|param| return_type.any(&|part| part.bare_name() == Some(*param)));
+                self.error(
+                    msg::uninferred_type_arguments(name, &open, !is_method, in_result),
+                    span,
+                );
             }
             return false;
         }
@@ -335,7 +359,9 @@ impl TypeChecker {
         let site = (span.file, span.start, span.end, span.expansion);
         // The method that a loop, an index or a slice calls on the result of a
         // function call has that call's place.
-        if is_method && self.resolved_callables.get(&site).is_some_and(|call| !call.identity.is_method) {
+        if is_method
+            && self.resolved_callables.get(&site).is_some_and(|call| !call.identity.is_method)
+        {
             return;
         }
         let carriers = self.lambda_carrier_parameters(params, mapping, return_type);
@@ -343,7 +369,8 @@ impl TypeChecker {
             site,
             ResolvedCallable {
                 identity: CallableIdentity::from_decl_span(declaration, is_method),
-                returns_reference: matches!(return_type, Type::Reference { .. }) || carriers.is_some(),
+                returns_reference: matches!(return_type, Type::Reference { .. })
+                    || carriers.is_some(),
                 returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. })
                     || carriers.as_ref().is_some_and(|(mutable, _)| *mutable),
                 reference_parameters: carriers
@@ -362,7 +389,12 @@ impl TypeChecker {
     /// Settles the arguments once the call's parameters are known: the types of
     /// literals, the casts inside tuple literals, and captures of lambda state.
     /// Trailing variadic arguments all take the variadic element type.
-    fn settle_arguments(&mut self, arguments: &[ast::Expression], params: &[Type], variadic: Option<&Type>) {
+    fn settle_arguments(
+        &mut self,
+        arguments: &[ast::Expression],
+        params: &[Type],
+        variadic: Option<&Type>,
+    ) {
         for (argument, param) in arguments.iter().zip(params) {
             if matches!(argument.kind.as_ref(), ast::ExpressionKind::Tuple(_))
                 && let Some(found) = argument.ty.get()
@@ -397,7 +429,9 @@ impl TypeChecker {
         match argument.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Null) => match param {
                 Some(ty) if ty.is_nullable() => {}
-                Some(ty @ Type::Reference { .. }) => self.error(msg::null_for_reference(ty), argument.span),
+                Some(ty @ Type::Reference { .. }) => {
+                    self.error(msg::null_for_reference(ty), argument.span)
+                }
                 Some(Type::Unknown) => {}
                 Some(other) => self.error(msg::null_for_non_pointer(other), argument.span),
                 None => self.error(msg::AMBIGUOUS_NULL, argument.span),
@@ -427,8 +461,10 @@ impl TypeChecker {
         arguments: &[ast::Expression],
         span: Span,
     ) -> (Type, Vec<Type>) {
-        let is_lambda = |arg: &ast::Expression| matches!(arg.kind.as_ref(), ast::ExpressionKind::Lambda { .. });
-        let needs_context = |arg: &ast::Expression| is_lambda(arg) || Self::needs_expected_type(arg);
+        let is_lambda =
+            |arg: &ast::Expression| matches!(arg.kind.as_ref(), ast::ExpressionKind::Lambda { .. });
+        let needs_context =
+            |arg: &ast::Expression| is_lambda(arg) || Self::needs_expected_type(arg);
         // A lambda or bare enum constructor takes the parameter type every
         // candidate of this arity agrees on.
         let contextual: Vec<Vec<Type>> = if arguments.iter().any(needs_context) {
@@ -444,7 +480,9 @@ impl TypeChecker {
                 .filter_map(|signature| {
                     if explicit_types.is_empty() && signature.type_params.is_empty() {
                         Some(signature.params.clone())
-                    } else if !explicit_types.is_empty() && explicit_types.len() == signature.type_params.len() {
+                    } else if !explicit_types.is_empty()
+                        && explicit_types.len() == signature.type_params.len()
+                    {
                         let mapping: HashMap<String, Type> = signature
                             .type_params
                             .iter()
@@ -507,9 +545,13 @@ impl TypeChecker {
             if wrong_arity {
                 continue;
             }
-            let Some(mut score) =
-                self.arguments_score(&candidate.params, variadic, &call, &candidate.type_params, &mut mapping)
-            else {
+            let Some(mut score) = self.arguments_score(
+                &candidate.params,
+                variadic,
+                &call,
+                &candidate.type_params,
+                &mut mapping,
+            ) else {
                 continue;
             };
             // Borrowing a literal's temporary ranks behind taking it.
@@ -519,7 +561,8 @@ impl TypeChecker {
                     .iter()
                     .zip(arguments)
                     .filter(|(param, arg)| {
-                        matches!(param, Type::Reference { .. }) && Self::integer_literal_type(arg).is_some()
+                        matches!(param, Type::Reference { .. })
+                            && Self::integer_literal_type(arg).is_some()
                     })
                     .count();
             }
@@ -543,7 +586,12 @@ impl TypeChecker {
             }
             return (Type::Unknown, arg_types);
         }
-        let Some(fit) = self.best_fit(&ident.name, found.fits, |candidate| signature_text(&ident.name, &candidate.params), span) else {
+        let Some(fit) = self.best_fit(
+            &ident.name,
+            found.fits,
+            |candidate| signature_text(&ident.name, &candidate.params),
+            span,
+        ) else {
             return (Type::Unknown, arg_types);
         };
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
@@ -559,12 +607,22 @@ impl TypeChecker {
         }
         let return_type = candidate.return_type.substitute(&mapping);
         let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
-        self.record_callable(span, candidate.source.name.span, false, declared, &mapping, &return_type);
+        self.record_callable(
+            span,
+            candidate.source.name.span,
+            false,
+            declared,
+            &mapping,
+            &return_type,
+        );
         self.record_function_monomorph(&candidate, &mapping, span);
-        let params: Vec<Type> = candidate.params.iter().map(|param| param.substitute(&mapping)).collect();
-        let callee = Type::Function { params: params.clone(), return_type: Box::new(return_type.clone()) };
+        let params: Vec<Type> =
+            candidate.params.iter().map(|param| param.substitute(&mapping)).collect();
+        let callee =
+            Type::Function { params: params.clone(), return_type: Box::new(return_type.clone()) };
         if !candidate.type_params.is_empty() {
-            let arguments = candidate.type_params.iter().map(|param| mapping[param].to_ast()).collect();
+            let arguments =
+                candidate.type_params.iter().map(|param| mapping[param].to_ast()).collect();
             // The rewrite reads the callee's type back from the tree.
             let key = Type::from_ast(&callee.to_ast()).canonical_key();
             self.call_type_arguments.entry(site_key(span)).or_default().insert(key, arguments);
@@ -604,7 +662,8 @@ impl TypeChecker {
             .filter(|c| c.type_params.is_empty() && c.params.len() == arg_types.len())
             .map(|c| self.argument_rejection_hint(arguments, arg_types, &c.params, 0))
             .unwrap_or_default();
-        let message = msg::no_matching_overload(name, &argument_description(arg_types), &candidates, "");
+        let message =
+            msg::no_matching_overload(name, &argument_description(arg_types), &candidates, "");
         self.error(format!("{message}{hint}"), span);
     }
 
@@ -623,7 +682,8 @@ impl TypeChecker {
         // An array method hides a Slice method of the same name, as an
         // inherent method does; other sequence calls borrow receiver[:].
         // Codegen applies the same name rule.
-        let direct = self.methods.contains_key(&(self.method_key(receiver_ty), method.name.clone()));
+        let direct =
+            self.methods.contains_key(&(self.method_key(receiver_ty), method.name.clone()));
         let slice_view = receiver_ty
             .strip_refs()
             .sequence_element()
@@ -710,9 +770,15 @@ impl TypeChecker {
         let bound = self.bounded_receiver_name(receiver_ty);
         if bound.is_some() || self.is_bare_type_param(receiver_ty) {
             let (ty, chosen) = match bound {
-                Some(param) => {
-                    self.resolve_bound_method(receiver_ty, &param, method, arguments, &arg_types, style, span)
-                }
+                Some(param) => self.resolve_bound_method(
+                    receiver_ty,
+                    &param,
+                    method,
+                    arguments,
+                    &arg_types,
+                    style,
+                    span,
+                ),
                 None => (expected.cloned().unwrap_or(Type::Unknown), None),
             };
             self.require_method(receiver_ty, &method.name, arg_types, chosen, style, site);
@@ -756,8 +822,12 @@ impl TypeChecker {
             .map(|candidate| signature_text(name, &candidate.params))
             .collect();
         let message = if candidates.is_empty() {
-            let known: Vec<&str> =
-                self.methods.keys().filter(|(ty, _)| *ty == owner).map(|(_, method)| method.as_str()).collect();
+            let known: Vec<&str> = self
+                .methods
+                .keys()
+                .filter(|(ty, _)| *ty == owner)
+                .map(|(_, method)| method.as_str())
+                .collect();
             let suggestion = crate::diagnostics::suggestion_suffix(name, known);
             msg::unknown_method(name, receiver_ty.strip_refs(), &suggestion)
         } else {
@@ -771,7 +841,10 @@ impl TypeChecker {
     pub(super) fn missing_slice_view(&self, ty: &Type, method: Option<&str>) -> Option<String> {
         let sequence = ty.strip_refs();
         if !matches!(sequence, Type::Array { .. } | Type::Tuple(_))
-            || self.methods.contains_key(&(self.method_key(sequence), method.unwrap_or("into_iter").to_string()))
+            || self.methods.contains_key(&(
+                self.method_key(sequence),
+                method.unwrap_or("into_iter").to_string(),
+            ))
         {
             return None;
         }
@@ -882,11 +955,15 @@ impl TypeChecker {
     ) -> Option<Type> {
         let offset = usize::from(style == MethodCallStyle::Instance);
         let mut found: Option<Type> = None;
-        for (candidate, mut mapping) in self.methods_of_arity(receiver_ty, name, arg_count, style)? {
+        for (candidate, mut mapping) in
+            self.methods_of_arity(receiver_ty, name, arg_count, style)?
+        {
             if let Some(chain) = chain {
                 self.solve_from_chain(candidate, receiver_ty, chain, &mut mapping);
             }
-            let param = self.substitute_self_type(&candidate.params[offset + index], receiver_ty).substitute(&mapping);
+            let param = self
+                .substitute_self_type(&candidate.params[offset + index], receiver_ty)
+                .substitute(&mapping);
             let unbound: HashMap<String, Type> = candidate
                 .type_params
                 .iter()
@@ -921,15 +998,18 @@ impl TypeChecker {
     ) -> Option<(Type, bool)> {
         let offset = usize::from(style == MethodCallStyle::Instance);
         let mut found: Option<(Type, bool)> = None;
-        for (candidate, mut mapping) in self.methods_of_arity(receiver_ty, name, arg_count, style)? {
+        for (candidate, mut mapping) in
+            self.methods_of_arity(receiver_ty, name, arg_count, style)?
+        {
             if let Some(chain) = chain {
                 self.solve_from_chain(candidate, receiver_ty, chain, &mut mapping);
             }
             let param = self.substitute_self_type(&candidate.params[offset + index], receiver_ty);
             // A parameter typed by a callable-bound type parameter
             // (`F f` with `F{Out(Item)}`) expects its bound's signature (#217).
-            let is_type_param =
-                param.bare_name().is_some_and(|name| candidate.type_params.iter().any(|p| p == name));
+            let is_type_param = param
+                .bare_name()
+                .is_some_and(|name| candidate.type_params.iter().any(|p| p == name));
             let bound_signature = is_type_param
                 .then(|| {
                     candidate
@@ -956,8 +1036,10 @@ impl TypeChecker {
             if params.iter().any(mentions_unbound) {
                 continue;
             }
-            let return_type = if mentions_unbound(&return_type) { Type::Unknown } else { *return_type };
-            let expected = (Type::Function { params, return_type: Box::new(return_type) }, from_bound);
+            let return_type =
+                if mentions_unbound(&return_type) { Type::Unknown } else { *return_type };
+            let expected =
+                (Type::Function { params, return_type: Box::new(return_type) }, from_bound);
             match &found {
                 Some(previous) if *previous != expected => return None,
                 _ => found = Some(expected),
@@ -979,11 +1061,8 @@ impl TypeChecker {
         chain: &ChainExpectation,
         mapping: &mut HashMap<String, Type>,
     ) {
-        let open: Vec<&String> = candidate
-            .type_params
-            .iter()
-            .filter(|param| !mapping.contains_key(*param))
-            .collect();
+        let open: Vec<&String> =
+            candidate.type_params.iter().filter(|param| !mapping.contains_key(*param)).collect();
         if open.is_empty() {
             return;
         }
@@ -1000,9 +1079,14 @@ impl TypeChecker {
         let returned = self.substitute_self_type(&candidate.return_type, receiver_ty);
         let mut result = returned.substitute(&with_placeholders);
         for (depth, (name, arg_count, style)) in chain.calls.iter().enumerate() {
-            let Some(next) =
-                self.chained_result_type(&result, name, *arg_count, *style, depth, &mut placeholders)
-            else {
+            let Some(next) = self.chained_result_type(
+                &result,
+                name,
+                *arg_count,
+                *style,
+                depth,
+                &mut placeholders,
+            ) else {
                 return;
             };
             result = next;
@@ -1034,7 +1118,9 @@ impl TypeChecker {
         placeholders: &mut Vec<String>,
     ) -> Option<Type> {
         let mut found: Option<Type> = None;
-        for (candidate, mut mapping) in self.methods_of_arity(receiver_ty, name, arg_count, style)? {
+        for (candidate, mut mapping) in
+            self.methods_of_arity(receiver_ty, name, arg_count, style)?
+        {
             for param in &candidate.type_params {
                 if !mapping.contains_key(param) {
                     let placeholder = format!("?{depth}{param}");
@@ -1047,7 +1133,8 @@ impl TypeChecker {
                     }
                 }
             }
-            let result = self.substitute_self_type(&candidate.return_type, receiver_ty).substitute(&mapping);
+            let result =
+                self.substitute_self_type(&candidate.return_type, receiver_ty).substitute(&mapping);
             match &found {
                 Some(previous) if *previous != result => return None,
                 _ => found = Some(result),
@@ -1128,23 +1215,33 @@ impl TypeChecker {
             };
             // An impl can list the trait's names in another order. A copied
             // default can have others, in the trait's order.
-            let own: Vec<_> = Self::type_param_names(candidate.source_method.generics.as_ref()).collect();
+            let own: Vec<_> =
+                Self::type_param_names(candidate.source_method.generics.as_ref()).collect();
             for (index, (name, argument)) in site.type_arguments.iter().enumerate() {
                 let param = if own.contains(name) { Some(name) } else { own.get(index) };
                 mapping.extend(param.map(|param| (param.clone(), argument.clone())));
             }
             let variadic = candidate.has_variadic_parameter();
-            let takes_receiver = instance && (variadic || candidate.params.len() == arg_types.len() + 1);
+            let takes_receiver =
+                instance && (variadic || candidate.params.len() == arg_types.len() + 1);
             if !variadic && !takes_receiver && candidate.params.len() != arg_types.len() {
                 continue;
             }
             let mut score = 0;
             if takes_receiver {
                 let receiver_param = self.substitute_self_type(&candidate.params[0], receiver_ty);
-                let (pattern, actual) =
-                    Self::receiver_inference(&receiver_param, &candidate.owner, receiver_ty, target);
+                let (pattern, actual) = Self::receiver_inference(
+                    &receiver_param,
+                    &candidate.owner,
+                    receiver_ty,
+                    target,
+                );
                 if !self.infer_type_params(pattern, actual, &candidate.type_params, &mut mapping)
-                    || !self.receiver_compatible(&receiver_param.substitute(&mapping), receiver_ty, &mut score)
+                    || !self.receiver_compatible(
+                        &receiver_param.substitute(&mapping),
+                        receiver_ty,
+                        &mut score,
+                    )
                 {
                     continue;
                 }
@@ -1155,9 +1252,13 @@ impl TypeChecker {
                 .map(|param| self.substitute_self_type(param, receiver_ty))
                 .collect();
             let arguments = Arguments { lends: !variadic, ..call };
-            let Some(argument_score) =
-                self.arguments_score(&params, variadic, &arguments, &candidate.type_params, &mut mapping)
-            else {
+            let Some(argument_score) = self.arguments_score(
+                &params,
+                variadic,
+                &arguments,
+                &candidate.type_params,
+                &mut mapping,
+            ) else {
                 continue;
             };
             let rank = Self::initializer_rank(
@@ -1167,8 +1268,12 @@ impl TypeChecker {
                 score + argument_score,
             );
             let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
-            let accessible = !matches!(candidate.source_method.visibility, ast::Visibility::Private)
-                || !crate::lexer::outside_file(candidate.source_method.name.span.file, site.span.file);
+            let accessible =
+                !matches!(candidate.source_method.visibility, ast::Visibility::Private)
+                    || !crate::lexer::outside_file(
+                        candidate.source_method.name.span.file,
+                        site.span.file,
+                    );
             let fits_target = if accessible { &mut found } else { &mut private_found };
             self.admit(fits_target, &bounds, &type_params, mapping, rank, candidate, span);
         }
@@ -1188,9 +1293,9 @@ impl TypeChecker {
         }
         // A call through a trait bound resolves to that trait's method (`trait.same-name`).
         if let Some(of_trait) = site.of_trait {
-            found
-                .fits
-                .retain(|fit| fit.signature.matches_trait(of_trait, site.of_trait_args, &fit.mapping));
+            found.fits.retain(|fit| {
+                fit.signature.matches_trait(of_trait, site.of_trait_args, &fit.mapping)
+            });
             if found.fits.is_empty() {
                 if let Some((bounds, mapping)) = found.unmet {
                     self.bounds_satisfied(&bounds, &mapping, Some(name), span);
@@ -1212,25 +1317,44 @@ impl TypeChecker {
         }
         let return_type = candidate.return_type.substitute(&mapping);
         let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
-        self.record_callable(span, candidate.source_method.name.span, true, declared, &mapping, &return_type);
+        self.record_callable(
+            span,
+            candidate.source_method.name.span,
+            true,
+            declared,
+            &mapping,
+            &return_type,
+        );
         if instance {
             // A body checked once per instantiation may select a by-value
             // overload in only some of them; any one makes the call a move.
             *self
                 .consuming_method_calls
                 .entry(((span.file, span.start, span.end, span.expansion), name.to_string()))
-                .or_default() |= candidate.source_method.method_kind == ast::MethodKind::InstanceValue;
+                .or_default() |=
+                candidate.source_method.method_kind == ast::MethodKind::InstanceValue;
         }
         self.record_method_monomorph(&candidate, &mapping, span);
         if let Some(methods) = site.methods
             && (!candidate.type_params.is_empty() || candidate.source_impl.trait_ref.is_some())
         {
-            let instance = MethodInstance::new(&candidate.source_impl, &candidate.source_method, mapping.clone());
+            let instance = MethodInstance::new(
+                &candidate.source_impl,
+                &candidate.source_method,
+                mapping.clone(),
+            );
             methods.set(ast::MethodCallee {
                 name: name.to_string(),
                 choice: ast::MethodChoice::Declared(ast::DeclaredMethod {
-                    declaration: method_declaration(&candidate.source_impl, &candidate.source_method),
-                    type_arguments: candidate.type_params.iter().map(|param| mapping[param].clone()).collect(),
+                    declaration: method_declaration(
+                        &candidate.source_impl,
+                        &candidate.source_method,
+                    ),
+                    type_arguments: candidate
+                        .type_params
+                        .iter()
+                        .map(|param| mapping[param].clone())
+                        .collect(),
                     signature: instance.signature(),
                 }),
             });
@@ -1296,18 +1420,19 @@ impl TypeChecker {
             if let Some(expected_args) = expected_trait_args
                 && let Some(trait_ref) = &candidate.source_impl.trait_ref
             {
-                let declared_args: Vec<Type> = trait_ref
-                    .generics
-                    .iter()
-                    .flatten()
-                    .map(Type::from_ast)
-                    .collect();
+                let declared_args: Vec<Type> =
+                    trait_ref.generics.iter().flatten().map(Type::from_ast).collect();
                 if declared_args.len() != expected_args.len() {
                     continue;
                 }
                 let mut ok = true;
                 for (pattern, actual) in declared_args.iter().zip(expected_args) {
-                    if !self.infer_type_params(pattern, actual, &candidate.type_params, &mut mapping) {
+                    if !self.infer_type_params(
+                        pattern,
+                        actual,
+                        &candidate.type_params,
+                        &mut mapping,
+                    ) {
                         ok = false;
                         break;
                     }
@@ -1326,9 +1451,13 @@ impl TypeChecker {
                 .map(|param| self.substitute_self_type(param, arg0_ty))
                 .collect();
             let args_view = Arguments { lends: !variadic, ..call };
-            let Some(score) =
-                self.arguments_score(&params, variadic, &args_view, &candidate.type_params, &mut mapping)
-            else {
+            let Some(score) = self.arguments_score(
+                &params,
+                variadic,
+                &args_view,
+                &candidate.type_params,
+                &mut mapping,
+            ) else {
                 continue;
             };
             if !candidate.matches_trait(trait_name, expected_trait_args, &mapping) {
@@ -1336,17 +1465,18 @@ impl TypeChecker {
             }
             let rank = Self::initializer_rank(&candidate.params, arguments, variadic, score);
             let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
-            let accessible = !matches!(candidate.source_method.visibility, ast::Visibility::Private)
-                || !crate::lexer::outside_file(candidate.source_method.name.span.file, span.file);
+            let accessible =
+                !matches!(candidate.source_method.visibility, ast::Visibility::Private)
+                    || !crate::lexer::outside_file(
+                        candidate.source_method.name.span.file,
+                        span.file,
+                    );
             let fits_target = if accessible { &mut found } else { &mut private_found };
             self.admit(fits_target, &bounds, &type_params, mapping, rank, candidate, span);
         }
         if found.fits.is_empty() {
             if let Some(private_fit) = private_found.fits.first() {
-                self.error(
-                    msg::private_member("method", &private_fit.signature.owner, name),
-                    span,
-                );
+                self.error(msg::private_member("method", &private_fit.signature.owner, name), span);
                 return Type::Unknown;
             }
             if let Some((bounds, mapping)) = found.unmet {
@@ -1373,7 +1503,8 @@ impl TypeChecker {
             }
             return Type::Unknown;
         }
-        let Some(fit) = self.best_fit(name, found.fits, |candidate| candidate.text(name), span) else {
+        let Some(fit) = self.best_fit(name, found.fits, |candidate| candidate.text(name), span)
+        else {
             return Type::Unknown;
         };
         let (candidate, mut mapping) = (fit.signature, fit.mapping);
@@ -1389,15 +1520,33 @@ impl TypeChecker {
         }
         let return_type = candidate.return_type.substitute(&mapping);
         let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
-        self.record_callable(span, candidate.source_method.name.span, true, declared, &mapping, &return_type);
+        self.record_callable(
+            span,
+            candidate.source_method.name.span,
+            true,
+            declared,
+            &mapping,
+            &return_type,
+        );
         self.record_method_monomorph(&candidate, &mapping, span);
         if let Some(methods) = site.methods {
-            let instance = MethodInstance::new(&candidate.source_impl, &candidate.source_method, mapping.clone());
+            let instance = MethodInstance::new(
+                &candidate.source_impl,
+                &candidate.source_method,
+                mapping.clone(),
+            );
             methods.set(ast::MethodCallee {
                 name: name.to_string(),
                 choice: ast::MethodChoice::Declared(ast::DeclaredMethod {
-                    declaration: method_declaration(&candidate.source_impl, &candidate.source_method),
-                    type_arguments: candidate.type_params.iter().map(|param| mapping[param].clone()).collect(),
+                    declaration: method_declaration(
+                        &candidate.source_impl,
+                        &candidate.source_method,
+                    ),
+                    type_arguments: candidate
+                        .type_params
+                        .iter()
+                        .map(|param| mapping[param].clone())
+                        .collect(),
                     signature: instance.signature(),
                 }),
             });

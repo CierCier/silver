@@ -16,13 +16,7 @@ pub(crate) fn fold_comptime(
         engine.register_exports(module);
     }
     engine.register_shapes(&program.items);
-    let mut folder = Folder {
-        engine,
-        env: Env::default(),
-        saved: vec![],
-        errors: vec![],
-        reads,
-    };
+    let mut folder = Folder { engine, env: Env::default(), saved: vec![], errors: vec![], reads };
     for item in &mut program.items {
         if !matches!(item.kind, ItemKind::Macro(_)) {
             folder.item(item);
@@ -66,10 +60,8 @@ impl Folder<'_> {
         }
         // Some target layouts are only available to LLVM, after substitution.
         // Keep those queries and built-in operations on them, never a load or call.
-        let primitive = |x: &Expression| {
-            x.ty.get()
-                .is_some_and(|ty| matches!(*ty.kind, K::Primitive(_)))
-        };
+        let primitive =
+            |x: &Expression| x.ty.get().is_some_and(|ty| matches!(*ty.kind, K::Primitive(_)));
         match e.kind.as_mut() {
             E::MacroCall { name, .. } => matches!(name.name.as_str(), "size" | "align"),
             E::Literal(_) => true,
@@ -81,28 +73,21 @@ impl Folder<'_> {
                     | UnaryOperator::BitwiseNot,
                 operand,
             } if primitive(operand) => self.fold(operand),
-            E::Binary {
-                left,
-                operator,
-                right,
-            } if !operator.is_assignment()
-                && !operator.is_range()
-                && primitive(left)
-                && primitive(right) =>
+            E::Binary { left, operator, right }
+                if !operator.is_assignment()
+                    && !operator.is_range()
+                    && primitive(left)
+                    && primitive(right) =>
             {
                 self.fold(left) && self.fold(right)
             }
-            E::Cast {
-                expression,
-                target_type,
-            } if primitive(expression) && matches!(*target_type.kind, K::Primitive(_)) => {
+            E::Cast { expression, target_type }
+                if primitive(expression) && matches!(*target_type.kind, K::Primitive(_)) =>
+            {
                 self.fold(expression)
             }
             E::Call { arguments, .. } | E::MethodCall { arguments, .. }
-                if matches!(
-                    e.ty.numeric_cast.borrow().as_deref(),
-                    Some(NumericCast::Direct)
-                ) =>
+                if matches!(e.ty.numeric_cast.borrow().as_deref(), Some(NumericCast::Direct)) =>
             {
                 arguments.first_mut().is_some_and(|arg| self.fold(arg))
             }
@@ -168,17 +153,11 @@ impl VisitMut for Folder<'_> {
                 if self.fold(inner) {
                     *e = (**inner).clone();
                 } else {
-                    self.errors
-                        .push(Diagnostic::error(e.span, messages::COMPTIME_REQUIRED));
+                    self.errors.push(Diagnostic::error(e.span, messages::COMPTIME_REQUIRED));
                 }
             }
             E::For { .. } => self.scoped(|f| walk_expression_mut(f, e)),
-            E::ForIn {
-                iterable,
-                binding,
-                body,
-                ..
-            } => {
+            E::ForIn { iterable, binding, body, .. } => {
                 self.expression(iterable);
                 self.scoped(|f| {
                     f.bind(binding, None, None);

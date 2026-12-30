@@ -13,7 +13,9 @@ use crate::semantic::borrow_check::Flow;
 use crate::semantic::monomorph::instance_declaration;
 use crate::semantic::unsafety::UnsafeReason;
 use crate::template_facts::{self, ChosenCalls, TemplateFacts};
-use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_attributes, struct_layout};
+use crate::types::{
+    Type, TypeContext, choose_enum_backing_type, parse_struct_attributes, struct_layout,
+};
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
@@ -138,26 +140,42 @@ impl TraitDefaults {
                 let source = match own.or_else(|| Some(templates.len() + known()?)) {
                     Some(source) => source,
                     None => {
-                        let Some((span, declaration)) = foreign_item(program, modules, |item| is_trait_around(item, name)) else { continue };
+                        let Some((span, declaration)) =
+                            foreign_item(program, modules, |item| is_trait_around(item, name))
+                        else {
+                            continue;
+                        };
                         foreign_spans.push(span);
                         defaults.foreign.push(declaration);
                         templates.len() + foreign_spans.len() - 1
                     }
                 };
-                let declared = templates.get(source).map_or_else(|| foreign_spans[source - templates.len()], |item| item.span);
-                defaults.copies.push(CopiedDefault { template, source, start: name.start - declared.start });
+                let declared = templates
+                    .get(source)
+                    .map_or_else(|| foreign_spans[source - templates.len()], |item| item.span);
+                defaults.copies.push(CopiedDefault {
+                    template,
+                    source,
+                    start: name.start - declared.start,
+                });
             }
         }
         // A macro's body can use more macros.
-        let mut pending: Vec<String> =
-            templates.iter().map(|item| item.span).chain(foreign_spans.iter().copied()).filter_map(source_text).collect();
+        let mut pending: Vec<String> = templates
+            .iter()
+            .map(|item| item.span)
+            .chain(foreign_spans.iter().copied())
+            .filter_map(source_text)
+            .collect();
         while let Some(text) = pending.pop() {
             for name in macro_calls(&text) {
                 let is_macro = |item: &ast::Item| matches!(&item.kind, ast::ItemKind::Macro(known) if known.name.name == name);
                 if templates.iter().any(|item| is_macro(item)) {
                     continue;
                 }
-                let Some((span, declaration)) = foreign_item(program, modules, is_macro) else { continue };
+                let Some((span, declaration)) = foreign_item(program, modules, is_macro) else {
+                    continue;
+                };
                 if !foreign_spans.contains(&span) {
                     foreign_spans.push(span);
                     pending.push(declaration.text.clone());
@@ -171,19 +189,27 @@ impl TraitDefaults {
     /// Adds the copies to the impls in `templates`, each parsed from its text
     /// as the traits in `foreign` are. Gives the index of an impl whose copy the
     /// trait does not have.
-    fn copy_into(&self, templates: &mut [ast::Program], foreign: &[ast::Program]) -> Result<(), usize> {
+    fn copy_into(
+        &self,
+        templates: &mut [ast::Program],
+        foreign: &[ast::Program],
+    ) -> Result<(), usize> {
         for copy in &self.copies {
             let CopiedDefault { template, source, start } = *copy;
             let Some(target) = templates.get_mut(template) else { return Err(template) };
             let mut items = std::mem::take(&mut target.items);
-            let declared = templates.get(source).or_else(|| foreign.get(source.checked_sub(templates.len())?));
-            let copied = match (items.first_mut(), declared.and_then(|program| program.items.first())) {
-                (
-                    Some(ast::Item { kind: ast::ItemKind::Impl(impl_item), .. }),
-                    Some(ast::Item { kind: ast::ItemKind::Trait(trait_item), .. }),
-                ) => crate::semantic::trait_defaults::copy_default(impl_item, trait_item, start),
-                _ => false,
-            };
+            let declared =
+                templates.get(source).or_else(|| foreign.get(source.checked_sub(templates.len())?));
+            let copied =
+                match (items.first_mut(), declared.and_then(|program| program.items.first())) {
+                    (
+                        Some(ast::Item { kind: ast::ItemKind::Impl(impl_item), .. }),
+                        Some(ast::Item { kind: ast::ItemKind::Trait(trait_item), .. }),
+                    ) => {
+                        crate::semantic::trait_defaults::copy_default(impl_item, trait_item, start)
+                    }
+                    _ => false,
+                };
             templates[template].items = items;
             if !copied {
                 return Err(template);
@@ -207,15 +233,20 @@ fn foreign_item(
     modules: &[ModuleArtifact],
     is_wanted: impl Fn(&ast::Item) -> bool,
 ) -> Option<(Span, ForeignItem)> {
-    let find = |items: &[ast::Item]| items.iter().find(|item| is_wanted(item)).map(|item| item.span);
+    let find =
+        |items: &[ast::Item]| items.iter().find(|item| is_wanted(item)).map(|item| item.span);
     let (span, imported) = match find(&program.items) {
         Some(span) => (span, None),
         None => modules.iter().find_map(|module| {
-            Some((find(module.template_items()).or_else(|| find(module.macro_items()))?, Some(module)))
+            Some((
+                find(module.template_items()).or_else(|| find(module.macro_items()))?,
+                Some(module),
+            ))
         })?,
     };
     let file = lexer::source_file(span.file)?;
-    let type_names = imported.map_or_else(|| parser::type_names(&file.text), |module| module.type_names.clone());
+    let type_names =
+        imported.map_or_else(|| parser::type_names(&file.text), |module| module.type_names.clone());
     let text = source_text(span)?;
     Some((span, ForeignItem { source_path: file.path, text, type_names }))
 }
@@ -440,9 +471,9 @@ impl ModuleArtifact {
     /// by name and signature.
     pub fn record_view_flows(&mut self, functions: Vec<(String, String, Vec<Flow>)>) {
         for (name, signature, flows) in functions {
-            let export = self
-                .link_exports()
-                .find(|export| export.is_function() && export.name == name && export.signature == signature);
+            let export = self.link_exports().find(|export| {
+                export.is_function() && export.name == name && export.signature == signature
+            });
             if let Some(link_name) = export.and_then(|export| export.link_name.clone()) {
                 self.view_flows.push((link_name, flows));
             }
@@ -452,9 +483,9 @@ impl ModuleArtifact {
     /// Records unsafe-to-call functions, each given by name and signature.
     pub fn record_unsafe_to_call(&mut self, functions: &[(String, String, UnsafeReason)]) {
         for (name, signature, reason) in functions {
-            let export = self
-                .link_exports()
-                .find(|export| export.is_function() && export.name == *name && export.signature == *signature);
+            let export = self.link_exports().find(|export| {
+                export.is_function() && export.name == *name && export.signature == *signature
+            });
             if let Some(link_name) = export.and_then(|export| export.link_name.clone()) {
                 self.unsafe_to_call.push((link_name, *reason));
             }
@@ -463,7 +494,8 @@ impl ModuleArtifact {
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = MODULE_MAGIC.to_vec();
-        serde_json::to_writer(&mut out, self).map_err(|e| format!("cannot encode module interface: {e}"))?;
+        serde_json::to_writer(&mut out, self)
+            .map_err(|e| format!("cannot encode module interface: {e}"))?;
         Ok(out)
     }
 
@@ -494,12 +526,20 @@ impl ModuleArtifact {
             };
             Err(msg::invalid_published_declaration(text, &reason))
         };
-        let own = |texts: &[String]| texts.iter().map(|text| read(text, &self.type_names)).collect::<Result<Vec<_>, _>>();
+        let own = |texts: &[String]| {
+            texts.iter().map(|text| read(text, &self.type_names)).collect::<Result<Vec<_>, _>>()
+        };
         let mut templates = own(&self.generic_templates)?;
         own(&self.const_templates)?;
-        let foreign = self.trait_defaults.foreign.iter().map(|declared| read(&declared.text, &declared.type_names));
+        let foreign = self
+            .trait_defaults
+            .foreign
+            .iter()
+            .map(|declared| read(&declared.text, &declared.type_names));
         let foreign = foreign.collect::<Result<Vec<_>, _>>()?;
-        self.trait_defaults.copy_into(&mut templates, &foreign).map_err(msg::invalid_copied_default)?;
+        self.trait_defaults
+            .copy_into(&mut templates, &foreign)
+            .map_err(msg::invalid_copied_default)?;
         self.template_facts.check()
     }
 
@@ -531,13 +571,18 @@ impl ModuleArtifact {
     }
 
     fn expanded(&self) -> &ExpandedTemplates {
-        self.expanded_templates.as_ref().expect("an import calls `set_active_cfg` before it reads templates")
+        self.expanded_templates
+            .as_ref()
+            .expect("an import calls `set_active_cfg` before it reads templates")
     }
 
     /// Sets the flags of the current build and expands the templates by them,
     /// so that copies of the artifact hold the same expansions. Reports a
     /// template that does not parse or uses a macro wrongly.
-    pub fn set_active_cfg(&mut self, active_cfg: crate::cfg::CfgSet) -> Result<(), Vec<Diagnostic>> {
+    pub fn set_active_cfg(
+        &mut self,
+        active_cfg: crate::cfg::CfgSet,
+    ) -> Result<(), Vec<Diagnostic>> {
         self.active_cfg = active_cfg;
         self.expanded_templates = Some(self.expand_templates()?);
         Ok(())
@@ -567,27 +612,45 @@ impl ModuleArtifact {
                 impl_item.implicit_type_params.retain(|name| !is_type(name));
             }
         }
-        self.trait_defaults
-            .copy_into(&mut programs, &foreign)
-            .map_err(|template| vec![Diagnostic::unlocated(msg::invalid_copied_default(template))])?;
+        self.trait_defaults.copy_into(&mut programs, &foreign).map_err(|template| {
+            vec![Diagnostic::unlocated(msg::invalid_copied_default(template))]
+        })?;
         let is_macro = |item: &&ast::Item| matches!(item.kind, ast::ItemKind::Macro(_));
-        let macros: Vec<_> = programs.iter().chain(&foreign).flat_map(|program| &program.items).filter(is_macro).cloned().collect();
+        let macros: Vec<_> = programs
+            .iter()
+            .chain(&foreign)
+            .flat_map(|program| &program.items)
+            .filter(is_macro)
+            .cloned()
+            .collect();
         let mut items = Vec::new();
         for (index, mut program) in programs.into_iter().enumerate() {
-            let errors = crate::semantic::macro_expand::expand_imported_macros(&macros, &mut program, &self.active_cfg);
+            let errors = crate::semantic::macro_expand::expand_imported_macros(
+                &macros,
+                &mut program,
+                &self.active_cfg,
+            );
             if !errors.is_empty() {
-                return Err(errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect());
+                return Err(errors
+                    .into_iter()
+                    .map(|error| Diagnostic::error(error.span, error.message))
+                    .collect());
             }
             items.extend(program.items.into_iter().map(|item| (index, item)));
         }
         let calls = template_facts::apply(&mut items, &files, &self.template_facts);
-        Ok(ExpandedTemplates { macros, items: items.into_iter().map(|(_, item)| item).collect(), calls })
+        Ok(ExpandedTemplates {
+            macros,
+            items: items.into_iter().map(|(_, item)| item).collect(),
+            calls,
+        })
     }
 
     pub fn from_path(path: &Path) -> Result<Self, String> {
-        let bytes = crate::build_record::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let mut artifact =
-            Self::from_bytes(&bytes).map_err(|error| msg::invalid_module_interface(path.display(), &error))?;
+        let bytes = crate::build_record::read(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let mut artifact = Self::from_bytes(&bytes)
+            .map_err(|error| msg::invalid_module_interface(path.display(), &error))?;
         artifact.artifact_path = Some(path.to_path_buf());
         Ok(artifact)
     }
@@ -595,9 +658,11 @@ impl ModuleArtifact {
     /// An import built straight from a source file, for tests.
     #[cfg(test)]
     pub fn from_source(path: &Path) -> Result<Self, String> {
-        let src = std::fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let src = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let file_id = lexer::register_source(&path.display().to_string(), &src);
-        let render = |errors: Vec<Diagnostic>| errors.iter().map(Diagnostic::render).collect::<String>();
+        let render =
+            |errors: Vec<Diagnostic>| errors.iter().map(Diagnostic::render).collect::<String>();
         let ast = parser::parse_source(&src, file_id).map_err(render)?;
         let name = module_name_from_path(path);
         let mut artifact = Self::from_program(
@@ -613,7 +678,10 @@ impl ModuleArtifact {
             Vec::new(),
         );
         artifact.generic_templates = published_templates(&ast, file_id)
-            .map(|item| lexer::slice_span(item.span).unwrap_or_else(|| src[item.span.start..item.span.end].to_string()))
+            .map(|item| {
+                lexer::slice_span(item.span)
+                    .unwrap_or_else(|| src[item.span.start..item.span.end].to_string())
+            })
             .collect();
         artifact.set_active_cfg(artifact.active_cfg.clone()).map_err(render)?;
         Ok(artifact)
@@ -633,13 +701,16 @@ impl ModuleArtifact {
             extensions.reverse();
         }
         let interface = self.artifact_path.iter().filter(|_| built);
-        interface.flat_map(|path| extensions.map(|extension| path.with_extension(extension))).collect()
+        interface
+            .flat_map(|path| extensions.map(|extension| path.with_extension(extension)))
+            .collect()
     }
 
     pub fn static_library_path(&self) -> Option<PathBuf> {
         let mut paths = self.library_paths(self.code_artifacts.has_static_library, ["o", "obj"]);
         // A build tree keeps `agm/x.agm` beside `obj/x.o`.
-        if let Some(object) = paths.iter().find(|path| path.extension().is_some_and(|extension| extension == "o"))
+        if let Some(object) =
+            paths.iter().find(|path| path.extension().is_some_and(|extension| extension == "o"))
             && let (Some(dir), Some(file)) = (object.parent(), object.file_name())
             && dir.ends_with("agm")
         {
@@ -668,8 +739,12 @@ impl ModuleArtifact {
 }
 
 /// The items that importers get as source.
-pub fn published_templates(program: &ast::Program, lib_file: u32) -> impl Iterator<Item = &ast::Item> {
-    let is_template = |item: &&ast::Item| match &item.kind {
+pub fn published_templates(
+    program: &ast::Program,
+    lib_file: u32,
+) -> impl Iterator<Item = &ast::Item> {
+    let is_template = |item: &&ast::Item| {
+        match &item.kind {
         ast::ItemKind::Function(func) => func.generics.is_some(),
         ast::ItemKind::Impl(impl_item) => {
             impl_item.trait_ref.is_some()
@@ -689,11 +764,11 @@ pub fn published_templates(program: &ast::Program, lib_file: u32) -> impl Iterat
         // Macros expand in the importer, so they travel as source.
         ast::ItemKind::Macro(_) => true,
         _ => false,
+    }
     };
-    let own = program
-        .items
-        .iter()
-        .filter(move |item| lexer::belongs_to(item.span.file, lib_file) && item.span.start < item.span.end);
+    let own = program.items.iter().filter(move |item| {
+        lexer::belongs_to(item.span.file, lib_file) && item.span.start < item.span.end
+    });
     own.filter(is_template)
 }
 
@@ -712,10 +787,7 @@ pub fn module_name_from_path(path: &Path) -> String {
 
 /// A name in a declaration rebuilt from an interface, which has no source.
 pub(crate) fn synthetic_identifier(name: String) -> ast::Identifier {
-    ast::Identifier {
-        name,
-        span: Span::default(),
-    }
+    ast::Identifier { name, span: Span::default() }
 }
 
 /// The unbounded generic parameters an export's type parameter names declare.
@@ -734,11 +806,7 @@ pub(crate) fn synthetic_generics(type_params: &[String]) -> Option<ast::Generics
             })
         })
         .collect();
-    Some(ast::Generics {
-        params,
-        where_clause: None,
-        span: Span::default(),
-    })
+    Some(ast::Generics { params, where_clause: None, span: Span::default() })
 }
 
 pub fn ast_type_from_canonical_key(text: &str) -> Result<ast::Type, String> {
@@ -762,7 +830,10 @@ fn return_key(return_type: Option<&ast::Type>) -> String {
 }
 
 /// The canonical signature of a function export.
-pub(crate) fn function_signature(parameters: &[ast::Parameter], return_type: Option<&ast::Type>) -> String {
+pub(crate) fn function_signature(
+    parameters: &[ast::Parameter],
+    return_type: Option<&ast::Type>,
+) -> String {
     format!("fn({}) -> {}", param_keys(parameters).join(","), return_key(return_type))
 }
 
@@ -782,10 +853,7 @@ fn type_params(generics: Option<&ast::Generics>) -> Vec<String> {
 fn named_type_key(name: &str) -> String {
     type_key(&ast::Type {
         kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-            path: vec![ast::Identifier {
-                name: name.to_string(),
-                span: Span::default(),
-            }],
+            path: vec![ast::Identifier { name: name.to_string(), span: Span::default() }],
             generics: None,
         })),
         span: Span::default(),
@@ -801,7 +869,11 @@ fn module_field(field: &ast::Field) -> ModuleField {
     }
 }
 
-fn extern_export(name: &str, signature: &ast::FunctionSignature, linkage: ast::ExternLinkage) -> ModuleExport {
+fn extern_export(
+    name: &str,
+    signature: &ast::FunctionSignature,
+    linkage: ast::ExternLinkage,
+) -> ModuleExport {
     let key = function_signature(&signature.parameters, signature.return_type.as_ref());
     ModuleExport {
         abi: Some(linkage),
@@ -820,10 +892,8 @@ fn overloaded_names<'a>(items: &[&'a ast::Item]) -> Vec<&'a str> {
             && let ast::ItemKind::Function(func) = &item.kind
             && func.generics.is_none()
         {
-            let signature = (
-                function_signature(&func.parameters, func.return_type.as_ref()),
-                func.is_variadic,
-            );
+            let signature =
+                (function_signature(&func.parameters, func.return_type.as_ref()), func.is_variadic);
             let first = signatures.entry(&func.name.name).or_insert_with(|| signature.clone());
             if *first != signature {
                 overloaded.push(func.name.name.as_str());
@@ -833,12 +903,12 @@ fn overloaded_names<'a>(items: &[&'a ast::Item]) -> Vec<&'a str> {
     overloaded
 }
 
-fn collect_exports(program: &ast::Program, lib_file: u32) -> (Vec<ModuleExport>, Vec<ModuleExport>) {
-    let items: Vec<&ast::Item> = program
-        .items
-        .iter()
-        .filter(|item| lexer::belongs_to(item.span.file, lib_file))
-        .collect();
+fn collect_exports(
+    program: &ast::Program,
+    lib_file: u32,
+) -> (Vec<ModuleExport>, Vec<ModuleExport>) {
+    let items: Vec<&ast::Item> =
+        program.items.iter().filter(|item| lexer::belongs_to(item.span.file, lib_file)).collect();
     // Compute overload hashing across every declaration codegen sees,
     // including private overloads, so exported link names match the object file.
     let overloaded = overloaded_names(&items);
@@ -859,7 +929,12 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> (Vec<ModuleExport>,
                     }
                     let ret = return_key(func.return_type.as_ref());
                     let params = param_keys(&func.parameters);
-                    crate::mangling::overloaded_free_function_symbol(name, &params, Some(&ret), func.is_variadic)
+                    crate::mangling::overloaded_free_function_symbol(
+                        name,
+                        &params,
+                        Some(&ret),
+                        func.is_variadic,
+                    )
                 });
                 let signature = function_signature(&func.parameters, func.return_type.as_ref());
                 target.push(ModuleExport {
@@ -876,10 +951,12 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> (Vec<ModuleExport>,
             }),
             ast::ItemKind::Struct(s) => {
                 let fields: Vec<ModuleField> = s.fields.iter().map(module_field).collect();
-                let field_types: Vec<Type> = s.fields.iter().map(|f| Type::from_ast(&f.field_type)).collect();
+                let field_types: Vec<Type> =
+                    s.fields.iter().map(|f| Type::from_ast(&f.field_type)).collect();
                 let attrs = parse_struct_attributes(&item.attributes).unwrap_or_default();
                 let layout = struct_layout(&TypeContext::default(), &field_types, &attrs);
-                let shape: Vec<String> = fields.iter().map(|f| format!("{}:{}", f.name, f.type_key)).collect();
+                let shape: Vec<String> =
+                    fields.iter().map(|f| format!("{}:{}", f.name, f.type_key)).collect();
                 let signature = format!("struct{{{}}}", shape.join(","));
                 target.push(ModuleExport {
                     type_params: type_params(s.generics.as_ref()),
@@ -899,7 +976,8 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> (Vec<ModuleExport>,
             ast::ItemKind::Trait(t) => target.push(trait_export(t)),
             ast::ItemKind::GlobalVariable(global) => {
                 let ty = type_key(&global.var_type);
-                let kind = if global.is_mutable { ExportKind::Global } else { ExportKind::Constant };
+                let kind =
+                    if global.is_mutable { ExportKind::Global } else { ExportKind::Constant };
                 // Importers fold constants defined from this one.
                 let const_value = if global.is_mutable || global.is_volatile {
                     None
@@ -938,10 +1016,16 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> (Vec<ModuleExport>,
                 let ty = type_key(&alias.type_def);
                 target.push(ModuleExport {
                     type_key: Some(ty.clone()),
-                    ..ModuleExport::new(ExportKind::TypeAlias, &alias.name.name, format!("type {ty}"))
+                    ..ModuleExport::new(
+                        ExportKind::TypeAlias,
+                        &alias.name.name,
+                        format!("type {ty}"),
+                    )
                 });
             }
-            ast::ItemKind::Impl(impl_item) => method_exports(impl_item, is_public, &mut exports, &mut internal_exports),
+            ast::ItemKind::Impl(impl_item) => {
+                method_exports(impl_item, is_public, &mut exports, &mut internal_exports)
+            }
             _ => {}
         }
     }
@@ -958,7 +1042,9 @@ fn enum_export(e: &ast::EnumItem) -> ModuleExport {
             next_value = value.saturating_add(1);
             let (payload_types, payload_fields) = match &variant.data {
                 ast::EnumVariantData::Unit => Default::default(),
-                ast::EnumVariantData::Tuple(types) => (types.iter().map(type_key).collect(), Vec::new()),
+                ast::EnumVariantData::Tuple(types) => {
+                    (types.iter().map(type_key).collect(), Vec::new())
+                }
                 ast::EnumVariantData::Struct(fields) => (
                     fields.iter().map(|f| type_key(&f.field_type)).collect(),
                     fields.iter().map(module_field).collect(),
@@ -1007,16 +1093,14 @@ fn trait_export(t: &ast::TraitItem) -> ModuleExport {
                     (&assoc.name, "associated_type".to_string(), Vec::new())
                 }
                 ast::TraitItemKind::AssociatedFunctionValue(value) => {
-                    let params: Vec<String> = value.fn_type.parameters.iter().map(type_key).collect();
-                    let signature = format!("{}({})", type_key(&value.fn_type.return_type), params.join(","));
+                    let params: Vec<String> =
+                        value.fn_type.parameters.iter().map(type_key).collect();
+                    let signature =
+                        format!("{}({})", type_key(&value.fn_type.return_type), params.join(","));
                     (&value.name, signature, Vec::new())
                 }
             };
-            ModuleTraitItem {
-                name: name.name.clone(),
-                signature,
-                type_params,
-            }
+            ModuleTraitItem { name: name.name.clone(), signature, type_params }
         })
         .collect();
     let super_traits = t
@@ -1060,15 +1144,12 @@ fn method_exports(
     let self_type_name = self_ty.canonical_key();
     // Codegen names an array owner by its hashed token and a pointer or
     // reference owner (`impl S*`) by its target, so the method symbol does too.
-    let symbol_owner =
-        array_symbol_owner(&impl_item.self_type).unwrap_or_else(|| self_ty.strip_refs().canonical_key());
+    let symbol_owner = array_symbol_owner(&impl_item.self_type)
+        .unwrap_or_else(|| self_ty.strip_refs().canonical_key());
     // Trait provenance for bound checks downstream: the owning trait's final
     // segment (mirrors typeck's collect_trait_impls).
-    let impl_trait = impl_item
-        .trait_ref
-        .as_ref()
-        .and_then(|t| t.path.last())
-        .map(|id| id.name.clone());
+    let impl_trait =
+        impl_item.trait_ref.as_ref().and_then(|t| t.path.last()).map(|id| id.name.clone());
     let impl_trait_args: Vec<String> = impl_item
         .trait_ref
         .as_ref()
@@ -1102,17 +1183,24 @@ fn method_exports(
         let ret = return_key(return_type);
         let ret = (ret != "()").then_some(ret.as_str());
         let declaration = func.and_then(|func| {
-            instance_declaration(&func.attributes)
-                .map(str::to_string)
-                .or_else(|| {
-                    impl_item
-                        .trait_ref
-                        .as_ref()
-                        .map(|_| crate::semantic::methods::method_declaration(impl_item, func))
-                })
+            instance_declaration(&func.attributes).map(str::to_string).or_else(|| {
+                impl_item
+                    .trait_ref
+                    .as_ref()
+                    .map(|_| crate::semantic::methods::method_declaration(impl_item, func))
+            })
         });
         let link_name = func.and_then(|func| function_link_name(&func.attributes)).map_or_else(
-            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic, declaration.as_deref()),
+            || {
+                crate::mangling::method_symbol(
+                    &symbol_owner,
+                    &name,
+                    &params,
+                    ret,
+                    is_variadic,
+                    declaration.as_deref(),
+                )
+            },
             str::to_string,
         );
         let target = if is_public { &mut *exports } else { &mut *internal_exports };
@@ -1191,7 +1279,8 @@ mod reference_abi_tests {
         let source = root.join("cstub.ag");
         std::fs::write(&source, "").unwrap();
         let mut module = ModuleArtifact::from_source(&source).unwrap();
-        module.code_artifacts = ModuleCodeArtifacts { has_static_library: true, has_shared_library: true };
+        module.code_artifacts =
+            ModuleCodeArtifacts { has_static_library: true, has_shared_library: true };
         module.artifact_path = Some(root.join("agm/cstub.agm"));
         for (target, own, other, shared) in [
             ("x86_64-pc-windows-msvc", "agm/cstub.obj", "agm/cstub.o", "agm/cstub.dll"),
@@ -1218,13 +1307,21 @@ mod reference_abi_tests {
     #[test]
     fn current_artifacts_roundtrip_and_old_abi_headers_are_rejected() {
         let mut artifact = ModuleArtifact::from_program(
-            "transport".into(), "transport".into(), "transport.ag".into(), "",
+            "transport".into(),
+            "transport".into(),
+            "transport.ag".into(),
+            "",
             &ast::Program {
-                attributes: Vec::new(), items: Vec::new(), comments: Vec::new(),
+                attributes: Vec::new(),
+                items: Vec::new(),
+                comments: Vec::new(),
                 span: Span::default(),
             },
-            "unknown".into(), ModuleCodeArtifacts::default(),
-            vec!["dependency".into()], Vec::new(), vec!["native".into()],
+            "unknown".into(),
+            ModuleCodeArtifacts::default(),
+            vec!["dependency".into()],
+            Vec::new(),
+            vec!["native".into()],
         );
         artifact.unsafe_to_call = vec![("peek".into(), UnsafeReason::ForgedReturn)];
         let bytes = artifact.to_bytes().expect("encode current artifact");

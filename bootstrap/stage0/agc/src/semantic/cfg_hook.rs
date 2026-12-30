@@ -151,7 +151,12 @@ impl VisitMut for Fold<'_> {
 }
 
 fn expr(kind: ast::ExpressionKind, span: Span) -> ast::Expression {
-    ast::Expression { kind: Box::new(kind), span, ty: Default::default(), methods: Default::default() }
+    ast::Expression {
+        kind: Box::new(kind),
+        span,
+        ty: Default::default(),
+        methods: Default::default(),
+    }
 }
 
 fn literal(value: ast::Literal, span: Span) -> ast::Expression {
@@ -167,9 +172,7 @@ fn variable(name: &str, span: Span) -> ast::Expression {
 }
 
 fn file_name(span: Span) -> String {
-    crate::lexer::source_file(span.file)
-        .map(|f| f.path)
-        .unwrap_or_else(|| "<unknown>".to_string())
+    crate::lexer::source_file(span.file).map(|f| f.path).unwrap_or_else(|| "<unknown>".to_string())
 }
 
 fn macro_call(name: &str, args: Vec<ast::MacroArg>, span: Span) -> ast::Expression {
@@ -197,7 +200,9 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
         [ast::MacroArg::Expression(cond)] => {
             (cond, literal(ast::Literal::String("assertion failed".to_string()), span))
         }
-        [ast::MacroArg::Expression(cond), ast::MacroArg::Expression(message)] => (cond, message.clone()),
+        [ast::MacroArg::Expression(cond), ast::MacroArg::Expression(message)] => {
+            (cond, message.clone())
+        }
         _ => return None,
     };
     let arguments = vec![
@@ -227,11 +232,15 @@ fn expand_dbg(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
         .unwrap_or_else(|| "<expr>".to_string());
 
     static DBG_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-    let var_name = format!(
-        "__silver_dbg_{}",
-        DBG_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    let var_name =
+        format!("__silver_dbg_{}", DBG_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let format = format!(
+        "[{}:{}:{}] {} = {{}}",
+        file_name(span),
+        span.start_line,
+        span.start_col,
+        expr_text
     );
-    let format = format!("[{}:{}:{}] {} = {{}}", file_name(span), span.start_line, span.start_col, expr_text);
 
     let binding = ast::LetStatement {
         pattern: ast::Pattern {
@@ -303,12 +312,6 @@ fn expression_key(expr: &ast::Expression) -> Option<String> {
 fn sanitize_feature(suffix: &str) -> String {
     suffix
         .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
+        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
         .collect()
 }

@@ -69,10 +69,9 @@ fn value_expr(t: &Type) -> Result<Expression> {
     let s = t.span;
     let e = match t.kind.as_ref() {
         K::Value(e) => return Ok(*e.clone()),
-        K::Reference(r) => E::Reference {
-            is_mutable: r.is_mutable,
-            expression: Box::new(value_expr(&r.inner)?),
-        },
+        K::Reference(r) => {
+            E::Reference { is_mutable: r.is_mutable, expression: Box::new(value_expr(&r.inner)?) }
+        }
         K::Named(_) if bare(t) == Some("_") => return fail(s, msg::HOLE),
         K::Named(n) if bare(t).is_some() => E::Identifier(n.path[0].clone()),
         K::Tuple(items) => E::Tuple(items.iter().map(value_expr).collect::<Result<_>>()?),
@@ -103,10 +102,7 @@ fn value_expr(t: &Type) -> Result<Expression> {
             let Some([a, i]) = n.generics.as_deref() else {
                 return fail(s, msg::VALUE);
             };
-            E::Index {
-                object: Box::new(value_expr(a)?),
-                index: Box::new(value_expr(i)?),
-            }
+            E::Index { object: Box::new(value_expr(a)?), index: Box::new(value_expr(i)?) }
         }
         _ => return fail(s, msg::VALUE),
     };
@@ -122,33 +118,20 @@ fn shape(e: &Expression, ps: &[G]) -> Option<String> {
             None => id.name.clone(),
         },
         E::Literal(v) => format!("{v:?}"),
-        E::Binary {
-            left,
-            operator,
-            right,
-        } => format!("({} {operator:?} {})", shape(left, ps)?, shape(right, ps)?),
+        E::Binary { left, operator, right } => {
+            format!("({} {operator:?} {})", shape(left, ps)?, shape(right, ps)?)
+        }
         E::Unary { operator, operand } => format!("({operator:?} {})", shape(operand, ps)?),
-        E::Ternary {
-            condition,
-            then_expr,
-            else_expr,
-        } => format!(
+        E::Ternary { condition, then_expr, else_expr } => format!(
             "({} ? {} : {})",
             shape(condition, ps)?,
             shape(then_expr, ps)?,
             shape(else_expr, ps)?
         ),
-        E::Call {
-            function,
-            arguments,
-        } => format!(
+        E::Call { function, arguments } => format!(
             "{}({})",
             shape(function, ps)?,
-            arguments
-                .iter()
-                .map(|a| shape(a, ps))
-                .collect::<Option<Vec<_>>>()?
-                .join(", ")
+            arguments.iter().map(|a| shape(a, ps)).collect::<Option<Vec<_>>>()?.join(", ")
         ),
         E::FieldAccess { object, field } => format!("{}.{}", shape(object, ps)?, field.name),
         _ => return None,
@@ -182,10 +165,7 @@ pub(super) fn signature(f: &FunctionItem) -> Vec<String> {
     let subst = Map::from_iter(ps.iter().enumerate().map(|(i, p)| {
         (
             parameter(p).to_string(),
-            Resolved::Named {
-                path: vec![format!("$arg{i}")],
-                generics: vec![],
-            },
+            Resolved::Named { path: vec![format!("$arg{i}")], generics: vec![] },
         )
     }));
     f.parameters
@@ -288,10 +268,7 @@ impl Engine {
                     return fail(t.span, msg::arity(name, ps.len(), supplied));
                 }
                 let span = args.get(i).map_or(t.span, |x| x.span);
-                let id = Identifier {
-                    name: format!("$infer{anon}"),
-                    span,
-                };
+                let id = Identifier { name: format!("$infer{anon}"), span };
                 anon += 1;
                 let mut param = p.clone();
                 match &mut param {
@@ -300,19 +277,11 @@ impl Engine {
                     G::Lifetime(_) => continue,
                 }
                 generics
-                    .get_or_insert_with(|| Generics {
-                        params: vec![],
-                        where_clause: None,
-                        span,
-                    })
+                    .get_or_insert_with(|| Generics { params: vec![], where_clause: None, span })
                     .params
                     .push(param);
                 let pattern = named(&id.name, span);
-                if i == args.len() {
-                    args.push(pattern)
-                } else {
-                    args[i] = pattern
-                }
+                if i == args.len() { args.push(pattern) } else { args[i] = pattern }
             }
         }
         Ok(())
@@ -415,7 +384,8 @@ impl Engine {
                     }
                     let kernel_rank = kernel_rank_arg_index(&name, self.data[&name].span.file);
                     // The element type is before the rank.
-                    let kernel_element = kernel_rank.and_then(|rank| Some(args[rank.checked_sub(1)?].span));
+                    let kernel_element =
+                        kernel_rank.and_then(|rank| Some(args[rank.checked_sub(1)?].span));
                     if let Some(rank_idx) = kernel_rank
                         && let Some(Arg::Value(rank_val)) = actual.get(rank_idx)
                         && let Some(rank) = rank_val.as_int()
@@ -444,10 +414,7 @@ impl Engine {
                         }
                     } else {
                         self.added.push(Added::Application(instance.clone()));
-                        let application = Application {
-                            name: name.clone(),
-                            args: actual,
-                        };
+                        let application = Application { name: name.clone(), args: actual };
                         name_instance(&instance, application.spelling());
                         self.applications.insert(instance.clone(), application);
                         let mut item = self.data[&name].clone();
@@ -466,7 +433,8 @@ impl Engine {
                             // Kernel data is `Copy`, so a type with elements has a bound.
                             bounds.kernel_element = kernel_element;
                             if self.conditioned {
-                                self.conditional_bounds.insert(instance.clone(), Box::new(bounds.clone()));
+                                self.conditional_bounds
+                                    .insert(instance.clone(), Box::new(bounds.clone()));
                             }
                             self.lowered.obligations.push(bounds);
                         }
@@ -532,9 +500,7 @@ impl Engine {
                 return fail(s, msg::LENGTH);
             }
             if let Some(bytes) = self.layout(&a.element_type)
-                && bytes
-                    .checked_mul(a.size as usize)
-                    .is_none_or(|n| n > self.max_size)
+                && bytes.checked_mul(a.size as usize).is_none_or(|n| n > self.max_size)
             {
                 return fail(s, msg::LAYOUT);
             }
@@ -559,13 +525,7 @@ impl Engine {
                 }
                 Some(Application {
                     name: name.clone(),
-                    args: n
-                        .generics
-                        .iter()
-                        .flatten()
-                        .cloned()
-                        .map(Arg::Type)
-                        .collect(),
+                    args: n.generics.iter().flatten().cloned().map(Arg::Type).collect(),
                 })
             }
             _ => None,
@@ -594,9 +554,7 @@ impl Engine {
                 }
             }
             (K::Named(n), _) if n.path.len() == 1 && n.generics.is_some() => {
-                let app = self
-                    .application(actual)
-                    .ok_or_else(|| error(span, msg::POSITION))?;
+                let app = self.application(actual).ok_or_else(|| error(span, msg::POSITION))?;
                 let args = n.generics.as_ref().unwrap();
                 if n.path[0].name != app.name || args.len() != app.args.len() {
                     return fail(span, msg::POSITION);
@@ -640,14 +598,10 @@ impl Engine {
             return Ok(());
         }
         for mut item in self.implementations.clone() {
-            let ItemKind::Impl(d) = &mut item.kind else {
-                unreachable!()
-            };
+            let ItemKind::Impl(d) = &mut item.kind else { unreachable!() };
             let ps = params(&d.generics);
             let mut scope = Env::default();
-            if self
-                .infer(&d.self_type, t, &ps, &mut scope, t.span)
-                .is_err()
+            if self.infer(&d.self_type, t, &ps, &mut scope, t.span).is_err()
                 || ps.iter().any(|p| binding(&scope, p).is_none())
             {
                 continue;
@@ -675,8 +629,7 @@ impl Engine {
             d.implicit_type_params.clear();
             for member in &mut d.items {
                 if let ImplItemKind::Function(f) = member {
-                    f.attributes
-                        .push(super::super::monomorph::monomorph_instance_attr())
+                    f.attributes.push(super::super::monomorph::monomorph_instance_attr())
                 }
             }
             scope.expansion = self.next_expansion();
@@ -782,7 +735,8 @@ impl Engine {
         for (a, x) in f.parameters.iter().zip(actual) {
             if let Some(len) = x.positional_len
                 && let K::Named(n) = a.param_type.kind.as_ref()
-                && n.path.len() == 1 && n.path[0].name == "Array"
+                && n.path.len() == 1
+                && n.path[0].name == "Array"
                 && let Some(size) = n.generics.as_ref().and_then(|args| args.get(1))
                 && let E::Identifier(id) = value_expr(size)?.kind.as_ref()
                 && let Some(p) = ps.iter().find(|p| parameter(p) == id.name)
@@ -874,10 +828,7 @@ impl Engine {
                 }
                 let mut scope = Env::default();
                 let ps = params(&d.generics);
-                if self
-                    .infer(&d.self_type, receiver, &ps, &mut scope, receiver.span)
-                    .is_err()
-                {
+                if self.infer(&d.self_type, receiver, &ps, &mut scope, receiver.span).is_err() {
                     continue;
                 }
                 // Overloads may return different types, so leave them open.
@@ -899,11 +850,7 @@ impl Engine {
         actual: &[Actual],
         env: &Env,
     ) -> Result<Option<Type>> {
-        let receiver = if let K::Reference(r) = t.kind.as_ref() {
-            r.inner.as_ref()
-        } else {
-            t
-        };
+        let receiver = if let K::Reference(r) = t.kind.as_ref() { r.inner.as_ref() } else { t };
         let base = self
             .applications
             .get(&owner(receiver))
@@ -915,12 +862,8 @@ impl Engine {
         let mut selected = None;
         let mut last = None;
         for mut item in cases {
-            let ItemKind::Impl(d) = &mut item.kind else {
-                unreachable!()
-            };
-            let ImplItemKind::Function(m) = &mut d.items[0] else {
-                unreachable!()
-            };
+            let ItemKind::Impl(d) = &mut item.kind else { unreachable!() };
+            let ImplItemKind::Function(m) = &mut d.items[0] else { unreachable!() };
             let mut generics = m.generics.clone().unwrap();
             generics.params.extend(params(&d.generics));
             let mut f = FunctionItem {
@@ -929,20 +872,14 @@ impl Engine {
                 is_variadic: m.is_variadic,
                 parameters: m.parameters.clone(),
                 return_type: m.return_type.clone(),
-                body: Block {
-                    statements: vec![],
-                    span: m.span,
-                },
+                body: Block { statements: vec![], span: m.span },
             };
             let mut args = vec![];
             if m.method_kind != MethodKind::Static {
                 let mut ty = receiver.clone();
                 if let K::Reference(r) = f.parameters[0].param_type.kind.as_ref() {
                     ty = super::ty(
-                        K::Reference(ReferenceType {
-                            inner: Box::new(ty),
-                            ..r.clone()
-                        }),
+                        K::Reference(ReferenceType { inner: Box::new(ty), ..r.clone() }),
                         t.span,
                     );
                 }
@@ -979,11 +916,8 @@ impl Engine {
                     }
                     self.require_bounds(&f.generics, &scope, name.span);
                     // Overloads of one owner can infer the same keys.
-                    let signature = f
-                        .parameters
-                        .iter()
-                        .map(|a| key(&a.param_type))
-                        .collect::<Vec<_>>();
+                    let signature =
+                        f.parameters.iter().map(|a| key(&a.param_type)).collect::<Vec<_>>();
                     let symbol = format!(
                         "{}{INSTANCE_MARK}{}",
                         name.name,
@@ -996,8 +930,7 @@ impl Engine {
                     m.parameters = f.parameters;
                     m.generics = None;
                     m.return_type = f.return_type.clone();
-                    m.attributes
-                        .push(super::super::monomorph::monomorph_instance_attr());
+                    m.attributes.push(super::super::monomorph::monomorph_instance_attr());
                     d.self_type = receiver.clone();
                     d.generics = None;
                     d.implicit_type_params.clear();
@@ -1031,10 +964,9 @@ impl Engine {
             E::Identifier(id) if env.locals.contains_key(&id.name) => return Ok(None),
             E::Identifier(id) => (id.name.clone(), vec![]),
             E::TypeName(t) => match t.kind.as_ref() {
-                K::Named(n) if n.path.len() == 1 => (
-                    n.path[0].name.clone(),
-                    n.generics.clone().unwrap_or_default(),
-                ),
+                K::Named(n) if n.path.len() == 1 => {
+                    (n.path[0].name.clone(), n.generics.clone().unwrap_or_default())
+                }
                 _ => return Ok(None),
             },
             _ => return Ok(None),
@@ -1045,16 +977,11 @@ impl Engine {
             }
             return Ok(self.ordinary_return(&name, &Env::default()));
         };
-        let candidates = cases
-            .iter()
-            .map(|c| (c.item.clone(), c.explicit))
-            .collect::<Vec<_>>();
+        let candidates = cases.iter().map(|c| (c.item.clone(), c.explicit)).collect::<Vec<_>>();
         let mut selected = None;
         let mut last = None;
         for (mut item, count) in candidates {
-            let ItemKind::Function(f) = &mut item.kind else {
-                unreachable!()
-            };
+            let ItemKind::Function(f) = &mut item.kind else { unreachable!() };
             let mark = self.mark();
             match self.candidate(f, count, &explicit, actual, env, Env::default(), func.span) {
                 Ok((scope, keys)) => {
@@ -1076,17 +1003,13 @@ impl Engine {
             }
             return Err(last.unwrap());
         };
-        if item.visibility == Visibility::Private && crate::lexer::outside_file(item.span.file, func.span.file) {
+        if item.visibility == Visibility::Private
+            && crate::lexer::outside_file(item.span.file, func.span.file)
+        {
             return fail(func.span, messages::private_item("function", &name));
         }
-        let ItemKind::Function(f) = &mut item.kind else {
-            unreachable!()
-        };
-        let args = f
-            .parameters
-            .iter()
-            .map(|a| key(&a.param_type))
-            .collect::<Vec<_>>();
+        let ItemKind::Function(f) = &mut item.kind else { unreachable!() };
+        let args = f.parameters.iter().map(|a| key(&a.param_type)).collect::<Vec<_>>();
         let ret = f.return_type.as_ref().map(key);
         let symbol = crate::mangling::generic_instance_symbol(
             &name,
@@ -1100,16 +1023,10 @@ impl Engine {
         self.require_bounds(&f.generics, &scope, func.span);
         f.generics = None;
         let output = f.return_type.clone();
-        *func = expr(
-            E::Identifier(Identifier {
-                name: symbol.clone(),
-                span: func.span,
-            }),
-            func.span,
-        );
+        *func =
+            expr(E::Identifier(Identifier { name: symbol.clone(), span: func.span }), func.span);
         item.visibility = Visibility::Private;
-        item.attributes
-            .push(super::super::monomorph::monomorph_instance_attr());
+        item.attributes.push(super::super::monomorph::monomorph_instance_attr());
         self.enqueue(symbol, item, scope);
         Ok(output)
     }

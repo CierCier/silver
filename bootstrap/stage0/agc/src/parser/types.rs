@@ -23,11 +23,7 @@ impl Grammar {
     }
 
     fn nested(self) -> Self {
-        if self == Grammar::ExpressionHead {
-            Grammar::Expression
-        } else {
-            self
-        }
+        if self == Grammar::ExpressionHead { Grammar::Expression } else { self }
     }
 }
 
@@ -43,10 +39,7 @@ pub(crate) enum ArgsError {
 pub(crate) type GenericArgs = Result<Vec<Type>, ArgsError>;
 
 fn ty_of(kind: TypeKind, span: Span) -> Type {
-    Type {
-        kind: Box::new(kind),
-        span,
-    }
+    Type { kind: Box::new(kind), span }
 }
 
 fn named(path: Vec<ast::Identifier>, generics: Option<Vec<Type>>, span: Span) -> Type {
@@ -87,33 +80,30 @@ fn is_type_like(token: &Token) -> bool {
 /// `Array<T, Value(bound)>` until it can be evaluated.
 fn wrap_array_dims(element: Type, bounds: Vec<(ast::Expression, Span)>) -> Type {
     // Every dimension spans the whole spelling, as the declarator form did.
-    let span = bounds
-        .last()
-        .map_or(element.span, |(_, brackets)| element.span.extend_to(brackets));
-    bounds
-        .into_iter()
-        .rev()
-        .fold(element, |element_type, (bound, brackets)| {
-            let literal = match bound.kind.as_ref() {
-                ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => i64::try_from(*value).ok(),
-                _ => None,
-            };
-            match literal {
-                Some(size) => ty_of(
-                    TypeKind::Array(Box::new(ast::ArrayType {
-                        element_type: Box::new(element_type),
-                        size,
-                        span,
-                    })),
-                    span,
-                ),
-                None => named(
-                    vec![ident("Array", brackets)],
-                    Some(vec![element_type, value_type(bound)]),
-                    span,
-                ),
+    let span = bounds.last().map_or(element.span, |(_, brackets)| element.span.extend_to(brackets));
+    bounds.into_iter().rev().fold(element, |element_type, (bound, brackets)| {
+        let literal = match bound.kind.as_ref() {
+            ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
+                i64::try_from(*value).ok()
             }
-        })
+            _ => None,
+        };
+        match literal {
+            Some(size) => ty_of(
+                TypeKind::Array(Box::new(ast::ArrayType {
+                    element_type: Box::new(element_type),
+                    size,
+                    span,
+                })),
+                span,
+            ),
+            None => named(
+                vec![ident("Array", brackets)],
+                Some(vec![element_type, value_type(bound)]),
+                span,
+            ),
+        }
+    })
 }
 
 impl<'t> Parser<'t> {
@@ -205,11 +195,8 @@ impl<'t> Parser<'t> {
         if close == open + 1 {
             return None;
         }
-        let inner_grammar = if grammar == Grammar::Declaration {
-            Grammar::Declaration
-        } else {
-            Grammar::Cast
-        };
+        let inner_grammar =
+            if grammar == Grammar::Declaration { Grammar::Declaration } else { Grammar::Cast };
         self.pos = open + 1;
         let parsed = self.within(close, |p| p.type_parts_raw(inner_grammar).filter(|_| p.eof()));
         let Some((inner, is_const, is_volatile)) = parsed else {
@@ -218,11 +205,8 @@ impl<'t> Parser<'t> {
         };
         self.pos = close + 1;
         self.wrap(1).ok()?;
-        let pointer = ast::PointerType {
-            is_mutable: !is_const,
-            is_volatile,
-            inner: Box::new(inner),
-        };
+        let pointer =
+            ast::PointerType { is_mutable: !is_const, is_volatile, inner: Box::new(inner) };
         Some(ty_of(TypeKind::Pointer(pointer), self.span_from(start)))
     }
 
@@ -231,10 +215,7 @@ impl<'t> Parser<'t> {
         let lifetime = match self.peek() {
             Some(Token::Lifetime(name)) if !grammar.in_expression() => {
                 self.pos += 1;
-                Some(ast::Lifetime {
-                    name: name.clone(),
-                    span: self.prev(),
-                })
+                Some(ast::Lifetime { name: name.clone(), span: self.prev() })
             }
             _ => None,
         };
@@ -242,22 +223,18 @@ impl<'t> Parser<'t> {
         let inner = self.ty(grammar.nested())?;
         let span = self.span_from(start);
         if grammar == Grammar::Declaration && !is_mutable {
-            if lifetime.is_none() && matches!(*inner.kind, TypeKind::Primitive(ast::PrimitiveType::Str)) {
+            if lifetime.is_none()
+                && matches!(*inner.kind, TypeKind::Primitive(ast::PrimitiveType::Str))
+            {
                 let element_type = ty_of(TypeKind::Primitive(ast::PrimitiveType::U8), inner.span);
-                let slice = ast::SliceType {
-                    element_type: Box::new(element_type),
-                };
+                let slice = ast::SliceType { element_type: Box::new(element_type) };
                 return Some(ty_of(TypeKind::Slice(Box::new(slice)), span));
             }
             if matches!(*inner.kind, TypeKind::Slice(_)) {
                 return Some(inner);
             }
         }
-        let reference = ast::ReferenceType {
-            is_mutable,
-            lifetime,
-            inner: Box::new(inner),
-        };
+        let reference = ast::ReferenceType { is_mutable, lifetime, inner: Box::new(inner) };
         Some(ty_of(TypeKind::Reference(reference), span))
     }
 
@@ -277,9 +254,9 @@ impl<'t> Parser<'t> {
                 }
             }
             let kind = match <[Type; 1]>::try_from(elements) {
-                Ok([element]) if !comma && !grammar.in_expression() => TypeKind::Slice(Box::new(ast::SliceType {
-                    element_type: Box::new(element),
-                })),
+                Ok([element]) if !comma && !grammar.in_expression() => {
+                    TypeKind::Slice(Box::new(ast::SliceType { element_type: Box::new(element) }))
+                }
                 Ok(element) => TypeKind::Tuple(element.into()),
                 Err(elements) => TypeKind::Tuple(elements),
             };
@@ -305,7 +282,9 @@ impl<'t> Parser<'t> {
             }
             self.pos += 1;
         }
-        if path.len() == 1 && path[0].name == "Ptr" && self.at(&Token::Less)
+        if path.len() == 1
+            && path[0].name == "Ptr"
+            && self.at(&Token::Less)
             && let Some(pointer) = self.ptr_type(start, grammar)
         {
             return Some(pointer);
@@ -314,7 +293,8 @@ impl<'t> Parser<'t> {
             match self.generic_args(grammar) {
                 Ok(args) => Some(args),
                 Err(ArgsError::EmptySlot(span)) if !grammar.in_expression() => {
-                    let message = "expected a generic argument; empty slots are not allowed".to_string();
+                    let message =
+                        "expected a generic argument; empty slots are not allowed".to_string();
                     self.type_error = Some(ParseError { message, span });
                     return None;
                 }
@@ -336,9 +316,7 @@ impl<'t> Parser<'t> {
         let open = self.pos;
         let close = self.close_of(open);
         let typed = |close: usize| {
-            self.tokens[open + 1..close]
-                .iter()
-                .all(|token| is_type_like(&token.kind))
+            self.tokens[open + 1..close].iter().all(|token| is_type_like(&token.kind))
         };
         let Some(close) = close.filter(|&close| grammar.in_expression() || typed(close)) else {
             return (!grammar.in_expression()).then_some(return_type);
@@ -365,16 +343,17 @@ impl<'t> Parser<'t> {
             Span::new(return_type.span.start, self.prev().end)
         };
         self.wrap(1).ok()?;
-        let function = ast::FunctionType {
-            parameters,
-            return_type: Box::new(return_type),
-        };
+        let function = ast::FunctionType { parameters, return_type: Box::new(return_type) };
         Some(ty_of(TypeKind::Function(function), span))
     }
 
     /// `element`, which has `height` levels, with the array suffixes after a
     /// declared name.
-    pub(super) fn declared_array(&mut self, element: Type, height: usize) -> Result<Type, ParseError> {
+    pub(super) fn declared_array(
+        &mut self,
+        element: Type,
+        height: usize,
+    ) -> Result<Type, ParseError> {
         let bounds = self.nested(|p| {
             let bounds = p.array_bounds().map_err(|span| ParseError {
                 message: "expected array size expression".to_string(),
@@ -462,7 +441,9 @@ impl<'t> Parser<'t> {
         for index in self.pos..self.end {
             match self.tokens[index].kind {
                 Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
-                Token::RightParen | Token::RightBracket | Token::RightBrace => group = group.checked_sub(1)?,
+                Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                    group = group.checked_sub(1)?
+                }
                 _ if group > 0 => {}
                 Token::Semicolon => return None,
                 Token::Less => angle += 1,
@@ -504,18 +485,18 @@ impl<'t> Parser<'t> {
         if params.is_empty() {
             return self.error_at(span, msg::EMPTY_GENERIC_PARAM_LIST);
         }
-        Ok(Some(ast::Generics {
-            params,
-            where_clause: None,
-            span,
-        }))
+        Ok(Some(ast::Generics { params, where_clause: None, span }))
     }
 
-    fn generic_param(&mut self, params: &mut Vec<ast::GenericParam>, in_trait: bool) -> Result<(), ParseError> {
+    fn generic_param(
+        &mut self,
+        params: &mut Vec<ast::GenericParam>,
+        in_trait: bool,
+    ) -> Result<(), ParseError> {
         let trailing = "generic parameters with defaults must be trailing";
-        let has_default = params
-            .iter()
-            .any(|param| matches!(param, ast::GenericParam::Type(param) if param.default.is_some()));
+        let has_default = params.iter().any(
+            |param| matches!(param, ast::GenericParam::Type(param) if param.default.is_some()),
+        );
         let has_name = |candidate: &str| {
             params.iter().any(|param| match param {
                 ast::GenericParam::Type(param) => param.name.name == candidate,
@@ -540,10 +521,7 @@ impl<'t> Parser<'t> {
                                 msg::EXPECTED_LIFETIME_BOUND
                             });
                         };
-                        bounds.push(ast::Lifetime {
-                            name: bound.clone(),
-                            span: self.here(),
-                        });
+                        bounds.push(ast::Lifetime { name: bound.clone(), span: self.here() });
                         self.pos += 1;
                         if !self.eat(&Token::Plus) {
                             break;
@@ -672,7 +650,8 @@ impl<'t> Parser<'t> {
         &mut self,
         generics: Option<ast::Generics>,
     ) -> Result<Option<ast::Generics>, ParseError> {
-        let generics = generics.filter(|g| g.params.iter().any(|p| !matches!(p, ast::GenericParam::Lifetime(_))));
+        let generics = generics
+            .filter(|g| g.params.iter().any(|p| !matches!(p, ast::GenericParam::Lifetime(_))));
         if !self.at_where() {
             return Ok(generics);
         }
@@ -696,10 +675,7 @@ impl<'t> Parser<'t> {
                 return Ok(None);
             }
         }
-        let clause = ast::WhereClause {
-            predicates,
-            span: self.span_from(start),
-        };
+        let clause = ast::WhereClause { predicates, span: self.span_from(start) };
         let mut generics = generics.unwrap_or(ast::Generics {
             params: Vec::new(),
             where_clause: None,
@@ -711,10 +687,7 @@ impl<'t> Parser<'t> {
 
     fn where_predicate(&mut self) -> Result<ast::WherePredicate, ParseError> {
         if let Some(Token::Lifetime(name)) = self.peek() {
-            let lifetime = ast::Lifetime {
-                name: name.clone(),
-                span: self.here(),
-            };
+            let lifetime = ast::Lifetime { name: name.clone(), span: self.here() };
             self.pos += 1;
             self.expect(&Token::Colon, "expected ':' after lifetime in where-clause predicate")?;
             let mut bounds = Vec::new();
@@ -739,10 +712,7 @@ impl<'t> Parser<'t> {
                         "where-clause lifetime predicate bounds must be lifetimes"
                     });
                 };
-                bounds.push(ast::Lifetime {
-                    name: bound.clone(),
-                    span: self.here(),
-                });
+                bounds.push(ast::Lifetime { name: bound.clone(), span: self.here() });
                 self.pos += 1;
                 if !self.eat(&Token::Plus) {
                     return Ok(ast::WherePredicate::Lifetime { lifetime, bounds });
@@ -775,10 +745,7 @@ impl<'t> Parser<'t> {
     }
 
     pub(super) fn bound(&mut self) -> Result<ast::TraitBound, ParseError> {
-        Ok(ast::TraitBound {
-            trait_ref: self.trait_ref()?,
-            is_optional: false,
-        })
+        Ok(ast::TraitBound { trait_ref: self.trait_ref()?, is_optional: false })
     }
 
     pub(super) fn trait_ref(&mut self) -> Result<ast::TraitRef, ParseError> {
@@ -788,8 +755,7 @@ impl<'t> Parser<'t> {
         // function type as its argument.
         let saved_type_error = self.type_error.take();
         let callable = self.speculate(|p| {
-            p.ty(Grammar::Declaration)
-                .filter(|ty| matches!(*ty.kind, TypeKind::Function(_)))
+            p.ty(Grammar::Declaration).filter(|ty| matches!(*ty.kind, TypeKind::Function(_)))
         });
         if let Some(ty) = callable {
             return Ok(ast::TraitRef {
@@ -840,28 +806,21 @@ impl<'t> Parser<'t> {
             })?;
             self.pos += 1;
             if args.is_empty() && assoc_bindings.is_empty() {
-                return self.error_at(less_span.extend_to(&self.prev()), msg::EMPTY_TRAIT_GENERIC_ARGS);
+                return self
+                    .error_at(less_span.extend_to(&self.prev()), msg::EMPTY_TRAIT_GENERIC_ARGS);
             }
             if !args.is_empty() {
                 generics = Some(args);
             }
         }
-        Ok(ast::TraitRef {
-            path,
-            generics,
-            assoc_bindings,
-            span: self.span_from(start),
-        })
+        Ok(ast::TraitRef { path, generics, assoc_bindings, span: self.span_from(start) })
     }
 
     /// `(T)` in front of an operand: the type, when the parentheses read as a
     /// cast and not as a parenthesized expression.
     pub(super) fn cast_type(&mut self, close: usize) -> Option<Type> {
         let inside = &self.tokens[self.pos + 1..close];
-        if inside
-            .iter()
-            .any(|token| matches!(token.kind, Token::Less | Token::LeftBracket))
-        {
+        if inside.iter().any(|token| matches!(token.kind, Token::Less | Token::LeftBracket)) {
             return None;
         }
         // `(T)0`, `(T)x` and `(T)move x` have no reading as a parenthesized expression, so
@@ -905,7 +864,9 @@ impl<'t> Parser<'t> {
     /// The expression form of a type: `Vec<i32>.new()`, `i32.max()`.
     pub(super) fn type_expression(&mut self) -> Option<ast::Expression> {
         let start = self.pos;
-        if ast::PrimitiveType::from_token(self.peek()?).is_some() && self.nth(1) == Some(&Token::Dot) {
+        if ast::PrimitiveType::from_token(self.peek()?).is_some()
+            && self.nth(1) == Some(&Token::Dot)
+        {
             let ty = self.ty(Grammar::Expression)?;
             return Some(expr(ast::ExpressionKind::TypeName(ty.clone()), ty.span));
         }
@@ -920,11 +881,8 @@ impl<'t> Parser<'t> {
                 return None;
             };
             let plain = named.generics.is_none() && named.path.len() == 1;
-            let has_value = named
-                .generics
-                .iter()
-                .flatten()
-                .any(|arg| matches!(*arg.kind, TypeKind::Value(_)));
+            let has_value =
+                named.generics.iter().flatten().any(|arg| matches!(*arg.kind, TypeKind::Value(_)));
             if plain || (has_value && !p.value_args_read_as_generic(start)) {
                 return None;
             }
@@ -941,7 +899,9 @@ impl<'t> Parser<'t> {
         for token in &self.tokens[start..self.pos] {
             match token.kind {
                 Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
-                Token::RightParen | Token::RightBracket | Token::RightBrace => group = group.saturating_sub(1),
+                Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                    group = group.saturating_sub(1)
+                }
                 Token::And | Token::Or if group == 0 => return false,
                 _ => {}
             }

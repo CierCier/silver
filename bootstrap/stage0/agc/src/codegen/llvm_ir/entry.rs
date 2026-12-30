@@ -125,10 +125,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // triple: a windows triple must select Win64 struct passing, and the
         // default must be the host triple (not a hardcoded Linux triple).
         let triple = options.target.map(str::to_string).unwrap_or_else(|| {
-            TargetMachine::get_default_triple()
-                .as_str()
-                .to_string_lossy()
-                .into_owned()
+            TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
         });
         let debug = options.debug_info.then(|| {
             let (path, text) = input.source;
@@ -217,13 +214,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // The target layout comes before declaring imported modules, which
         // query the layout of imported enums.
         Target::initialize_all(&InitializationConfig::default());
-        generator
-            .module
-            .set_triple(&inkwell::targets::TargetTriple::create(&triple));
+        generator.module.set_triple(&inkwell::targets::TargetTriple::create(&triple));
         let machine = create_target_machine(&triple, generate::map_opt_level(options.opt_level))?;
-        generator
-            .module
-            .set_data_layout(&machine.get_target_data().get_data_layout());
+        generator.module.set_data_layout(&machine.get_target_data().get_data_layout());
         generator.declare_imported_modules(input.program, input.imported_modules)?;
         Ok((generator, machine, triple))
     }
@@ -287,9 +280,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             generator.emit_sanitize_entry_thunk();
             Ok::<(), CodegenError>(())
         })?;
-        phase("eliminate dead functions", || {
-            generator.eliminate_dead_functions(&machine)
-        })?;
+        phase("eliminate dead functions", || generator.eliminate_dead_functions(&machine))?;
         let (bitcode, trap_symbols) = if capture_bitcode {
             (
                 super::nvptx::serialize_stripped_bitcode(&generator.module),
@@ -349,23 +340,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<Vec<PathBuf>> {
         if file_type == FileType::Assembly {
             crate::profiler::begin_phase("LLVM machine emit");
-            machine
-                .write_to_file(&self.module, file_type, path)
-                .map_err(|e| {
-                    CodegenError::new(format!(
-                        "failed to emit assembly file via LLVM target machine to {}: {e}",
-                        path.display()
-                    ))
-                })?;
+            machine.write_to_file(&self.module, file_type, path).map_err(|e| {
+                CodegenError::new(format!(
+                    "failed to emit assembly file via LLVM target machine to {}: {e}",
+                    path.display()
+                ))
+            })?;
             crate::profiler::end_phase("LLVM machine emit");
             return Ok(vec![path.to_path_buf()]);
         }
 
         let level = generate::map_opt_level(opt_level);
         crate::profiler::begin_phase("partition module");
-        let plan = split
-            .then(|| super::partition::SplitPlan::prepare(&self.module, level))
-            .flatten();
+        let plan =
+            split.then(|| super::partition::SplitPlan::prepare(&self.module, level)).flatten();
         crate::profiler::end_phase("partition module");
 
         crate::profiler::begin_phase("LLVM machine emit");
@@ -418,11 +406,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
             let targets: rustc_hash::FxHashSet<String> = debug.iter().map(linkage_name).collect();
             let params = crate::codegen::dwarf_bt::parse_object_params(object, &targets);
-            let by_name: rustc_hash::FxHashMap<String, usize> = debug
-                .iter()
-                .enumerate()
-                .map(|(i, f)| (linkage_name(f), i))
-                .collect();
+            let by_name: rustc_hash::FxHashMap<String, usize> =
+                debug.iter().enumerate().map(|(i, f)| (linkage_name(f), i)).collect();
             for (name, p) in params {
                 if let Some(&i) = by_name.get(&name) {
                     debug[i].params = p;
@@ -479,8 +464,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             align: layout.declared_align.map(|align| align as usize),
                             ..StructAttributes::default()
                         };
-                        self.struct_attributes
-                            .insert(export.name.clone(), attributes);
+                        self.struct_attributes.insert(export.name.clone(), attributes);
                     }
                     if !export.type_params.is_empty() {
                         self.struct_generics
@@ -491,14 +475,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         && let Ok(ty) = ast_type_from_canonical_key(backing)
                         && let ast::TypeKind::Primitive(primitive) = *ty.kind
                     {
-                        self.enum_backing_types
-                            .insert(export.name.clone(), primitive);
+                        self.enum_backing_types.insert(export.name.clone(), primitive);
                     }
                     // Discriminants cross the boundary so imported enums
                     // match on the same values; payload layouts are set in
                     // the body phase below, once all struct bodies exist.
-                    self.enum_variants
-                        .insert(export.name.clone(), imported_variants(export));
+                    self.enum_variants.insert(export.name.clone(), imported_variants(export));
                 }
             }
         }
@@ -543,10 +525,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         if !export.type_params.is_empty() {
                             continue;
                         }
-                        let llvm_name = export
-                            .link_name
-                            .clone()
-                            .unwrap_or_else(|| export.name.clone());
+                        let llvm_name =
+                            export.link_name.clone().unwrap_or_else(|| export.name.clone());
                         if is_internal {
                             self.private_symbols.insert(
                                 llvm_name.clone(),
@@ -556,17 +536,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let (params, return_type) =
                             crate::types::parse_canonical_function_signature(&export.signature)
                                 .map_err(CodegenError::new)?;
-                        let param_ast = params
-                            .into_iter()
-                            .map(|param| param.to_ast())
-                            .collect::<Vec<_>>();
+                        let param_ast =
+                            params.into_iter().map(|param| param.to_ast()).collect::<Vec<_>>();
                         let return_ast = if matches!(return_type, Type::Unit) {
                             None
                         } else {
                             Some(return_type.to_ast())
                         };
-                        self.imported_function_links
-                            .insert(export.name.clone(), llvm_name.clone());
+                        self.imported_function_links.insert(export.name.clone(), llvm_name.clone());
                         // Method lookup names an array owner, also behind a
                         // reference or pointer, by the array's hashed token.
                         if let Some((owner, method)) = export.name.rsplit_once("::")
@@ -579,8 +556,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 crate::mangling::array_owner(&array.canonical_key())
                             );
                             self.register_source_function_symbol(&alias, &llvm_name);
-                            self.imported_function_links
-                                .insert(alias, llvm_name.clone());
+                            self.imported_function_links.insert(alias, llvm_name.clone());
                         } else if let Some((owner, method)) = export.name.rsplit_once("::")
                             && let Ok(owner_ty @ (Type::Pointer { .. } | Type::Reference { .. })) =
                                 Type::from_canonical_key(owner)
@@ -599,8 +575,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 .entry((owner, method.to_string()))
                                 .or_default()
                                 .push(super::FreeFunctionSig {
-                                    params: param_ast.iter().map(|ty| Type::from_ast(ty).canonical_key()).collect(),
-                                    return_type: return_ast.as_ref().map(|ty| Type::from_ast(ty).canonical_key()),
+                                    params: param_ast
+                                        .iter()
+                                        .map(|ty| Type::from_ast(ty).canonical_key())
+                                        .collect(),
+                                    return_type: return_ast
+                                        .as_ref()
+                                        .map(|ty| Type::from_ast(ty).canonical_key()),
                                     is_variadic: false,
                                     declaration: None,
                                     is_generic_instance: false,
@@ -691,12 +672,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             let ty =
                                 ast_type_from_canonical_key(backing).map_err(CodegenError::new)?;
                             if let ast::TypeKind::Primitive(primitive) = *ty.kind {
-                                self.enum_backing_types
-                                    .insert(export.name.clone(), primitive);
+                                self.enum_backing_types.insert(export.name.clone(), primitive);
                             }
                         }
-                        self.enum_variants
-                            .insert(export.name.clone(), imported_variants(export));
+                        self.enum_variants.insert(export.name.clone(), imported_variants(export));
                         // Register payload layouts for imported enums with payload
                         // variants. Generic enums defer layout to the monomorphized
                         // concrete instantiation (fields may reference T).
@@ -726,10 +705,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         {
                             self.global_const_values.insert(export.name.clone(), val);
                         }
-                        let link_name = export
-                            .link_name
-                            .clone()
-                            .unwrap_or_else(|| export.name.clone());
+                        let link_name =
+                            export.link_name.clone().unwrap_or_else(|| export.name.clone());
                         let ty_ast = export
                             .type_key
                             .as_deref()
@@ -737,8 +714,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .transpose()
                             .map_err(CodegenError::new)?;
                         if let Some(ast_ty) = ty_ast {
-                            self.extern_globals
-                                .insert(export.name.clone(), ast_ty.clone());
+                            self.extern_globals.insert(export.name.clone(), ast_ty.clone());
                             let llvm_ty = self.lower_basic_type(&ast_ty)?;
                             if self.module.get_global(&link_name).is_none() {
                                 let global = self.module.add_global(
@@ -761,9 +737,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         for (alias, llvm_name) in pointer_owner_aliases {
             self.register_source_function_symbol(&alias, &llvm_name);
-            self.imported_function_links
-                .entry(alias)
-                .or_insert(llvm_name);
+            self.imported_function_links.entry(alias).or_insert(llvm_name);
         }
 
         Ok(())
@@ -778,12 +752,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(struct_ty) =
             self.enum_payload_layout(payload_types.values().map(Vec::as_slice))?
         {
-            self.enum_payload_layouts
-                .insert(name.to_string(), struct_ty);
+            self.enum_payload_layouts.insert(name.to_string(), struct_ty);
             self.struct_types.insert(name.to_string(), struct_ty);
         }
-        self.enum_variant_payload_types
-            .insert(name.to_string(), payload_types);
+        self.enum_variant_payload_types.insert(name.to_string(), payload_types);
         Ok(())
     }
 
@@ -794,10 +766,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             for export in module.link_exports() {
                 if export.kind == crate::module_artifact::ExportKind::Enum
                     && export.type_params.is_empty()
-                    && export
-                        .enum_variants
-                        .iter()
-                        .any(|v| !v.payload_types.is_empty())
+                    && export.enum_variants.iter().any(|v| !v.payload_types.is_empty())
                 {
                     payload_enums.insert(export.name.clone());
                 }
@@ -946,17 +915,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Array(a) => {
                 self.imported_layout_ready(&a.element_type, bodied, payload_enums)
             }
-            ast::TypeKind::Tuple(ts) => ts
-                .iter()
-                .all(|t| self.imported_layout_ready(t, bodied, payload_enums)),
+            ast::TypeKind::Tuple(ts) => {
+                ts.iter().all(|t| self.imported_layout_ready(t, bodied, payload_enums))
+            }
             ast::TypeKind::Optional(inner) => {
                 self.imported_layout_ready(inner, bodied, payload_enums)
             }
             ast::TypeKind::Named(named) => {
                 if let Some(args) = &named.generics
-                    && !args
-                        .iter()
-                        .all(|g| self.imported_layout_ready(g, bodied, payload_enums))
+                    && !args.iter().all(|g| self.imported_layout_ready(g, bodied, payload_enums))
                 {
                     return false;
                 }
@@ -1040,14 +1007,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
         }
         let intrinsic_name = "llvm.wasm.memory.size.i32";
-        let function = self.wasm_intrinsic(
-            intrinsic_name,
-            &[self.context.i32_type().as_basic_type_enum()],
-        );
+        let function =
+            self.wasm_intrinsic(intrinsic_name, &[self.context.i32_type().as_basic_type_enum()]);
         let zero = self.context.i32_type().const_int(0, false);
-        let call = self
-            .builder
-            .build_call(function, &[zero.into()], "wasm_memory_size")?;
+        let call = self.builder.build_call(function, &[zero.into()], "wasm_memory_size")?;
         call.try_as_basic_value().basic().ok_or_else(|| {
             CodegenError::with_span("wasm memory.size returned void".to_string(), expr.span)
         })
@@ -1118,11 +1081,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let call = self.builder.build_call(function, &[], "call_main")?;
         let Some(value) = call.try_as_basic_value().basic() else {
             // `void main()`: exit code 0.
-            return Ok(self
-                .context
-                .i32_type()
-                .const_int(0, false)
-                .as_basic_value_enum());
+            return Ok(self.context.i32_type().const_int(0, false).as_basic_value_enum());
         };
         if !value.is_int_value() {
             return Err(CodegenError::with_span(
@@ -1136,11 +1095,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(value);
         }
         let normalized = if width < 32 {
-            self.builder
-                .build_int_z_extend(int, self.context.i32_type(), "main_rc")
+            self.builder.build_int_z_extend(int, self.context.i32_type(), "main_rc")
         } else {
-            self.builder
-                .build_int_truncate(int, self.context.i32_type(), "main_rc")
+            self.builder.build_int_truncate(int, self.context.i32_type(), "main_rc")
         }?;
         Ok(normalized.as_basic_value_enum())
     }
@@ -1224,13 +1181,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
 
         let inner_named =
-            self.resolve_receiver_type(inner_expr)
-                .and_then(|ty| match ty.kind.as_ref() {
-                    ast::TypeKind::Named(named) => Some(named.clone()),
-                    ast::TypeKind::Reference(r) => Self::extract_named_type(&r.inner).cloned(),
-                    ast::TypeKind::Pointer(p) => Self::extract_named_type(&p.inner).cloned(),
-                    _ => None,
-                });
+            self.resolve_receiver_type(inner_expr).and_then(|ty| match ty.kind.as_ref() {
+                ast::TypeKind::Named(named) => Some(named.clone()),
+                ast::TypeKind::Reference(r) => Self::extract_named_type(&r.inner).cloned(),
+                ast::TypeKind::Pointer(p) => Self::extract_named_type(&p.inner).cloned(),
+                _ => None,
+            });
         let is_string_struct = inner_named
             .as_ref()
             .map(|named| named.path.last().map(|id| id.name.as_str()) == Some("String"))
@@ -1247,16 +1203,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 (data, len)
             } else if val.is_pointer_value() {
                 let ptr = val.into_pointer_value();
-                let string_struct_ty = self
-                    .context
-                    .struct_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false);
+                let string_struct_ty =
+                    self.context.struct_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false);
                 let data_gep =
-                    self.builder
-                        .build_struct_gep(string_struct_ty, ptr, 0, "str_data_gep")?;
+                    self.builder.build_struct_gep(string_struct_ty, ptr, 0, "str_data_gep")?;
                 let data = self.builder.build_load(ptr_ty, data_gep, "str_data")?;
                 let len_gep =
-                    self.builder
-                        .build_struct_gep(string_struct_ty, ptr, 1, "str_len_gep")?;
+                    self.builder.build_struct_gep(string_struct_ty, ptr, 1, "str_len_gep")?;
                 let len = self.builder.build_load(i64_ty, len_gep, "str_len")?;
                 (data, len)
             } else {
@@ -1285,9 +1238,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )
             })?;
             let str_ptr = val.into_pointer_value();
-            let call = self
-                .builder
-                .build_call(hash_fn, &[str_ptr.into()], "hash_str_call")?;
+            let call = self.builder.build_call(hash_fn, &[str_ptr.into()], "hash_str_call")?;
             return call
                 .try_as_basic_value()
                 .basic()
@@ -1304,13 +1255,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let function = self.active_function("hash alloca")?;
         let alloca = self.create_entry_alloca(function, "hash_val", llvm_ty)?;
         self.builder.build_store(alloca, val)?;
-        let ptr = self
-            .builder
-            .build_pointer_cast(alloca, ptr_ty, "hash_ptr")?;
+        let ptr = self.builder.build_pointer_cast(alloca, ptr_ty, "hash_ptr")?;
         let size_val = i64_ty.const_int(size, false);
-        let call = self
-            .builder
-            .build_call(hash_fn, &[ptr.into(), size_val.into()], "hash_call")?;
+        let call = self.builder.build_call(hash_fn, &[ptr.into(), size_val.into()], "hash_call")?;
         call.try_as_basic_value()
             .basic()
             .ok_or_else(|| CodegenError::new("hash_bytes returned void"))
@@ -1370,10 +1317,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let second = if fill { "value" } else { "src" };
         let operand = |index: usize, what: &str| match args.get(index) {
             Some(ast::MacroArg::Expression(operand)) => Ok(operand),
-            _ => Err(CodegenError::with_span(
-                format!("@{name} expects {what}"),
-                expr.span,
-            )),
+            _ => Err(CodegenError::with_span(format!("@{name} expects {what}"), expr.span)),
         };
         let dst = operand(0, "dst as first argument")?;
         let source = operand(1, &format!("{second} as second argument"))?;
@@ -1391,11 +1335,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ("llvm.memset.p0.i64".to_string(), i8_ty.into(), byte.into())
             } else {
                 let src_ptr = self.memory_intrinsic_pointer(source_value, source, name)?;
-                (
-                    format!("llvm.{name}.p0.p0.i64"),
-                    ptr_ty.into(),
-                    src_ptr.into(),
-                )
+                (format!("llvm.{name}.p0.p0.i64"), ptr_ty.into(), src_ptr.into())
             };
         let len = self.intrinsic_int(len_value, i64_ty, expr)?;
         let bool_ty = self.context.bool_type();
@@ -1407,12 +1347,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let not_volatile = bool_ty.const_zero();
         self.builder.build_call(
             function,
-            &[
-                dst_ptr.into(),
-                source_value.into(),
-                len.into(),
-                not_volatile.into(),
-            ],
+            &[dst_ptr.into(), source_value.into(), len.into(), not_volatile.into()],
             name,
         )?;
         Ok(dst_ptr.into())
@@ -1425,10 +1360,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let operand = |index: usize, what: &str| match args.get(index) {
             Some(ast::MacroArg::Expression(operand)) => Ok(operand),
-            _ => Err(CodegenError::with_span(
-                format!("@drop_in_place requires {what}"),
-                expr.span,
-            )),
+            _ => Err(CodegenError::with_span(format!("@drop_in_place requires {what}"), expr.span)),
         };
         let (elem_ty, ptr_expr, count_expr) = if args.len() == 3 {
             let arg0 = operand(0, "expression arguments")?;
@@ -1507,12 +1439,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             i64_type.const_zero(),
             "dip.has_elems",
         )?;
-        let should_enter = self
-            .builder
-            .build_and(is_non_null, has_elems, "dip.should_enter")?;
+        let should_enter = self.builder.build_and(is_non_null, has_elems, "dip.should_enter")?;
 
-        self.builder
-            .build_conditional_branch(should_enter, loop_bb, merge_bb)?;
+        self.builder.build_conditional_branch(should_enter, loop_bb, merge_bb)?;
 
         self.builder.position_at_end(loop_bb);
         let i_phi = self.builder.build_phi(i64_type, "dip.i")?;
@@ -1521,10 +1450,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let i_val = i_phi.as_basic_value().into_int_value();
         let elem_llvm_ty = self.lower_basic_type(&elem_ty)?.as_basic_type_enum();
-        let elem_ptr = unsafe {
-            self.builder
-                .build_gep(elem_llvm_ty, ptr_val, &[i_val], "dip.elem_ptr")?
-        };
+        let elem_ptr =
+            unsafe { self.builder.build_gep(elem_llvm_ty, ptr_val, &[i_val], "dip.elem_ptr")? };
 
         if let Some(state) = reference_state {
             let state = self.reference_range_node(state, i_val)?;
@@ -1534,8 +1461,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let i_next =
-            self.builder
-                .build_int_add(i_val, i64_type.const_int(1, false), "dip.i_next")?;
+            self.builder.build_int_add(i_val, i64_type.const_int(1, false), "dip.i_next")?;
         let loop_end_bb = self.builder.get_insert_block().unwrap();
         i_phi.add_incoming(&[(&i_next, loop_end_bb)]);
 
@@ -1546,8 +1472,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             "dip.has_more",
         )?;
 
-        self.builder
-            .build_conditional_branch(has_more, loop_bb, merge_bb)?;
+        self.builder.build_conditional_branch(has_more, loop_bb, merge_bb)?;
 
         self.builder.position_at_end(merge_bb);
         Ok(self.context.i64_type().const_zero().into())
@@ -1567,10 +1492,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
     ) -> CodegenResult<()> {
         let method = identifier("write_str", *span);
-        let lit_expr = synthetic(
-            ast::ExpressionKind::Literal(ast::Literal::String(text.to_string())),
-            *span,
-        );
+        let lit_expr =
+            synthetic(ast::ExpressionKind::Literal(ast::Literal::String(text.to_string())), *span);
         self.emit_method_call_expression(writer_expr, &method, &[lit_expr], true, span)?;
         Ok(())
     }
@@ -1584,10 +1507,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         let fmt_method = identifier("fmt", *span);
         let by_address = self.resolve_receiver_type(writer_expr).is_some_and(|ty| {
-            matches!(
-                ty.kind.as_ref(),
-                ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-            )
+            matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_))
         });
         let writer_arg = if by_address {
             writer_expr.clone()
@@ -1626,10 +1546,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Identifier(_)
                 | ast::ExpressionKind::FieldAccess { .. }
                 | ast::ExpressionKind::Index { .. }
-                | ast::ExpressionKind::Unary {
-                    operator: ast::UnaryOperator::Dereference,
-                    ..
-                }
+                | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
         ) {
             return Ok(val_expr.clone());
         }
@@ -1668,11 +1585,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(named) = Self::extract_named_type(&ty).cloned() else {
             return Ok(false);
         };
-        let base = named
-            .path
-            .last()
-            .map(|s| s.name.clone())
-            .unwrap_or_default();
+        let base = named.path.last().map(|s| s.name.clone()).unwrap_or_default();
         let monomorph = Self::monomorph_owner_name_from_named(&named);
         // Payload enums manage their variants at runtime; only unit enums
         // (every variant payload-free, no payload layout) dump names.
@@ -1694,11 +1607,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         else {
             return Ok(false);
         };
-        let Some(variants) = self
-            .enum_variants
-            .get(&base)
-            .or_else(|| self.enum_variants.get(&monomorph))
-            .cloned()
+        let Some(variants) =
+            self.enum_variants.get(&base).or_else(|| self.enum_variants.get(&monomorph)).cloned()
         else {
             return Ok(false);
         };
@@ -1722,9 +1632,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .current_fn
             .ok_or_else(|| CodegenError::with_span("@print requires an active function", *span))?;
         let end_bb = self.context.append_basic_block(function, "fmt.enum.end");
-        let default_bb = self
-            .context
-            .append_basic_block(function, "fmt.enum.unknown");
+        let default_bb = self.context.append_basic_block(function, "fmt.enum.unknown");
         // Sorted for deterministic IR.
         let mut cases: Vec<(i128, String)> =
             variants.into_iter().map(|(name, v)| (v, name)).collect();
@@ -1949,11 +1857,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             _ => {
                 // @print, @println, @eprint, @eprintln
-                let writer_name = if name.starts_with("e") {
-                    "STDERR"
-                } else {
-                    "STDOUT"
-                };
+                let writer_name = if name.starts_with("e") { "STDERR" } else { "STDOUT" };
                 (0, identifier_expression(writer_name, expr.span))
             }
         };
@@ -2012,10 +1916,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if name == "sprint" || name == "format" {
             // Write a null terminator at the end of the buffer
             let method = identifier("write_u8", expr.span);
-            let zero_expr = synthetic(
-                ast::ExpressionKind::Literal(ast::Literal::Integer(0)),
-                expr.span,
-            );
+            let zero_expr =
+                synthetic(ast::ExpressionKind::Literal(ast::Literal::Integer(0)), expr.span);
             self.emit_method_call_expression(
                 &writer_expr,
                 &method,
@@ -2043,11 +1945,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     CodegenError::with_span("sprint writer variable missing".to_string(), expr.span)
                 })?;
             let data_ptr =
-                self.builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")?;
+                self.builder.build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")?;
             let data_val =
-                self.builder
-                    .build_load(self.context.i64_type(), data_ptr, "sprint.data.val")?;
+                self.builder.build_load(self.context.i64_type(), data_ptr, "sprint.data.val")?;
 
             if name == "format" {
                 let string_type = named_type("String", expr.span, expr.span);
@@ -2072,8 +1972,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     "format.len",
                 )?;
                 let len_val =
-                    self.builder
-                        .build_load(self.context.i64_type(), len_ptr, "format.len.val")?;
+                    self.builder.build_load(self.context.i64_type(), len_ptr, "format.len.val")?;
                 let one_i64 = self.context.i64_type().const_int(1, false);
                 let str_len_val = self.builder.build_int_sub(
                     len_val.into_int_value(),
@@ -2088,8 +1987,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     "format.cap",
                 )?;
                 let cap_val =
-                    self.builder
-                        .build_load(self.context.i64_type(), cap_ptr, "format.cap.val")?;
+                    self.builder.build_load(self.context.i64_type(), cap_ptr, "format.cap.val")?;
 
                 // Store into String fields: 0=data, 1=len, 2=capacity
                 let fields: [(u32, BasicValueEnum<'ctx>, &str); 3] = [
@@ -2099,14 +1997,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ];
                 for (index, value, name) in fields {
                     let slot =
-                        self.builder
-                            .build_struct_gep(string_llvm_ty, string_tmp, index, name)?;
+                        self.builder.build_struct_gep(string_llvm_ty, string_tmp, index, name)?;
                     self.builder.build_store(slot, value)?;
                 }
 
                 let loaded_str =
-                    self.builder
-                        .build_load(string_llvm_ty, string_tmp, "format.result")?;
+                    self.builder.build_load(string_llvm_ty, string_tmp, "format.result")?;
 
                 return Ok(loaded_str);
             }
@@ -2141,21 +2037,14 @@ fn imported_field_types(export: &ModuleExport) -> CodegenResult<Vec<ast::Type>> 
 }
 
 fn imported_variants(export: &ModuleExport) -> HashMap<String, i128> {
-    export
-        .enum_variants
-        .iter()
-        .map(|variant| (variant.name.clone(), variant.value))
-        .collect()
+    export.enum_variants.iter().map(|variant| (variant.name.clone(), variant.value)).collect()
 }
 
 /// A non-generic named type, such as `BufWriter`.
 fn named_type(name: &str, name_span: Span, span: Span) -> ast::Type {
     ast::Type {
         kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-            path: vec![ast::Identifier {
-                name: name.to_string(),
-                span: name_span,
-            }],
+            path: vec![ast::Identifier { name: name.to_string(), span: name_span }],
             generics: None,
         })),
         span,
@@ -2173,17 +2062,11 @@ pub(super) fn synthetic(kind: ast::ExpressionKind, span: Span) -> ast::Expressio
 }
 
 fn identifier_expression(name: &str, span: Span) -> ast::Expression {
-    synthetic(
-        ast::ExpressionKind::Identifier(identifier(name, span)),
-        span,
-    )
+    synthetic(ast::ExpressionKind::Identifier(identifier(name, span)), span)
 }
 
 fn identifier(name: &str, span: Span) -> ast::Identifier {
-    ast::Identifier {
-        name: name.to_string(),
-        span,
-    }
+    ast::Identifier { name: name.to_string(), span }
 }
 
 /// The one LLVM target machine configuration, shared by the main emit and
@@ -2205,9 +2088,7 @@ pub(crate) fn create_target_machine(
             CodeModel::Default,
         )
         .ok_or_else(|| {
-            CodegenError::new(format!(
-                "failed to create LLVM target machine for `{triple}`"
-            ))
+            CodegenError::new(format!("failed to create LLVM target machine for `{triple}`"))
         })
 }
 
@@ -2228,9 +2109,7 @@ fn emit_object_from_copy(
     module: &inkwell::module::Module<'_>,
 ) -> CodegenResult<Vec<u8>> {
     // `clone` panics on an invalid module.
-    module
-        .verify()
-        .map_err(|e| CodegenError::new(format!("generated invalid LLVM IR: {e}")))?;
+    module.verify().map_err(|e| CodegenError::new(format!("generated invalid LLVM IR: {e}")))?;
     emit_object(machine, &module.clone())
 }
 

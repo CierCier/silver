@@ -15,18 +15,9 @@ pub(crate) struct ConstIntShape {
 
 impl ConstIntShape {
     /// No truncation: bare literals compared with each other or under a cast.
-    pub(crate) const WIDE: Self = Self {
-        bits: 128,
-        unsigned: false,
-    };
-    pub(crate) const BOOL: Self = Self {
-        bits: 1,
-        unsigned: true,
-    };
-    pub(crate) const CHAR: Self = Self {
-        bits: 32,
-        unsigned: true,
-    };
+    pub(crate) const WIDE: Self = Self { bits: 128, unsigned: false };
+    pub(crate) const BOOL: Self = Self { bits: 1, unsigned: true };
+    pub(crate) const CHAR: Self = Self { bits: 32, unsigned: true };
 
     /// Shape of a primitive integer, `bool` or `char` type.
     pub(crate) fn primitive(ty: &ast::Type) -> Option<Self> {
@@ -53,11 +44,7 @@ impl ConstIntShape {
     }
 
     pub(crate) fn mask(self) -> u128 {
-        if self.bits >= 128 {
-            u128::MAX
-        } else {
-            (1u128 << self.bits) - 1
-        }
+        if self.bits >= 128 { u128::MAX } else { (1u128 << self.bits) - 1 }
     }
 
     pub(crate) fn wrap(self, value: i128) -> i128 {
@@ -84,10 +71,7 @@ pub(crate) struct ConstOperand {
 
 impl ConstOperand {
     pub(crate) fn typed(value: i128, shape: ConstIntShape) -> Self {
-        Self {
-            value,
-            shape: Some(shape),
-        }
+        Self { value, shape: Some(shape) }
     }
 }
 
@@ -122,10 +106,9 @@ fn fold_const_operand(
     context: ConstIntShape,
 ) -> Option<ConstOperand> {
     let operand = match expr.kind.as_ref() {
-        ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => ConstOperand {
-            value: *value,
-            shape: None,
-        },
+        ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
+            ConstOperand { value: *value, shape: None }
+        }
         ast::ExpressionKind::Literal(ast::Literal::Bool(value)) => {
             ConstOperand::typed(i128::from(*value), ConstIntShape::BOOL)
         }
@@ -174,10 +157,7 @@ fn fold_const_operand(
                 shape,
             )
         }
-        ast::ExpressionKind::Cast {
-            expression,
-            target_type,
-        } => {
+        ast::ExpressionKind::Cast { expression, target_type } => {
             let cast_shape = env.shape(target_type)?;
             let inner = fold_const_operand(env, expression, ConstIntShape::WIDE)?;
             let source = inner.shape.unwrap_or(ConstIntShape::WIDE);
@@ -195,22 +175,12 @@ fn fold_const_operand(
                 ast::UnaryOperator::Not | ast::UnaryOperator::BitwiseNot => !value,
                 _ => return None,
             };
-            ConstOperand {
-                value: shape.wrap(value),
-                shape: inner.shape,
-            }
+            ConstOperand { value: shape.wrap(value), shape: inner.shape }
         }
-        ast::ExpressionKind::Binary {
-            left,
-            operator,
-            right,
-        } => {
+        ast::ExpressionKind::Binary { left, operator, right } => {
             // Comparison operands are integers, not the bool result.
-            let operand_context = if is_comparison(operator) {
-                ConstIntShape::WIDE
-            } else {
-                context
-            };
+            let operand_context =
+                if is_comparison(operator) { ConstIntShape::WIDE } else { context };
             let lhs = fold_const_operand(env, left, operand_context)?;
             let rhs = fold_const_operand(env, right, operand_context)?;
             fold_const_binary(operator, lhs, rhs, context)?
@@ -245,11 +215,7 @@ pub(crate) fn fold_const_binary(
         (l, r) => l.or(r),
     };
     let compares = is_comparison(operator);
-    let shape = typed.unwrap_or(if compares {
-        ConstIntShape::WIDE
-    } else {
-        context
-    });
+    let shape = typed.unwrap_or(if compares { ConstIntShape::WIDE } else { context });
     let (l, r) = (shape.wrap(lhs.value), shape.wrap(rhs.value));
     // Unsigned operands compare and divide by their bit patterns.
     let (ul, ur) = ((l as u128) & shape.mask(), (r as u128) & shape.mask());
@@ -294,10 +260,7 @@ pub(crate) fn fold_const_binary(
         }
         _ => return None,
     };
-    Some(ConstOperand {
-        value: shape.wrap(value),
-        shape: typed,
-    })
+    Some(ConstOperand { value: shape.wrap(value), shape: typed })
 }
 
 /// Folds the immutable integer and bool globals of one program by name,
@@ -320,11 +283,7 @@ impl<'a> ProgramConsts<'a> {
                 initializers.insert(global.name.name.as_str(), (&global.var_type, init));
             }
         }
-        Self {
-            initializers,
-            values: HashMap::default(),
-            active: Vec::new(),
-        }
+        Self { initializers, values: HashMap::default(), active: Vec::new() }
     }
 
     /// Folded value of constant `name` in its declared type, if it folds.

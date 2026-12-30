@@ -93,8 +93,7 @@ fn frame(line: &str) -> Option<Site> {
 
 /// The first frame of `stack` in the user's code, else the first in Silver.
 fn site(stack: &str) -> Option<Site> {
-    let is_runtime =
-        |site: &Site| RUNTIME_FILES.iter().any(|file| site.file.contains(file));
+    let is_runtime = |site: &Site| RUNTIME_FILES.iter().any(|file| site.file.contains(file));
     let mut frames = stack.lines().filter_map(frame);
     let first = frames.next()?;
     if !is_runtime(&first) {
@@ -286,7 +285,10 @@ pub fn render(findings: &[Finding], is_colored: bool) -> String {
         } else {
             ("AddressSanitizer", "error[asan]: ", "invalid memory access here")
         };
-        out += &format!("\n{}\n", paint.paint(CYAN, &format!("=== Silver Sanitizer Review ({sanitizer}) ===")));
+        out += &format!(
+            "\n{}\n",
+            paint.paint(CYAN, &format!("=== Silver Sanitizer Review ({sanitizer}) ==="))
+        );
         out += &paint.paint(RED, code);
         out += &finding.kind;
         if !finding.operation.is_empty() {
@@ -413,7 +415,9 @@ SUMMARY: AddressSanitizer: heap-use-after-free /tmp/silver project/uaf.ag:3 in r
     #[test]
     fn each_direct_leak_is_a_finding() {
         let leak = |size: u32, line: u32| {
-            format!("Direct leak of {size} byte(s) in 1 object(s) allocated from:\n    #0 0x1 in f /a.ag:{line}\n\n")
+            format!(
+                "Direct leak of {size} byte(s) in 1 object(s) allocated from:\n    #0 0x1 in f /a.ag:{line}\n\n"
+            )
         };
         let report = format!(
             "==7==ERROR: LeakSanitizer: detected memory leaks\n\n{}{}Indirect leak of 4 byte(s)\n    #0 0x1 in g /a.ag:9\n",
@@ -421,9 +425,13 @@ SUMMARY: AddressSanitizer: heap-use-after-free /tmp/silver project/uaf.ag:3 in r
             leak(8, 5),
         );
         let found = findings(&report);
-        let lines: Vec<usize> = found.iter().filter_map(|leak| Some(leak.site.as_ref()?.line)).collect();
+        let lines: Vec<usize> =
+            found.iter().filter_map(|leak| Some(leak.site.as_ref()?.line)).collect();
         assert_eq!(lines, [3, 5]);
-        assert!(render(&found, false).contains("memory-leak (Direct leak of 64 byte(s) in 1 object(s) allocated from)"));
+        assert!(
+            render(&found, false)
+                .contains("memory-leak (Direct leak of 64 byte(s) in 1 object(s) allocated from)")
+        );
     }
 
     #[test]

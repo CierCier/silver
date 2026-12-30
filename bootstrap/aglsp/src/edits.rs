@@ -14,9 +14,8 @@ pub fn workspace_edit(
     client: &Client,
     changes: Vec<(PathBuf, Vec<TextEdit>)>,
 ) -> Value {
-    let located = changes
-        .into_iter()
-        .filter_map(|(path, edits)| Some((snapshot.url(&path)?, path, edits)));
+    let located =
+        changes.into_iter().filter_map(|(path, edits)| Some((snapshot.url(&path)?, path, edits)));
     if client.versioned_edits {
         let changes: Vec<Value> = located
             .map(|(uri, path, edits)| {
@@ -59,15 +58,16 @@ pub fn moved_imports(snapshot: &Snapshot, moves: &[(Url, Url)]) -> Vec<(PathBuf,
                 continue;
             }
             let new_target = new_target.unwrap_or_else(|| target.clone());
-            let Some(name) = renamed(&import.path, &path, &target, &new_target, new_home.as_deref(), roots)
+            let Some(name) =
+                renamed(&import.path, &path, &target, &new_target, new_home.as_deref(), roots)
             else {
                 continue;
             };
             // A nearer file of that name would be imported instead.
             let from = new_home.as_deref().unwrap_or(&path);
-            let shadow = imports.find(from, &name).filter(|found| {
-                *found != new_target && moved(found).as_ref() != Some(&new_target)
-            });
+            let shadow = imports
+                .find(from, &name)
+                .filter(|found| *found != new_target && moved(found).as_ref() != Some(&new_target));
             if name != import.path && shadow.is_none() {
                 edits.push(TextEdit::new(file.text.range(import.path_span), name.join(".")));
             }

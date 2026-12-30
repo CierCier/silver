@@ -39,10 +39,9 @@ pub fn handle_typeck(
             }
             Type::Primitive(ast::PrimitiveType::Str)
         }
-        "wasm_memory_size" => no_args(
-            ast::PrimitiveType::U32,
-            "@wasm_memory_size expects no arguments",
-        ),
+        "wasm_memory_size" => {
+            no_args(ast::PrimitiveType::U32, "@wasm_memory_size expects no arguments")
+        }
         "size" => checker.size_typeck(expr, args),
         "align" => checker.align_typeck(expr, args),
         "hash" => checker.hash_typeck(expr, args),
@@ -76,13 +75,18 @@ pub fn handle_typeck(
         // monomorphization keep it alive; it is never executed.
         "kernel_entry" => {
             if expr.span.file != 0 {
-                checker.error(messages::const_generics::kernel_internal_macro("kernel_entry"), expr.span);
+                checker.error(
+                    messages::const_generics::kernel_internal_macro("kernel_entry"),
+                    expr.span,
+                );
             } else {
                 match args {
                     [ast::MacroArg::Expression(call)] => {
                         checker.validate_kernel_entry_call(expr.span, call);
                     }
-                    _ => checker.error("@kernel_entry expects one entry call expression", expr.span),
+                    _ => {
+                        checker.error("@kernel_entry expects one entry call expression", expr.span)
+                    }
                 }
             }
             Type::Primitive(ast::PrimitiveType::Str)
@@ -99,11 +103,7 @@ pub fn handle_codegen<'ctx>(
     args: &[ast::MacroArg],
 ) -> Option<CodegenResult<BasicValueEnum<'ctx>>> {
     let u32_constant = |generator: &LlvmIrGenerator<'ctx>, value: usize| {
-        Ok(generator
-            .context
-            .i32_type()
-            .const_int(value as u64, false)
-            .as_basic_value_enum())
+        Ok(generator.context.i32_type().const_int(value as u64, false).as_basic_value_enum())
     };
     Some(match name {
         "size" => generator.size_codegen(expr, args),
@@ -139,10 +139,7 @@ pub fn handle_codegen<'ctx>(
         "column" => u32_constant(generator, expr.span.start_col as usize),
         "dbg" => match args.first() {
             Some(ast::MacroArg::Expression(value)) => generator.emit_expression_value(value),
-            _ => Err(CodegenError::with_span(
-                messages::DBG_EXPECTS_ONE,
-                expr.span,
-            )),
+            _ => Err(CodegenError::with_span(messages::DBG_EXPECTS_ONE, expr.span)),
         },
         // PTX text of every kernel entry in the module, filled in after device
         // emission.
@@ -166,11 +163,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expr.span,
             ));
         };
-        let ast::ExpressionKind::Call {
-            function,
-            arguments,
-        } = inner.kind.as_ref()
-        else {
+        let ast::ExpressionKind::Call { function, arguments } = inner.kind.as_ref() else {
             return Err(CodegenError::with_span(
                 "@kernel_entry argument must be a function call",
                 inner.span,
@@ -182,11 +175,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 function.span,
             ));
         };
-        let is_local = self
-            .variables
-            .iter()
-            .rev()
-            .any(|scope| scope.contains_key(&ident.name));
+        let is_local = self.variables.iter().rev().any(|scope| scope.contains_key(&ident.name));
         if is_local || self.global_variables.contains_key(&ident.name) {
             return Err(CodegenError::with_span(
                 format!(
@@ -255,10 +244,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .into_iter()
                             .find_map(|cand| self.struct_fields.get(&cand))
                             .and_then(|fields| {
-                                fields
-                                    .iter()
-                                    .find(|(n, _)| n == "data")
-                                    .map(|(_, t)| t.clone())
+                                fields.iter().find(|(n, _)| n == "data").map(|(_, t)| t.clone())
                             });
                         let elem_ast_ty = match view_data_ty.as_ref().map(|t| t.kind.as_ref()) {
                             Some(ast::TypeKind::Pointer(ptr)) => Some((*ptr.inner).clone()),
@@ -294,12 +280,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         if !self.kernel_entries.iter().any(|m| m.symbol == symbol) {
-            self.kernel_entries
-                .push(crate::codegen::llvm_ir::KernelEntryMeta {
-                    symbol: symbol.clone(),
-                    args_struct_name,
-                    elem_types,
-                });
+            self.kernel_entries.push(crate::codegen::llvm_ir::KernelEntryMeta {
+                symbol: symbol.clone(),
+                args_struct_name,
+                elem_types,
+            });
         }
         Ok(self.intern_const_string_global(&symbol).as_basic_value_enum())
     }

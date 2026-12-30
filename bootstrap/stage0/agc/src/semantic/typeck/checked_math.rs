@@ -74,9 +74,7 @@ impl TypeChecker {
         }
         let valid_math_error = self.enum_defs.get("MathError").is_some_and(|def| {
             ["Overflow", "Underflow", "DivisionByZero"].iter().all(|name| {
-                def.variants
-                    .get(*name)
-                    .is_some_and(|variant| variant.payload.is_empty())
+                def.variants.get(*name).is_some_and(|variant| variant.payload.is_empty())
             })
         });
         if !valid_math_error {
@@ -86,13 +84,7 @@ impl TypeChecker {
         *expr.ty.checked_math.borrow_mut() = Some(op);
         Some(Type::Named {
             path: vec!["Result".into()],
-            generics: vec![
-                recv,
-                Type::Named {
-                    path: vec!["MathError".into()],
-                    generics: vec![],
-                },
-            ],
+            generics: vec![recv, Type::Named { path: vec!["MathError".into()], generics: vec![] }],
         })
     }
 

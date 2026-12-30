@@ -52,16 +52,19 @@ impl CompilePlan {
             manifest = package_manifest(&inputs, &current_dir, cli.root.as_deref());
             if manifest.is_none() && inputs.is_empty() {
                 // `--bin path/to/package` names the package, not a target.
-                manifest = selector
-                    .map(Path::new)
-                    .and_then(|path| if path.is_dir() { manifest_in(path) } else { manifest_file(path) });
+                manifest = selector.map(Path::new).and_then(|path| {
+                    if path.is_dir() { manifest_in(path) } else { manifest_file(path) }
+                });
                 selected_name = selected_name.filter(|_| manifest.is_none());
             }
         }
         if let Some(manifest) = manifest {
             let graph = PackageGraph::resolve(&manifest, cli.cache_dir.as_deref())?;
-            let kind =
-                if cli.bin.is_some() { Some(TargetKind::Bin) } else { cli.lib.as_ref().map(|_| TargetKind::Lib) };
+            let kind = if cli.bin.is_some() {
+                Some(TargetKind::Bin)
+            } else {
+                cli.lib.as_ref().map(|_| TargetKind::Lib)
+            };
             let target = graph.select_target(&TargetSelection { kind, name: selected_name })?;
             package_root = graph
                 .package(target.package)
@@ -85,7 +88,10 @@ impl CompilePlan {
         }
 
         if inputs.is_empty() && !cli.clean && !cli.cache_info && cli.cache_prune.is_none() {
-            return Err("at least one input file is required (except for --clean or cache commands)".to_string());
+            return Err(
+                "at least one input file is required (except for --clean or cache commands)"
+                    .to_string(),
+            );
         }
         if inputs.len() > 1 && !matches!(emit, EmitKind::Exe | EmitKind::Tokens | EmitKind::Ast) {
             return Err(if cli.output.is_some() {
@@ -103,19 +109,28 @@ impl CompilePlan {
             );
         }
 
-        let output = cli.output.clone().unwrap_or_else(|| default_output(&cli, emit, &inputs, package_target.as_ref()));
-        let sanitize = resolve_sanitizers(package_sanitize.as_deref(), &cli, emit != EmitKind::Check)?;
-        let is_debug = !matches!(cli.opt_level.as_deref(), Some("1" | "2" | "3" | "s" | "z" | "fast"));
+        let output = cli
+            .output
+            .clone()
+            .unwrap_or_else(|| default_output(&cli, emit, &inputs, package_target.as_ref()));
+        let sanitize =
+            resolve_sanitizers(package_sanitize.as_deref(), &cli, emit != EmitKind::Check)?;
+        let is_debug =
+            !matches!(cli.opt_level.as_deref(), Some("1" | "2" | "3" | "s" | "z" | "fast"));
         let is_terminal = std::io::stderr().is_terminal() || std::io::stdout().is_terminal();
         Ok(CompilePlan {
             // A wasm runtime unwinds through the module's `name` section, and
             // the backtrace post-pass reads ELF, so only `-g` adds DWARF there.
             debug_info: !cli.no_debug_info
-                && (cli.debug_info || sanitize.any() || (is_debug && !target_is_wasm(cli.target.as_deref()))),
+                && (cli.debug_info
+                    || sanitize.any()
+                    || (is_debug && !target_is_wasm(cli.target.as_deref()))),
             cfg_flags: cfg_flags(&cli.cfg_flags, sanitize),
-            progress: !cli.no_progress && (cli.progress || (is_terminal && !cli.verbose && !cli.dry_run)),
+            progress: !cli.no_progress
+                && (cli.progress || (is_terminal && !cli.verbose && !cli.dry_run)),
             warning_config: WarningConfig::from_flags(&cli.warnings),
-            tree_shake: !cli.no_tree_shake && (cli.tree_shake || matches!(emit, EmitKind::Exe | EmitKind::Obj)),
+            tree_shake: !cli.no_tree_shake
+                && (cli.tree_shake || matches!(emit, EmitKind::Exe | EmitKind::Obj)),
             cli,
             emit,
             inputs,
@@ -134,14 +149,20 @@ impl CompilePlan {
 
     /// The one-line summary that `--dry-run` prints.
     pub(super) fn describe(&self) -> String {
-        let mut line =
-            format!("agc emit={:?} output={} root={}", self.emit, self.output.display(), self.package_root.display());
+        let mut line = format!(
+            "agc emit={:?} output={} root={}",
+            self.emit,
+            self.output.display(),
+            self.package_root.display()
+        );
         let mut add = |name: &str, value: String| line.push_str(&format!(" {name}={value}"));
         if let Some((kind, name)) = &self.package_target {
             add("package_target", format!("{kind:?}:{name}"));
         }
         let sysroot = self.cli.sysroot.as_ref().map(|dir| dir.display().to_string());
-        for (name, value) in [("target", &self.cli.target), ("sysroot", &sysroot), ("opt", &self.cli.opt_level)] {
+        for (name, value) in
+            [("target", &self.cli.target), ("sysroot", &sysroot), ("opt", &self.cli.opt_level)]
+        {
             if let Some(value) = value {
                 add(name, value.clone());
             }
@@ -183,7 +204,8 @@ impl CompilePlan {
         let cli = &mut plan.cli;
         (cli.output, cli.cache_dir, cli.cache_prune) = (None, None, None);
         (cli.jobs, cli.run_args, cli.run_mode) = (0, Vec::new(), false);
-        (cli.progress, cli.no_progress, cli.verbose, cli.dry_run, cli.profile) = (false, false, false, false, false);
+        (cli.progress, cli.no_progress, cli.verbose, cli.dry_run, cli.profile) =
+            (false, false, false, false, false);
         (cli.show_graph, cli.no_cache, cli.clean, cli.cache_info) = (false, false, false, false);
         let mut key = CacheKeyBuilder::new("build-manifest");
         key.add_field("compiler_version", compiler_identity()?);
@@ -196,9 +218,11 @@ impl CompilePlan {
 
 fn emit_kind(cli: &Cli) -> Result<EmitKind, String> {
     let mut shorthands = Vec::new();
-    for (is_set, emit) in
-        [(cli.emit_llvm, EmitKind::LlvmIr), (cli.emit_asm, EmitKind::Asm), (cli.compile_only, EmitKind::Obj)]
-    {
+    for (is_set, emit) in [
+        (cli.emit_llvm, EmitKind::LlvmIr),
+        (cli.emit_asm, EmitKind::Asm),
+        (cli.compile_only, EmitKind::Obj),
+    ] {
         shorthands.extend(is_set.then_some(emit));
     }
     if cli.lib.is_some() {
@@ -213,9 +237,15 @@ fn emit_kind(cli: &Cli) -> Result<EmitKind, String> {
             );
         }
         if cli.emit.is_none() && !shorthands.is_empty() {
-            return Err("`--lib` requires module output; use `--emit=module` or `--emit=check`".to_string());
+            return Err(
+                "`--lib` requires module output; use `--emit=module` or `--emit=check`".to_string()
+            );
         }
-        return Ok(if cli.check_only { EmitKind::Check } else { cli.emit.unwrap_or(EmitKind::Module) });
+        return Ok(if cli.check_only {
+            EmitKind::Check
+        } else {
+            cli.emit.unwrap_or(EmitKind::Module)
+        });
     }
     if cli.check_only {
         return Ok(EmitKind::Check);
@@ -224,7 +254,10 @@ fn emit_kind(cli: &Cli) -> Result<EmitKind, String> {
         (Some(emit), _) => Ok(emit),
         (None, []) => Ok(EmitKind::Exe),
         (None, [emit]) => Ok(*emit),
-        _ => Err("conflicting flags: choose only one of --emit-llvm, -S, or -c (or use --emit=...)".to_string()),
+        _ => {
+            Err("conflicting flags: choose only one of --emit-llvm, -S, or -c (or use --emit=...)"
+                .to_string())
+        }
     }
 }
 
@@ -238,7 +271,11 @@ fn manifest_in(dir: &Path) -> Option<PathBuf> {
 
 /// The manifest of the package to build: the input, or without one the
 /// package in the working directory or under `--root`.
-fn package_manifest(inputs: &[PathBuf], current_dir: &Path, root: Option<&Path>) -> Option<PathBuf> {
+fn package_manifest(
+    inputs: &[PathBuf],
+    current_dir: &Path,
+    root: Option<&Path>,
+) -> Option<PathBuf> {
     match inputs {
         [] => manifest_in(current_dir).or_else(|| manifest_in(root?)),
         [input] if input.is_dir() => manifest_in(input),
@@ -247,7 +284,12 @@ fn package_manifest(inputs: &[PathBuf], current_dir: &Path, root: Option<&Path>)
     }
 }
 
-fn default_output(cli: &Cli, emit: EmitKind, inputs: &[PathBuf], package: Option<&(TargetKind, String)>) -> PathBuf {
+fn default_output(
+    cli: &Cli,
+    emit: EmitKind,
+    inputs: &[PathBuf],
+    package: Option<&(TargetKind, String)>,
+) -> PathBuf {
     let windows = target_is_windows(cli.target.as_deref());
     let wasm = target_is_wasm(cli.target.as_deref());
     if cli.run_mode {
@@ -294,8 +336,9 @@ fn default_output(cli: &Cli, emit: EmitKind, inputs: &[PathBuf], package: Option
 /// The user's `--cfg` flags and the sanitizer keys. Those follow from
 /// `-fsanitize` alone, so `@cfg(sanitize.*)` and codegen never disagree.
 fn cfg_flags(flags: &[String], sanitize: SanitizeConfig) -> Vec<String> {
-    let is_reserved =
-        |entry: &&str| matches!(entry.split('=').next().unwrap_or("").trim(), "sanitize.address" | "sanitize.leak");
+    let is_reserved = |entry: &&str| {
+        matches!(entry.split('=').next().unwrap_or("").trim(), "sanitize.address" | "sanitize.leak")
+    };
     let mut kept: Vec<String> = flags
         .iter()
         .map(|flag| flag.split(',').filter(|entry| !is_reserved(entry)).collect::<Vec<_>>())
@@ -309,11 +352,16 @@ fn cfg_flags(flags: &[String], sanitize: SanitizeConfig) -> Vec<String> {
 
 /// The sanitizers the manifest default and then each flag, in order, leave
 /// on. AddressSanitizer brings leak detection unless a flag turned it off.
-fn resolve_sanitizers(manifest: Option<&str>, cli: &Cli, builds: bool) -> Result<SanitizeConfig, String> {
+fn resolve_sanitizers(
+    manifest: Option<&str>,
+    cli: &Cli,
+    builds: bool,
+) -> Result<SanitizeConfig, String> {
     let (mut address, mut leak, mut leak_disabled) = (false, false, false);
     let default = manifest.filter(|list| !list.is_empty()).map(|list| (true, list));
-    for (enable, list) in
-        default.into_iter().chain(cli.sanitize_ops.iter().map(|(enable, list)| (*enable, list.as_str())))
+    for (enable, list) in default
+        .into_iter()
+        .chain(cli.sanitize_ops.iter().map(|(enable, list)| (*enable, list.as_str())))
     {
         if list.is_empty() {
             let flag = if enable { "-fsanitize" } else { "-fno-sanitize" };
@@ -323,8 +371,16 @@ fn resolve_sanitizers(manifest: Option<&str>, cli: &Cli, builds: bool) -> Result
             match name {
                 "address" => address = enable,
                 "leak" => (leak, leak_disabled) = (enable, !enable),
-                "" => return Err(format!("empty sanitizer name in '{list}'; supported sanitizers are: address, leak")),
-                other => return Err(format!("unknown sanitizer '{other}'; supported sanitizers are: address, leak")),
+                "" => {
+                    return Err(format!(
+                        "empty sanitizer name in '{list}'; supported sanitizers are: address, leak"
+                    ));
+                }
+                other => {
+                    return Err(format!(
+                        "unknown sanitizer '{other}'; supported sanitizers are: address, leak"
+                    ));
+                }
             }
         }
     }
@@ -383,7 +439,8 @@ mod tests {
 
     #[test]
     fn sanitizers_build_only_for_the_host() {
-        let (arch, abi) = (std::env::consts::ARCH, if cfg!(target_env = "musl") { "gnu" } else { "musl" });
+        let (arch, abi) =
+            (std::env::consts::ARCH, if cfg!(target_env = "musl") { "gnu" } else { "musl" });
         let other = if arch == "x86_64" { "aarch64" } else { "x86_64" };
         for target in [
             "wasm32-wasip1",
@@ -391,7 +448,11 @@ mod tests {
             &format!("{other}-unknown-linux-gnu"),
             &format!("{arch}-unknown-linux-{abi}"),
         ] {
-            assert_eq!(sanitizers(None, &format!("-fsanitize=address --target {target}"), true), None, "{target}");
+            assert_eq!(
+                sanitizers(None, &format!("-fsanitize=address --target {target}"), true),
+                None,
+                "{target}"
+            );
         }
     }
 }

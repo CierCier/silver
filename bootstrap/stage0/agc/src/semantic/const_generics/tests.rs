@@ -34,15 +34,9 @@ fn extent_values(program: &Program) -> Vec<i128> {
             && f.name.name.starts_with("extent__")
         {
             assert!(f.generics.is_none() && f.parameters.is_empty());
-            let StatementKind::Return(Some(e)) = &f.body.statements[0].kind else {
-                panic!()
-            };
-            let E::Cast { expression, .. } = e.kind.as_ref() else {
-                panic!()
-            };
-            let E::Literal(Literal::Integer(n)) = *expression.kind else {
-                panic!()
-            };
+            let StatementKind::Return(Some(e)) = &f.body.statements[0].kind else { panic!() };
+            let E::Cast { expression, .. } = e.kind.as_ref() else { panic!() };
+            let E::Literal(Literal::Integer(n)) = *expression.kind else { panic!() };
             values.push(n);
         }
     }
@@ -156,25 +150,16 @@ i64 run(){
             _ => None,
         })
         .collect();
-    assert_eq!(
-        shapes,
-        ["Array<Array<f64, 4>, 5>", "Array<Array<f64, 4>, 6>"]
-    );
+    assert_eq!(shapes, ["Array<Array<f64, 4>, 5>", "Array<Array<f64, 4>, 6>"]);
 }
 
 #[test]
 fn rejects_unknown_and_incompatible_arguments_at_the_use() {
     for (body, message) in [
         ("return extent<input>();", msg::UNKNOWN),
-        (
-            "i32 n=1; if(input==1){n=2;} return extent<n>();",
-            msg::UNKNOWN,
-        ),
+        ("i32 n=1; if(input==1){n=2;} return extent<n>();", msg::UNKNOWN),
         ("i32 n=1; change(&mut n); return extent<n>();", msg::UNKNOWN),
-        (
-            "i32 n=1; while(n<4){extent<n>();n+=1;} return 0;",
-            msg::UNKNOWN,
-        ),
+        ("i32 n=1; while(n<4){extent<n>();n+=1;} return 0;", msg::UNKNOWN),
         ("i32 n=2147483647; return extent<n+1>();", msg::RANGE),
         ("return extent<1/0>();", msg::ZERO),
         ("return extent<true>();", msg::CONVERSION),
@@ -183,80 +168,40 @@ fn rejects_unknown_and_incompatible_arguments_at_the_use() {
         ("Array<f64,-1> a;return 0;", msg::LENGTH),
         ("Array<u8,4294967296> a;return 0;", msg::LENGTH),
         ("Array<f64,_> a;return 0;", msg::HOLE),
-        (
-            "i32 a[3]; i32 b[4]; return same(&a,&b);",
-            "expected 3, found 4",
-        ),
+        ("i32 a[3]; i32 b[4]; return same(&a,&b);", "expected 3, found 4"),
         // Writes that run later, repeatedly or through another binding.
-        (
-            "i32 n=1; { defer { n=2; } } return extent<n>();",
-            msg::UNKNOWN,
-        ),
-        (
-            "i32 n=0; for (i32 i=0; (n+=1)<3; i+=1) {} return extent<n>();",
-            msg::UNKNOWN,
-        ),
-        (
-            "i32 n=1; { let f=() => { n=2; }; f(); } return extent<n>();",
-            msg::UNKNOWN,
-        ),
-        (
-            "i32 n=1; let f=() => { { i32 n=0; n=1; } n=2; }; f(); return extent<n>();",
-            msg::UNKNOWN,
-        ),
+        ("i32 n=1; { defer { n=2; } } return extent<n>();", msg::UNKNOWN),
+        ("i32 n=0; for (i32 i=0; (n+=1)<3; i+=1) {} return extent<n>();", msg::UNKNOWN),
+        ("i32 n=1; { let f=() => { n=2; }; f(); } return extent<n>();", msg::UNKNOWN),
+        ("i32 n=1; let f=() => { { i32 n=0; n=1; } n=2; }; f(); return extent<n>();", msg::UNKNOWN),
         (
             "i32 n=1; let f=() => { let g=() => { n=2; }; g(); }; f(); return extent<n>();",
             msg::UNKNOWN,
         ),
-        (
-            "i32 n=3; while ((n=3) > 0) { n=4; break; } return extent<n>();",
-            msg::UNKNOWN,
-        ),
-        (
-            "i64 t=0; for (i32 n=1; n<3; t+=1) { t+=extent<n>(); n+=1; } return t;",
-            msg::UNKNOWN,
-        ),
+        ("i32 n=3; while ((n=3) > 0) { n=4; break; } return extent<n>();", msg::UNKNOWN),
+        ("i64 t=0; for (i32 n=1; n<3; t+=1) { t+=extent<n>(); n+=1; } return t;", msg::UNKNOWN),
         (
             "i32 n=0; for (i32 i=0; i<3; i+=extent<n>()) { if (input==1) { n=1; continue; } n=2; } return 0;",
             msg::UNKNOWN,
         ),
-        (
-            "i32 n=3; { i32 n=set(&mut n); } return extent<n>();",
-            msg::UNKNOWN,
-        ),
-        (
-            "i32 n=3; for (i32 i=set(&mut n); false; i+=1) {} return extent<n>();",
-            msg::UNKNOWN,
-        ),
+        ("i32 n=3; { i32 n=set(&mut n); } return extent<n>();", msg::UNKNOWN),
+        ("i32 n=3; for (i32 i=set(&mut n); false; i+=1) {} return extent<n>();", msg::UNKNOWN),
         // A guard that fails has still run before the next arm.
         (
             "i32 n=3; return match (input) { 1, set(&mut n) == 1 : 0, _ : extent<n>() };",
             msg::UNKNOWN,
         ),
         // A new binding hides the outer value.
-        (
-            "i32 n=1; { let [n, m] = [input, 3]; return extent<n>(); }",
-            msg::UNKNOWN,
-        ),
-        (
-            "let pick = () => input; return extent<pick()>();",
-            msg::UNKNOWN,
-        ),
-        (
-            "return extent<340282366920938463463374607431768211455>();",
-            msg::RANGE,
-        ),
+        ("i32 n=1; { let [n, m] = [input, 3]; return extent<n>(); }", msg::UNKNOWN),
+        ("let pick = () => input; return extent<pick()>();", msg::UNKNOWN),
+        ("return extent<340282366920938463463374607431768211455>();", msg::RANGE),
     ] {
         let source = format!(
             "i64 extent<const i64 N>(){{return N;}} void change(&mut i32 n){{*n=2;}} i32 set(&mut i32 n){{*n=4;return 0;}} i64 pick(){{return 3;}} i64 same<const i64 N>(&i32[N] a,&i32[N] b){{return N;}} i64 use_it(i32 input){{{body}}}"
         );
         let err = lower_source(&source).unwrap_err();
         assert!(err.message.contains(message), "{body}: {}", err.message);
-        assert!(
-            err.span.start >= source.find(body).unwrap(),
-            "{body}: {:?}",
-            err.span
-        );
+        assert!(err.span.start >= source.find(body).unwrap(), "{body}: {:?}", err.span);
     }
 }
 
@@ -444,9 +389,7 @@ fn specialized_impls_inherit_lowered_instance_defaults() {
         }
     }
     assert_eq!(tags.len(), 1, "{tags:?}");
-    assert!(crate::semantic::monomorph::is_monomorph_instance(
-        &tags[0].attributes
-    ));
+    assert!(crate::semantic::monomorph::is_monomorph_instance(&tags[0].attributes));
     assert_eq!(function_names(&p, "extent__").len(), 1);
 }
 
@@ -502,12 +445,7 @@ fn duplicate_templates_are_reported() {
         "struct B<const i64 N>{i32 x;} struct B<const i64 N>{i64 y;}",
         "struct B{i32 x;} enum B<const i64 N>{ One; }",
     ] {
-        assert!(
-            lower_source(source)
-                .unwrap_err()
-                .message
-                .contains("duplicate symbol 'B'")
-        );
+        assert!(lower_source(source).unwrap_err().message.contains("duplicate symbol 'B'"));
     }
 }
 
@@ -529,15 +467,11 @@ void run(){ Block<i32, 3> b; count(&b.data); extent<@size(Array<i32, 4>)>(); }
     for i in &p.items {
         match &i.kind {
             ItemKind::Struct(d) if d.name.name == "Holder" => {
-                let Some(G::Type(t)) = d.generics.as_ref().map(|g| &g.params[0]) else {
-                    panic!()
-                };
+                let Some(G::Type(t)) = d.generics.as_ref().map(|g| &g.params[0]) else { panic!() };
                 seen.push(key(t.default.as_ref().unwrap()));
             }
             ItemKind::Trait(d) => {
-                let TraitItemKind::Function(f) = &d.items[0] else {
-                    panic!()
-                };
+                let TraitItemKind::Function(f) = &d.items[0] else { panic!() };
                 seen.push(key(&f.parameters[1].param_type));
             }
             ItemKind::ExternBlock(b) => {

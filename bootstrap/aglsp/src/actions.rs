@@ -7,8 +7,8 @@ use crate::analysis::Problem;
 use crate::client::Client;
 use crate::completion::code_end;
 use crate::edits::workspace_edit;
-use crate::imports::candidates;
 use crate::features::is_valid_name;
+use crate::imports::candidates;
 use crate::index::{Decl, DeclKind, Name, NodeKind, Role};
 use crate::resolve::{Resolver, Target};
 use crate::sanitizer_fixes;
@@ -118,8 +118,11 @@ fn missing_arms(resolver: &Resolver, problem: &Problem) -> Fix {
             "bool" => 0,
             _ => resolver.members(owner, variant).first()?.decl().parameters.len(),
         };
-        let bindings =
-            if payload == 0 { String::new() } else { format!("({})", vec!["_"; payload].join(", ")) };
+        let bindings = if payload == 0 {
+            String::new()
+        } else {
+            format!("({})", vec!["_"; payload].join(", "))
+        };
         arms.push_str(&format!("{newline}{outer}    {variant}{bindings} : {{}},"));
     }
     arms.push_str(&format!("{newline}{outer}"));
@@ -186,7 +189,9 @@ fn missing_methods(resolver: &Resolver, offset: usize) -> Fix {
         if required.iter().filter(|other| other.decl().name == *name).count() == 1 {
             return own.next().is_none();
         }
-        let wanted = types(target.decl(), &|written| resolver.instantiated(&written_name, target, written.clone()));
+        let wanted = types(target.decl(), &|written| {
+            resolver.instantiated(&written_name, target, written.clone())
+        });
         !own.any(|decl| types(decl, &String::clone) == wanted)
     };
     let content = &file.text.content;
@@ -245,7 +250,11 @@ fn missing_imports(resolver: &Resolver, range: Bytes) -> Vec<(String, String, Te
 }
 
 /// Binds the expression at `range` to a variable before its statement.
-pub fn extract_variable(file: &SourceFile, range: Bytes, name: Option<&str>) -> Option<Vec<TextEdit>> {
+pub fn extract_variable(
+    file: &SourceFile,
+    range: Bytes,
+    name: Option<&str>,
+) -> Option<Vec<TextEdit>> {
     let selected = file.text.slice(range);
     let start = range.0 + selected.len() - selected.trim_start().len();
     let expression = (start, start + selected.trim().len());
@@ -261,7 +270,10 @@ pub fn extract_variable(file: &SourceFile, range: Bytes, name: Option<&str>) -> 
         .min_by_key(|span| span.1 - span.0)?;
     // The new statement would run once, whatever the condition or the loop.
     let is_conditional = nodes.iter().any(|(span, kind)| {
-        *kind == NodeKind::Conditional && holds(*span) && statement.0 <= span.0 && span.1 <= statement.1
+        *kind == NodeKind::Conditional
+            && holds(*span)
+            && statement.0 <= span.0
+            && span.1 <= statement.1
     });
     if is_conditional {
         return None;
@@ -284,10 +296,7 @@ pub fn extract_variable(file: &SourceFile, range: Bytes, name: Option<&str>) -> 
     };
     let at = (statement.0, statement.0);
     Some(vec![
-        TextEdit::new(
-            file.text.range(at),
-            format!("let {name} = {};{separator}", selected.trim()),
-        ),
+        TextEdit::new(file.text.range(at), format!("let {name} = {};{separator}", selected.trim())),
         TextEdit::new(file.text.range(expression), name),
     ])
 }

@@ -63,8 +63,13 @@ pub enum Refresh {
 }
 
 impl Refresh {
-    pub const ALL: [Self; 5] =
-        [Self::SemanticTokens, Self::InlayHint, Self::CodeLens, Self::FoldingRange, Self::Diagnostic];
+    pub const ALL: [Self; 5] = [
+        Self::SemanticTokens,
+        Self::InlayHint,
+        Self::CodeLens,
+        Self::FoldingRange,
+        Self::Diagnostic,
+    ];
 
     fn capability(self) -> &'static str {
         match self {
@@ -155,7 +160,8 @@ impl Client {
             deferred_detail: resolved.contains(&"detail"),
             deferred_documentation: resolved.contains(&"documentation"),
             signature_markdown: prefers_markdown(&signature["documentationFormat"]),
-            signature_label_offsets: signature["parameterInformation"]["labelOffsetSupport"] == true,
+            signature_label_offsets: signature["parameterInformation"]["labelOffsetSupport"]
+                == true,
             hierarchical_symbols: document["documentSymbol"]["hierarchicalDocumentSymbolSupport"]
                 == true,
             versioned_edits: workspace["workspaceEdit"]["documentChanges"] == true,
@@ -166,9 +172,9 @@ impl Client {
                 tags.is_some_and(|tags| tags.contains(&json!(UNNECESSARY)))
             }),
             pulls_diagnostics,
-            code_action_literals: document["codeAction"]["codeActionLiteralSupport"]
-                ["codeActionKind"]["valueSet"]
-                .is_array(),
+            code_action_literals:
+                document["codeAction"]["codeActionLiteralSupport"]["codeActionKind"]["valueSet"]
+                    .is_array(),
             link_tooltips: document["documentLink"]["tooltipSupport"] == true,
             folds_lines_only: document["foldingRange"]["lineFoldingOnly"] == true,
             folding_limit: document["foldingRange"]["rangeLimit"]
@@ -279,7 +285,8 @@ impl Client {
         if let Some(tokens) = &self.tokens {
             let mut provider = json!({ "legend": tokens.legend });
             if tokens.full {
-                provider["full"] = if tokens.delta { json!({ "delta": true }) } else { json!(true) };
+                provider["full"] =
+                    if tokens.delta { json!({ "delta": true }) } else { json!(true) };
             }
             if tokens.range {
                 provider["range"] = json!(true);

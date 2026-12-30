@@ -3,9 +3,10 @@
 use std::path::PathBuf;
 
 use lsp_types::{
-    CodeLens, CompletionItemKind, DocumentHighlight, DocumentHighlightKind, DocumentLink, DocumentSymbol,
-    FoldingRange, FoldingRangeKind, Hover, HoverContents, InlayHint, InlayHintKind,
-    InlayHintLabel, InlayHintTooltip, Location, MarkupContent, MarkupKind, SymbolInformation, SymbolKind, TextEdit,
+    CodeLens, CompletionItemKind, DocumentHighlight, DocumentHighlightKind, DocumentLink,
+    DocumentSymbol, FoldingRange, FoldingRangeKind, Hover, HoverContents, InlayHint, InlayHintKind,
+    InlayHintLabel, InlayHintTooltip, Location, MarkupContent, MarkupKind, SymbolInformation,
+    SymbolKind, TextEdit,
 };
 use serde_json::{Value, json};
 
@@ -60,7 +61,9 @@ pub fn protocol_kinds(kind: DeclKind) -> (SymbolKind, CompletionItemKind) {
         DeclKind::Enum => (Symbol::ENUM, Item::ENUM),
         DeclKind::Trait => (Symbol::INTERFACE, Item::INTERFACE),
         DeclKind::TypeAlias => (Symbol::CLASS, Item::CLASS),
-        DeclKind::Global | DeclKind::Parameter | DeclKind::Local => (Symbol::VARIABLE, Item::VARIABLE),
+        DeclKind::Global | DeclKind::Parameter | DeclKind::Local => {
+            (Symbol::VARIABLE, Item::VARIABLE)
+        }
         DeclKind::Constant => (Symbol::CONSTANT, Item::CONSTANT),
         DeclKind::Field => (Symbol::FIELD, Item::FIELD),
         DeclKind::Variant => (Symbol::ENUM_MEMBER, Item::ENUM_MEMBER),
@@ -101,11 +104,10 @@ pub fn documented(decl: &Decl, markdown: bool) -> String {
     let mut prose = Vec::new();
     let mut parameters = Vec::new();
     for line in doc.lines() {
-        let annotation = line
-            .trim_start()
-            .strip_prefix('$')
-            .and_then(|rest| rest.split_once(':'))
-            .and_then(|(number, text)| Some((number.trim().parse::<usize>().ok()?, text.trim())));
+        let annotation =
+            line.trim_start().strip_prefix('$').and_then(|rest| rest.split_once(':')).and_then(
+                |(number, text)| Some((number.trim().parse::<usize>().ok()?, text.trim())),
+            );
         let Some((number, text)) = annotation else {
             prose.push(line.to_string());
             continue;
@@ -115,7 +117,11 @@ pub fn documented(decl: &Decl, markdown: bool) -> String {
             .and_then(|index| decl.parameter_names.get(index))
             .cloned()
             .unwrap_or_else(|| format!("${number}"));
-        parameters.push(if markdown { format!("- `{name}` — {text}") } else { format!("{name}: {text}") });
+        parameters.push(if markdown {
+            format!("- `{name}` — {text}")
+        } else {
+            format!("{name}: {text}")
+        });
     }
     let mut parts = vec![prose.join("\n").trim_end().to_string()];
     if !parameters.is_empty() {
@@ -163,10 +169,8 @@ pub fn description(resolver: &Resolver, target: &Target) -> String {
 
 /// `size 8, align 4` of a struct, or a field with its offset.
 fn placement(resolver: &Resolver, target: &Target) -> Option<String> {
-    let location = crate::analysis::Location {
-        path: target.file.path.clone(),
-        span: target.decl().name_span,
-    };
+    let location =
+        crate::analysis::Location { path: target.file.path.clone(), span: target.decl().name_span };
     let placement = resolver.analysis().placements.get(&location)?;
     let offset = placement.offset.map_or_else(String::new, |offset| format!("offset {offset}, "));
     Some(format!("{offset}size {}, align {}", placement.size, placement.align))
@@ -264,11 +268,9 @@ pub fn type_targets(resolver: &Resolver, offset: usize) -> Vec<Target> {
     let target = targets.first();
     // An alias leads to the type it names, other types to themselves.
     let written = match target {
-        Some(target) if target.decl().kind == DeclKind::TypeAlias => target
-            .decl()
-            .signature
-            .split_once('=')
-            .map(|(_, aliased)| base_name(aliased.trim())),
+        Some(target) if target.decl().kind == DeclKind::TypeAlias => {
+            target.decl().signature.split_once('=').map(|(_, aliased)| base_name(aliased.trim()))
+        }
         Some(target) if target.decl().kind.is_type() => Some(target.decl().name.clone()),
         Some(target) if target.decl().kind.is_callable() => None,
         Some(target) => target.decl().type_text.as_deref().map(base_name),
@@ -462,17 +464,24 @@ pub fn rename(
             let file = &resolver.file;
             let hides = |role: &Role| match role {
                 Role::Declaration(decl) => file.index.decls[*decl].container.is_none(),
-                Role::Value { .. } | Role::Type | Role::Macro | Role::Imported { .. } | Role::Local(_) => true,
+                Role::Value { .. }
+                | Role::Type
+                | Role::Macro
+                | Role::Imported { .. }
+                | Role::Local(_) => true,
                 _ => false,
             };
             if let Some(line) = line_using(file, (0, file.text.content.len()), new_name, hides) {
-                return Err(Failure::Refused(format!("`{new_name}` is already used on line {line}")));
+                return Err(Failure::Refused(format!(
+                    "`{new_name}` is already used on line {line}"
+                )));
             }
             let uses = file.index.names.iter().filter(|name| {
                 file.text.slice(name.span) == alias
                     && matches!(name.role, Role::Value { .. } | Role::Type | Role::Imported { .. })
             });
-            let edits = uses.map(|name| TextEdit::new(file.text.range(name.span), new_name.to_string()));
+            let edits =
+                uses.map(|name| TextEdit::new(file.text.range(name.span), new_name.to_string()));
             return Ok(vec![(file.path.clone(), edits.collect())]);
         }
     };
@@ -516,8 +525,7 @@ fn capture(file: &SourceFile, span: Bytes, targets: &[Target], new_name: &str) -
         });
         return taken.then(|| format!("`{new_name}` is already a member of the type"));
     }
-    if let Some((_, local)) =
-        file.index.locals_at(span.0).find(|(_, local)| local.name == new_name)
+    if let Some((_, local)) = file.index.locals_at(span.0).find(|(_, local)| local.name == new_name)
     {
         let line = file.text.position(local.name_span.0).line + 1;
         return Some(format!("`{new_name}` already names a local declared on line {line}"));
@@ -526,15 +534,22 @@ fn capture(file: &SourceFile, span: Bytes, targets: &[Target], new_name: &str) -
     let line = line_using(file, scope, new_name, |role| match role {
         Role::Declaration(decl) => file.index.decls[*decl].container.is_none(),
         Role::Value { .. } | Role::Type | Role::Macro | Role::Imported { .. } => true,
-        Role::Local(decl) => target.scope.is_some()
-            && file.index.decls[*decl].scope.is_some_and(|outer| outer.0 <= scope.0),
+        Role::Local(decl) => {
+            target.scope.is_some()
+                && file.index.decls[*decl].scope.is_some_and(|outer| outer.0 <= scope.0)
+        }
         _ => false,
     })?;
     Some(format!("`{new_name}` is already used on line {line}"))
 }
 
 /// The line of the first use of `name` within `scope` in a role `counts`.
-fn line_using(file: &SourceFile, scope: Bytes, name: &str, counts: impl Fn(&Role) -> bool) -> Option<u32> {
+fn line_using(
+    file: &SourceFile,
+    scope: Bytes,
+    name: &str,
+    counts: impl Fn(&Role) -> bool,
+) -> Option<u32> {
     let is_use = |used: &&Name| {
         file.text.slice(used.span) == name
             && scope.0 <= used.span.0
@@ -580,8 +595,12 @@ pub fn document_symbols(snapshot: &Snapshot, client: &Client, file: &SourceFile)
     let Some(url) = snapshot.url(&file.path) else {
         return json!([]);
     };
-    let symbols: Vec<SymbolInformation> =
-        file.index.outer_in_order().iter().map(|decl| symbol_information(file, &url, decl)).collect();
+    let symbols: Vec<SymbolInformation> = file
+        .index
+        .outer_in_order()
+        .iter()
+        .map(|decl| symbol_information(file, &url, decl))
+        .collect();
     json!(symbols)
 }
 
@@ -610,10 +629,9 @@ fn outline(file: &SourceFile) -> Vec<DocumentSymbol> {
             kind: protocol_kinds(decl.kind).0,
             tags: None,
             deprecated: None,
-            range: file.text.range((
-                decl.span.0.min(decl.name_span.0),
-                decl.span.1.max(decl.name_span.1),
-            )),
+            range: file
+                .text
+                .range((decl.span.0.min(decl.name_span.0), decl.span.1.max(decl.name_span.1))),
             selection_range: file.text.range(decl.name_span),
             children: (!children.is_empty()).then_some(children),
         }
@@ -710,7 +728,11 @@ pub fn resolve_lens(snapshot: &Snapshot, params: Value, cancel: &Cancel) -> Resu
             Some(Location::new(snapshot.url(&file.path)?, file.text.range(span)))
         })
         .collect();
-    let title = if uses.len() == 1 { "1 reference".to_string() } else { format!("{} references", uses.len()) };
+    let title = if uses.len() == 1 {
+        "1 reference".to_string()
+    } else {
+        format!("{} references", uses.len())
+    };
     lens.command = Some(lsp_types::Command {
         title,
         command: "editor.action.showReferences".to_string(),
@@ -720,7 +742,11 @@ pub fn resolve_lens(snapshot: &Snapshot, params: Value, cancel: &Cancel) -> Resu
 }
 
 /// Links from imports to the files they name.
-pub fn document_links(snapshot: &Snapshot, client: &Client, file: &SourceFile) -> Vec<DocumentLink> {
+pub fn document_links(
+    snapshot: &Snapshot,
+    client: &Client,
+    file: &SourceFile,
+) -> Vec<DocumentLink> {
     let mut imports = Imports::new(snapshot);
     file.index
         .imports
@@ -837,7 +863,12 @@ pub fn folding_ranges(client: &Client, file: &SourceFile) -> Vec<FoldingRange> {
             // Keep the closing line visible.
             let end_line = end.line - u32::from(has_closer);
             if start.line < end_line {
-                ranges.push(FoldingRange { start_line: start.line, end_line, kind, ..Default::default() });
+                ranges.push(FoldingRange {
+                    start_line: start.line,
+                    end_line,
+                    kind,
+                    ..Default::default()
+                });
             }
         } else {
             ranges.push(FoldingRange {
@@ -854,8 +885,10 @@ pub fn folding_ranges(client: &Client, file: &SourceFile) -> Vec<FoldingRange> {
     let mut comments: Option<Bytes> = None;
     for token in agc::parser::source_tokens(&text.content) {
         let span = (token.span.start, token.span.end);
-        let is_line_comment =
-            matches!(token.kind, Token::Comment { kind: CommentKind::Line | CommentKind::DocLine, .. });
+        let is_line_comment = matches!(
+            token.kind,
+            Token::Comment { kind: CommentKind::Line | CommentKind::DocLine, .. }
+        );
         if let Some((start, end)) = comments {
             let is_next_line = text.position(span.0).line == text.position(end).line + 1;
             if !(is_line_comment && is_next_line) {
@@ -883,7 +916,9 @@ pub fn folding_ranges(client: &Client, file: &SourceFile) -> Vec<FoldingRange> {
     if let [first, .., last] = file.index.imports.as_slice() {
         fold((first.span.0, last.span.1), Some(FoldingRangeKind::Imports), false);
     }
-    ranges.sort_by_key(|range| (range.start_line, range.start_character, std::cmp::Reverse(range.end_line)));
+    ranges.sort_by_key(|range| {
+        (range.start_line, range.start_character, std::cmp::Reverse(range.end_line))
+    });
     if client.folds_lines_only {
         ranges.dedup_by_key(|range| range.start_line);
     }

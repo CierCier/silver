@@ -234,13 +234,20 @@ fn initialize(
 ) -> Option<(Client, Vec<PathBuf>)> {
     for message in incoming {
         match message {
-            Incoming::Message(Message::Request { id, method, params }) if method == "initialize" => {
+            Incoming::Message(Message::Request { id, method, params })
+                if method == "initialize" =>
+            {
                 let client = Client::from_params(&params);
                 output.result(&id, client.server_capabilities());
                 return Some((client, workspace_roots(&params)));
             }
             Incoming::Message(Message::Request { id, .. }) => {
-                output.error(Some(&id), SERVER_NOT_INITIALIZED, "expected `initialize` first", None);
+                output.error(
+                    Some(&id),
+                    SERVER_NOT_INITIALIZED,
+                    "expected `initialize` first",
+                    None,
+                );
             }
             Incoming::Malformed(malformed) => {
                 output.error(None, malformed.code, malformed.message, None);
@@ -306,8 +313,8 @@ impl Server {
 
     fn message(&mut self, message: Message) -> Option<ExitCode> {
         if self.trace != Trace::Off
-            && let Message::Request { method, params, .. } | Message::Notification { method, params } =
-                &message
+            && let Message::Request { method, params, .. }
+            | Message::Notification { method, params } = &message
         {
             let mut entry = json!({ "message": format!("Received {method}") });
             if self.trace == Trace::Verbose {
@@ -319,7 +326,11 @@ impl Server {
             Message::Request { id, method, params } => self.request(id, &method, params),
             Message::Notification { method, params } => {
                 if method == "exit" {
-                    return Some(if self.is_shut_down { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+                    return Some(if self.is_shut_down {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    });
                 }
                 if !self.is_shut_down {
                     self.notification(&method, params);
@@ -430,8 +441,9 @@ impl Server {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 requests::answer(&snapshot, &client, &method, params, &cancel)
             }));
-            let result = result
-                .unwrap_or_else(|_| Err(Failure::Failed(format!("`{method}` failed unexpectedly"))));
+            let result = result.unwrap_or_else(|_| {
+                Err(Failure::Failed(format!("`{method}` failed unexpectedly")))
+            });
             let _ = events.send(Event::Answered { ticket, result });
         });
     }
@@ -587,7 +599,9 @@ impl Server {
                     }
                 }
             }
-            "workspace/didCreateFiles" | "workspace/didRenameFiles" | "workspace/didDeleteFiles" => {
+            "workspace/didCreateFiles"
+            | "workspace/didRenameFiles"
+            | "workspace/didDeleteFiles" => {
                 let files = params["files"].as_array().into_iter().flatten();
                 let changed: Vec<PathBuf> = files
                     .flat_map(|file| ["uri", "oldUri", "newUri"].map(|key| file[key].clone()))
@@ -616,7 +630,8 @@ impl Server {
     fn initialized(&mut self) {
         if self.client.telemetry {
             let version = env!("CARGO_PKG_VERSION");
-            self.output.notify("telemetry/event", json!({ "event": "startup", "version": version }));
+            self.output
+                .notify("telemetry/event", json!({ "event": "startup", "version": version }));
         }
         if self.snapshot.roots.is_empty() && self.client.has_folders {
             self.ask("workspace/workspaceFolders", None, Asked::Folders);
@@ -625,8 +640,7 @@ impl Server {
             // Files that are not open change on disk too.
             let watchers = ["**/*.ag", "**/silver.toml"].map(|glob| json!({ "globPattern": glob }));
             let method = "workspace/didChangeWatchedFiles";
-            let registration =
-                json!({ "id": "silver/files", "method": method, "registerOptions": { "watchers": watchers } });
+            let registration = json!({ "id": "silver/files", "method": method, "registerOptions": { "watchers": watchers } });
             let params = json!({ "registrations": [registration] });
             self.ask("client/registerCapability", Some(params), Asked::Watchers);
         }
@@ -708,7 +722,8 @@ impl Server {
 
     fn store(&mut self, url: Url, version: i32, text: Text) {
         let path = path_of(&url);
-        let is_unchanged = self.snapshot.file(&path).is_some_and(|file| file.text.content == text.content);
+        let is_unchanged =
+            self.snapshot.file(&path).is_some_and(|file| file.text.content == text.content);
         if !is_unchanged {
             self.runtime.remove(&path);
         }
@@ -832,7 +847,10 @@ impl Server {
                     // The first scan may be over already.
                     if self.snapshot.is_preloaded() {
                         self.is_index_progress_open = false;
-                        self.progress(&json!(INDEX_TOKEN), json!({ "kind": "report", "message": "Done" }));
+                        self.progress(
+                            &json!(INDEX_TOKEN),
+                            json!({ "kind": "report", "message": "Done" }),
+                        );
                         self.progress(&json!(INDEX_TOKEN), json!({ "kind": "end" }));
                     }
                 }
@@ -1026,7 +1044,9 @@ impl Server {
         let mut waiting = Vec::new();
         for pull in std::mem::take(&mut self.pulls) {
             let result = match &pull.wants {
-                Wanted::Document { path, previous } => self.document_report(path, previous.as_deref()),
+                Wanted::Document { path, previous } => {
+                    self.document_report(path, previous.as_deref())
+                }
                 Wanted::Workspace { previous } => self.workspace_report(previous),
             };
             let Some(result) = result else {

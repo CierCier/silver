@@ -32,7 +32,9 @@ pub fn atomic_intrinsic(name: &str) -> Option<(&str, Option<PrimitiveType>)> {
         _ => return None,
     };
     let supported = match op {
-        "load" | "store" | "exchange" | "fetch_sub" | "cmpxchg" => matches!(element, P::I8 | P::I32 | P::I64),
+        "load" | "store" | "exchange" | "fetch_sub" | "cmpxchg" => {
+            matches!(element, P::I8 | P::I32 | P::I64)
+        }
         "fetch_add" => true,
         "fetch_min" | "fetch_max" => element != P::I8,
         _ => false,

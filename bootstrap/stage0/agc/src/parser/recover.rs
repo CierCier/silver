@@ -6,7 +6,9 @@
 //! statement or item around each error and keeps the rest. It never invents
 //! code: each node it returns covers source text as written.
 
-use crate::lexer::{self, LexError, LexErrorCompat, LexToken, Token, lex_as_written, lex_with_source};
+use crate::lexer::{
+    self, LexError, LexErrorCompat, LexToken, Token, lex_as_written, lex_with_source,
+};
 use crate::parser::ast::Program;
 use crate::parser::{Names, Parser};
 
@@ -89,9 +91,7 @@ fn lex_recovering(source: &str, file: u32, lex: Lex) -> Vec<LexToken> {
             _ => error.span.start,
         };
         let start = floor_char_boundary(&text, start.min(text.len()));
-        let end = text[start..]
-            .find('\n')
-            .map_or(text.len(), |newline| start + newline);
+        let end = text[start..].find('\n').map_or(text.len(), |newline| start + newline);
         if text[start..end].trim().is_empty() {
             return Vec::new();
         }
@@ -170,7 +170,8 @@ fn close(item: &[LexToken]) -> Vec<LexToken> {
         push(Token::LeftBrace);
         push(Token::RightBrace);
     }
-    let mut is_statement = !matches!(last.kind, Token::Semicolon | Token::LeftBrace | Token::RightBrace);
+    let mut is_statement =
+        !matches!(last.kind, Token::Semicolon | Token::LeftBrace | Token::RightBrace);
     for kind in open.iter().rev() {
         match kind {
             Token::LeftBrace => {
@@ -239,17 +240,16 @@ fn split_items(tokens: &[LexToken]) -> Vec<&[LexToken]> {
 /// The token range of the innermost statement around byte offset `at`, or
 /// `None` when the offset is not inside a block.
 fn statement_around(tokens: &[LexToken], at: usize) -> Option<(usize, usize)> {
-    let error = tokens
-        .iter()
-        .position(|token| token.span.end > at)
-        .unwrap_or(tokens.len().checked_sub(1)?);
+    let error =
+        tokens.iter().position(|token| token.span.end > at).unwrap_or(tokens.len().checked_sub(1)?);
     let mut depth = 0usize;
     let mut start = None;
     for index in (0..error).rev() {
         match tokens[index].kind {
             // `if (c) { .. }` on the lines before is its own statement.
             Token::RightBrace
-                if depth == 0 && tokens[index + 1].span.start_line > tokens[index].span.end_line =>
+                if depth == 0
+                    && tokens[index + 1].span.start_line > tokens[index].span.end_line =>
             {
                 start = Some(index + 1);
                 break;
@@ -333,7 +333,8 @@ mod tests {
 
     #[test]
     fn a_broken_statement_costs_only_itself() {
-        let source = "i32 a() {\n    i32 x = 1;\n    x.;\n    return x;\n}\ni32 b() { return 2; }\n";
+        let source =
+            "i32 a() {\n    i32 x = 1;\n    x.;\n    return x;\n}\ni32 b() { return 2; }\n";
         assert_eq!(functions(source), [("a".to_string(), 2), ("b".to_string(), 1)]);
     }
 
@@ -363,7 +364,8 @@ mod tests {
 
     #[test]
     fn an_unterminated_string_keeps_the_items_around_it() {
-        let source = "i32 a() { return 1; }\nvoid s() {\n    str t = \"open;\n}\ni32 b() { return 2; }\n";
+        let source =
+            "i32 a() { return 1; }\nvoid s() {\n    str t = \"open;\n}\ni32 b() { return 2; }\n";
         let names: Vec<String> = functions(source).into_iter().map(|(name, _)| name).collect();
         assert!(names.contains(&"a".to_string()) && names.contains(&"b".to_string()), "{names:?}");
     }
