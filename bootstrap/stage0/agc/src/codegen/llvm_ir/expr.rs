@@ -856,9 +856,33 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let source_ty = self
                     .recorded_expr_type(expression)
                     .unwrap_or_else(|| (**cast_target).clone());
-                let inner = self.emit_const_value_for_type(expression, &source_ty)?;
                 let cast_llvm = self.lower_basic_type(cast_target)?;
-                self.const_cast_value_for_ast_type(inner, cast_target, cast_llvm, &expr.span)?
+                if let BasicTypeEnum::FloatType(ft) = cast_llvm
+                    && let Some(shape) = self.const_int_shape(&source_ty)
+                    && let Some(val) = fold_const_int(self, expression, shape)
+                {
+                    let decimal = if shape.unsigned {
+                        ((val as u128) & shape.mask()).to_string()
+                    } else {
+                        shape.wrap(val).to_string()
+                    };
+                    // Decimal integer strings are always valid LLVM float literals.
+                    unsafe { ft.const_float_from_string(&decimal) }.as_basic_value_enum()
+                } else if let BasicTypeEnum::IntType(int_ty) = cast_llvm
+                    && let Some(src_shape) = self.const_int_shape(&source_ty)
+                    && let Some(dst_shape) = self.const_int_shape(cast_target)
+                    && let Some(val) = fold_const_int(self, expression, src_shape)
+                {
+                    let extended = if src_shape.unsigned {
+                        ((val as u128) & src_shape.mask()) as i128
+                    } else {
+                        src_shape.wrap(val)
+                    };
+                    Self::const_int_with_shape(int_ty, extended, dst_shape)
+                } else {
+                    let inner = self.emit_const_value_for_type(expression, &source_ty)?;
+                    self.const_cast_value_for_ast_type(inner, cast_target, cast_llvm, &expr.span)?
+                }
             }
             ast::ExpressionKind::Initializer { items } => {
                 return self.emit_const_initializer_value(items, target_type, &expr.span);

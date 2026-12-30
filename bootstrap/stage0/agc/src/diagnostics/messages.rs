@@ -1174,8 +1174,18 @@ pub fn lossy_conversion_note(from: impl Display, to: impl Display, reason: &str)
     format!("; implicit conversion from {from} to {to} is not allowed because {reason}, write `({to})value`")
 }
 
-pub fn enum_integer_conversion_note(to: impl Display) -> String {
-    format!("; enums and integers convert only explicitly, write `({to})value`")
+pub fn checked_conversion_note(from: impl Display, to: impl Display, reason: &str) -> String {
+    format!(
+        "; implicit conversion from {from} to {to} is not allowed because {reason}, use `{to}(value)` (which returns a `Result`)"
+    )
+}
+
+pub fn enum_integer_conversion_note(to: impl Display, to_is_enum: bool) -> String {
+    if to_is_enum {
+        format!("; enums and integers convert only explicitly, use `{to}(value)` (which returns a `Result`)")
+    } else {
+        format!("; enums and integers convert only explicitly, write `({to})value`")
+    }
 }
 
 pub fn integer_literal_not_exact(negated: bool, magnitude: u128, ty: impl Display) -> String {

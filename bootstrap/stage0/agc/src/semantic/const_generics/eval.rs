@@ -167,7 +167,8 @@ impl Value {
         let Some(target) = expected else {
             return Ok(self);
         };
-        if key(target) != key(&self.ty) {
+        let same_type = key(target) == key(&self.ty);
+        if !same_type {
             let (K::Primitive(from), K::Primitive(to)) =
                 (self.ty.kind.as_ref(), target.kind.as_ref())
             else {
@@ -249,7 +250,10 @@ impl Value {
             (Data::Scalar(L::Integer(n)), _) => {
                 let shape =
                     ConstIntShape::primitive(target).ok_or_else(|| error(span, msg::CONVERSION))?;
-                if !explicit && (shape.wrap(*n) != *n || shape.unsigned && *n < 0) {
+                // A value already typed as `u128` stores values >= 2^127 as
+                // negative `i128` bit patterns, which are already in range.
+                let already_u128 = same_type && shape.unsigned && shape.bits == 128;
+                if !explicit && !already_u128 && (shape.wrap(*n) != *n || shape.unsigned && *n < 0) {
                     return fail(span, msg::RANGE);
                 }
                 *n = shape.wrap(*n);

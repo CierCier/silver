@@ -4171,7 +4171,7 @@ impl TypeChecker {
         }
     }
 
-    fn is_unchecked_domain_cast(&self, from: &Type, to: &Type) -> bool {
+    pub(super) fn is_unchecked_domain_cast(&self, from: &Type, to: &Type) -> bool {
         if from == to
             || matches!(from, Type::Unknown)
             || from
@@ -5550,9 +5550,12 @@ impl TypeChecker {
             if from == to {
                 return String::new();
             }
-            return msg::enum_integer_conversion_note(to);
+            return msg::enum_integer_conversion_note(to, is_enum(to));
         }
         match Self::scalar_conversion_loss(&from_p, &to_p) {
+            Some(Some(reason)) if matches!(to_p, ast::PrimitiveType::Char) => {
+                msg::checked_conversion_note(from, to, reason)
+            }
             Some(Some(reason)) => msg::lossy_conversion_note(from, to, reason),
             _ => String::new(),
         }
@@ -7155,7 +7158,7 @@ impl TypeChecker {
             .register_named(&[name.to_string()], TypeLayout::known(bytes, bytes));
     }
 
-    fn enum_backing_type(&self, ty: &Type) -> Option<ast::PrimitiveType> {
+    pub(super) fn enum_backing_type(&self, ty: &Type) -> Option<ast::PrimitiveType> {
         match ty {
             Type::Primitive(primitive) => Some(primitive.clone()),
             Type::Named { path, .. } if path.len() == 1 => self
@@ -7453,7 +7456,8 @@ mod tests {
     /// The errors of the calls in `program`.
     fn call_errors(program: &ast::Program) -> Vec<String> {
         let methods = crate::semantic::methods::MethodTemplates::new(program.items.iter());
-        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods).err();
+        let checker = TypeChecker::new();
+        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods, &checker).err();
         errors.into_iter().flatten().map(|error| error.message).collect()
     }
 

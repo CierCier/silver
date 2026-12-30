@@ -6,6 +6,11 @@ const u8 GLOBAL_U8_HI = (u8)999.0;
 const u8 GLOBAL_U8_LO = (u8)-5.5;
 const i8 GLOBAL_I8_HI = (i8)999.0;
 const i8 GLOBAL_I8_LO = (i8)-999.0;
+const u32 GLOBAL_U32_MAX = 4294967295;
+const f64 GLOBAL_U32_AS_F64 = (f64)GLOBAL_U32_MAX;
+const i64 GLOBAL_U32_AS_I64 = (i64)GLOBAL_U32_MAX;
+const i32 GLOBAL_NEG_ONE = -1;
+const u64 GLOBAL_NEG_AS_U64 = (u64)GLOBAL_NEG_ONE;
 
 f64 id_f64(f64 x) { return x; }
 f32 id_f32(f32 x) { return x; }
@@ -64,6 +69,8 @@ i32 main() {
     u8 c_big = comptime (u8)999.0;
     if (c_hi != 2147483647 || c_lo != -2147483648 || c_neg != 0 || c_big != 255) { return 24; }
     if (GLOBAL_U8_HI != 255 || GLOBAL_U8_LO != 0 || GLOBAL_I8_HI != 127 || GLOBAL_I8_LO != -128) { return 25; }
+    if (GLOBAL_U32_AS_F64 != 4294967295.0 || GLOBAL_U32_AS_I64 != 4294967295) { return 26; }
+    if (GLOBAL_NEG_AS_U64 != 18446744073709551615) { return 27; }
 
     return 0;
 }

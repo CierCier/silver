@@ -300,7 +300,13 @@ fn explicit_scalar_casts_follow_ordinary_conversions() {
         r#"
 bool flag<const bool B>(){return B;}
 i64 extent<const i64 N>(){return N;}
-void run(){ flag<(bool)2>(); flag<true>(); extent<(i64)3.75>(); extent<3>(); extent<(i64)true>(); extent<1>(); }
+u128 wide<const u128 N>(){return N;}
+void run(){
+    flag<(bool)2>(); flag<true>();
+    extent<(i64)3.75>(); extent<3>(); extent<(i64)true>(); extent<1>();
+    wide<(u128)(100000000000000000000.0 * 100000000000000000000.0)>();
+    wide<(u128)(-1)>();
+}
 "#,
     )
     .unwrap();
@@ -313,6 +319,8 @@ void run(){ flag<(bool)2>(); flag<true>(); extent<(i64)3.75>(); extent<3>(); ext
     assert_eq!(instances("flag__"), 1);
     // 3.75 truncates to 3, and true converts to 1.
     assert_eq!(instances("extent__"), 2);
+    // Saturating float-to-u128 matches u128::MAX in a const generic argument.
+    assert_eq!(instances("wide__"), 1);
 }
 
 #[test]

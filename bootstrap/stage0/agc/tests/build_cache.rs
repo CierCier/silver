@@ -2481,3 +2481,59 @@ fn an_imported_struct_keeps_its_alignment() {
         }
     }
 }
+
+#[test]
+fn imported_domain_casts_match_source_and_binary_modules() {
+    let project = Project::new("imported-domain-casts");
+    project.write(
+        "helper.ag",
+        r#"enum Tone { Low = 1; High = 2; }
+struct Glyph { u8 byte; }
+impl Glyph {
+    cast char(Glyph self) { return self.byte; }
+    cast Tone(Glyph self) { return self.byte > 65 ? Tone.High : Tone.Low; }
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+i32 main() {
+    Glyph g = { .byte = 66 };
+    char ch = (char)g;
+    Tone tone = (Tone)g;
+    if (ch != 'B' || tone != Tone.High) { return 1; }
+    return 0;
+}
+"#,
+    );
+    // Run twice with the cache so the second build imports helper from its binary `.agm`.
+    for _ in 0..2 {
+        let (build, program) = project.link(&["--no-progress", "--cache-dir", "cache"], "ok");
+        assert_success(&build, "imported user cast to char/enum");
+        assert_exit(&program, 0, "imported user cast to char/enum");
+    }
+
+    // Now test generic `(T)x` against the cached binary module's unit enum.
+    project.write(
+        "main.ag",
+        r#"import helper;
+T forge<T>(i32 x) { return (T)x; }
+i32 main() {
+    Tone bad = forge<Tone>(99);
+    return (i32)bad;
+}
+"#,
+    );
+    let (build, _) = project.link(&["--no-progress", "--cache-dir", "cache"], "bad");
+    assert!(
+        !build.status.success(),
+        "generic cast to imported unit enum should fail:\n{}",
+        text(&build.stderr)
+    );
+    assert!(
+        text(&build.stderr).contains("unchecked cast from i32 to Tone is not allowed"),
+        "expected unchecked domain cast diagnostic, got:\n{}",
+        text(&build.stderr)
+    );
+}
