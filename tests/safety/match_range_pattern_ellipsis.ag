@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: use '..' for an exclusive range or '..=' for an inclusive range, not '...'
+
+i32 main() {
+    i32 n = 3;
+    return match n { 1...5: 1, _: 0 };
+}

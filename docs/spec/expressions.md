@@ -31,7 +31,7 @@ one does not decide the result. `c ? a : b` evaluates one of `a` and `b`.
 | 3 | `*` `/` `%` | Left |
 | 4 | `+` `-` | Left |
 | 5 | `<<` `>>` | Left |
-| 6 | `<` `>` `<=` `>=` `..` | Left |
+| 6 | `<` `>` `<=` `>=` `..` `..=` | Left |
 | 7 | `==` `!=` | Left |
 | 8 | `&` | Left |
 | 9 | `^` | Left |
@@ -364,9 +364,12 @@ same type. A block arm `{ ...; e }` gives its last expression.
 A capitalized name is a variant. `nan` and `inf` are special only as whole arm
 patterns on floating-point scrutinees (they remain ordinary identifiers in
 expressions and are rejected on non-float scrutinees); `-nan` and overflowing
-float pattern literals are compile-time errors. Any other lowercase name is a
-new variable. `0.0` and `-0.0` match the same values (`expr.compare`). There are
-no patterns for alternatives.
+float pattern literals are compile-time errors. Range patterns (`a..b` and
+`a..=b`) match integer types and `char` (plus `char` literals up to `U+00FF` on
+`u8`), accept literals, constants, and runtime expressions as bounds, and reject
+constant ranges that are empty or reversed (`5..5`, `5..1`, `5..=1`). Any other
+lowercase name is a new variable. `0.0` and `-0.0` match the same values
+(`expr.compare`). There are no patterns for alternatives.
 
 **`match.exhaustive`** The arms must cover every value. An arm with a guard does not
 count. An enum is covered when every variant is, and a `bool` when `true` and
@@ -400,6 +403,23 @@ i32 name(i32 n) { return match n { 1: 10, 2: 20 }; }
 i32 main() { return name(7); }
 ```
 
+```silver prints="digit lower dynamic"
+str classify(char c) {
+    return match c { '0'..='9': "digit", 'a'..='z': "lower", _: "other" };
+}
+i32 main() {
+    i32 lo = 10;
+    i32 hi = 20;
+    str span = match 15 { lo..hi: "dynamic", _: "outside" };
+    @println("{} {} {}", classify('7'), classify('m'), span);
+    return 0;
+}
+```
+
+```silver error="empty range pattern"
+i32 main() { return match 3 { 5..1: 1, _: 0 }; }
+```
+
 **`match.move`** Naming a payload borrows or copies it. `Variant(move a)` takes it
 out, and the matched value is then moved from.
 
@@ -420,17 +440,34 @@ whose first part must declare a variable. `break;` leaves the innermost loop and
 `continue;` starts its next turn. Loops have no labels.
 
 **`stmt.for-in`** `for x in e { ... }` calls `into_iter` on `e`, then `next` until it
-gives `None`. `a..b` counts from `a` up to but not including `b`. An array, or a
-tuple with elements of one type, gives its elements.
-`for [a, b] in e` takes each element apart. `for const x in e` makes `x` constant.
+gives `None`. `a..b` counts over an integer type or `char` from `a` up to but
+not including `b`, and `a..=b` counts through `b` (including the maximum of its
+type without wrapping). `char` ranges skip the Unicode surrogates
+(`U+D800`..=`U+DFFF`). A `for` range whose constant bounds have `a > b` is a
+compile-time error suggesting `(b..a).reverse()` or `(b..=a).reverse()`; runtime
+bounds with `a > b` run zero times. Outside a direct `for` header, `a..b` and
+`a..=b` produce copyable `Range<T>` and `RangeInclusive<T>` values from
+`std.range` (imported automatically) with `.reverse()`, `.contains(v)`,
+`.is_empty()`, and `Iterator` methods. An array, or a tuple with elements of
+one type, gives its elements. `for [a, b] in e` takes each element apart.
+`for const x in e` makes `x` constant.
 
-```silver prints="0 1 2 a1 b2"
+```silver prints="0 1 2 0 1 2 3 3 2 1 a1 b2"
 for i in 0..3 { @print("{} ", i); }
+for i in 0..=3 { @print("{} ", i); }
+for i in (1..=3).reverse() { @print("{} ", i); }
 [str, i32] pairs[2] = { ["a", 1], ["b", 2] };
 for [name, n] in pairs { @print("{}{} ", name, n); }
 ```
 
-Tests: `iterate_*`
+```silver error="(1..5).reverse()"
+i32 main() {
+    for i in 5..1 { @println("{}", i); }
+    return 0;
+}
+```
+
+Tests: `iterate_*`, `range_for_*`, `range_user_type`
 
 **`stmt.defer`** `defer s;` or `defer { ... }` runs when the enclosing block is left, by
 any route. Several run in reverse order. `return e;` evaluates `e` first. A

@@ -385,9 +385,7 @@ impl VisitMut for MacroContext<'_> {
             ExpressionKind::Match { expression, arms } => {
                 self.expression(expression);
                 for arm in arms {
-                    if let Some(guard) = &mut arm.guard {
-                        self.expression(guard);
-                    }
+                    arm.tests_mut().for_each(|test| self.expression(test));
                     self.expect(&mut arm.body, expected.clone());
                 }
             }
@@ -476,7 +474,12 @@ fn tag_pattern_expansion(pattern: &mut ast::Pattern, expansion: u32) {
                 tag_pattern_expansion(p, expansion);
             }
         }
-        PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+        PatternKind::Literal(_)
+        | PatternKind::Wildcard
+        | PatternKind::NegativeInteger(_)
+        | PatternKind::Nan
+        | PatternKind::Inf { .. }
+        | PatternKind::Range { .. } => {}
     }
 }
 
@@ -549,7 +552,12 @@ impl RemapExpansion {
                     self.remap_pattern(p);
                 }
             }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+            PatternKind::Literal(_)
+            | PatternKind::Wildcard
+            | PatternKind::NegativeInteger(_)
+            | PatternKind::Nan
+            | PatternKind::Inf { .. }
+            | PatternKind::Range { .. } => {}
         }
     }
 }
@@ -879,7 +887,12 @@ impl Substitution<'_> {
             PatternKind::Enum { data, .. } => {
                 data.iter().for_each(|data| self.bind_pattern(data));
             }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+            PatternKind::Literal(_)
+            | PatternKind::Wildcard
+            | PatternKind::NegativeInteger(_)
+            | PatternKind::Nan
+            | PatternKind::Inf { .. }
+            | PatternKind::Range { .. } => {}
         }
     }
 
@@ -998,6 +1011,10 @@ impl VisitMut for Substitution<'_> {
                 self.expression(expression);
                 for arm in arms {
                     let mut scope = self.clone();
+                    if let PatternKind::Range { start, end, .. } = &mut arm.pattern.kind {
+                        scope.expression(start);
+                        scope.expression(end);
+                    }
                     scope.bind_pattern(&arm.pattern);
                     arm.guard.iter_mut().for_each(|guard| scope.expression(guard));
                     scope.expression(&mut arm.body);

@@ -2439,11 +2439,20 @@ impl<'a> Walker<'a> {
         let ty = self.ty(scrutinee);
         let mut merged = State::default();
         for arm in arms {
+            for bound in arm.pattern.bounds() {
+                self.effects(state, bound);
+            }
             let mut branch = state.clone();
             self.push_scope();
             self.bind_pattern(&mut branch, &arm.pattern, &ty, &roots);
             if let Some(guard) = &arm.guard {
                 self.effects(&mut branch, guard);
+                // If the guard returns false, control falls through to later
+                // arms after leaving this arm's pattern-binding scope, keeping
+                // any drops or writes the guard performed.
+                let mut missed = branch.clone();
+                self.exit_scopes(&mut missed, self.scopes.len() - 1);
+                state.join(&missed);
             }
             self.eval(&mut branch, &arm.body, out);
             self.pop_scope(&mut branch);

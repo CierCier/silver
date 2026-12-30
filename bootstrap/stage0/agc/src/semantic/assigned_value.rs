@@ -55,7 +55,7 @@ impl<'a> AssignedValues<'a> {
             E::Match { expression, arms } => {
                 self.expression(expression);
                 for arm in arms {
-                    arm.guard.iter().for_each(|guard| self.expression(guard));
+                    arm.tests().for_each(|test| self.expression(test));
                     self.value(&arm.body, is_used);
                 }
             }

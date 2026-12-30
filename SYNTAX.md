@@ -1072,7 +1072,7 @@ literals are not supported.
 | Bitwise | `&`, `\|`, `^`, `<<`, `>>` | `(mask & 0xFF) << 4` |
 | Comparison | `==`, `!=`, `<`, `>`, `<=`, `>=` | `x >= 0 && x < length` |
 | Logical | `&&`, `\|\|` | `is_valid && !is_expired` |
-| Range | `..` | `0..10` |
+| Range | `..`, `..=` | `0..10`, `0..=10` |
 
 
 Numeric literal operands can take their type from context. For example,
@@ -1478,10 +1478,28 @@ for (i32 i = 0; i < 10; i += 1) {   // C-style for
     @println("i = {}", i);
 }
 
+for i in 0..10 {                     // exclusive range: 0..9
+    @println("i = {}", i);
+}
+
+for i in 0..=10 {                    // inclusive range: 0..10
+    @println("i = {}", i);
+}
+
+for i in (0..=10).reverse() {        // countdown: 10..0 (via std.range)
+    @println("i = {}", i);
+}
+
 for item in container {              // for-in (lowers to IntoIterator+Iterator)
     @println("item = {}", item);
 }
 ```
+
+Outside a direct `for` header, `a..b` and `a..=b` produce copyable `Range<T>`
+and `RangeInclusive<T>` values from `std.range` (imported automatically), with
+`.reverse()`, `.contains(v)`, `.is_empty()`, and full `Iterator` adapter support.
+A `for` loop with reversed constant bounds (like `for i in 5..1`) is a
+compile-time error suggesting `.reverse()`.
 
 #### Match
 
@@ -1509,6 +1527,12 @@ nested tuples and `_` wildcards (`Some([a, b])`, `Some([[a, b], _])`, `[x, y]`).
 Non-Copy tuple payloads require `move` on the tuple as a whole (`Some(move [a, b])`;
 per-element `Some([move a, move b])` is rejected). Guards are not supported on
 tuple-destructuring arms.
+
+Range patterns (`a..b` exclusive and `a..=b` inclusive) match integer types and
+`char` (and `char` literals up to `U+00FF` on `u8`) in both `match` and `if let`.
+Bounds may be literals, constants, or runtime expressions (`0..10`, `'a'..='z'`,
+`lo..=hi`); empty or reversed constant range patterns (`5..5`, `5..1`, `5..=1`)
+are compile-time errors.
 
 A multi-statement match-arm block yields its final expression when that
 expression omits a trailing `;`:
@@ -1614,7 +1638,7 @@ The order is C's:
 | 3 | `*` `/` `%` | Left-to-Right |
 | 4 | `+` `-` | Left-to-Right |
 | 5 | `<<` `>>` | Left-to-Right |
-| 6 | `<` `>` `<=` `>=` `..` | Left-to-Right |
+| 6 | `<` `>` `<=` `>=` `..` `..=` | Left-to-Right |
 | 7 | `==` `!=` | Left-to-Right |
 | 8 | `&` (bitwise) | Left-to-Right |
 | 9 | `^` | Left-to-Right |
@@ -1624,7 +1648,7 @@ The order is C's:
 | 13 | `? :` `v ? fallback` `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | Right-to-Left |
 
 `flags & mask == 0` therefore means `flags & (mask == 0)`, which is a type error.
-Write `(flags & mask) == 0`. There is no `::` or `..=` operator.
+Write `(flags & mask) == 0`. There is no `::` operator.
 
 ---
 

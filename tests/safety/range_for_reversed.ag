@@ -1,0 +1,35 @@
+// safety: compile-fail
+// error: range_for_reversed.ag:24:14
+// error: range `5..1` is empty: its start is greater than its end; to count down, use `(1..5).reverse()`
+// error: range_for_reversed.ag:25:14
+// error: to count down, use `(1..=5).reverse()`
+// error: range_for_reversed.ag:26:14
+// error: to count down, use `('a'..'z').reverse()`
+// error: range_for_reversed.ag:27:14
+// error: to count down, use `('a'..='z').reverse()`
+// error: range_for_reversed.ag:28:14
+// error: to count down, use `(LOW..HIGH).reverse()`
+// error: range_for_reversed.ag:29:14
+// error: range `u128.max..=0` is empty
+// error: range_for_reversed.ag:30:14
+// error: range `0..=-1` is empty
+// error: range_for_reversed.ag:33:14
+// error: to count down, use `(1..=TOP).reverse()`
+//
+// A `for` over constant bounds that are the wrong way round never runs.
+const i32 HIGH = 9;
+const i32 LOW = 3;
+
+i32 main() {
+    for i in 5..1 {}
+    for i in 5..=1 {}
+    for c in 'z'..'a' {}
+    for c in 'z'..='a' {}
+    for i in HIGH..LOW {}
+    for i in u128.max..=0 {}
+    for i in 0..=-1 {}
+    // The const of this block, not a global one.
+    const i32 TOP = 4;
+    for i in TOP..=1 {}
+    return 0;
+}

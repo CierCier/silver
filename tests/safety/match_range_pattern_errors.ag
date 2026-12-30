@@ -1,0 +1,47 @@
+// safety: compile-fail
+// error: range pattern requires an integer or char scrutinee, found 'f64'
+// error: range pattern requires an integer or char scrutinee, found 'bool'
+// error: range pattern requires an integer or char scrutinee, found 'str'
+// error: range pattern requires an integer or char scrutinee, found 'Color'
+// error: range pattern requires an integer or char scrutinee, found 'Point'
+// error: integer literal 300 does not fit in type u8
+// error: integer literal -1 does not fit in type u8
+// error: char pattern U+0100 can never match a u8 scrutinee
+// error: range pattern bounds cannot mix char and integer values
+// error: range pattern bound type 'f64' does not match scrutinee type 'i32'
+// error: range pattern bound type 'i32' does not match scrutinee type 'char'
+// error: a payload pattern must be a name, `_` or `[...]`
+
+enum Color { Red; Blue; }
+enum Boxed { Val(i32); Empty; }
+struct Point { i32 x; }
+
+i32 main() {
+    f64 f = 1.5;
+    i32 a = match f { 0.0..=2.0: 1, _: 0 };
+    bool flag = true;
+    i32 b = match flag { false..=true: 1, _: 0 };
+    str s = "hi";
+    i32 c = match s { "a".."z": 1, _: 0 };
+    Color col = Color.Red;
+    i32 d = match col { 0..=1: 1, _: 0 };
+    Point pt = { .x = 1 };
+    if let 0..=1 = pt {}
+
+    u8 byte = (u8)5;
+    i32 e = match byte { 0..=300: 1, _: 0 };
+    i32 g = match byte { -1..=5: 1, _: 0 };
+    i32 h = match byte { 'Ā'..='Ȁ': 1, _: 0 };
+    i32 k = match byte { 'a'..100: 1, _: 0 };
+
+    i32 n = 5;
+    i32 m = match n { 1.0..=2.0: 1, _: 0 };
+
+    char ch = 'a';
+    i32 p = match ch { 97..=122: 1, _: 0 };
+
+    Boxed bx = Boxed.Val(3);
+    i32 q = match bx { Val(0..10): 1, _: 0 };
+
+    return a + b + c + d + e + g + h + k + m + p + q;
+}

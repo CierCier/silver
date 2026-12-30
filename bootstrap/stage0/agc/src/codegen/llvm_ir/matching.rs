@@ -122,6 +122,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .build_conditional_branch(matched, arm_bb, next_bb)?;
                     false
                 }
+                ast::PatternKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                } => {
+                    let matched =
+                        self.emit_match_range_test(&scrutinee, start, end, *inclusive, arm, label)?;
+                    self.builder
+                        .build_conditional_branch(matched, arm_bb, next_bb)?;
+                    false
+                }
                 ast::PatternKind::Enum { .. } => {
                     self.emit_match_enum_arm(&mut scrutinee, arm, arm_bb, next_bb)?;
                     false
@@ -192,6 +203,61 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(self
             .builder
             .build_int_compare(IntPredicate::EQ, value, expected, &name)?)
+    }
+
+    fn emit_match_range_test(
+        &mut self,
+        scrutinee: &Scrutinee<'_, 'ctx>,
+        start: &ast::Expression,
+        end: &ast::Expression,
+        inclusive: bool,
+        arm: &ast::MatchArm,
+        label: &str,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let scrutinee_ty = self.require_expr_type(scrutinee.expression)?;
+        // A bare integer literal scrutinee (`match 15 { lo..hi: ... }`) lowers
+        // as `i64` even when the checker typed it as `i32`; coerce it to its
+        // checked scalar type so both `icmp` operands always share one width.
+        let scrutinee_val = self.cast_expr_to_ast_type(
+            scrutinee.value,
+            Some(scrutinee.expression),
+            &scrutinee_ty,
+            &scrutinee.expression.span,
+        )?;
+        let BasicValueEnum::IntValue(value) = scrutinee_val else {
+            return Err(CodegenError::with_span(
+                "range pattern requires an integer or char scrutinee",
+                arm.pattern.span,
+            ));
+        };
+        let unsigned = super::operators::range_is_unsigned(&scrutinee_ty);
+        let (start_int, end_int) = self.emit_range_bounds(start, end, &scrutinee_ty)?;
+        let lower_pred = if unsigned {
+            IntPredicate::UGE
+        } else {
+            IntPredicate::SGE
+        };
+        let upper_pred = match (unsigned, inclusive) {
+            (true, true) => IntPredicate::ULE,
+            (true, false) => IntPredicate::ULT,
+            (false, true) => IntPredicate::SLE,
+            (false, false) => IntPredicate::SLT,
+        };
+        let ge_start = self.builder.build_int_compare(
+            lower_pred,
+            value,
+            start_int,
+            &format!("{label}.range.lo"),
+        )?;
+        let upper_ok = self.builder.build_int_compare(
+            upper_pred,
+            value,
+            end_int,
+            &format!("{label}.range.hi"),
+        )?;
+        Ok(self
+            .builder
+            .build_and(ge_start, upper_ok, &format!("{label}.range"))?)
     }
 
     fn emit_match_literal_test(

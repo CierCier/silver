@@ -37,6 +37,15 @@ impl TypeChecker {
                 .entry(((span.file, span.start, span.end, span.expansion), function.clone()))
                 .or_insert_with(|| scrutinee_ty.to_ast());
         }
+        if scrutinee_ty != Type::Unknown
+            && !is_integer(&scrutinee_ty)
+            && let Some(arm) = arms
+                .iter()
+                .find(|arm| matches!(arm.pattern.kind, ast::PatternKind::Range { .. }))
+        {
+            self.error(msg::range_pattern_non_ordered_scrutinee(&scrutinee_ty), arm.pattern.span);
+            return self.check_unmatched_arms(arms);
+        }
         // The shared value keeps owning a locked scrutinee's payload.
         let locked = reads_locked_value(expression);
         // A non-enum type with `__eq(&self, str) -> bool` (`Slice<u8>`,
@@ -175,6 +184,15 @@ impl TypeChecker {
                 (_, ast::PatternKind::Inf { negative }) => {
                     let shown = if *negative { "-inf" } else { "inf" };
                     self.error(msg::float_pattern_on_non_float(shown, &scrutinee_ty), arm.pattern.span);
+                }
+                (
+                    Scrutinee::Value(primitive),
+                    ast::PatternKind::Range { start, end, .. },
+                ) if is_integer(&Type::Primitive(primitive.clone())) => {
+                    self.check_range_pattern(primitive, start, end, &scrutinee_ty, arm.pattern.span);
+                }
+                (_, ast::PatternKind::Range { .. }) => {
+                    self.error(msg::range_pattern_non_ordered_scrutinee(&scrutinee_ty), arm.pattern.span);
                 }
                 (Scrutinee::Enum(name, _), _) => self.error(
                     format!(
@@ -352,6 +370,58 @@ impl TypeChecker {
             self.error(format!("match pattern type does not match scrutinee type {scrutinee_ty}"), span);
         } else if !Self::const_value_fits(primitive, value) {
             self.error(msg::pattern_does_not_fit(&value.to_string(), scrutinee_ty), span);
+        }
+    }
+
+    fn check_range_pattern(
+        &mut self,
+        primitive: &ast::PrimitiveType,
+        start: &ast::Expression,
+        end: &ast::Expression,
+        scrutinee_ty: &Type,
+        span: Span,
+    ) {
+        use ast::PrimitiveType as P;
+        let start_char = matches!(start.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Char(_)));
+        let end_char = matches!(end.kind.as_ref(), ast::ExpressionKind::Literal(ast::Literal::Char(_)));
+        if *primitive == P::U8 && start_char != end_char {
+            self.error(msg::RANGE_PATTERN_MIXED_CHAR, span);
+        }
+        for bound in [start, end] {
+            if let ast::ExpressionKind::Literal(ast::Literal::Char(ch)) = bound.kind.as_ref() {
+                if *primitive == P::U8 {
+                    if u32::from(*ch) > 0xFF {
+                        self.error(msg::char_pattern_outside_byte(*ch), bound.span);
+                    }
+                    self.check_expr(bound, None);
+                    continue;
+                }
+                if *primitive == P::Char {
+                    self.check_expr(bound, Some(scrutinee_ty));
+                    continue;
+                }
+                self.check_expr(bound, None);
+                self.error(msg::range_pattern_bound_mismatch("char", scrutinee_ty), bound.span);
+                continue;
+            }
+            // Reject bare integer literals on a `char` scrutinee rather than
+            // letting them adopt `char`.
+            let expected = if *primitive == P::Char && Self::is_integer_literal_tree(bound) {
+                None
+            } else {
+                Some(scrutinee_ty)
+            };
+            let ty = self.check_expr(bound, expected);
+            if ty == Type::Unknown || ty == *scrutinee_ty {
+                continue;
+            }
+            let lossless_int = *primitive != P::Char
+                && ty != Type::Primitive(P::Char)
+                && is_integer(&ty)
+                && self.is_implicitly_castable(&ty, scrutinee_ty);
+            if !lossless_int {
+                self.error(msg::range_pattern_bound_mismatch(&ty, scrutinee_ty), bound.span);
+            }
         }
     }
 }

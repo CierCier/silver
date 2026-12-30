@@ -147,6 +147,7 @@ pub enum Token {
     Comma,
     Dot,
     DotDot,
+    DotDotEq,
     DotDotDot,
     Colon,
     DoubleColon,
@@ -516,7 +517,9 @@ impl Lexer {
             '~' => Token::BitwiseNot,
 
             // Operators that might be compound
-            '.' if self.match_char('.') => self.choose([('.', Token::DotDotDot)], Token::DotDot),
+            '.' if self.match_char('.') => {
+                self.choose([('.', Token::DotDotDot), ('=', Token::DotDotEq)], Token::DotDot)
+            }
             '.' => Token::Dot,
             '+' => self.choose([('+', Token::Increment), ('=', Token::PlusAssign)], Token::Plus),
             '-' => self.choose([('-', Token::Decrement), ('=', Token::MinusAssign)], Token::Minus),

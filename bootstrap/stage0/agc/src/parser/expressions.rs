@@ -108,6 +108,7 @@ impl<'t> Parser<'t> {
             Token::LessEqual => (Op::LessEqual, 7),
             Token::GreaterEqual => (Op::GreaterEqual, 7),
             Token::DotDot => (Op::Range, 7),
+            Token::DotDotEq => (Op::RangeInclusive, 7),
             Token::Plus => (Op::Add, 9),
             Token::Minus => (Op::Subtract, 9),
             Token::Star => (Op::Multiply, 10),
@@ -139,7 +140,7 @@ impl<'t> Parser<'t> {
         Ok(left)
     }
 
-    fn unary(&mut self) -> Result<Expression, ParseError> {
+    pub(super) fn unary(&mut self) -> Result<Expression, ParseError> {
         self.prefixed()
     }
 

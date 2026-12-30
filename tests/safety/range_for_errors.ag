@@ -1,0 +1,31 @@
+// safety: compile-fail
+// error: range_for_errors.ag:22:14
+// error: range bounds must be integers or chars, got f64 and f64
+// error: range_for_errors.ag:23:14
+// error: range bounds must be integers or chars, got bool and bool
+// error: range_for_errors.ag:24:14
+// error: range bounds must be integers or chars, got str and str
+// error: range_for_errors.ag:25:14
+// error: range bounds must be integers or chars, got Color and Color
+// error: range_for_errors.ag:26:14
+// error: range bounds must be the same type, got i32 and u8
+// error: range_for_errors.ag:27:13
+// error: range bounds must be integers or chars, got i32* and i32*
+// error: range_for_errors.ag:29:13
+// error: range bounds must be the same type, got char and u8
+//
+// The bounds of a range are two integers of one type, or two chars.
+enum Color { Red; Blue; }
+
+i32 main() {
+    i32 n = 5;
+    for x in 1.0..2.0 {}
+    for x in false..=true {}
+    for x in "a".."z" {}
+    for x in Color.Red..Color.Blue {}
+    for x in n..(u8)9 {}
+    let p = (i32*)&n..=(i32*)&n;
+    char letter = 'a';
+    let c = letter..(u8)9;
+    return 0;
+}

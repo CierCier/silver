@@ -96,6 +96,7 @@ asm         = "asm" "(" STRING { STRING } [ "," "[" [ expr { "," expr } ] "]" [ 
 match       = "match" expr "{" arms "}" .
 arms        = { pattern [ "," expr ] ":" ( expr | block ) [ "," ] } .
 pattern     = "_" | LITERAL | NAME | "move" NAME | [ "move" ] tuple_pattern
+            | unary ( ".." | "..=" ) unary
             | [ NAME "." ] NAME [ "(" pattern { "," pattern } ")" ] .
 tuple_pattern = "[" ( NAME | "_" | tuple_pattern ) { "," ... } "]" .
 ```

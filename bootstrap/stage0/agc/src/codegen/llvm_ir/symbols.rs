@@ -876,6 +876,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Binary { left, operator, right } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
+                } else if operator.is_range() {
+                    self.recorded_expr_type(expr)
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
                     if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
@@ -1880,6 +1882,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The checker's type of the bounds of a range: an integer type or `char`.
+    pub(crate) fn recorded_range_type(&self, expr: &ast::Expression) -> Option<ast::Type> {
+        self.recorded_integer_type(expr).or_else(|| {
+            let is_char = |ty: &ast::Type| *ty.kind == ast::TypeKind::Primitive(ast::PrimitiveType::Char);
+            expr.ty.get().filter(is_char)
+        })
+    }
+
     fn ensure_recorded_type(&mut self, ty: &ast::Type) {
         match ty.kind.as_ref() {
             ast::TypeKind::Named(named) => {
@@ -2021,6 +2031,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Binary { left, operator, right } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
+                } else if operator.is_range() {
+                    self.recorded_expr_type(expr)
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
                     if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {

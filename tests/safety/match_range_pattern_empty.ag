@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: empty range pattern `5..5` matches nothing; use `5..=5` or `5`
+// error: empty range pattern `5..1`: start is greater than end; swap the bounds to `1..5`
+// error: empty range pattern `5..=1`: start is greater than end; swap the bounds to `1..=5`
+// error: empty range pattern `'z'..='a'`: start is greater than end; swap the bounds to `'a'..='z'`
+// error: empty range pattern `20..=10`: start is greater than end; swap the bounds to `10..=20`
+
+const i32 HIGH = 20;
+const i32 LOW = 10;
+
+i32 main() {
+    i32 n = 3;
+    i32 a = match n { 5..5: 1, _: 0 };
+    i32 b = match n { 5..1: 1, _: 0 };
+    i32 c = match n { 5..=1: 1, _: 0 };
+    char ch = 'm';
+    i32 d = match ch { 'z'..='a': 1, _: 0 };
+    i32 e = match n { HIGH..=LOW: 1, _: 0 };
+    return a + b + c + d + e;
+}

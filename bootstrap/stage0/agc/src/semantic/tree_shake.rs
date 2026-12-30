@@ -345,12 +345,17 @@ impl NameCollector {
             }
             // A string pattern may compare through a type's `__eq(&self, str)`.
             PatternKind::Literal(Literal::String(_)) => self.add("__eq"),
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+            PatternKind::Literal(_)
+            | PatternKind::Wildcard
+            | PatternKind::NegativeInteger(_)
+            | PatternKind::Nan
+            | PatternKind::Inf { .. }
+            | PatternKind::Range { .. } => {}
         }
     }
 }
 
-/// The methods an operator may call.
+/// The methods an operator may call, or the type of the value it builds.
 fn binary_operator_methods(operator: &BinaryOperator) -> &'static [&'static str] {
     use BinaryOperator as Op;
     match operator {
@@ -370,6 +375,8 @@ fn binary_operator_methods(operator: &BinaryOperator) -> &'static [&'static str]
         Op::BitwiseXor | Op::BitwiseXorAssign => &["__bitxor"],
         Op::LeftShift | Op::LeftShiftAssign => &["__shl"],
         Op::RightShift | Op::RightShiftAssign => &["__shr"],
+        Op::Range => &["Range"],
+        Op::RangeInclusive => &["RangeInclusive"],
         _ => &[],
     }
 }

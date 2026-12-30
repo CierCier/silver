@@ -1,0 +1,15 @@
+// safety: run-pass
+//
+// A const argument may leave a `for` range empty or reversed: the body is
+// written for every argument.
+i64 from<const i64 LO, const i64 HI>() {
+    i64 n = 0;
+    for i in LO..HI { n += 1; }
+    for i in LO..=HI { n += 1; }
+    return n;
+}
+
+i32 main() {
+    if (from<0, 3>() != 7 || from<3, 0>() != 0 || from<2, 2>() != 1) { return 1; }
+    return 0;
+}

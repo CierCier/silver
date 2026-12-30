@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+import std.mem.vec;
+
+i64 read(&i64 item) { return *item; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(3);
+    &i64 hi = &v[0];
+    v.push(4);
+    i64 x = 1;
+    if let 0..read(hi) = x { return 1; }
+    return 0;
+}

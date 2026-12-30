@@ -1,0 +1,3 @@
+// safety: compile-fail
+// error: expected upper bound after '..' in range pattern
+i32 main() { return match 2 { 0..: 0, _: 1 }; }

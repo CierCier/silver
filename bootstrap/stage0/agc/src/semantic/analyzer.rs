@@ -432,6 +432,10 @@ impl Analyzer {
                     self.bind_pattern(inner);
                 }
             }
+            ast::PatternKind::Range { start, end, .. } => {
+                self.expression(start);
+                self.expression(end);
+            }
             ast::PatternKind::Literal(_)
             | ast::PatternKind::NegativeInteger(_)
             | ast::PatternKind::Nan

@@ -1,3 +1,4 @@
+use inkwell::IntPredicate;
 use inkwell::module::Linkage;
 use inkwell::targets::TargetData;
 use inkwell::types::{AnyType, BasicTypeEnum};
@@ -8,46 +9,11 @@ use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::entry::synthetic;
 use crate::codegen::llvm_ir::function_abi::PassMode;
 use crate::codegen::llvm_ir::generate::passed_type;
+use crate::codegen::llvm_ir::operators::range_is_unsigned;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::types::Type;
-
-/// A range over this type compares its bounds unsigned.
-fn range_is_unsigned(ty: &ast::Type) -> bool {
-    matches!(
-        ty.kind.as_ref(),
-        ast::TypeKind::Primitive(
-            ast::PrimitiveType::U8
-                | ast::PrimitiveType::U16
-                | ast::PrimitiveType::U32
-                | ast::PrimitiveType::U64
-                | ast::PrimitiveType::U128
-                | ast::PrimitiveType::Char
-        )
-    )
-}
-
-/// An integer AST type whose width is the width of an emitted literal.
-/// Used when a range bound has no recorded integer type, so the loop
-/// slot and later loads still agree.
-fn emitted_integer_type(value: BasicValueEnum<'_>, span: Span) -> Option<ast::Type> {
-    let BasicTypeEnum::IntType(int_ty) = value.get_type() else {
-        return None;
-    };
-    let primitive = match int_ty.get_bit_width() {
-        8 => ast::PrimitiveType::I8,
-        16 => ast::PrimitiveType::I16,
-        32 => ast::PrimitiveType::I32,
-        64 => ast::PrimitiveType::I64,
-        128 => ast::PrimitiveType::I128,
-        _ => return None,
-    };
-    Some(ast::Type {
-        kind: Box::new(ast::TypeKind::Primitive(primitive)),
-        span,
-    })
-}
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// How a backtrace reads an argument of type `ty`, as `BtArg::size` says. An
@@ -489,37 +455,28 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .ok_or_else(|| CodegenError::new("no active function for for-in statement"))?;
 
         match iterable.kind.as_ref() {
-            ast::ExpressionKind::Binary {
-                left,
-                operator: ast::BinaryOperator::Range,
-                right,
-            } => {
+            ast::ExpressionKind::Binary { left, operator, right } if operator.is_range() => {
                 self.push_scope();
-                let start_val = self.emit_expression_value(left)?;
-                let end_val = self.emit_expression_value(right)?;
                 // The shape walk types every integer literal as `i32`. The
                 // checker types a range by the bounds' natural width, and
                 // the slot, the end bound, and loads of the loop variable
                 // all use that type. `for n in 4294967296..4294967297` is
                 // an `i64` slot that used to be read back as `i32`.
                 let ast_ty = self
-                    .recorded_integer_type(iterable)
-                    .or_else(|| self.recorded_integer_type(left))
-                    .or_else(|| emitted_integer_type(start_val, left.span))
+                    .recorded_range_type(iterable)
+                    .or_else(|| self.recorded_range_type(left))
                     .ok_or_else(|| {
                         CodegenError::with_span(
                             "internal compiler error: no resolved integer type for this range",
                             *span,
                         )
                     })?;
-                let start_val =
-                    self.cast_expr_to_ast_type(start_val, Some(left), &ast_ty, &left.span)?;
-                let end_val =
-                    self.cast_expr_to_ast_type(end_val, Some(right), &ast_ty, &right.span)?;
+                let (start, end) = self.emit_range_bounds(left, right, &ast_ty)?;
+                let inclusive = *operator == ast::BinaryOperator::RangeInclusive;
 
-                let llvm_ty = start_val.get_type();
-                let i_ptr = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
-                self.builder.build_store(i_ptr, start_val)?;
+                let int_ty = start.get_type();
+                let i_ptr = self.create_entry_alloca(function, &binding.name, int_ty.into())?;
+                self.builder.build_store(i_ptr, start)?;
                 self.declare_local(&binding.name, i_ptr, ast_ty.clone(), is_mutable, false);
                 self.emit_debug_variable(&binding.name, &ast_ty, span, i_ptr, None)?;
 
@@ -528,47 +485,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let incr_bb = self.context.append_basic_block(function, "forin.incr");
                 let end_bb = self.context.append_basic_block(function, "forin.end");
 
+                // An unsigned range compared with a signed `slt` reads `200u8`
+                // as `-56`, so `200..100` runs instead of being empty.
+                let (runs, is_last) = match (range_is_unsigned(&ast_ty), inclusive) {
+                    (true, false) => (IntPredicate::ULT, IntPredicate::UGE),
+                    (true, true) => (IntPredicate::ULE, IntPredicate::UGE),
+                    (false, false) => (IntPredicate::SLT, IntPredicate::SGE),
+                    (false, true) => (IntPredicate::SLE, IntPredicate::SGE),
+                };
                 self.builder.build_unconditional_branch(cond_bb)?;
-
                 self.builder.position_at_end(cond_bb);
-                let i_val_raw = self.builder.build_load(llvm_ty, i_ptr, &binding.name)?;
-                let unsigned_range = range_is_unsigned(&ast_ty);
-                let (i_val, end_val) = match (i_val_raw, end_val) {
-                    (BasicValueEnum::IntValue(iv), BasicValueEnum::IntValue(ev)) => {
-                        let iv_ty = iv.get_type();
-                        let ev_ty = ev.get_type();
-                        let iv_width = iv_ty.get_bit_width();
-                        let ev_width = ev_ty.get_bit_width();
-                        let ev = if iv_width > ev_width {
-                            let extended = if unsigned_range {
-                                self.builder.build_int_z_extend(ev, iv_ty, "forin.end.cast")
-                            } else {
-                                self.builder.build_int_s_extend(ev, iv_ty, "forin.end.cast")
-                            };
-                            extended?
-                        } else if iv_width < ev_width {
-                            self.builder
-                                .build_int_truncate(ev, iv_ty, "forin.end.cast")?
-                        } else {
-                            ev
-                        };
-                        (iv, ev)
-                    }
-                    _ => return Err(CodegenError::new("for-in range loop requires integer type")),
-                };
-                // The bounds now have the checker's width. An unsigned range
-                // compared with a signed `slt` reads `200u8` as `-56`, so
-                // `200..100` runs instead of being empty.
-                let predicate = if unsigned_range {
-                    inkwell::IntPredicate::ULT
-                } else {
-                    inkwell::IntPredicate::SLT
-                };
-                let is_slt =
-                    self.builder
-                        .build_int_compare(predicate, i_val, end_val, "forin.cmp")?;
-                self.builder
-                    .build_conditional_branch(is_slt, body_bb, end_bb)?;
+                let i = self.builder.build_load(int_ty, i_ptr, &binding.name)?.into_int_value();
+                let in_range = self.builder.build_int_compare(runs, i, end, "forin.cmp")?;
+                self.builder.build_conditional_branch(in_range, body_bb, end_bb)?;
 
                 self.loop_stack.push((end_bb, incr_bb));
                 self.loop_defers_base.push(self.defers.len());
@@ -578,16 +507,30 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 self.branch_if_open(incr_bb)?;
                 self.builder.position_at_end(incr_bb);
-
-                let i_val2_raw = self.builder.build_load(llvm_ty, i_ptr, &binding.name)?;
-                let i_val2 = match i_val2_raw {
-                    BasicValueEnum::IntValue(iv) => iv,
-                    _ => return Err(CodegenError::new("for-in range loop requires integer type")),
-                };
-                let one = i_val2.get_type().const_int(1, false);
-                let next = self.builder.build_int_add(i_val2, one, "forin.incr")?;
+                let i = self.builder.build_load(int_ty, i_ptr, &binding.name)?.into_int_value();
+                if inclusive {
+                    // The end may be the highest value of its type, so the
+                    // loop ends before a step could wrap around.
+                    let step_bb = self.context.append_basic_block(function, "forin.step");
+                    let last = self.builder.build_int_compare(is_last, i, end, "forin.last")?;
+                    self.builder.build_conditional_branch(last, end_bb, step_bb)?;
+                    self.builder.position_at_end(step_bb);
+                }
+                let mut next = self.builder.build_int_add(i, int_ty.const_int(1, false), "forin.incr")?;
+                if *ast_ty.kind == ast::TypeKind::Primitive(ast::PrimitiveType::Char) {
+                    // The surrogates between these two are not chars.
+                    let gap = self.builder.build_int_compare(
+                        IntPredicate::EQ,
+                        i,
+                        int_ty.const_int(0xD7FF, false),
+                        "forin.gap",
+                    )?;
+                    next = self
+                        .builder
+                        .build_select(gap, int_ty.const_int(0xE000, false), next, "forin.char")?
+                        .into_int_value();
+                }
                 self.builder.build_store(i_ptr, next)?;
-
                 self.builder.build_unconditional_branch(cond_bb)?;
                 self.loop_stack.pop();
 
@@ -750,9 +693,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Copies a `for` loop's iterable into a hidden local, calls `into_iter`
-    /// on it, and for a by-value loop over a direct local marks the source
-    /// consumed: its drop flags are cleared and its storage zeroed, since the
-    /// iterator now owns the container's buffers.
+    /// on it, and for a by-value loop over a direct local that owns something
+    /// marks the source consumed: its drop flags are cleared and its storage
+    /// zeroed, since the iterator now owns the container's buffers.
     fn emit_consuming_into_iter(
         &mut self,
         function: FunctionValue<'ctx>,
@@ -778,6 +721,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         );
         let iterable_ptr = self.create_entry_alloca(function, iterable_name, iterable_llvm_ty)?;
         self.store_value(iterable_ptr, iterable_val)?;
+        let owns = self.type_needs_drop_glue(&iterable_ast_ty, &mut Vec::new())?;
         self.declare_local(iterable_name, iterable_ptr, iterable_ast_ty, true, false);
 
         let dummy_span = Span::default();
@@ -792,8 +736,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.emit_recorded_method_call(methods, &iterable_expr, into_iter_ident, &[], false, span)?;
 
         // Consuming containers become empty after transferring their
-        // storage. Pointer receivers copy a borrow and remain usable.
-        if by_value && !iterable_is_indirect {
+        // storage. A pointer receiver copies a borrow, and a value that owns
+        // nothing, such as a `Range`, is itself copied: both remain usable.
+        if by_value && !iterable_is_indirect && owns {
             if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
                 if let Some(orig_ptr) = self.lookup_variable(&ident.name).map(|v| v.ptr) {
                     let zero = iterable_llvm_ty.const_zero();
