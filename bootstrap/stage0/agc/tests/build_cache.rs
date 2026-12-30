@@ -1587,6 +1587,21 @@ i32 main() {
     }
 }
 
+/// The build output of the working directory is one of the places searched.
+#[test]
+fn agsm_is_found_under_the_name_of_an_executable_here() {
+    let project = Project::new("agsm-name");
+    project.write("tiny.submodule.toml", "name = \"tiny\"\nincludes = [\"tiny.h\"]\n");
+    project.write("main.ag", "import tiny;\ni32 main() { return 0; }\n");
+    let name = format!("target/debug/agsm{}", std::env::consts::EXE_SUFFIX);
+    std::fs::create_dir_all(project.path("target/debug")).unwrap();
+    std::fs::copy(&project.compiler, project.path(&name)).unwrap();
+    let output = agc(&project, &["check", "main.ag", "--no-cache"]).output().unwrap();
+    let stderr = text(&output.stderr);
+    // Either the copy above or a real `agsm` ran: there is no `tiny.h`.
+    assert!(!output.status.success() && stderr.contains("agsm build failed"), "{stderr}");
+}
+
 #[test]
 fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
     let project = Project::new("imported-overload");

@@ -353,7 +353,7 @@ fn find_agsm_binary() -> Option<PathBuf> {
         .into_iter()
         .chain(built)
         .chain(path.iter().flat_map(std::env::split_paths))
-        .map(|dir| dir.join("agsm"))
+        .map(|dir| dir.join(format!("agsm{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
 }
 
