@@ -434,8 +434,9 @@ A reference to an array or tuple works the same way: `a[1]`, `a.len()` and
 
 An array or tuple field of a `#[packed]` struct may be unaligned, so it
 cannot be sliced, borrowed with `&`, or used as a method receiver. Copy it
-to a local first. For the same reason a `#[packed]` struct cannot hold a struct
-marked `#[align(n)]`, only a pointer to one.
+to a local first. For the same reason `#[packed]` and `#[align(n)]` cannot be
+combined on one struct, and a `#[packed]` struct cannot hold a struct marked
+`#[align(n)]` in place, only a pointer to one.
 
 A slice view, and an iterator or struct holding one, borrows the storage it
 views. The compiler rejects a view that outlives that storage: returning or
@@ -826,8 +827,9 @@ Supported linkage specs: `"C"`, `"Silver"`, `"system"`, `"Rust"`, `"cdecl"`,
 
 C string parameters use `const u8*` (or `str`): Silver's `char` is a 32-bit
 codepoint, so `char*` addresses `char` values and cannot alias a byte buffer.
-The C ABI is unchanged — both spellings are pointers — but a Silver call
-passes a `str` only to a `const u8*` parameter.
+The C ABI is unchanged — both spellings are pointers — and a `str` converts
+implicitly to `const u8*` or `u8*` (prefer `const u8*` in C declarations for
+read-only strings).
 
 Indirect C function values and C callback signatures currently support `void`
 results, 32/64-bit integers, `f32`/`f64`, 32-bit `char`, borrowed `str`,

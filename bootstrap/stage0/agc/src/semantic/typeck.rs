@@ -8165,6 +8165,30 @@ mod tests {
     }
 
     #[test]
+    fn str_converts_implicitly_with_byte_pointers() {
+        let ok = "void take_mut(u8* p) {}\n\
+                  void take_const(const u8* p) {}\n\
+                  void take_str(str s) {}\n\
+                  T take_gen_ptr<T>(u8* p, T x) { return x; }\n\
+                  T take_gen_str<T>(str s, T x) { return x; }\n\
+                  struct Box<T> { T value; }\n\
+                  impl Box<str> { i32 tag() { return 1; } }\n\
+                  impl Box<u8*> { i32 tag() { return 2; } }\n\
+                  i32 f(str s, u8* p) {\n\
+                      u8* a = s;\n\
+                      const u8* b = s;\n\
+                      str c = p;\n\
+                      take_mut(s);\n\
+                      take_const(s);\n\
+                      take_str(p);\n\
+                      i32 x = take_gen_ptr(s, 1);\n\
+                      i32 y = take_gen_str(p, 2);\n\
+                      return x + y + Box<u8*>.tag() + Box<str>.tag();\n\
+                  }\n";
+        assert!(type_errors_in(ok).is_empty(), "{:?}", type_errors_in(ok));
+    }
+
+    #[test]
     fn rejects_large_recursive_generic_types_and_accepts_large_nonrecursive_ones() {
         let tail = vec!["u8"; 510].join(", ");
         let recursive = format!("struct Id<T> {{ T held; }}\nstruct R {{ Id<[R, {tail}]> f; }}\n");

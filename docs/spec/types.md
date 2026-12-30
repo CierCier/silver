@@ -158,6 +158,25 @@ i32 main() {
 }
 ```
 
+**`type.packed-align`** `#[packed]` and `#[align(n)]` are not compatible: a
+struct cannot carry both, and a `#[packed]` struct cannot hold a struct marked
+`#[align(n)]` in place (only a pointer to one).
+
+```silver error="packed and align cannot be combined"
+#[packed]
+#[align(16)]
+struct Both { u8 a; }
+i32 main() { return 0; }
+```
+
+```silver error="packed struct 'Bad' cannot hold Aligned"
+#[align(16)]
+struct Aligned { u8 a; }
+#[packed]
+struct Bad { u8 tag; Aligned value; }
+i32 main() { return 0; }
+```
+
 Tests: `struct_align_*`
 
 **`type.size`** `@size(x)` and `@align(x)` give the size and alignment in bytes of a
@@ -234,6 +253,16 @@ i32 main() {
 ```
 
 Tests: `reference_argument_*`, `cast_implicit_*`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
+
+**`conv.str`** Because `str` is a byte pointer internally, it converts on its
+own to and from byte pointers (`u8*`, `const u8*`, `i8*`, `const i8*`). Writing
+through a pointer obtained from a `str` remains forbidden (`type.str`).
+
+```silver prints="65"
+str s = "A";
+u8* p = s;
+@println("{}", p[0]);
+```
 
 **`conv.operands`** When an operator has operands of two number types, both
 convert to the type that holds all values of both. If neither type does, it is
