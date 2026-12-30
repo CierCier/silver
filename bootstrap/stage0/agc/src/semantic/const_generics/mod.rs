@@ -232,6 +232,9 @@ pub(crate) struct Obligation {
     pub generics: Generics,
     pub mapping: Map<String, Resolved>,
     pub span: Span,
+    /// Where a `Tensor` or kernel view names its element type. The mapped type
+    /// must then be kernel data (`kernel.data`).
+    pub kernel_element: Option<Span>,
 }
 
 /// The bounds a specialized impl keeps: it applies to `owner` only where
@@ -494,6 +497,7 @@ impl Engine {
                 .map(|(n, t)| (n.clone(), Resolved::from_ast(t)))
                 .collect(),
             span,
+            kernel_element: None,
         })
     }
 

@@ -60,6 +60,14 @@ pub fn non_ascii_character(found: char) -> String {
     )
 }
 
+pub fn kernel_element(element: impl Display, reason: &str) -> String {
+    format!("tensor elements must be pointer-free `Copy` data, but `{element}` is not: {reason}")
+}
+
+pub fn kernel_uniform(reason: &str) -> String {
+    format!("#[kernel] invalid uniform type: {reason}")
+}
+
 pub fn reference_carrier_expected() -> &'static str {
     "internal reference requires a data pointer and initialization-state capability"
 }

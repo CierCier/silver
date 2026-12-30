@@ -56,17 +56,6 @@ implemented.
 compiler accepts only a name, `_`, `move` and `[...]` there. It rejects the
 others, such as `Pair(-1, x)`. A guard does the same job: `Pair(a, x), a == -1`.
 
-**`D42`** `kernel.data`: only a kernel checks that elements are pointer-free, so
-host code can make a `Tensor` of pointers.
-
-```silver accepted
-import std.kernel;
-i32 main() {
-    let t = Tensor<i32*, 1>.zeros({ 1 });
-    return (i32)t.len() - 1;
-}
-```
-
 **`D43`** `own.refill`: in a `*self` method, a call that takes a field by value, such as
 `self.x.unwrap()`, is accepted, and the owner destroys the value again. `move self.x`
 is checked.

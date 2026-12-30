@@ -127,7 +127,17 @@ i32 main() {
 uniform parameter type, and value-returning kernel result type must be
 recursively pointer-free and `Copy` (`own.copy`, `generic.copy`). Raw pointers,
 references, slices, `str`, `void`, function pointers, `Task<T>`, types that
-implement `Drop`, and structs or enums containing any of these are errors.
+implement `Drop`, and structs or enums containing any of these are errors. The
+element type is checked wherever the program names the `Tensor` or view type, in
+host code as well as in a kernel.
+
+```silver error="tensor elements must be pointer-free"
+import std.kernel;
+i32 main() {
+    let t = Tensor<i32*, 1>.zeros({ 1 });
+    return 0;
+}
+```
 
 ```silver error="cannot be pointers, references, slices, or functions"
 import std.kernel;

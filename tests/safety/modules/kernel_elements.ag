@@ -1,0 +1,5 @@
+private struct HiddenNumber { i32 n; }
+private struct HiddenPointer { i32* p; }
+
+struct PlainElement { private HiddenNumber hidden; }
+struct PointerElement { private HiddenPointer hidden; }
