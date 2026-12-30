@@ -2906,6 +2906,7 @@ i32 main() {
 }
 
 #[test]
+#[cfg(target_os = "linux")] // `-fsanitize` needs a Linux host.
 fn optimized_sanitized_kernels_keep_their_locals_apart() {
     let project = KernelProject::new("sanitized");
     let source = r#"
@@ -3681,10 +3682,14 @@ KernelBackend make_backend(MockCtx* ctx) {
     return b;
 }
 
-i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, i64 tag) {
-    MockCtx ctx = { .tag = tag };
-    KernelBackend backend = make_backend(&ctx);
-    Device dev = Device.borrowed_backend(&backend);
+// Read-only while the workers run.
+#[safe]
+struct SharedBackend {
+    KernelBackend* raw;
+}
+
+i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, SharedBackend backend) {
+    Device dev = Device.borrowed_backend(backend.raw);
     Tensor<i64, 1> out = Tensor<i64, 1>.zeros({ 64 });
     for (i64 iter = 0; iter < 40; iter += 1) {
         void*[3] slots = { (void*)0, (void*)0, (void*)0 };
@@ -3722,11 +3727,19 @@ i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, i64 tag) {
 }
 
 i32 main() {
+    // The tensors free their device memory through the backend that used them
+    // last, so both backends outlive them.
+    MockCtx ctx1 = { .tag = 1 };
+    MockCtx ctx2 = { .tag = 2 };
+    KernelBackend backend1 = make_backend(&ctx1);
+    KernelBackend backend2 = make_backend(&ctx2);
+    SharedBackend shared1 = { .raw = &backend1 };
+    SharedBackend shared2 = { .raw = &backend2 };
     let a = Tensor<i64, 1>.full({ 64 }, 10);
     let b = Tensor<i64, 1>.full({ 64 }, 5);
     // Opposite argument order exercises ascending-address lock ordering.
-    let t1 = launch run_worker(&a, &b, 1);
-    let t2 = launch run_worker(&b, &a, 2);
+    let t1 = launch run_worker(&a, &b, move shared1);
+    let t2 = launch run_worker(&b, &a, move shared2);
     if (wait t1 != 0 || wait t2 != 0) {
         return 1;
     }

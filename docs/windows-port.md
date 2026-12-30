@@ -2,7 +2,7 @@
 
 The compiler builds `x86_64-pc-windows-msvc` programs, natively on Windows and
 cross-compiled from Linux. The CI job `windows-x86_64` builds the compiler on
-Windows and runs the standard library suite. Windows is not a supported release
+Windows, and runs its Rust tests and the standard library suite. Windows is not a supported release
 target: published archives are for Linux.
 
 These parts of std are Linux-only, and `WINDOWS_SKIP` in
@@ -49,7 +49,9 @@ rejected, because there is no link step for them yet.
 
 `-lc` maps to `legacy_stdio_definitions.lib`, and `-lm`, `-lpthread`, `-ldl` and `-lrt`
 to nothing, because the Windows C runtime has their contents. In a `-L` directory a
-dynamic link prefers `<name>.dll.lib` to `<name>.lib`.
+dynamic link prefers `<name>.dll.lib` to `<name>.lib`. The runtime
+has `fabsf` and `hypotf` only as inline functions in `<math.h>`, so the compiler
+defines them in each object that uses them.
 
 ## The runtime
 

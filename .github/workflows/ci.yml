@@ -224,6 +224,9 @@ jobs:
         # aglsp uses Unix process APIs and is not supported on Windows.
         run: cargo build --release --workspace --exclude aglsp
 
+      - name: Run Rust tests
+        run: cargo test --release --workspace --exclude aglsp --no-fail-fast
+
       - name: Run stdlib suite
         run: python tests/run_tests.py --release --no-tui --jobs 4
 
