@@ -694,6 +694,7 @@ impl Engine {
                     if let PatternKind::Range { start, end, .. } = &mut arm.pattern.kind {
                         self.expression(start, &mut branch)?;
                         self.expression(end, &mut branch)?;
+                        prior.escaped.extend(branch.escaped.clone());
                         prior.forget(&writes([], [start.as_ref(), end.as_ref()]));
                     }
                     let mut names = vec![];

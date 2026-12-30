@@ -741,13 +741,16 @@ impl<'a> Checker<'a> {
             E::Match { expression, arms } => {
                 self.consume(expression);
                 let len = self.locals.len();
-                let before = self.exit(len);
+                let mut before = self.exit(len);
                 let mut joined = None;
                 for arm in arms {
+                    self.enter(before);
+                    arm.pattern.bounds().for_each(|bound| self.consume(bound));
+                    before = self.exit(len);
                     self.enter(before.clone());
                     self.scope(arm.span, |checker| {
                         checker.declare_pattern(&arm.pattern, false);
-                        arm.tests().for_each(|test| checker.consume(test));
+                        arm.guard.iter().for_each(|guard| checker.consume(guard));
                         checker.consume(&arm.body);
                     });
                     joined = self.join(joined, self.exit(len));

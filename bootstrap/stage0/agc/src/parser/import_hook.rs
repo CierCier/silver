@@ -170,7 +170,10 @@ impl<'a> FileImportResolverHook<'a> {
         self.lower_program_recursive(program, base_dir)?;
 
         // Before the casts below, so that they see what `std.range` uses.
-        let defines_range = RANGE_TYPES.iter().any(|name| defines_type(&program.items, name) || self.module_defines_type(name));
+        let cfg_set = self.cfg_set();
+        let defines_range = RANGE_TYPES.iter().any(|name| {
+            defines_type(&program.items, name, Some(&cfg_set)) || self.module_defines_type(name)
+        });
         if !defines_range && uses_range(&program.items) {
             let lowered = self.lower_synthesized_import(synthesized_import(&["std", "range"]), base_dir)?;
             program.items.splice(0..0, lowered.items);
@@ -232,7 +235,7 @@ impl<'a> FileImportResolverHook<'a> {
                 || (casts && matches!(*enum_name, "Result" | "CastError"))
                 || (checked_math && matches!(*enum_name, "Result" | "MathError")))
                 && !imports_define_it
-                && !defines_type(&program.items, enum_name)
+                && !defines_type(&program.items, enum_name, Some(&cfg_set))
                 && !self.seen_modules.contains(&module.join("."))
             {
                 post_auto_modules.push(module);
@@ -795,12 +798,19 @@ fn import_label(path: &Path) -> String {
     parts.join(".")
 }
 
-fn defines_type(items: &[ast::Item], name: &str) -> bool {
-    items.iter().any(|item| match &item.kind {
-        ast::ItemKind::Struct(s) => s.name.name == name,
-        ast::ItemKind::Enum(e) => e.name.name == name,
-        ast::ItemKind::TypeAlias(t) => t.name.name == name,
-        _ => false,
+fn defines_type(items: &[ast::Item], name: &str, cfg_set: Option<&crate::cfg::CfgSet>) -> bool {
+    items.iter().any(|item| {
+        if let Some(cfg) = cfg_set
+            && crate::cfg::eval_cfg_attrs(&item.attributes, cfg, &mut Vec::new()) == Some(false)
+        {
+            return false;
+        }
+        match &item.kind {
+            ast::ItemKind::Struct(s) => s.name.name == name,
+            ast::ItemKind::Enum(e) => e.name.name == name,
+            ast::ItemKind::TypeAlias(t) => t.name.name == name,
+            _ => false,
+        }
     })
 }
 
@@ -897,6 +907,20 @@ impl<'a> Visit<'a> for Scan<'_> {
                     }
                 }
             }
+            ast::ItemKind::ExternFunction(func) => {
+                func.signature.parameters.iter().for_each(|p| self.ty(&p.param_type));
+                func.signature.return_type.iter().for_each(|ty| self.ty(ty));
+            }
+            ast::ItemKind::ExternVariable(var) => self.ty(&var.var_type),
+            ast::ItemKind::ExternBlock(block) => {
+                for func in &block.functions {
+                    func.signature.parameters.iter().for_each(|p| self.ty(&p.param_type));
+                    func.signature.return_type.iter().for_each(|ty| self.ty(ty));
+                }
+                for var in &block.variables {
+                    self.ty(&var.var_type);
+                }
+            }
             _ => {}
         }
         walk_item(self, item);
@@ -915,6 +939,13 @@ impl<'a> Visit<'a> for Scan<'_> {
         }
         self.found |= (self.hit)(self.names, expression.kind.as_ref());
         if !self.found {
+            if let ast::ExpressionKind::MacroCall { args, .. } = expression.kind.as_ref() {
+                for arg in args {
+                    if let ast::MacroArg::Type(ty) = arg {
+                        self.ty(ty);
+                    }
+                }
+            }
             walk_expression(self, expression);
         }
     }
@@ -964,6 +995,8 @@ mod tests {
             "void f() { for i in (0..10).reverse() {} }",
             "void f() { for i in 0..3 { g(1..=5); } }",
             "void f(RangeInclusive<i32> r) {}",
+            "extern \"C\" Range<i32> ext_range();",
+            "void f() { let n = @bytes<Range<i32>>(); }",
         ] {
             assert!(uses_range(&items(source)), "{source}");
         }
@@ -973,6 +1006,11 @@ mod tests {
         ] {
             assert!(!uses_range(&items(source)), "{source}");
         }
+        let disabled = items("#[cfg(os.windows)] struct Range { i32 v; }");
+        let linux_cfg = crate::cfg::CfgSet::parse(&["os.linux".to_string()]);
+        assert!(!defines_type(&disabled, "Range", Some(&linux_cfg)));
+        let win_cfg = crate::cfg::CfgSet::parse(&["os.windows".to_string()]);
+        assert!(defines_type(&disabled, "Range", Some(&win_cfg)));
     }
 
     #[test]

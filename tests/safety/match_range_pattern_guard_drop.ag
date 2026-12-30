@@ -1,0 +1,21 @@
+// safety: compile-fail
+// error: this view of 'v' is used after 'v' was moved, dropped or went out of scope
+//
+// A guard that moves/drops an owner and returns false falls through to the next
+// arm, so a later range bound cannot read a view of that owner.
+import std.mem.vec;
+import std.slice;
+
+bool consume(Vec<i64> v) { return false; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(5);
+    Slice<i64> s = v.as_slice();
+    i64 x = 3;
+    return match x {
+        _, consume(move v): 1,
+        0..s[0]: 2,
+        _: 0,
+    };
+}

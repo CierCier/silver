@@ -159,7 +159,17 @@ impl TypeChecker {
         if element == Type::Unknown {
             return Type::Unknown;
         }
-        if !self.struct_defs.get(name).is_some_and(|def| def.type_params.len() == 1 && def.field_order == fields) {
+        let valid_range = self.struct_defs.get(name).is_some_and(|def| {
+            if def.type_params.len() != 1 || def.field_order != fields {
+                return false;
+            }
+            let param = Type::Named { path: vec![def.type_params[0].clone()], generics: Vec::new() };
+            def.fields.get("start") == Some(&param)
+                && def.fields.get("end") == Some(&param)
+                && (fields.len() == 2
+                    || def.fields.get("exhausted") == Some(&Type::Primitive(ast::PrimitiveType::Bool)))
+        });
+        if !valid_range {
             self.error(msg::range_type_missing(name), expr.span);
             return Type::Unknown;
         }
