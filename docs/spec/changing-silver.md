@@ -37,7 +37,7 @@ follows the same steps when a change breaks callers.
    - the alternatives, including doing nothing, and what one or two other
      languages do
 
-   Until it is decided it can sit in [Open questions](open-questions.md). The rule's text
+   Until it is decided it stays in an issue, not in the spec. The rule's text
    must not claim it.
 
 3. **Make one pull request** that has:
@@ -59,8 +59,8 @@ follows the same steps when a change breaks callers.
 - One rule says one thing. If it needs "and also", split it.
 - Say what the program does, not how the compiler does it.
 - Give a changed rule the same ID. Give a different rule a new one.
-- If the compiler is behind, write the rule and add a deviation to
-  [Open questions](open-questions.md). Do not write the bug into the rule.
+- If the compiler is behind, write the rule and track the deviation in an issue.
+  Do not write the bug into the rule.
 
 ## Versions
 

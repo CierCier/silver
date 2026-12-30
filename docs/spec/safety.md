@@ -4,9 +4,8 @@ Silver has no `unsafe` keyword. The compiler finds the operations it cannot prov
 safe, warns about each, and compiles the program.
 
 **`safe.goal`** A program without a warning from `safe.ops` should have no undefined
-behaviour. That is the goal and not yet a guarantee: [Open questions](open-questions.md)
-lists the known holes, and issue
-[#110](https://github.com/CierCier/silver/issues/110) tracks the work.
+behaviour. That is the goal and not yet a guarantee: issue
+[#110](https://github.com/CierCier/silver/issues/110) tracks the remaining work.
 
 ## Traps
 

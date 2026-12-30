@@ -23,8 +23,6 @@ These documents are part of the specification for their own subject:
 is specified separately, in [stdlib contracts](../stdlib-contracts.md).
 
 - [Changing Silver](changing-silver.md) is how a rule gets added, changed or removed.
-- [Open questions](open-questions.md) lists the rules nobody has decided yet, and
-  the places where the compiler does not follow the spec yet.
 
 ## How to read a rule
 
