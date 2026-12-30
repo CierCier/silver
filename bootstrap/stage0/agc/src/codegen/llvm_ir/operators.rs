@@ -525,6 +525,30 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         self.emit_assignment_pre_drop(left, target_ptr, &target_ty)?;
                     }
                 }
+                let value = if let Some(slot_info) = self.promoted_ref_slots.get(&target_ptr).copied()
+                    && let ast::TypeKind::Reference(reference) = target_ty.kind.as_ref()
+                    && reference.is_mutable
+                {
+                    if is_self_assign {
+                        value
+                    } else {
+                        let clean = self.sanitize_escaping_value(value, &target_ty, left.span)?;
+                        let name = match left.kind.as_ref() {
+                            ast::ExpressionKind::Identifier(ident) => ident.name.as_str(),
+                            _ => "ref",
+                        };
+                        self.promote_external_mutable_reference(
+                            clean,
+                            &reference.inner,
+                            name,
+                            left.span,
+                            Some(slot_info),
+                        )?
+                        .0
+                    }
+                } else {
+                    self.sanitize_escaping_value(value, &target_ty, left.span)?
+                };
                 if self.lvalue_is_volatile(left) {
                     self.emit_volatile_store(target_ptr, value)?;
                 } else {

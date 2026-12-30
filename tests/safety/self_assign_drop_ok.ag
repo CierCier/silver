@@ -1,0 +1,198 @@
+// safety: run-pass
+// Assigning a field or `*self` in a `*self` method drops the old live value
+// once and skips dropping parts already dropped, moved, or consumed (D43, D44).
+import std.optional;
+
+i64 log;
+
+struct D { i64 id; }
+impl Drop for D { void drop(*self) { log = log * 10 + self.id; } }
+impl D* {
+    i64 read_ptr(self) { return self.id; }
+}
+impl D {
+    i64 peek_ptr(*self) { return self.read_ptr(); }
+}
+impl D[2] {
+    i64 consume_pair(self) { return self[0].id * 10 + self[1].id; }
+}
+
+struct Pair {
+    D d;
+    Optional<D> opt;
+    D items[2];
+}
+impl Drop for Pair {
+    void drop(*self) {
+        // Overwriting a live field inside `Drop.drop` drops its previous value
+        // once, and the caller's field drop glue then drops the replacement.
+        if (self.d.id == 9) {
+            self.d = { .id = 8 };
+        }
+    }
+}
+
+impl Pair {
+    void set_d(*self, i64 id) {
+        self.d = { .id = id };
+    }
+    void drop_then_set(*self, i64 id) {
+        self.d.drop();
+        self.d = { .id = id };
+    }
+    void maybe_drop_then_set(*self, bool drop_first, i64 id) {
+        if (drop_first) { self.d.drop(); }
+        self.d = { .id = id };
+    }
+    void move_then_set(*self, i64 id) {
+        D _old = move self.d;
+        self.d = { .id = id };
+    }
+    i64 unwrap_and_refill(*self) {
+        D taken = self.opt.unwrap();
+        self.opt = None;
+        return taken.id;
+    }
+    i64 match_move_and_refill(*self) {
+        return match self.opt {
+            Some(move v): {
+                self.opt = None;
+                v.id;
+            },
+            None: 0,
+        };
+    }
+    void set_item(*self, i64 idx, i64 id) {
+        self.items[idx] = { .id = id };
+    }
+    i64 consume_and_refill_items(*self, i64 a, i64 b) {
+        i64 sum = self.items.consume_pair();
+        self.items = { { .id = a }, { .id = b } };
+        return sum;
+    }
+    &mut D set_and_borrow(*self, i64 id) {
+        self.d = { .id = id };
+        return &mut self.d;
+    }
+}
+
+struct Whole { i64 tag; D inner; }
+impl Drop for Whole {
+    void drop(*self) {
+        log = log * 10 + 7;
+        // Modifying a non-Drop field before `*self = ...` inside `Drop.drop`
+        // must not flip the root back to live and infinitely recurse into `drop`.
+        if (self.tag == 99) {
+            self.tag = 0;
+            *self = { .tag = 0, .inner = { .id = 6 } };
+        }
+    }
+}
+impl Whole {
+    void reset(*self, i64 id) {
+        *self = { .tag = 0, .inner = { .id = id } };
+    }
+    void drop_then_reset(*self, i64 id) {
+        self.drop();
+        *self = { .tag = 0, .inner = { .id = id } };
+    }
+}
+
+struct GenericWhole<T> { i64 tag; T extra; D guard; }
+impl<T> Drop for GenericWhole<T> {
+    void drop(*self) {
+        log = log * 10 + 7;
+        if (self.tag == 99) {
+            self.tag = 0;
+            *self = { .tag = 0, .extra = self.extra, .guard = { .id = 6 } };
+        }
+    }
+}
+
+i32 main() {
+    // Direct overwrite in `*self` drops old value once.
+    {
+        Pair p = { .d = { .id = 1 }, .opt = Some({ .id = 2 }), .items = { { .id = 3 }, { .id = 4 } } };
+        p.set_d(5);
+        if (log != 1) { return 1; }
+        log = 0;
+
+        // Drop then assign: must not double-drop 5.
+        p.drop_then_set(6);
+        if (log != 5) { return 2; }
+        log = 0;
+
+        // Conditional drop then assign (both paths drop once).
+        p.maybe_drop_then_set(true, 7);
+        p.maybe_drop_then_set(false, 1);
+        if (log != 67) { return 3; }
+        log = 0;
+
+        // Move then assign: old value drops when `_old` exits, not on overwrite.
+        p.move_then_set(2);
+        if (log != 1) { return 4; }
+        log = 0;
+
+        // Consuming method call + refill: drops `taken` once, never double-drops.
+        if (p.unwrap_and_refill() != 2 || log != 2) { return 5; }
+        log = 0;
+
+        // Match-move on `*self` field + refill.
+        p.opt = Some({ .id = 3 });
+        if (p.match_move_and_refill() != 3 || log != 3) { return 6; }
+        log = 0;
+
+        // Indexed element overwrite drops old element once.
+        p.set_item(1, 5);
+        if (log != 4) { return 7; }
+        log = 0;
+
+        // Consuming an array field by value on `*self` and refilling drops the
+        // old elements once (inside `consume_pair`), not again on refill.
+        if (p.consume_and_refill_items(3, 5) != 35 || log != 35) { return 14; }
+        log = 0;
+
+        // Calling a pointer-owner `self` method inside `*self` copies the raw
+        // pointer without emptying `*self`.
+        if (p.d.peek_ptr() != 2 || log != 0) { return 15; }
+
+        // Returning `&mut self.d` after overwriting must not escape a dangling
+        // tracking pointer.
+        &mut D borrowed = p.set_and_borrow(9);
+        if (log != 2 || borrowed.id != 9) { return 8; }
+        log = 0;
+    }
+    // Exiting scope runs Pair.drop (replaces d=9 with d=8, dropping 9), then
+    // drops fields: d=8, opt=None, items[0]=3, items[1]=5.
+    if (log != 9835) { return 9; }
+    log = 0;
+
+    // Whole `*self` overwrite drops own Drop + fields once; drop + overwrite
+    // does not double-drop; `*self = ...` inside `Drop.drop` does not recurse.
+    {
+        Whole w = { .tag = 0, .inner = { .id = 1 } };
+        w.reset(2);
+        if (log != 71) { return 10; }
+        log = 0;
+        w.drop_then_reset(3);
+        if (log != 72) { return 11; }
+        log = 0;
+    }
+    if (log != 73) { return 12; }
+    log = 0;
+    {
+        Whole _w2 = { .tag = 99, .inner = { .id = 4 } };
+    }
+    // w2.drop logs 7, replaces *self (dropping inner=4 without re-entering drop),
+    // then field drop glue drops replacement inner=6.
+    if (log != 746) { return 13; }
+    log = 0;
+
+    // Generic destructor instantiated lazily must also preserve `is_drop_method`
+    // so `*self = ...` inside `Drop.drop` does not recurse infinitely.
+    {
+        GenericWhole<i64> _gw = { .tag = 99, .extra = 42, .guard = { .id = 4 } };
+    }
+    if (log != 746) { return 16; }
+    return 0;
+}

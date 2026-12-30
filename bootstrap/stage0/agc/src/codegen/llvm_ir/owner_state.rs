@@ -415,11 +415,312 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.build_unconditional_branch(done)?;
         self.builder.position_at_end(tracked);
         let owner = self.borrowed_owner(data, ty, state, span)?;
-        self.emit_owner_cleanup(&owner, 0)?;
+        if self.dropping_self_owner == Some(state) {
+            // Inside `T.drop(*self)`, own destructor is already running: only
+            // clean up live fields so `*self = value` does not recurse.
+            self.drop_remaining_fields(&owner, 0)?;
+        } else {
+            self.emit_owner_cleanup(&owner, 0)?;
+        }
         self.emit_owner_transition(state, false)?;
         self.builder.build_unconditional_branch(done)?;
         self.builder.position_at_end(done);
         Ok(())
+    }
+
+    /// Whether `identifier` is a `*self` or `&mut` binding that move analysis
+    /// marked for local runtime owner tracking.
+    pub(crate) fn is_tracked_borrow(&self, identifier: &ast::Identifier) -> bool {
+        let id = OwnerLocalId {
+            declaration: identifier.span.into(),
+            name: identifier.name.clone(),
+        };
+        self.owner_function
+            .as_ref()
+            .and_then(|fn_id| self.ownership.functions.get(fn_id))
+            .is_some_and(|plan| plan.tracked_borrows.contains(&id))
+    }
+
+    /// Allocates a local stack owner tree initialized from `plan`, returning
+    /// `(storage_ptr, byte_size)`. Does not push a scope-exit defer.
+    fn alloc_local_owner_tree(
+        &mut self,
+        name: &str,
+        plan: &OwnerLocalPlan,
+    ) -> CodegenResult<(PointerValue<'ctx>, u64)> {
+        let node_type = self.owner_node_type();
+        let storage_type = node_type.array_type(plan.nodes.len() as u32);
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::new("owner storage outside a function"))?;
+        let storage = self.create_entry_alloca(
+            function,
+            &format!("{name}.borrowed.owner"),
+            storage_type.into(),
+        )?;
+        let layout = self.module.get_data_layout();
+        let target_data = inkwell::targets::TargetData::create(
+            layout
+                .as_str()
+                .to_str()
+                .map_err(|e| CodegenError::new(e.to_string()))?,
+        );
+        let size = target_data.get_abi_size(&storage_type);
+        self.local_borrowed_owners.push((storage, size));
+        Ok((storage, size))
+    }
+
+    /// Attaches a local stack owner tree to a `*self` parameter slot so
+    /// overwrites (`self.f = v`, `*self = v`) drop live old values and skip
+    /// already-dropped/moved parts. Inside `Drop.drop`, the root node starts
+    /// partial/uninit so its own destructor is not re-entered while its fields
+    /// stay live.
+    pub(crate) fn register_borrowed_self_owner(
+        &mut self,
+        identifier: &ast::Identifier,
+        inner_ty: &ast::Type,
+        slot: PointerValue<'ctx>,
+        is_drop_method: bool,
+    ) -> CodegenResult<()> {
+        if !self.type_needs_drop_glue(inner_ty, &mut Vec::new())? {
+            return Ok(());
+        }
+        let function_id = self
+            .owner_function
+            .as_ref()
+            .ok_or_else(|| CodegenError::new("self owner outside a function"))?;
+        let id = OwnerLocalId {
+            declaration: identifier.span.into(),
+            name: identifier.name.clone(),
+        };
+        let mut plan = self
+            .ownership
+            .owner_layout(function_id, id, inner_ty, true)
+            .map_err(|e| CodegenError::with_span(plan_message(e), identifier.span))?;
+        if is_drop_method && let Some(root) = plan.nodes.first_mut() {
+            root.initial_state = if root.child_count > 0 {
+                InitState::PartiallyInitialized
+            } else {
+                InitState::Uninitialized
+            };
+        }
+        plan.validate()
+            .map_err(|e| CodegenError::new(plan_message(e)))?;
+        let (storage, size) = self.alloc_local_owner_tree(&identifier.name, &plan)?;
+        let template = self.owner_template(&plan);
+        self.build_memcpy(storage, 4, template, 4, size)?;
+        self.borrowed_binding_states.insert(slot, storage);
+        if is_drop_method {
+            self.dropping_self_owner = Some(storage);
+        }
+        Ok(())
+    }
+
+    /// If `ref_val` is an external `&mut` reference (`state == initialized_reference_state()`),
+    /// attaches a local initialized owner tree so `r.drop(); *r = value` or
+    /// `move *r; *r = value` tracks the referent's live state without double-dropping.
+    pub(crate) fn promote_external_mutable_reference(
+        &mut self,
+        ref_val: inkwell::values::BasicValueEnum<'ctx>,
+        inner_ty: &ast::Type,
+        name: &str,
+        span: crate::lexer::Span,
+        existing_storage: Option<(PointerValue<'ctx>, u64)>,
+    ) -> CodegenResult<(
+        inkwell::values::BasicValueEnum<'ctx>,
+        Option<(PointerValue<'ctx>, u64)>,
+    )> {
+        if !self.type_needs_drop_glue(inner_ty, &mut Vec::new())? {
+            return Ok((ref_val, existing_storage));
+        }
+        let function_id = self
+            .owner_function
+            .as_ref()
+            .ok_or_else(|| CodegenError::new("borrowed reference outside a function"))?;
+        let id = OwnerLocalId {
+            declaration: span.into(),
+            name: format!("{name}.ref"),
+        };
+        let plan = self
+            .ownership
+            .owner_layout(function_id, id, inner_ty, true)
+            .map_err(|e| CodegenError::with_span(plan_message(e), span))?;
+        plan.validate()
+            .map_err(|e| CodegenError::new(plan_message(e)))?;
+        let (storage, size) = match existing_storage {
+            Some(existing) => existing,
+            None => self.alloc_local_owner_tree(name, &plan)?,
+        };
+        let data = self.reference_data(ref_val, span)?;
+        let orig_state = self.reference_state(ref_val, span)?;
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::new("borrowed reference outside a function"))?;
+        let external = self.context.append_basic_block(function, "ref.promote.ext");
+        let tracked = self.context.append_basic_block(function, "ref.promote.keep");
+        let done = self.context.append_basic_block(function, "ref.promote.done");
+        self.branch_if_external(orig_state, external, tracked, "ref.is.external")?;
+
+        self.builder.position_at_end(external);
+        let template = self.owner_template(&plan);
+        self.build_memcpy(storage, 4, template, 4, size)?;
+        self.builder.build_unconditional_branch(done)?;
+
+        self.builder.position_at_end(tracked);
+        self.builder.build_unconditional_branch(done)?;
+
+        self.builder.position_at_end(done);
+        let phi = self
+            .builder
+            .build_phi(self.context.ptr_type(AddressSpace::default()), "ref.state")?;
+        phi.add_incoming(&[(&storage, external), (&orig_state, tracked)]);
+        let effective = phi.as_basic_value().into_pointer_value();
+        let rebuilt = self.build_reference(data, effective)?;
+        Ok((rebuilt, Some((storage, size))))
+    }
+
+    fn type_may_contain_reference(&self, ty: &ast::Type) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        self.type_may_contain_reference_inner(ty, &mut visited)
+    }
+
+    fn type_may_contain_reference_inner(
+        &self,
+        ty: &ast::Type,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Reference(_) => true,
+            ast::TypeKind::Tuple(items) => items
+                .iter()
+                .any(|item| self.type_may_contain_reference_inner(item, visited)),
+            ast::TypeKind::Array(array) => {
+                self.type_may_contain_reference_inner(&array.element_type, visited)
+            }
+            ast::TypeKind::Named(named) => {
+                let key = Self::named_type_key(named);
+                if !visited.insert(key.clone()) {
+                    return false;
+                }
+                if let Some(fields) = self.struct_fields.get(&key) {
+                    fields
+                        .iter()
+                        .any(|(_, field_ty)| self.type_may_contain_reference_inner(field_ty, visited))
+                } else {
+                    named
+                        .generics
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|arg| self.type_may_contain_reference_inner(arg, visited))
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Replaces a reference `state` pointer that points into one of this
+    /// function's local borrowed owner arrays with `initialized_reference_state()`.
+    pub(crate) fn sanitize_escaping_reference(
+        &mut self,
+        value: inkwell::values::BasicValueEnum<'ctx>,
+        span: crate::lexer::Span,
+    ) -> CodegenResult<inkwell::values::BasicValueEnum<'ctx>> {
+        if self.local_borrowed_owners.is_empty() {
+            return Ok(value);
+        }
+        let data = self.reference_data(value, span)?;
+        let state = self.reference_state(value, span)?;
+        let i64_ty = self.context.i64_type();
+        let addr = self.builder.build_ptr_to_int(state, i64_ty, "ref.state.addr")?;
+        let mut in_local = self.context.bool_type().const_zero();
+        let ranges = self.local_borrowed_owners.clone();
+        for (base, size) in ranges {
+            let base_addr = self.builder.build_ptr_to_int(base, i64_ty, "owner.base")?;
+            let offset = self.builder.build_int_sub(addr, base_addr, "owner.off")?;
+            let inside = self.builder.build_int_compare(
+                IntPredicate::ULT,
+                offset,
+                i64_ty.const_int(size, false),
+                "owner.in_local",
+            )?;
+            in_local = self.builder.build_or(in_local, inside, "owner.any_local")?;
+        }
+        let external = self.initialized_reference_state();
+        let safe_state = self
+            .builder
+            .build_select(in_local, external, state, "ref.safe_state")?
+            .into_pointer_value();
+        self.build_reference(data, safe_state)
+    }
+
+    /// Replaces any reference `state` pointer inside `value` that points into
+    /// one of this function's local borrowed owner arrays with
+    /// `initialized_reference_state()`, so stack tracking trees never escape.
+    pub(crate) fn sanitize_escaping_value(
+        &mut self,
+        value: inkwell::values::BasicValueEnum<'ctx>,
+        ty: &ast::Type,
+        span: crate::lexer::Span,
+    ) -> CodegenResult<inkwell::values::BasicValueEnum<'ctx>> {
+        if self.local_borrowed_owners.is_empty() || !self.type_may_contain_reference(ty) {
+            return Ok(value);
+        }
+        match ty.kind.as_ref() {
+            ast::TypeKind::Reference(_) => self.sanitize_escaping_reference(value, span),
+            ast::TypeKind::Array(array) if value.is_array_value() => {
+                let mut current = value.into_array_value();
+                for index in 0..array.size {
+                    let elem = self
+                        .builder
+                        .build_extract_value(current, index as u32, "sanitize.arr")?;
+                    let clean = self.sanitize_escaping_value(elem, &array.element_type, span)?;
+                    current = self
+                        .builder
+                        .build_insert_value(current, clean, index as u32, "sanitize.arr.set")?
+                        .into_array_value();
+                }
+                Ok(current.into())
+            }
+            ast::TypeKind::Tuple(items) if value.is_struct_value() => {
+                let mut current = value.into_struct_value();
+                for (index, item_ty) in items.iter().enumerate() {
+                    if !self.type_may_contain_reference(item_ty) {
+                        continue;
+                    }
+                    let elem = self.extract_field(current, index as u32, "sanitize.tuple")?;
+                    let clean = self.sanitize_escaping_value(elem, item_ty, span)?;
+                    current = self
+                        .builder
+                        .build_insert_value(current, clean, index as u32, "sanitize.tuple.set")?
+                        .into_struct_value();
+                }
+                Ok(current.into())
+            }
+            ast::TypeKind::Named(named) if value.is_struct_value() => {
+                let key = Self::named_type_key(named);
+                let Some(fields) = self.struct_fields.get(&key).cloned() else {
+                    return Ok(value);
+                };
+                if self.union_types.contains(&key) {
+                    return Ok(value);
+                }
+                let mut current = value.into_struct_value();
+                for (index, (_, field_ty)) in fields.iter().enumerate() {
+                    if !self.type_may_contain_reference(field_ty) {
+                        continue;
+                    }
+                    let elem = self.extract_field(current, index as u32, "sanitize.field")?;
+                    let clean = self.sanitize_escaping_value(elem, field_ty, span)?;
+                    current = self
+                        .builder
+                        .build_insert_value(current, clean, index as u32, "sanitize.field.set")?
+                        .into_struct_value();
+                }
+                Ok(current.into())
+            }
+            _ => Ok(value),
+        }
     }
 
     pub(crate) fn initialize_borrowed_place(

@@ -969,6 +969,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             llvm_name,
             &func.name.span,
             false,
+            false,
         )
     }
 
@@ -1430,6 +1431,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         continue;
                     }
 
+                    let is_drop = item
+                        .trait_ref
+                        .as_ref()
+                        .is_some_and(|trait_ref| {
+                            trait_ref
+                                .path
+                                .last()
+                                .is_some_and(|segment| segment.name == "Drop")
+                        })
+                        && func.name.name == "drop";
                     let mangled_name =
                         self.overloaded_method_symbol_name(&owner, &func.name.name, &Self::method_signature(&func));
                     self.emit_method(
@@ -1441,6 +1452,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &func.attributes,
                         &func.name.span,
                         false,
+                        is_drop,
                     )?;
                 }
                 ast::ImplItemKind::Cast(cast) => {
@@ -1457,6 +1469,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &[],
                         &cast.span,
                         true,
+                        false,
                     )?;
                 }
                 _ => {}
@@ -1479,6 +1492,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         attributes: &[ast::Attribute],
         span: &Span,
         borrows_self: bool,
+        is_drop_method: bool,
     ) -> CodegenResult<()> {
         let function = match self.module.get_function(symbol) {
             Some(function) => function,
@@ -1512,6 +1526,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             symbol,
             span,
             borrows_self,
+            is_drop_method,
         )?;
         if let Some((saved_subprogram, saved_blocks)) = saved_debug {
             let debug = self.debug.as_mut().expect("saved debug state");
@@ -1762,6 +1777,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     if let Some(return_ty) = &return_type {
                         value =
                             self.cast_expr_to_ast_type(value, Some(expr), return_ty, &expr_span)?;
+                        value = self.sanitize_escaping_value(value, return_ty, expr_span)?;
                     }
                     let ty = self
                         .lower_result_type(return_type.as_ref())?

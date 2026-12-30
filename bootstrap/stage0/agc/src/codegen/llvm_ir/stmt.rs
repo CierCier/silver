@@ -86,6 +86,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         fn_name: &str,
         fn_span: &Span,
         skip_first_param_drop: bool,
+        is_drop_method: bool,
     ) -> CodegenResult<()> {
         if function.count_basic_blocks() > 0 {
             return Ok(());
@@ -162,6 +163,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return_type,
                     body,
                 ));
+        let saved_local_borrowed_owners = std::mem::take(&mut self.local_borrowed_owners);
+        let saved_promoted_ref_slots = std::mem::take(&mut self.promoted_ref_slots);
+        let saved_dropping_self_owner = self.dropping_self_owner.take();
         self.current_fn = Some(function);
         self.current_return_type = return_type.cloned();
         self.push_scope();
@@ -208,20 +212,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?;
         }
 
-        // Set up drop flags and defers for parameters that implement Drop.
+        // Set up drop flags and defers for parameters that implement Drop,
+        // and local owner tracking for `*self` and emptied `&mut` parameters.
         for (param_index, param) in parameters.iter().enumerate() {
-            // Skip pointer/reference types: the caller owns the pointee,
-            // so we must NOT call the pointee's drop on function exit.
-            // Also skip variadic slice params: the slice is a view of stack elements.
-            if param.is_variadic
-                || matches!(
-                    param.param_type.kind.as_ref(),
-                    ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                )
-            {
+            // Skip variadic slice params: the slice is a view of stack elements.
+            if param.is_variadic {
                 continue;
             }
-            let ty_for_drop = param.param_type.clone();
             let alloca = self
                 .variables
                 .last()
@@ -233,6 +230,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         param.name.name
                     ))
                 })?;
+            match param.param_type.kind.as_ref() {
+                ast::TypeKind::Pointer(pointer) => {
+                    if param_index == 0
+                        && param.name.name == "self"
+                        && self.is_tracked_borrow(&param.name)
+                    {
+                        self.register_borrowed_self_owner(
+                            &param.name,
+                            &pointer.inner,
+                            alloca,
+                            is_drop_method,
+                        )?;
+                    }
+                    continue;
+                }
+                ast::TypeKind::Reference(reference) => {
+                    if reference.is_mutable && self.is_tracked_borrow(&param.name) {
+                        let ref_ty = self.reference_type();
+                        let loaded = self.load_value(ref_ty, alloca, &param.name.name)?;
+                        let (promoted, slot_info) = self.promote_external_mutable_reference(
+                            loaded,
+                            &reference.inner,
+                            &param.name.name,
+                            param.name.span,
+                            None,
+                        )?;
+                        self.store_value(alloca, promoted)?;
+                        if let Some(info) = slot_info {
+                            self.promoted_ref_slots.insert(alloca, info);
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let ty_for_drop = param.param_type.clone();
             let tracked = self.register_owner_state(&param.name, &ty_for_drop, alloca, true)?;
             // A cast borrows its operand: the caller still owns the value, so
             // the state only serves references to it and no cleanup runs here.
@@ -277,6 +310,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.current_fn = None;
         self.current_return_type = saved_return_type;
         self.owner_function = saved_owner_function;
+        self.local_borrowed_owners = saved_local_borrowed_owners;
+        self.promoted_ref_slots = saved_promoted_ref_slots;
+        self.dropping_self_owner = saved_dropping_self_owner;
         self.static_local_counter = 0;
         if let Some(debug) = &mut self.debug {
             debug.current_subprogram = None;
@@ -935,12 +971,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             } else {
                 None
             };
+        let (init_value, promoted_slot) = if has_initializer {
+            let clean = self.sanitize_escaping_value(init_value, &inferred_ty, identifier.span)?;
+            if let ast::TypeKind::Reference(reference) = inferred_ty.kind.as_ref()
+                && reference.is_mutable
+                && self.is_tracked_borrow(identifier)
+            {
+                self.promote_external_mutable_reference(
+                    clean,
+                    &reference.inner,
+                    &identifier.name,
+                    identifier.span,
+                    None,
+                )?
+            } else {
+                (clean, None)
+            }
+        } else {
+            (init_value, None)
+        };
         if let Some(size) = zero_fill_bytes.filter(|&size| size > 64) {
             self.build_memset(alloca, size, is_volatile)?;
         } else if is_volatile {
             self.emit_volatile_store(alloca, init_value)?;
         } else {
             self.store_value(alloca, init_value)?;
+        }
+        if let Some(info) = promoted_slot {
+            self.promoted_ref_slots.insert(alloca, info);
         }
 
         let ty_for_drop = inferred_ty;

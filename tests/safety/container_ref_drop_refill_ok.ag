@@ -1,0 +1,223 @@
+// safety: run-pass
+// `r.drop(); *r = value` (and `move *r; *r = value`) on a `&mut` reference into
+// a container such as `Vec` destroys the old value once, including nested
+// fields, conditional drops, local bindings, rebindings, and escaped references (D45).
+import std.mem.vec;
+import std.optional;
+
+i64 log;
+
+struct D { i64 id; }
+impl Drop for D { void drop(*self) { log = log * 10 + self.id; } }
+
+struct Boxed { i64 tag; D inner; }
+impl Drop for Boxed { void drop(*self) { log = log * 10 + self.tag; } }
+
+void replace_drop(&mut D r, i64 id) {
+    r.drop();
+    *r = { .id = id };
+}
+
+void replace_maybe(&mut D r, bool drop_first, i64 id) {
+    if (drop_first) { r.drop(); }
+    *r = { .id = id };
+}
+
+void replace_move(&mut D r, i64 id) {
+    D _old = move *r;
+    *r = { .id = id };
+}
+
+void replace_boxed(&mut Boxed r, i64 tag, i64 id) {
+    r.drop();
+    *r = { .tag = tag, .inner = { .id = id } };
+}
+
+void replace_boxed_field(&mut Boxed r, i64 id) {
+    r.inner.drop();
+    r.inner = { .id = id };
+}
+
+&mut D replace_and_return(&mut D r, i64 id) {
+    r.drop();
+    *r = { .id = id };
+    return r;
+}
+
+void replace_and_push(&mut Vec<&mut D> out, &mut D r, i64 id) {
+    r.drop();
+    *r = { .id = id };
+    out.push(r);
+}
+
+Optional<&mut D> replace_and_some(&mut D r, i64 id) {
+    r.drop();
+    *r = { .id = id };
+    return Some(r);
+}
+
+struct L01 { &mut D r; }
+struct L02 { L01 inner; }
+struct L03 { L02 inner; }
+struct L04 { L03 inner; }
+struct L05 { L04 inner; }
+struct L06 { L05 inner; }
+struct L07 { L06 inner; }
+struct L08 { L07 inner; }
+struct L09 { L08 inner; }
+struct L10 { L09 inner; }
+struct L11 { L10 inner; }
+struct L12 { L11 inner; }
+struct L13 { L12 inner; }
+struct L14 { L13 inner; }
+struct L15 { L14 inner; }
+struct L16 { L15 inner; }
+struct L17 { L16 inner; }
+struct L18 { L17 inner; }
+
+L18 replace_and_wrap_deep(&mut D r, i64 id) {
+    r.drop();
+    *r = { .id = id };
+    return {
+        .inner = { .inner = { .inner = { .inner = { .inner = { .inner = {
+            .inner = { .inner = { .inner = { .inner = { .inner = { .inner = {
+                .inner = { .inner = { .inner = { .inner = { .inner = { .r = r } } } } } }
+            } } } } } }
+        } } } } }
+    };
+}
+
+i32 main() {
+    // 1. Parameter `&mut D` pointing into a Vec.
+    {
+        Vec<D> v;
+        v.push({ .id = 1 });
+        replace_drop(v.get_mut(0), 2);
+        if (log != 1) { return 1; }
+        log = 0;
+
+        replace_maybe(v.get_mut(0), true, 3);
+        replace_maybe(v.get_mut(0), false, 4);
+        if (log != 23) { return 2; }
+        log = 0;
+
+        replace_move(v.get_mut(0), 5);
+        if (log != 4) { return 3; }
+        log = 0;
+
+        // Local `&mut D` binding and rebinding.
+        v.push({ .id = 6 });
+        &mut D local_ref = v.get_mut(0);
+        local_ref.drop();
+        *local_ref = { .id = 7 };
+        local_ref = v.get_mut(1);
+        local_ref.drop();
+        *local_ref = { .id = 8 };
+        if (log != 56) { return 4; }
+        log = 0;
+
+        // Returning `&mut D` after drop+refill must sanitize the stack owner state.
+        &mut D returned = replace_and_return(v.get_mut(0), 9);
+        if (log != 7) { return 5; }
+        log = 0;
+        replace_drop(returned, 1);
+        if (log != 9) { return 6; }
+        log = 0;
+
+        // Pushing `&mut D` into a Vec after drop+refill must not escape stack state.
+        Vec<&mut D> refs;
+        replace_and_push(&mut refs, v.get_mut(1), 2);
+        if (log != 8) { return 7; }
+        log = 0;
+        replace_drop(*refs.get_mut(0), 3);
+        if (log != 2) { return 8; }
+        log = 0;
+        // Returning `Some(r)` after drop+refill must sanitize `&mut D` inside
+        // the enum payload too.
+        Optional<&mut D> opt_r = replace_and_some(v.get_mut(0), 4);
+        if (log != 1) { return 15; }
+        log = 0;
+        match opt_r {
+            Some(r2): replace_drop(r2, 1),
+            None: { return 16; },
+        };
+        if (log != 4) { return 17; }
+        log = 0;
+    }
+    // Vec drops elements 1 and 3 on scope exit.
+    if (log != 13) { return 9; }
+    log = 0;
+
+    // 2. Container element with both its own Drop and a Drop field.
+    {
+        Vec<Boxed> vb;
+        vb.push({ .tag = 7, .inner = { .id = 1 } });
+        replace_boxed(vb.get_mut(0), 8, 2);
+        if (log != 71) { return 10; }
+        log = 0;
+        replace_boxed_field(vb.get_mut(0), 3);
+        if (log != 2) { return 11; }
+        log = 0;
+    }
+    if (log != 83) { return 12; }
+    log = 0;
+
+    // 3. Tracked local `&mut D` still works identically alongside external ones.
+    {
+        D local = { .id = 4 };
+        replace_drop(&mut local, 5);
+        if (log != 4) { return 13; }
+        log = 0;
+    }
+    if (log != 5) { return 14; }
+    log = 0;
+
+    // 4. Copying a promoted `&mut D` and reassigning the original binding must
+    //    not let the two bindings share one owner array.
+    {
+        Vec<D> first;
+        first.push({ .id = 1 });
+        Vec<D> second;
+        second.push({ .id = 2 });
+        &mut D r = first.get_mut(0);
+        &mut D r2 = r;
+        r = second.get_mut(0);
+        r.drop();
+        *r2 = { .id = 3 };
+        *r = { .id = 4 };
+        if (log != 21) { return 18; }
+        log = 0;
+
+        // Rebinding inside a loop reuses `r`'s own slot while keeping `r2` intact.
+        for i in 0..3 {
+            r = second.get_mut(0);
+            r.drop();
+            *r = { .id = 5 + i };
+        }
+        if (log != 456) { return 19; }
+        log = 0;
+        *r2 = { .id = 9 };
+        if (log != 3) { return 20; }
+        log = 0;
+    }
+    if (log != 79) { return 21; }
+    log = 0;
+
+    // 5. Returning a reference nested deeper than 16 structs still sanitizes its
+    //    stack owner state pointer.
+    {
+        Vec<D> deep;
+        deep.push({ .id = 1 });
+        L18 wrapped = replace_and_wrap_deep(deep.get_mut(0), 2);
+        if (log != 1) { return 22; }
+        log = 0;
+        replace_drop(
+            wrapped.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.inner.r,
+            3,
+        );
+        if (log != 2) { return 23; }
+        log = 0;
+    }
+    if (log != 3) { return 24; }
+    return 0;
+}

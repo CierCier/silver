@@ -447,6 +447,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?
         };
+        let value = self.sanitize_escaping_value(value, parameter, argument.span)?;
         let Some((signature, index)) = callee else { return Ok(value) };
         let Some(linkage) = &signature.linkage else { return Ok(value) };
         let slots =
@@ -1428,7 +1429,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
             let receiver_arg = if let Some((place, value)) = prepared {
                 if borrow_receiver {
-                    self.receiver_address(place, semantic_reference, receiver)?
+                    let recv = self.receiver_address(place, semantic_reference, receiver)?;
+                    if semantic_reference && method.name != "drop" {
+                        self.sanitize_escaping_reference(recv, receiver.span)?
+                    } else {
+                        recv
+                    }
                 } else if deref_receiver {
                     self.deref_receiver_value(
                         value,
@@ -1451,12 +1457,39 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             } else if deref_receiver {
                 let value = self.emit_expression_value(receiver)?;
-                self.deref_receiver_value(
+                let borrowed_state = match receiver_ty.as_ref().map(|ty| ty.kind.as_ref()) {
+                    Some(ast::TypeKind::Reference(reference)) => Some((
+                        self.reference_data(value, receiver.span)?,
+                        self.reference_state(value, receiver.span)?,
+                        (*reference.inner).clone(),
+                    )),
+                    Some(ast::TypeKind::Pointer(pointer)) => {
+                        if let (
+                            ast::ExpressionKind::Identifier(ident),
+                            BasicValueEnum::PointerValue(data),
+                        ) = (receiver.kind.as_ref(), value)
+                            && let Some((slot, _)) = self.lookup_storage(&ident.name)
+                            && let Some(state) = self.borrowed_binding_states.get(&slot).copied()
+                        {
+                            Some((data, state, (*pointer.inner).clone()))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let derefed = self.deref_receiver_value(
                     value,
                     receiver_ty.as_ref(),
                     expected_receiver_llvm_ty,
                     receiver.span,
-                )?
+                )?;
+                if callee_drops
+                    && let Some((data, state, ty)) = borrowed_state
+                {
+                    self.move_borrowed_place(data, &ty, state, receiver.span)?;
+                }
+                derefed
             } else if borrow_receiver {
                 if let Ok(place) = self.resolve_lvalue_place(receiver) {
                     if place.raw {
@@ -1465,7 +1498,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         receiver_place =
                             place.state.map(|state| (place.ptr, state, place.ty.clone()));
                     }
-                    self.receiver_address(place, semantic_reference, receiver)?
+                    let recv = self.receiver_address(place, semantic_reference, receiver)?;
+                    if semantic_reference && method.name != "drop" {
+                        self.sanitize_escaping_reference(recv, receiver.span)?
+                    } else {
+                        recv
+                    }
                 } else {
                     let mut value = self.emit_expression_value(receiver)?;
                     let function_ctx = self
@@ -1529,34 +1567,88 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if let (Some(ast::TypeKind::Pointer(pointer)), BasicValueEnum::PointerValue(data)) =
                     (receiver_ty.as_ref().map(|ty| ty.kind.as_ref()), value)
                 {
-                    raw_receiver = Some((data, (*pointer.inner).clone()));
+                    if method.name == "drop"
+                        && let ast::ExpressionKind::Identifier(ident) = receiver.kind.as_ref()
+                        && let Some((slot, _)) = self.lookup_storage(&ident.name)
+                        && let Some(state) = self.borrowed_binding_states.get(&slot).copied()
+                    {
+                        receiver_place = Some((data, state, (*pointer.inner).clone()));
+                    } else {
+                        raw_receiver = Some((data, (*pointer.inner).clone()));
+                    }
                 }
-                self.receiver_reference(value, semantic_reference)?
-            } else {
-                // An array receiver passes by value, not as a decayed pointer.
-                let value = if receiver_ty
-                    .as_ref()
-                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)))
-                {
-                    let mut value = self.emit_expression_value(receiver)?;
-                    self.load_moved_array(&mut value, receiver_ty.as_ref())?;
-                    value
+                let recv = self.receiver_reference(value, semantic_reference)?;
+                if semantic_reference && method.name != "drop" {
+                    self.sanitize_escaping_reference(recv, receiver.span)?
                 } else {
-                    self.emit_value_with_target(receiver, self_param)?
-                };
-                // By-value receiver of a Drop type: the callee's parameter
-                // destructor runs on function exit, so ownership transfers
-                // to the callee. Clear the caller's drop flag, otherwise
-                // both the callee's copy and the original free the same
-                // resources (double free).
+                    recv
+                }
+            } else {
                 let receiver_drops = receiver_ty
                     .as_ref()
                     .or(self_param)
                     .is_some_and(|ty| self.param_type_drops_on_exit(ty).unwrap_or(false));
-                if receiver_drops && callee_drops {
-                    self.clear_drop_flag_of(receiver)?;
+                let is_array = receiver_ty
+                    .as_ref()
+                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)));
+                let is_custom_index = matches!(
+                    receiver.kind.as_ref(),
+                    ast::ExpressionKind::Index { object, .. }
+                        if !self
+                            .indexed_type(object)
+                            .is_some_and(|ty| Self::has_builtin_place_index(&ty))
+                );
+                if receiver_drops
+                    && callee_drops
+                    && !is_custom_index
+                    && self.owner_place(receiver)?.is_none()
+                    && matches!(
+                        receiver.kind.as_ref(),
+                        ast::ExpressionKind::FieldAccess { .. }
+                            | ast::ExpressionKind::Unary {
+                                operator: ast::UnaryOperator::Dereference,
+                                ..
+                            }
+                            | ast::ExpressionKind::Index { .. }
+                    )
+                    && let Ok(place) = self.resolve_lvalue_place(receiver)
+                {
+                    let value_type = self.lower_basic_type(&place.ty)?;
+                    let mut loaded = self.load_place(receiver, value_type, place.ptr, "recv.move")?;
+                    if is_array {
+                        self.load_moved_array(&mut loaded, receiver_ty.as_ref())?;
+                    }
+                    let value = match self_param {
+                        Some(target) if !is_array => {
+                            self.cast_expr_to_ast_type(loaded, Some(receiver), target, &receiver.span)?
+                        }
+                        _ => loaded,
+                    };
+                    if let Some(state) = place.state.filter(|_| !place.raw) {
+                        self.move_borrowed_place(place.ptr, &place.ty, state, receiver.span)?;
+                    } else {
+                        self.clear_drop_flag_of(receiver)?;
+                    }
+                    value
+                } else {
+                    // An array receiver passes by value, not as a decayed pointer.
+                    let value = if is_array {
+                        let mut value = self.emit_expression_value(receiver)?;
+                        self.load_moved_array(&mut value, receiver_ty.as_ref())?;
+                        value
+                    } else {
+                        self.emit_value_with_target(receiver, self_param)?
+                    };
+                    // By-value receiver of a Drop type: the callee's parameter
+                    // destructor runs on function exit, so ownership transfers
+                    // to the callee. Clear the caller's drop flag, otherwise
+                    // both the callee's copy and the original free the same
+                    // resources (double free).
+                    if receiver_drops && callee_drops {
+                        self.clear_drop_flag_of(receiver)?;
+                    }
+                    value
                 }
-                value
             };
 
             let first = signature
