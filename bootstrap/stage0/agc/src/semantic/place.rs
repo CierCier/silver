@@ -4,7 +4,7 @@
 //! Invariants (one-line):
 //! - Overlap = `a.is_prefix_of(b) || b.is_prefix_of(a)` (same local + prefix projections)
 //! - Different locals never overlap; sibling fields/indices disjoint; reflexive + symmetric
-//! - `Index`/`Deref` compare by variant equality; `Index == Index` so all `v[i]` overlap
+//! - A computed `Index` overlaps every element, whichever variable picks it
 //!
 /// Local variable identifier — root of a place (String today, may become interned SymbolId).
 pub type LocalId = String;
@@ -22,14 +22,16 @@ pub struct Place {
     pub projections: Vec<Projection>,
 }
 /// Place projection — structural, not string-based.
-/// `Field`/`TupleField` exact equality; `Index` opaque (all `v[i]` equal, conservative).
+/// `Field`/`TupleField` compare exactly; an `Index` may be any element.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Projection {
     Field(FieldId),
     TupleField(usize),
     /// A resolved inline fixed-array element; dynamic indexing remains opaque.
     ArrayElement(usize),
-    Index, // `v[i]` — value opaque, `v[i]` overlaps `v[j]`
+    /// A computed index. In `v[i]` it names `i`, so that a later `v[i]` can be
+    /// known to pick the same element while `i` keeps its value.
+    Index(Option<LocalId>),
     Deref,
 }
 
@@ -51,7 +53,12 @@ impl Place {
 impl Projection {
     /// Whether it selects an array element.
     pub fn is_element(&self) -> bool {
-        matches!(self, Projection::Index | Projection::ArrayElement(_))
+        matches!(self, Projection::Index(_) | Projection::ArrayElement(_))
+    }
+
+    /// Whether it is an index computed when the program runs.
+    pub fn is_computed(&self) -> bool {
+        matches!(self, Projection::Index(_))
     }
 }
 
@@ -63,7 +70,8 @@ impl std::fmt::Display for Place {
             match projection {
                 Projection::Field(field) => write!(f, ".{field}")?,
                 Projection::TupleField(i) | Projection::ArrayElement(i) => write!(f, "[{i}]")?,
-                Projection::Index => f.write_str("[...]")?,
+                Projection::Index(Some(index)) => write!(f, "[{index}]")?,
+                Projection::Index(None) => f.write_str("[...]")?,
                 Projection::Deref => {}
             }
         }
@@ -91,10 +99,10 @@ impl Place {
         p
     }
 
-    /// New place with `Index` appended — conservative: all `v[i]` map to same `Index`.
+    /// New place with an unknown `Index` appended.
     pub fn index(&self) -> Place {
         let mut p = self.clone();
-        p.projections.push(Projection::Index);
+        p.projections.push(Projection::Index(None));
         p
     }
 
@@ -128,8 +136,7 @@ impl Place {
         self.local == other.local
             && self.projections.len() <= other.projections.len()
             && self.projections.iter().zip(&other.projections).all(|(a, b)| {
-                a == b || (*a == Projection::Index && b.is_element())
-                    || (*b == Projection::Index && a.is_element())
+                a == b || (a.is_computed() && b.is_element()) || (b.is_computed() && a.is_element())
             })
     }
 
@@ -141,7 +148,7 @@ impl Place {
             projections: self
                 .projections
                 .iter()
-                .take_while(|p| **p != Projection::Index)
+                .take_while(|p| !p.is_computed())
                 .cloned()
                 .collect(),
         }

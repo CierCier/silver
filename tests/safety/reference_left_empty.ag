@@ -5,7 +5,7 @@
 // error: '*broken' is taken out of a reference, and some path leaves it empty
 // error: '*rebound' is taken out of a reference, and some path leaves it empty
 // error: '*matched' is taken out of a reference, and some path leaves it empty
-// error: '*dropped' is taken out of a reference, and some path leaves it empty
+// error: '*dropped' is dropped by hand, and its owner drops it again
 // error: '*generic' is taken out of a reference, and some path leaves it empty
 // error: 'part.owner' is taken out of a reference, and some path leaves it empty
 // error: 'self.owner' is taken out of a reference, and some path leaves it empty

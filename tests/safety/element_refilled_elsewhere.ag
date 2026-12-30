@@ -1,0 +1,203 @@
+// safety: compile-fail
+// error: use of partially moved value 'other': 'other[i]' was moved, and only the same unchanged index, or all of 'other'
+// error: use of partially moved value 'literal': 'literal[i]' was moved
+// error: use of partially moved value 'computed': 'computed[1]' was moved
+// error: use of partially moved value 'assigned': 'assigned[...]' was moved
+// error: use of partially moved value 'stepped': 'stepped[...]' was moved
+// error: use of partially moved value 'compound': 'compound[...]' was moved
+// error: use of partially moved value 'branched': 'branched[...]' may have been moved
+// error: use of partially moved value 'looped': 'looped[...]' may have been moved
+// error: use of partially moved value 'inner_index': 'inner_index[...]' was moved
+// error: use of partially moved value 'outer_index': 'outer_index[...]' was moved
+// error: use of partially moved value 'broken': 'broken[...]' may have been moved
+// error: use of partially moved value 'range_index': 'range_index[...]' may have been moved
+// error: use of partially moved value 'hidden': 'hidden[...]' was moved
+// error: use of partially moved value 'deferred': 'deferred[...]' was moved
+// error: use of partially moved value 'borrowed': 'borrowed[i]' was moved
+// error: use of partially moved value 'method': 'method[i]' was moved
+// error: use of partially moved value 'closure': 
+// error: use of partially moved value 'shared_index': 'shared_index[i]' was moved
+// error: use of partially moved value 'global_index': 'global_index[position]' was moved
+// error: use of partially moved value 'expression': 'expression[...]' was moved
+// error: use of partially moved value 'grid': 'grid[i][j]' was moved
+// error: use of partially moved value 'field': 'field[i].owner' was moved
+// error: use of partially moved value 'matched': 'matched[i]' may have been moved
+// error: 'self.items[i]' is taken out of a reference, and some path leaves it empty
+//
+// `a[j] = value` fills the element that `move a[i]` took only if `j` is `i`,
+// and `i` still has the value it had.
+import std.optional;
+
+struct Owner { i32 id; }
+impl Drop for Owner { void drop(*self) {} }
+struct Pair { Owner owner; i32 id; }
+i32 position;
+
+void eat(Owner _owner) {}
+Owner make(i32 id) { return { .id = id }; }
+
+i32 f_other(i32 i, i32 j) {
+    Owner other[2] = { make(1), make(2) };
+    eat(move other[i]);
+    other[j] = make(3);
+    return other[i].id;
+}
+i32 f_literal(i32 i) {
+    Owner literal[2] = { make(1), make(2) };
+    eat(move literal[i]);
+    literal[1] = make(3);
+    return literal[i].id;
+}
+i32 f_computed(i32 i) {
+    Owner computed[2] = { make(1), make(2) };
+    eat(move computed[1]);
+    computed[i] = make(3);
+    return computed[i].id;
+}
+i32 f_assigned(i32 i) {
+    Owner assigned[2] = { make(1), make(2) };
+    eat(move assigned[i]);
+    i = 1 - i;
+    assigned[i] = make(3);
+    return assigned[i].id;
+}
+i32 f_stepped(i32 i) {
+    Owner stepped[2] = { make(1), make(2) };
+    eat(move stepped[i]);
+    i++;
+    stepped[i] = make(3);
+    return stepped[i].id;
+}
+i32 f_compound(i32 i) {
+    Owner compound[2] = { make(1), make(2) };
+    eat(move compound[i]);
+    i += 1;
+    compound[i] = make(3);
+    return compound[i].id;
+}
+i32 f_branched(i32 i, bool c) {
+    Owner branched[2] = { make(1), make(2) };
+    eat(move branched[i]);
+    if (c) { i = 0; }
+    branched[i] = make(3);
+    return branched[i].id;
+}
+void f_looped() {
+    Owner looped[2] = { make(1), make(2) };
+    i32 i = 0;
+    while (i < 2) {
+        looped[i] = make(3);
+        eat(move looped[i]);
+        i += 1;
+    }
+}
+i32 f_inner_index(i32 i) {
+    Owner inner_index[2] = { make(1), make(2) };
+    eat(move inner_index[i]);
+    { i32 i = 1; inner_index[i] = make(3); }
+    return inner_index[i].id;
+}
+i32 f_outer_index(i32 i) {
+    Owner outer_index[2] = { make(1), make(2) };
+    { i32 i = 1; eat(move outer_index[i]); }
+    outer_index[i] = make(3);
+    return outer_index[i].id;
+}
+i32 f_broken(i32 i, bool c) {
+    Owner broken[2] = { make(1), make(2) };
+    while (c) {
+        i32 i = 1;
+        eat(move broken[i]);
+        break;
+    }
+    broken[i] = make(3);
+    return broken[i].id;
+}
+i32 f_range_index(i32 i) {
+    Owner range_index[2] = { make(1), make(2) };
+    for i in 0..2 { eat(move range_index[i]); break; }
+    range_index[i] = make(3);
+    return range_index[i].id;
+}
+i32 f_hidden(i32 i) {
+    Owner hidden[2] = { make(1), make(2) };
+    eat(move hidden[i]);
+    { i32 hidden = 1; i = hidden; }
+    hidden[i] = make(3);
+    return hidden[i].id;
+}
+i32 f_deferred(i32 i) {
+    Owner deferred[2] = { make(1), make(2) };
+    defer { deferred[i] = make(3); eat(move deferred[i]); }
+    if (i == 0) { i32 i = 1; eat(move deferred[i]); return 0; }
+    return 1;
+}
+i32 f_borrowed(i32 i) {
+    Owner borrowed[2] = { make(1), make(2) };
+    i32* p = &i;
+    eat(move borrowed[i]);
+    *p = 1;
+    borrowed[i] = make(3);
+    return borrowed[i].id;
+}
+trait Step { void step(*self); }
+impl Step for i32 { void step(*self) { *self = 1; } }
+i32 f_method(i32 i) {
+    Owner method[2] = { make(1), make(2) };
+    eat(move method[i]);
+    i.step();
+    method[i] = make(3);
+    return method[i].id;
+}
+i32 f_closure(i32 i) {
+    Owner closure[2] = { make(1), make(2) };
+    eat(move closure[i]);
+    let step = () => { i = 1; };
+    step();
+    closure[i] = make(3);
+    return closure[i].id;
+}
+i32 f_shared_index() {
+    static i32 i = 0;
+    Owner shared_index[2] = { make(1), make(2) };
+    eat(move shared_index[i]);
+    shared_index[i] = make(3);
+    return shared_index[i].id;
+}
+i32 f_global_index() {
+    Owner global_index[2] = { make(1), make(2) };
+    eat(move global_index[position]);
+    f_closure(0);
+    global_index[position] = make(3);
+    return global_index[position].id;
+}
+i32 f_expression(i32 i) {
+    Owner expression[2] = { make(1), make(2) };
+    eat(move expression[i + 1]);
+    expression[i] = make(3);
+    return expression[i].id;
+}
+i32 f_grid(i32 i, i32 j) {
+    Owner grid[2][2] = { { make(1), make(2) }, { make(3), make(4) } };
+    eat(move grid[i][j]);
+    grid[j][i] = make(5);
+    return grid[i][j].id;
+}
+i32 f_field(i32 i, i32 j) {
+    Pair field[2] = { { .owner = make(1), .id = 1 }, { .owner = make(2), .id = 2 } };
+    eat(move field[i].owner);
+    field[j].owner = make(3);
+    return field[i].owner.id;
+}
+bool f_matched(i32 i, i32 j) {
+    Optional<Owner> matched[2] = { Some(make(1)), Some(make(2)) };
+    match matched[i] { Some(move value): eat(move value), None: {} };
+    matched[j] = Some(make(3));
+    return matched[i].is_some();
+}
+struct Items { Owner items[2]; }
+impl Items {
+    void refill(*self, i32 i, i32 j) { eat(move self.items[i]); self.items[j] = make(3); }
+}
+
+i32 main() { return 0; }
