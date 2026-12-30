@@ -18,7 +18,7 @@ and `libasan`:
 | Memory intrinsics | SIMD fast paths on x86_64 | Scalar loops; libc-named shims renamed to `silver_*` |
 | Threads | Raw `clone()` with an mmapped stack | `pthread_create` + `pthread_detach` |
 | `exit` | `exit_group` syscall | libc `exit` |
-| Codegen | Full DWARF and `frame-pointer=all` in debug builds (line-table/optimized at `-O1+`) | Full DWARF and `frame-pointer=all` at every optimization level; under `address`, also `sanitize_address` and the LLVM `asan` pass (leak-only builds do not instrument memory accesses) |
+| Codegen | Full DWARF and `frame-pointer=all` in debug builds (non-WASM); optimized builds omit DWARF by default (`-g` enables it) | Full DWARF and `frame-pointer=all` at every optimization level; under `address`, also `sanitize_address` and the LLVM `asan` pass (leak-only builds do not instrument memory accesses) |
 | Link | `ld.lld` (or `cc -nostdlib`) | `cc -fsanitize=... -no-pie -g`, without `-nostdlib` |
 
 The static analysis is a separate pass over the typed program

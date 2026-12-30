@@ -31,7 +31,7 @@ Rust name, such as `"Function"`.
 | `type_names` | The names that are types everywhere in the module's source |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
 | `view_flows` | Link name and stores of each function whose arguments can lead to a view: what one argument holds that a call may leave in another place |
-| `device_bitcode` | Base64-encoded LLVM bitcode for non-generic `#[kernel]` / `#[device]` helpers so importers can link them on GPU targets |
+| `device_bitcode` | LLVM bitcode bytes (JSON array of numbers) for non-generic `#[kernel]` / `#[device]` helpers so importers can link them on GPU targets |
 | `device_trap_symbols` | Device-side trap helper symbol names referenced by `device_bitcode` |
 
 An exported struct includes every field in declaration order so importers can

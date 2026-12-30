@@ -87,10 +87,14 @@ which truncates before the method runs.
 Implicit numeric conversions are lossless only (#214): narrowing, sign changes,
 float to integer, and conversions to or from `bool` need an explicit conversion.
 User-declared `cast` implementations also participate in implicit conversion.
-Built-in `T(value)` conversions perform checked conversion returning
-`Result<T, CastError>`, and are required for integer-to-`char` and
-integer-to-enum conversions; `(T)value` performs an explicit cast (saturating
-for float-to-integer, wrapping/truncating for integer-to-integer).
+Built-in `T(value)` conversions return `T` directly when the destination holds
+every source value (same type, widening integer-to-integer, `bool`-to-integer,
+numeric-to-float, and unit-enum-to-integer when all tags fit), and return
+`Result<T, CastError>` for checked conversions (narrowing or sign-changing
+integer-to-integer, float-to-integer, integer-to-`char`, integer-to-unit-enum,
+non-fitting unit-enum-to-integer, and `str`-to-number). `(T)value` performs an
+explicit cast (saturating for float-to-integer, wrapping/truncating for
+integer-to-integer).
 `TryFrom` is a separate opt-in contract and never runs implicitly.
 Calls and trait bounds inside ordinary casts are still validated.
 
