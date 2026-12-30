@@ -355,6 +355,7 @@ same type. A block arm `{ ...; e }` gives its last expression.
 | `_` | Anything |
 | `name` | Anything, and names it |
 | `12`, `-12`, `1.5`, `-1.5`, `'a'`, `"text"`, `true` | An equal value (`expr.compare`) |
+| `a..b`, `a..=b` | A value in an exclusive (`a <= v < b`) or inclusive (`a <= v <= b`) range |
 | `nan`, `inf`, `-inf` | Floating-point NaN (quiet or signaling, any sign/payload), `+inf`, or `-inf` |
 | `Variant`, `Enum.Variant` | That variant |
 | `Variant(a, _)` | That variant, and names its payload |
@@ -365,7 +366,7 @@ patterns on floating-point scrutinees (they remain ordinary identifiers in
 expressions and are rejected on non-float scrutinees); `-nan` and overflowing
 float pattern literals are compile-time errors. Any other lowercase name is a
 new variable. `0.0` and `-0.0` match the same values (`expr.compare`). There are
-no patterns for ranges or alternatives.
+no patterns for alternatives.
 
 **`match.exhaustive`** The arms must cover every value. An arm with a guard does not
 count. An enum is covered when every variant is, and a `bool` when `true` and

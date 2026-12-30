@@ -67,7 +67,7 @@ follows the same steps when a change breaks callers.
 **Before 1.0**, which is now: a minor release (0.4) can break code by the steps above. A
 patch release (0.4.1) only fixes bugs.
 
-**At 1.0**: this is a proposal, and `Q10` in [Open questions](open-questions.md).
+**At 1.0**:
 
 - Code that compiles keeps compiling, except where it relied on a compiler bug
   or on a hole in memory safety.
