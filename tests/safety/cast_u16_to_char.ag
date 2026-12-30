@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: implicit conversion from u16 to char is not allowed
+// `u16` includes surrogate code points (0xD800..=0xDFFF), so only `u8` converts
+// implicitly to `char` (`conv.implicit`, D47).
+i32 main() {
+    u16 code = 0xd800;
+    char ch = code;
+    return (i32)ch;
+}

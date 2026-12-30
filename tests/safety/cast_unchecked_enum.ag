@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: unchecked cast from i32 to Color is not allowed; use 'Color(value)' for a checked conversion
+// Legacy `(Enum)value` casts are rejected so arbitrary integers cannot forge
+// invalid enum discriminants (`conv.cast`, D47).
+enum Color { Red; Green; Blue; }
+
+i32 main() {
+    i32 n = 99;
+    Color c = (Color)n;
+    return (i32)c;
+}

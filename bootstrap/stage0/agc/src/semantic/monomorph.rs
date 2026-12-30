@@ -1740,6 +1740,8 @@ pub(crate) fn check_instance_calls(
         methods: HashMap<String, String>,
         /// The casts from one type to another.
         casts: HashMap<(String, String), Vec<&'a ast::ImplCast>>,
+        /// Unit enum names whose values cannot be forged via unchecked `(Enum)x`.
+        unit_enums: HashSet<&'a str>,
         templates: &'a MethodTemplates,
         generic: HashSet<&'a str>,
         errors: Vec<Diagnostic>,
@@ -1747,10 +1749,29 @@ pub(crate) fn check_instance_calls(
     impl InstanceCalls<'_> {
         fn cast(&mut self, operand: &ast::Expression, target: &ast::Type, span: Span) {
             let Some(from) = operand.ty.get() else { return };
-            let key = (Type::from_ast(&from).strip_refs().canonical_key(), Type::from_ast(target).canonical_key());
+            let from_ty = Type::from_ast(&from);
+            let to_ty = Type::from_ast(target);
+            let key = (from_ty.strip_refs().canonical_key(), to_ty.canonical_key());
             if let Some(casts) = self.casts.get(&key).filter(|casts| casts.len() > 1) {
                 let candidates: Vec<String> = casts.iter().map(|cast| self.templates.cast_text(cast)).collect();
                 self.errors.push(Diagnostic::error(span, msg::ambiguous_cast(&key.0, &key.1, &candidates)));
+                return;
+            }
+            if from_ty != to_ty
+                && !self.casts.contains_key(&key)
+                && (matches!(to_ty, Type::Primitive(ast::PrimitiveType::Char))
+                    || to_ty.bare_name().is_some_and(|name| self.unit_enums.contains(name)))
+            {
+                let from_is_int_or_enum = matches!(
+                    &from_ty,
+                    Type::Primitive(p) if TypeChecker::integer_layout(p).is_some()
+                ) || from_ty.bare_name().is_some_and(|name| self.unit_enums.contains(name));
+                let message = if from_is_int_or_enum {
+                    msg::unchecked_domain_cast(&from_ty, &to_ty)
+                } else {
+                    msg::invalid_cast(&from_ty, &to_ty)
+                };
+                self.errors.push(Diagnostic::error(span, message));
             }
         }
 
@@ -1863,8 +1884,19 @@ pub(crate) fn check_instance_calls(
             }
         }
     }
+    let mut unit_enums: HashSet<&str> = HashSet::default();
+    for item in &program.items {
+        if let ast::ItemKind::Enum(enum_item) = &item.kind
+            && enum_item
+                .variants
+                .iter()
+                .all(|variant| matches!(variant.data, ast::EnumVariantData::Unit))
+        {
+            unit_enums.insert(enum_item.name.name.as_str());
+        }
+    }
     let generic = generic_fns.iter().map(String::as_str).collect();
-    let mut calls = InstanceCalls { functions, methods: defined, casts, templates: methods, generic, errors: Vec::new() };
+    let mut calls = InstanceCalls { functions, methods: defined, casts, unit_enums, templates: methods, generic, errors: Vec::new() };
     program.items.iter().for_each(|item| calls.item(item));
     if calls.errors.is_empty() { Ok(()) } else { Err(calls.errors) }
 }

@@ -853,9 +853,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expression,
                 target_type: cast_target,
             } => {
-                let inner = self.emit_const_value_for_type(expression, cast_target)?;
-                let cast_target = self.lower_basic_type(cast_target)?;
-                self.const_cast_value_to_basic_type(inner, cast_target, &expr.span)?
+                let source_ty = self
+                    .recorded_expr_type(expression)
+                    .unwrap_or_else(|| (**cast_target).clone());
+                let inner = self.emit_const_value_for_type(expression, &source_ty)?;
+                let cast_llvm = self.lower_basic_type(cast_target)?;
+                self.const_cast_value_for_ast_type(inner, cast_target, cast_llvm, &expr.span)?
             }
             ast::ExpressionKind::Initializer { items } => {
                 return self.emit_const_initializer_value(items, target_type, &expr.span);
@@ -911,6 +914,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::MacroCall { name, args } if name.name == "align" => {
                 self.align_codegen(expr, args)?
             }
+            ast::ExpressionKind::FieldAccess { object, field }
+                if target.is_int_type() =>
+            {
+                let variant = match object.kind.as_ref() {
+                    ast::ExpressionKind::Identifier(enum_id) => self
+                        .enum_variants
+                        .get(&enum_id.name)
+                        .and_then(|variants| variants.get(&field.name))
+                        .copied(),
+                    _ => None,
+                };
+                if let Some(discriminant) = variant
+                    && let Some(shape) = self.const_int_shape(target_type)
+                {
+                    Self::const_int_with_shape(target.into_int_type(), discriminant, shape)
+                } else {
+                    let value = self
+                        .const_int_shape(target_type)
+                        .and_then(|shape| Some((fold_const_int(self, expr, shape)?, shape)));
+                    let (value, shape) = value.ok_or_else(|| {
+                        CodegenError::with_span(
+                            "global initializer must be a compile-time constant expression",
+                            expr.span,
+                        )
+                    })?;
+                    Self::const_int_with_shape(target.into_int_type(), value, shape)
+                }
+            }
             ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
                 if target.is_int_type() =>
             {
@@ -933,7 +964,61 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         };
 
-        self.const_cast_value_to_basic_type(value, target, &expr.span)
+        self.const_cast_value_for_ast_type(value, target_type, target, &expr.span)
+    }
+
+    fn const_cast_value_for_ast_type(
+        &self,
+        value: BasicValueEnum<'ctx>,
+        target_type: &ast::Type,
+        target: BasicTypeEnum<'ctx>,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if let (BasicValueEnum::FloatValue(fv), BasicTypeEnum::IntType(int_ty)) = (value, target) {
+            let (n, _) = fv.get_constant().ok_or_else(|| {
+                CodegenError::with_span("expected float constant in global initializer", *span)
+            })?;
+            let bits = int_ty.get_bit_width();
+            if bits == 1 {
+                return Ok(int_ty
+                    .const_int(u64::from(n != 0.0), false)
+                    .as_basic_value_enum());
+            }
+            let unsigned = super::operators::type_is_unsigned(target_type);
+            let shape = ConstIntShape { bits, unsigned };
+            let saturated = if n.is_nan() {
+                0
+            } else if unsigned {
+                if n <= 0.0 {
+                    0
+                } else if n >= 2f64.powi(bits as i32) {
+                    shape.wrap(u128::MAX as i128)
+                } else {
+                    shape.wrap((n.trunc() as u128) as i128)
+                }
+            } else {
+                let limit = 2f64.powi((bits - 1) as i32);
+                let min_val = if bits == 128 {
+                    i128::MIN
+                } else {
+                    -(1i128 << (bits - 1))
+                };
+                let max_val = if bits == 128 {
+                    i128::MAX
+                } else {
+                    (1i128 << (bits - 1)) - 1
+                };
+                if n >= limit {
+                    max_val
+                } else if n <= -limit {
+                    min_val
+                } else {
+                    n.trunc() as i128
+                }
+            };
+            return Ok(Self::const_int_with_shape(int_ty, saturated, shape));
+        }
+        self.const_cast_value_to_basic_type(value, target, span)
     }
 
     /// Shape of integer or bool type `ty`, resolving aliases through the

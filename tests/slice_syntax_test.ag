@@ -178,7 +178,7 @@ i32 main() {
 
         // Direct str-to-str slicing: str s = ...; str sub = s[1:];
         str line_data = "R12345";
-        char dir = (char) line_data[0];
+        char dir = line_data[0];
         assert_eq_i64(82, (i64)dir, "dir == 'R'");
         str num_str = line_data[1:];
         assert_eq_i64(49, (i64)num_str[0], "num_str[0] == '1'");

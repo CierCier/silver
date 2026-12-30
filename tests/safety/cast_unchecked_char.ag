@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: unchecked cast from i32 to char is not allowed; use 'char(value)' for a checked conversion
+// Legacy `(char)value` casts are rejected so surrogates and out-of-range values
+// cannot forge invalid `char` values (`conv.cast`, D47).
+i32 main() {
+    i32 n = 0xd800;
+    char ch = (char)n;
+    return (i32)ch;
+}

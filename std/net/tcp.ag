@@ -34,6 +34,13 @@ private bool tcp_set_flag(i32 fd, SocketOptionLevel level, SocketOption option, 
     return r.is_ok();
 }
 
+/// Turns a boolean TCP option on or off.
+private bool tcp_set_tcp_flag(i32 fd, TcpOption option, bool on) {
+    i32 val = on ? 1 : 0;
+    Result<i64, Error> r = try_setsockopt(fd, SocketOptionLevel.TCP, option, (void*)&val, 4);
+    return r.is_ok();
+}
+
 /// A connected TCP (or Unix stream) socket. Dropping it closes the socket.
 struct TcpStream {
     Socket sock;
@@ -215,19 +222,19 @@ impl TcpStream {
     /// Enable or disable TCP_NODELAY (disables Nagle's algorithm for low-latency responses).
     bool set_nodelay(*self, bool on) {
         if (self.invalid()) { return false; }
-        return tcp_set_flag(self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.NODELAY, on);
+        return tcp_set_tcp_flag(self.sock.fd, TcpOption.NODELAY, on);
     }
 
     /// Enable or disable TCP_QUICKACK (sends immediate ACKs).
     bool set_quickack(*self, bool on) {
         if (self.invalid()) { return false; }
-        return tcp_set_flag(self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.QUICKACK, on);
+        return tcp_set_tcp_flag(self.sock.fd, TcpOption.QUICKACK, on);
     }
 
     /// Enable or disable TCP_CORK (coalesces small writes into full packets).
     bool set_cork(*self, bool on) {
         if (self.invalid()) { return false; }
-        return tcp_set_flag(self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.CORK, on);
+        return tcp_set_tcp_flag(self.sock.fd, TcpOption.CORK, on);
     }
 
     /// Enable or disable SO_KEEPALIVE.

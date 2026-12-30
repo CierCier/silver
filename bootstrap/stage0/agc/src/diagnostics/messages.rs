@@ -844,6 +844,9 @@ pub fn implicit_method_guard_missing(
 pub fn invalid_cast(from: &impl Display, to: &impl Display) -> String {
     format!("invalid cast: {from} -> {to}")
 }
+pub fn unchecked_domain_cast(from: &impl Display, to: &impl Display) -> String {
+    format!("unchecked cast from {from} to {to} is not allowed; use '{to}(value)' for a checked conversion")
+}
 pub const MOVE_OPERAND_PLACE: &str = "move operand must be a place (identifier, field, index, or dereference)";
 pub fn unknown_task_method(method: &str) -> String {
     format!("Task has no method '{method}'; its only method is started()")

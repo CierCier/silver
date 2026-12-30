@@ -649,13 +649,13 @@ impl String {
     /// Appends `cp` encoded as UTF-8. Returns false, appending nothing, for a
     /// surrogate or a value above U+10FFFF.
     bool push_codepoint(&mut self, u32 cp) {
-        // Reject surrogates and out-of-range values
-        if (cp >= (u32)0xD800 && cp <= (u32)0xDFFF) { return false; }
-        if (cp > (u32)0x10FFFF) { return false; }
-        u8 bytes[4];
-        i64 length = utf8_encode((char)cp, &bytes[0]);
-        self.push_bytes(&bytes[0], length);
-        return true;
+        if let Ok(ch) = char(cp) {
+            u8 bytes[4];
+            i64 length = utf8_encode(ch, &bytes[0]);
+            self.push_bytes(&bytes[0], length);
+            return true;
+        }
+        return false;
     }
     /// Parses the contents as a decimal i64 (see `parse_i64`).
     Optional<i64> parse_i64(&self) {
