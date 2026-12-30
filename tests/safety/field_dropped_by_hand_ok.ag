@@ -33,6 +33,10 @@ impl Drop for Slot {
     void drop(*self) { match *self { Full(move value): value.drop(), Empty: {} }; }
 }
 
+// A pointer field on a tracked struct still drops its pointee's fields when
+// `holder.ptr.drop()` is called, leaving unrelated fields intact.
+struct PtrHolder { Owner* ptr; Inner marker; }
+
 i32 main() {
     {
         Fields f = { .one = make(1), .items = { make(8), make(9) } };
@@ -57,6 +61,18 @@ i32 main() {
         dropped = 0;
     }
     if (dropped != 888866) { return 7; }
+    dropped = 0;
+    {
+        Owner target = make(5);
+        {
+            PtrHolder holder = { .ptr = &target, .marker = { .id = 3 } };
+            holder.ptr.drop();
+            if (dropped != 55) { return 9; }
+            dropped = 0;
+        }
+        if (dropped != 3) { return 10; }
+        dropped = 0;
+    }
     dropped = 0;
     { Slot _slot = Slot.Full(make(1)); }
     return dropped == 11 ? 0 : 8;

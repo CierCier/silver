@@ -34,10 +34,12 @@ i32 main() {
         a[SECOND] = make(5);
         if (a[0].id != 3 || a[j].id != 5 || dropped != 124) { return 1; }
         dropped = 0;
-        // Reading the index does not change it, nor does another variable.
+        // Reading the index does not change it, nor does another variable or shadowing the array.
         take(move a[i]);
         if (twice(i) != 2) { return 2; }
         { i32 k = i; k += 1; }
+        { i32 a = 0; if (a != 0) { return 2; } }
+        { i32 a = 0; i32 i = 0; i += 1; if (a + i != 1) { return 2; } }
         a[i] = make(6);
         take(move a[i]);
         a = { make(7), make(8) };

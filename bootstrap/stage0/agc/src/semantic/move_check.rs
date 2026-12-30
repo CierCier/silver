@@ -347,15 +347,19 @@ fn forget_index(state: &mut State, name: &str) {
     state.values_mut().for_each(|var| var.forget_index(name));
 }
 
-/// `saved` for a scope entry. A write to an index variable is not followed
-/// into a hidden variable, so its moved elements lose their names.
-fn hidden_state(mut saved: Option<VarState>) -> Option<VarState> {
-    for projection in saved.iter_mut().flat_map(|var| &mut var.parts).flat_map(|(place, _)| &mut place.projections) {
-        if projection.is_computed() {
-            *projection = Projection::Index(None);
+/// Propagates a write to `name` into outer variables saved in `scopes`,
+/// stopping at an inner declaration that shadows `name`.
+fn forget_index_in_scopes(scopes: &mut [Vec<ScopeEntry>], name: &str) {
+    for scope in scopes.iter_mut().rev() {
+        for entry in scope.iter_mut().rev() {
+            if entry.0 == name {
+                return;
+            }
+            if let Some(var) = &mut entry.1 {
+                var.forget_index(name);
+            }
         }
     }
-    saved
 }
 
 /// Joins `other` into `into`: a variable moved on either path is moved.
@@ -2020,9 +2024,15 @@ impl MoveChecker {
     }
 
     /// Records a write to `target`, which may pick elements as an index.
-    fn write_index(&self, target: &ast::Expression, state: &mut State) {
+    fn write_index(
+        &self,
+        target: &ast::Expression,
+        state: &mut State,
+        scopes: &mut [Vec<ScopeEntry>],
+    ) {
         if let ast::ExpressionKind::Identifier(name) = target.kind.as_ref() {
             forget_index(state, &name.name);
+            forget_index_in_scopes(scopes, &name.name);
         }
     }
 
@@ -2487,7 +2497,7 @@ impl MoveChecker {
             if self.current_plan.owner(&id).is_some() {
                 self.owner_bindings.insert(name.clone(), id);
             }
-            let old_state = hidden_state(state.get(name).cloned());
+            let old_state = state.get(name).cloned();
             let old_type = var_types.get(name).cloned();
             if self.facts.is_tracked(ty) {
                 let var = VarState::default();
@@ -2513,7 +2523,7 @@ impl MoveChecker {
             // An untyped local shadows the outer name until its scope ends.
             scopes.last_mut().expect("scope stack is non-empty").push((
                 name.to_string(),
-                hidden_state(state.remove(name)),
+                state.remove(name),
                 var_types.remove(name),
                 self.owner_bindings.get(name).cloned(),
                 old_locked,
@@ -2671,7 +2681,7 @@ impl MoveChecker {
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
         if let Some(scope) = scopes.pop() {
-            for (name, old_state, old_type, old_owner, old_locked, old_borrowed) in scope {
+            for (name, old_state, old_type, old_owner, old_locked, old_borrowed) in scope.into_iter().rev() {
                 forget_index(state, &name);
                 self.owner_bindings.remove(&name);
                 self.locked_bindings.remove(&name);
@@ -2893,7 +2903,7 @@ impl MoveChecker {
                 .find(|entry| entry.0 == name)
                 && entry.1.is_some()
             {
-                entry.1 = hidden_state(Some(var));
+                entry.1 = Some(var);
             }
         }
     }
@@ -3358,7 +3368,7 @@ impl MoveChecker {
                 if *operator == ast::BinaryOperator::Assign {
                     // Evaluate RHS first (in case it uses or moves resources).
                     self.transfer_value(right, left.ty.get().as_ref(), state, scopes, var_types);
-                    self.write_index(left, state);
+                    self.write_index(left, state, scopes);
                     self.check_place_operands(left, state, scopes, var_types);
                     if let ast::ExpressionKind::Identifier(name) = left.kind.as_ref()
                         && let (Some(var), Some(ty)) = (state.get(&name.name), var_types.get(&name.name))
@@ -3432,7 +3442,7 @@ impl MoveChecker {
                         self.check_expr(right, state, scopes, var_types);
                     }
                     if operator.is_compound_assignment() {
-                        self.write_index(left, state);
+                        self.write_index(left, state, scopes);
                         self.store_into_moved(left, state, var_types);
                     }
                 }
@@ -3446,7 +3456,7 @@ impl MoveChecker {
             | ast::ExpressionKind::Postfix { operand, operator } => {
                 self.check_expr(operand, state, scopes, var_types);
                 if operator.is_step() {
-                    self.write_index(operand, state);
+                    self.write_index(operand, state, scopes);
                 }
             }
             ast::ExpressionKind::Comptime(operand) => {
@@ -4011,7 +4021,7 @@ impl MoveChecker {
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
         forget_index(state, name);
-        let old_state = hidden_state(state.remove(name));
+        let old_state = state.remove(name);
         let old_type = var_types.remove(name);
         let old_owner = self.owner_bindings.remove(name);
         let old_borrowed = self.borrowed_payloads.remove(name);

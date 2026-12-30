@@ -23,11 +23,10 @@
 //
 // DROP DISCIPLINE
 // ───────────────
-// The compiler cascades drops into value-type fields only for variables it
-// tracks (locals/params of Drop-implementing types).  Elements stored inside
-// Vec buffers are NEVER dropped automatically, so every drop() below frees
-// owned members manually (idempotently — null checks live in String/Vec) and
-// container types iterate their elements before releasing the buffer.
+// The compiler cascades drops into value-type fields after a struct's own
+// drop(), and Vec's drop() destroys its buffered elements before freeing the
+// buffer. Empty drop() methods leave fields to the compiler's cascade — never
+// drop struct fields or Vec elements manually inside drop().
 
 import std.io.file;
 import std.mem.alloc;

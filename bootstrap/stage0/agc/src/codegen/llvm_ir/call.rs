@@ -1597,21 +1597,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (_, value) = self.build_resolved_call(function, &shape, args, &name)?;
         // After an explicit drop() the scope exit must not drop the value again.
         if method.name == "drop" {
-            let owner = match receiver_temporary {
-                Some(temp) => self
-                    .owner_states
-                    .get(&temp)
-                    .map(|owner| (owner.clone(), 0)),
-                None => self.owner_place(receiver)?,
-            };
-            if let Some((owner, node)) = owner {
-                self.drop_remaining_fields(&owner, node)?;
-            } else if let Some((data, state, ty)) = &receiver_place {
+            if let Some((data, state, ty)) = &receiver_place {
                 self.finish_borrowed_drop(*data, ty, *state, receiver.span)?;
             } else if let Some((data, ty)) = &raw_receiver {
                 self.emit_field_drop_glue(ty, *data)?;
+            } else {
+                let owner = match receiver_temporary {
+                    Some(temp) => self
+                        .owner_states
+                        .get(&temp)
+                        .map(|owner| (owner.clone(), 0)),
+                    None => self.owner_place(receiver)?,
+                };
+                if let Some((owner, node)) = owner {
+                    self.drop_remaining_fields(&owner, node)?;
+                }
+                self.clear_drop_flag_of(receiver)?;
             }
-            self.clear_drop_flag_of(receiver)?;
         }
 
         call_result(value, allow_void, "method", span)

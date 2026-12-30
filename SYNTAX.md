@@ -1823,7 +1823,10 @@ zoo.cage = String.from_str("c"); // reinit — `zoo.cage` is live again
 
 An element of a fixed-size array is an `Index` place. Moving `a[i]` out
 empties that element until it is reassigned. Constant indices are separate places.
-A variable index may be any of them, so after `move a[i]` no element can be used.
+A variable index may be any of them, so after `move a[i]` no element can be used
+until `a[i]` is assigned again through the same unchanged variable or constant
+index, or the whole array is assigned. Assigning through a different variable or
+a computed expression such as `a[i + 1]` does not establish a refill.
 
 ```silver
 String a[2];
