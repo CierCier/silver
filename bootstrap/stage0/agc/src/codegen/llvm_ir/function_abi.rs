@@ -498,12 +498,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             None
         };
-        for (argument, ty) in args.iter().zip(&signature.parameters) {
+        let slots = self.argument_slots(
+            Some(&ast::ExternLinkage::C),
+            &signature.parameters,
+            Some(&signature.return_type),
+        )?;
+        for ((argument, ty), slot) in args.iter().zip(&signature.parameters).zip(slots) {
             foreign_args.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
                 *argument,
                 ty,
                 &ast::ExternLinkage::C,
-                AbiSlot::Argument,
+                slot,
             )?));
         }
         let foreign_call =
@@ -653,7 +658,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .return_type
                         .as_ref()
                         .is_some_and(|ret| !Self::is_void_primitive(ret));
-                for (index, parameter) in signature.params.iter().enumerate() {
+                let slots = self.argument_slots(
+                    Some(&ast::ExternLinkage::C),
+                    &signature.params,
+                    signature.return_type.as_ref(),
+                )?;
+                for (index, (parameter, slot)) in signature.params.iter().zip(slots).enumerate() {
                     let value = adapter
                         .get_nth_param(index as u32 + u32::from(sret))
                         .ok_or_else(|| CodegenError::new("missing callback parameter"))?;
@@ -661,7 +671,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         value,
                         parameter,
                         &ast::ExternLinkage::C,
-                        AbiSlot::Argument,
+                        slot,
                     )?));
                 }
                 let (_, result) = self.build_internal_call(

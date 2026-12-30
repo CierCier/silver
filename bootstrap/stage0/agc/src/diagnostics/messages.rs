@@ -1039,6 +1039,20 @@ pub fn parameter_lacks_bound(param: &str, required: &str, reason: &str) -> Strin
     format!("`{param}` does not implement `{required}`{reason}; add it to the bound set of `{param}`")
 }
 
+pub fn packed_holds_aligned(name: &str, field: &impl Display) -> String {
+    format!(
+        "packed struct '{name}' cannot hold {field}: a packed field can be at any address, which breaks its `#[align]`; hold a pointer to it"
+    )
+}
+
+pub fn aligned_struct_undefined(name: &str) -> String {
+    format!("a field type of the aligned struct '{name}' is not fully defined")
+}
+
+pub fn no_type_of_alignment(align: u32) -> String {
+    format!("the target has no type with an alignment of {align} bytes")
+}
+
 pub fn packed_field_view(ty: &impl Display) -> String {
     format!("cannot view packed field {ty}: its elements may be unaligned; copy it to a local first")
 }

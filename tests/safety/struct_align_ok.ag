@@ -1,0 +1,170 @@
+// safety: run-pass
+//
+// `#[align(n)]` raises the alignment of a struct and pads its size, wherever
+// the struct is stored. An address check passes by luck in one slot, so each
+// check covers several values.
+import std.collections;
+import std.mem.arena;
+import std.mem.box;
+import std.mem.vec;
+import std.thread;
+
+#[align(16)]
+struct Aligned { u8 a; i32 b; }
+
+#[align(64)]
+struct Line { i64 value; }
+
+// Lower than the fields need, so it changes nothing.
+#[align(2)]
+struct Natural { u8 a; i64 b; }
+
+#[align(32)]
+struct Cell<T> { T held; }
+impl<T> Cell<T> {
+    i64 address(&self) { return (i64)self; }
+    T into_held(self) { return self.held; }
+}
+
+struct Outer { u8 tag; Aligned inner; u8 end; Line line; }
+
+#[align(16)]
+struct Empty { }
+
+enum Shape { Dot; At(u8, Line); }
+
+Aligned g_aligned = { .a = 1, .b = 2 };
+u8 g_byte = 7;
+Line g_lines[3] = { { .value = 1 }, { .value = 2 }, { .value = 3 } };
+Outer g_outer = { .tag = 1, .inner = { .a = 2, .b = 3 }, .end = 4, .line = { .value = 5 } };
+
+i32 failures = 0;
+
+void check(bool holds, str what) {
+    if (!holds) {
+        @println("failed: {}", what);
+        failures += 1;
+    }
+}
+
+bool at(i64 address, i64 align) { return address % align == 0; }
+
+i64 size_of<T>() { return @size(T); }
+i64 align_of<T>() { return @align(T); }
+
+void sizes() {
+    Aligned value = { .a = 1, .b = 2 };
+    check(@size(Aligned) == 16 && @align(Aligned) == 16, "type");
+    check(@size(value) == 16 && @align(value) == 16, "value");
+    check(size_of<Aligned[3]>() == 48 && align_of<Aligned[3]>() == 16, "array");
+    check(@size(Line) == 64 && @align(Line) == 64, "line");
+    check(@size(Natural) == 16 && @align(Natural) == 8, "natural");
+    check(size_of<Cell<u8>>() == 32 && align_of<Cell<u8>>() == 32, "generic");
+    check(size_of<Cell<Line>>() == 64 && align_of<Cell<Line>>() == 64, "generic of a more aligned type");
+    check(@size(Outer) == 128 && @align(Outer) == 64, "outer");
+    check(size_of<[u8, Aligned]>() == 32 && align_of<[u8, Aligned]>() == 16, "tuple");
+    check(@size(Empty) == 0 && @align(Empty) == 16, "empty");
+    check(@align(Shape) == 64 && @size(Shape) == 192, "enum");
+    check(align_of<Optional<Line>>() == 64, "optional");
+}
+
+i64 deep_sum(Line first, u8 between, Aligned second, i64 depth) {
+    u8 shift = between;
+    Line copy = first;
+    Aligned other = second;
+    check(at((i64)&first, 64) && at((i64)&copy, 64), "line parameter and copy");
+    check(at((i64)&second, 16) && at((i64)&other, 16), "aligned parameter and copy");
+    if (depth == 0) { return copy.value + (i64)other.b + (i64)shift; }
+    return deep_sum(copy, shift, other, depth - 1);
+}
+
+Line line_of(i64 value) { return { .value = value }; }
+
+void locals() {
+    u8 before = 1;
+    Aligned one = { .a = 1, .b = 2 };
+    u8 between = 2;
+    Line two = line_of(9);
+    Aligned three[3] = { { .a = 1, .b = 2 }, { .a = 3, .b = 4 }, { .a = 5, .b = 6 } };
+    Cell<u8> cell = { .held = 3 };
+    static Line kept = { .value = 4 };
+    check(at((i64)&one, 16) && at((i64)&two, 64) && at((i64)&three[0], 16), "locals");
+    check(at((i64)&cell, 32) && at((i64)&kept, 64), "generic and static locals");
+    check((i64)&three[2] - (i64)&three[0] == 32, "array stride");
+    check(@size(three) == 48 && @align(three) == 16, "array value");
+    check(three[1].a == 3 && three[2].b == 6 && two.value == 9, "local values");
+    check(before + between == 3 && cell.held == 3 && kept.value == 4, "other values");
+    check(cell.address() == (i64)&cell && cell.into_held() == 3, "generic methods");
+    check(deep_sum(two, 1, three[2], 5) == 16, "calls");
+}
+
+void globals() {
+    check(at((i64)&g_aligned, 16) && at((i64)&g_lines[0], 64) && at((i64)&g_outer, 64), "globals");
+    check((i64)&g_lines[1] - (i64)&g_lines[0] == 64, "global stride");
+    check(g_aligned.b == 2 && g_byte == 7 && g_lines[2].value == 3, "global values");
+    check(g_outer.inner.b == 3 && g_outer.end == 4 && g_outer.line.value == 5, "nested values");
+}
+
+void nested() {
+    Outer outer = { .tag = 1, .inner = { .a = 2, .b = 3 }, .end = 4, .line = { .value = 5 } };
+    i64 base = (i64)&outer;
+    check((i64)&outer.inner - base == 16 && (i64)&outer.end - base == 32, "field offsets");
+    check((i64)&outer.line - base == 64 && at(base, 64), "aligned field offset");
+    Outer copy = outer;
+    outer.inner = { .a = 7, .b = 8 };
+    check(copy.inner.b == 3 && copy.line.value == 5 && outer.inner.b == 8, "copies");
+    Shape shape = Shape.At(3, line_of(11));
+    match (shape) {
+        Dot : check(false, "variant"),
+        At(tag, line) : check(tag == 3 && line.value == 11, "payload"),
+    }
+}
+
+void heap() {
+    Box<Line> boxed = Box<Line>.new(line_of(3));
+    check(at((i64)boxed.get(), 64), "box");
+    for (i64 round = 0; round < 4; round += 1) {
+        Vec<Line> lines = Vec<Line>.new();
+        Deque<Line> ring = Deque<Line>.new();
+        for (i64 i = 0; i < 40; i += 1) {
+            lines.push(line_of(i));
+            ring.push_back(line_of(i));
+        }
+        check(at((i64)lines.get_ptr(0), 64), "vector");
+        check((i64)lines.get_ptr(1) - (i64)lines.get_ptr(0) == 64, "vector stride");
+        check(lines.get_ptr(39).value == 39, "vector value");
+        check(at((i64)ring.data, 64), "deque");
+        lines.sort_by_key((&line) => -line.value);
+        check(lines.get_ptr(0).value == 39, "sorted value");
+        lines.shrink_to_fit();
+        check(at((i64)lines.get_ptr(0), 64), "shrunk vector");
+    }
+    Arena arena = Arena.new(1024);
+    u8* byte = arena_alloc<u8>(&arena);
+    Line* line = arena_alloc<Line>(&arena);
+    Line* more = arena_alloc_n<Line>(&arena, 2);
+    check(byte != null && line != null && at((i64)line, 64) && at((i64)more, 64), "arena");
+}
+
+Line add(Line a, u8 b, Line c) {
+    check(at((i64)&a, 64) && at((i64)&c, 64), "task parameters");
+    return line_of(a.value + (i64)b + c.value);
+}
+
+void tasks() {
+    for (i64 i = 0; i < 4; i += 1) {
+        let task = launch add(line_of(i), 1, line_of(2));
+        Line sum = wait task;
+        check(sum.value == i + 3, "task result");
+    }
+}
+
+i32 main() {
+    sizes();
+    locals();
+    globals();
+    nested();
+    heap();
+    tasks();
+    return failures;
+}

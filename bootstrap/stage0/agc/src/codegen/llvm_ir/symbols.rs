@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap as HashMap;
 use rustc_hash::FxHashSet;
 
 use inkwell::targets::TargetData;
-use inkwell::types::{BasicType, StructType};
+use inkwell::types::{BasicType, BasicTypeEnum, StructType};
 use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue};
 
 use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
@@ -319,9 +319,61 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for (_, field_ty) in &concrete_fields {
             lowered.push(self.lower_basic_type(field_ty)?);
         }
-        let is_packed = self.struct_packed.contains(&base_name);
-        struct_ty.set_body(&lowered, is_packed);
+        self.set_struct_layout(struct_ty, &base_name, lowered)?;
         Ok(struct_ty)
+    }
+
+    /// Gives `struct_ty` the body of struct `name`, whose fields lower to
+    /// `fields`. LLVM has no attribute for the alignment of a struct, so
+    /// `#[align(n)]` adds a last field that takes no space and has alignment
+    /// `n`. It raises the alignment, and pads the size, wherever the type is
+    /// used. The declared fields keep their indices.
+    pub(crate) fn set_struct_layout(
+        &self,
+        struct_ty: StructType<'ctx>,
+        name: &str,
+        mut fields: Vec<BasicTypeEnum<'ctx>>,
+    ) -> CodegenResult<()> {
+        let attributes = self.struct_attributes.get(name);
+        let is_packed = attributes.is_some_and(|attributes| attributes.packed);
+        if let Some(align) = attributes.and_then(|attributes| attributes.align) {
+            let align = align as u32;
+            let natural = self.context.struct_type(&fields, false);
+            if !natural.is_sized() {
+                return Err(CodegenError::new(msg::aligned_struct_undefined(name)));
+            }
+            let target_data = self.target_data();
+            if target_data.get_abi_alignment(&natural) < align {
+                // A vector, because no declared field has one: the C ABI has to
+                // tell this field from a declared array of no elements.
+                let vector = self.context.i8_type().vec_type(align);
+                if target_data.get_abi_alignment(&vector) != align {
+                    return Err(CodegenError::new(msg::no_type_of_alignment(align)));
+                }
+                fields.push(vector.array_type(0).into());
+            }
+        }
+        struct_ty.set_body(&fields, is_packed);
+        Ok(())
+    }
+
+    /// An LLVM type whose size and alignment are `align` bytes.
+    fn type_of_alignment(&self, align: u32) -> CodegenResult<BasicTypeEnum<'ctx>> {
+        let target_data = self.target_data();
+        let i8_type = self.context.i8_type();
+        [
+            i8_type,
+            self.context.i16_type(),
+            self.context.i32_type(),
+            self.context.i64_type(),
+            self.context.i128_type(),
+        ]
+        .into_iter()
+        .map(BasicTypeEnum::from)
+        // No integer type has an alignment above 16. A vector has its size's.
+        .chain([i8_type.vec_type(align).into()])
+        .find(|ty| target_data.get_abi_alignment(ty) == align)
+        .ok_or_else(|| CodegenError::new(msg::no_type_of_alignment(align)))
     }
 
     pub(crate) fn enum_backing_type_for_named(
@@ -1295,9 +1347,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// The `{ i16 tag, [k x iA] }` layout of a payload enum, or `None` when no
-    /// variant carries a payload. The storage element `iA` has the alignment of
-    /// the most-aligned variant payload, so the payload starts at an offset
-    /// aligned for every field it can hold.
+    /// variant carries a payload. The storage element `iA`, or a vector above
+    /// 16 bytes, has the alignment of the most-aligned variant payload, so the
+    /// payload starts at an offset aligned for every field it can hold.
     pub(crate) fn enum_payload_layout<'a>(
         &mut self,
         variants: impl IntoIterator<Item = &'a [ast::Type]>,
@@ -1316,20 +1368,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if align == 0 {
             return Ok(None);
         }
-        let element = [
-            self.context.i8_type(),
-            self.context.i16_type(),
-            self.context.i32_type(),
-            self.context.i64_type(),
-            self.context.i128_type(),
-        ]
-        .into_iter()
-        .find(|int| target_data.get_abi_alignment(int) == align)
-        .ok_or_else(|| {
-            CodegenError::new(format!(
-                "no integer type has the {align}-byte alignment of an enum payload"
-            ))
-        })?;
+        let element = self.type_of_alignment(align)?;
         let storage = element.array_type(size.div_ceil(u64::from(align)) as u32);
         Ok(Some(self.context.struct_type(
             &[self.context.i16_type().into(), storage.into()],

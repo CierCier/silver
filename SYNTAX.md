@@ -434,7 +434,8 @@ A reference to an array or tuple works the same way: `a[1]`, `a.len()` and
 
 An array or tuple field of a `#[packed]` struct may be unaligned, so it
 cannot be sliced, borrowed with `&`, or used as a method receiver. Copy it
-to a local first.
+to a local first. For the same reason a `#[packed]` struct cannot hold a struct
+marked `#[align(n)]`, only a pointer to one.
 
 A slice view, and an iterator or struct holding one, borrows the storage it
 views. The compiler rejects a view that outlives that storage: returning or

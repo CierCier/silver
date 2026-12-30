@@ -18,6 +18,7 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 | `Q8` | Is `1..5` in a pattern inclusive? | The parser reads `..` as inclusive and `...` as exclusive, the reverse of what `for` does. The checker then rejects both. | Exclusive, the same as in `for`. |
 | `Q9` | How does Silver become memory safe? ([#137](https://github.com/CierCier/silver/issues/137)) | Borrow checks within one function, with the known gaps in [#110](https://github.com/CierCier/silver/issues/110). | See the issue. |
 | `Q10` | What does 1.0 promise? | Nothing is written down. | The model under "At 1.0" in [Changing Silver](changing-silver.md). |
+| `Q15` | Can a `#[packed]` struct hold a struct with `#[align(n)]` in place? | It cannot. A packed field can be at any address, so the alignment would not hold, and the declaration is an error. | Keep the error, as Rust does. C drops the alignment without a message. |
 
 ## Deviations
 
@@ -26,19 +27,6 @@ complex numbers, but no program can use them.
 
 ```silver rejected="not supported"
 c64 z = 3.5i;
-```
-
-**`D16`** `type.layout`: `#[align(n)]` on a struct does not change its size or alignment.
-Both numbers in this example should be 16.
-
-```silver wrong="8 4"
-import std.io;
-#[align(16)]
-struct Aligned { u8 a; i32 b; }
-i32 main() {
-    @println("{} {}", @size(Aligned), @align(Aligned));
-    return 0;
-}
 ```
 
 **`D38`** `kernel.group`, `kernel.local`, `kernel.uniformity`: phase-structured

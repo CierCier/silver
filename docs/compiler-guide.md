@@ -159,7 +159,10 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 - Performs static checks (checking for duplicate symbols and validating declaration formats).
 
 #### 5. Type Checker (`semantic/typeck.rs`)
-- Calculates struct memory layouts (System V / C structure alignment).
+- Calculates struct memory layouts (System V / C structure alignment). LLVM has no
+  alignment on a struct type, so code generation ends a struct with `#[align(n)]`
+  with a field of no size and alignment `n` (`set_struct_layout`). A pass that walks
+  the fields of an LLVM struct can meet it.
 - Enforces trait bounds and matches type signatures.
 - Maps arithmetic/logical expressions to overloaded methods (traits like `Add`, `Eq`, `IndexedAccess` in `std.ops`) by searching for double-underscored matching functions (e.g., `__add`, `__index_get`).
 - Generates type error reports and compiles `MonomorphRequest` generics requests.
@@ -194,7 +197,7 @@ queries that depend on a type parameter wait for its concrete type.
 
 #### 8. Codegen (`codegen/llvm_ir/`)
 - Leverages the `inkwell` LLVM bindings wrapper.
-- Interfaces with target machine layouts via `codegen/abi.rs`, classifying struct layouts <= 8 bytes, <= 16 bytes, and > 16 bytes according to System V AMD64 ABI specifications.
+- Interfaces with target machine layouts via `codegen/abi.rs`, classifying struct layouts <= 8 bytes, <= 16 bytes, and > 16 bytes according to System V AMD64 ABI specifications. `AbiHandler::argument_slots` counts registers across the signature: a struct that does not fit in the ones left goes on the stack whole.
 - Translates syntax constructs (variables, scopes, defer blocks, drop flags, and inline `asm`) into native LLVM IR code.
 - Codegen emits a large executable root module (ELF targets) as four objects in parallel (`codegen/llvm_ir/partition.rs`). The split comes after the whole-module IR passes, so inlining is unaffected. Each worker reloads the module's bitcode into its own LLVM context and keeps only its functions. Locals that partitions share become hidden `*.silver_part` symbols. The partition count depends only on the module's size, so the objects are identical for any thread count. The root-object cache stores all of them as one `.objs` entry. `-c`, `-S`, module, and unit builds stay one object.
 - Keeps struct and array values in memory (`aggregate.rs`), as clang does. A value is the `load` of its place: storing it copies the place with `memcpy`, and reading a field loads through a GEP, as long as nothing has written memory since the load. Structs of one or two scalar fields stay SSA values and are loaded and stored field by field. The -O2 pipeline runs `sroa` to promote these GEP- and `memcpy`-accessed locals to registers.

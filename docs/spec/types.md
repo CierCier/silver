@@ -136,8 +136,10 @@ type and convert freely.
 
 **`type.layout`** A struct stores its fields in the order they are declared,
 each aligned as the C compiler for the target aligns it. `#[packed]` removes the
-padding and `#[align(n)]` raises the alignment. The layout of an enum, and of a
-type that holds a reference or a function value, is unspecified.
+padding. `#[align(n)]` raises the alignment to `n`, a power of two up to 2^29, and
+rounds the size up to a multiple of it. An `n` below the alignment that the fields
+need changes nothing. The layout of an enum, and of a type that holds a reference or
+a function value, is unspecified.
 
 ```silver prints="12 4"
 struct Header { u8 kind; i32 size; u8 flags; }
@@ -146,6 +148,17 @@ i32 main() {
     return 0;
 }
 ```
+
+```silver prints="16 16"
+#[align(16)]
+struct Aligned { u8 a; i32 b; }
+i32 main() {
+    @println("{} {}", @size(Aligned), @align(Aligned));
+    return 0;
+}
+```
+
+Tests: `struct_align_*`
 
 **`type.size`** `@size(x)` and `@align(x)` give the size and alignment in bytes of a
 type, or of the type of a value. The value is not evaluated. The result is an

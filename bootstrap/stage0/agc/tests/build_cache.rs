@@ -864,6 +864,142 @@ fn cached_modules_keep_private_declarations_out_of_reach() {
     }
 }
 
+/// An importer cannot name `Hidden`, and still has to know what `Wrapper` holds.
+#[test]
+fn a_packed_struct_cannot_hold_a_private_aligned_one() {
+    let p = Project::new("private-align");
+    p.write(
+        "helper.ag",
+        "#[align(16)] private struct Hidden { u8 a; }\n\
+         private struct Middle<T> { T held; }\n\
+         private enum Choice { None; Some(Hidden); }\n\
+         struct Wrapper { private Hidden hidden; }\n\
+         struct Deep { private Middle<Hidden> middle; }\n\
+         struct Chosen { private Choice choice; }\n\
+         struct Plain { private Middle<u8> middle; }\n",
+    );
+    p.write(
+        "main.ag",
+        "import helper;\n\
+         #[packed] struct P { u8 tag; Wrapper value; }\n\
+         #[packed] struct Q { u8 tag; Deep value; }\n\
+         #[packed] struct R { u8 tag; Chosen value; }\n\
+         #[packed] struct Fine { u8 tag; Plain value; }\n\
+         i32 main() { return 0; }\n",
+    );
+    let check = |case: &str| {
+        let output = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+        let stderr = text(&output.stderr);
+        assert!(!output.status.success(), "{case}: {stderr}");
+        for (packed, field) in [("P", "Wrapper"), ("Q", "Deep"), ("R", "Chosen")] {
+            let message = format!("packed struct '{packed}' cannot hold {field}");
+            assert!(stderr.contains(&message), "{case}: {stderr}");
+        }
+        assert!(!stderr.contains("'Fine"), "{case}: {stderr}");
+    };
+    check("source");
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    check("module");
+
+    // Each module and the importer can have a type called `Hidden`.
+    p.write("other.ag", "private struct Hidden { u8 a; }\nstruct Other { private Hidden hidden; }\n");
+    let emit = ["build", "other.ag", "--emit=module", "--no-cache", "-o", "other.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "other module");
+    std::fs::remove_file(p.path("other.ag")).unwrap();
+    let main = std::fs::read_to_string(p.path("main.ag")).unwrap();
+    let fine = "struct Hidden { u8 a; }\n#[packed] struct Fine2 { u8 tag; Other value; Hidden own; }\n";
+    p.write("main.ag", &format!("import other;\n{main}{fine}"));
+    check("same names");
+}
+
+/// Private packed generic structs inside compiled modules are still checked
+/// when an importer instantiates a public wrapper or generic function, and
+/// private templates with the same name in different modules stay separate.
+#[test]
+fn a_private_packed_template_cannot_hold_an_aligned_struct() {
+    let p = Project::new("private-packed-template");
+    p.write(
+        "helper.ag",
+        "#[packed] private struct P<T> { u8 tag; T held; }\n\
+         struct Wrapper<T> { private P<T> inner; }\n\
+         void touch<T>(T x) { P<T> p = { .tag = 1, .held = x }; }\n\
+         void pass<T>(T x) {}\n",
+    );
+    p.write(
+        "other.ag",
+        "private struct P<T> { u8 tag; T held; }\n\
+         struct Other<T> { private P<T> inner; }\n",
+    );
+    for name in ["helper", "other"] {
+        let ag = format!("{name}.ag");
+        let agm = format!("{name}.agm");
+        let emit = ["build", ag.as_str(), "--emit=module", "--no-cache", "-o", agm.as_str()];
+        assert_success(&agc(&p, &emit).output().unwrap(), name);
+        std::fs::remove_file(p.path(&ag)).unwrap();
+    }
+
+    // Other's private `P` and the importer's own `P` are not packed, so
+    // instantiating them with `Aligned` — or passing them to `helper.pass` —
+    // must succeed.
+    p.write(
+        "main.ag",
+        "import other;\n\
+         import helper;\n\
+         #[align(16)] struct Aligned { u8 a; }\n\
+         struct P<T> { u8 tag; T held; }\n\
+         i32 main() {\n\
+             Other<Aligned>* o = null;\n\
+             Wrapper<u8>* w = null;\n\
+             P<Aligned> own = { .tag = 1, .held = { .a = 2 } };\n\
+             pass(own);\n\
+             if (o != null || w != null) { return 1; }\n\
+             return 0;\n\
+         }\n",
+    );
+    let ok = agc(&p, &["check", "main.ag", "--no-cache"]).output().unwrap();
+    assert_success(&ok, "non-packed same-name templates");
+
+    // Instantiating `helper`'s `Wrapper<Aligned>` instantiates `helper`'s
+    // private packed `P<Aligned>` and must be rejected.
+    p.write(
+        "bad_wrap.ag",
+        "import other;\n\
+         import helper;\n\
+         #[align(16)] struct Aligned { u8 a; }\n\
+         struct P<T> { u8 tag; T held; }\n\
+         i32 main() {\n\
+             Wrapper<Aligned>* w = null;\n\
+             if (w != null) { return 1; }\n\
+             return 0;\n\
+         }\n",
+    );
+    let bad_wrap = agc(&p, &["check", "bad_wrap.ag", "--no-cache"]).output().unwrap();
+    let stderr = text(&bad_wrap.stderr);
+    assert!(!bad_wrap.status.success(), "bad_wrap should fail: {stderr}");
+    assert!(stderr.contains("packed struct 'P' cannot hold Aligned"), "{stderr}");
+
+    // Calling `helper.touch(aligned)` instantiates `helper`'s private packed
+    // `P<Aligned>` inside the function body and must also be rejected.
+    p.write(
+        "bad_fn.ag",
+        "import other;\n\
+         import helper;\n\
+         #[align(16)] struct Aligned { u8 a; }\n\
+         struct P<T> { u8 tag; T held; }\n\
+         i32 main() {\n\
+             Aligned a = { .a = 1 };\n\
+             touch(a);\n\
+             return 0;\n\
+         }\n",
+    );
+    let bad_fn = agc(&p, &["check", "bad_fn.ag", "--no-cache"]).output().unwrap();
+    let stderr = text(&bad_fn.stderr);
+    assert!(!bad_fn.status.success(), "bad_fn should fail: {stderr}");
+    assert!(stderr.contains("packed struct 'P' cannot hold Aligned"), "{stderr}");
+}
+
 #[test]
 fn a_module_preserves_private_field_visibility() {
     let p = Project::new("private-field");
@@ -2291,5 +2427,57 @@ i32 main() {
         let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
         assert_success(&build, &format!("{cache:?}"));
         assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+/// The module and its importer each lay out the struct, so a value that one
+/// makes and the other reads shows whether the two layouts agree.
+#[test]
+fn an_imported_struct_keeps_its_alignment() {
+    let project = Project::new("struct-align");
+    project.write(
+        "shapes.ag",
+        "struct Point { i32 x; i32 y; }\n\
+         #[align(16)]\nstruct Aligned { u8 a; Point b; }\n\
+         #[align(32)]\nstruct Cell<T> { T held; }\n\
+         struct Outer { u8 tag; Aligned inner; Cell<u8> cell; u8 end; }\n\
+         enum Shape { Dot; At(u8, Aligned); }\n\
+         Aligned shared[2] = { { .a = 1, .b = { .x = 2, .y = 3 } }, { .a = 4, .b = { .x = 5, .y = 6 } } };\n\
+         Outer make(i32 n) {\n    \
+         return { .tag = 1, .inner = { .a = 2, .b = { .x = n, .y = 4 } }, .cell = { .held = 5 }, .end = 6 };\n}\n\
+         i64 end_of(Outer outer) { return (i64)outer.end + (i64)outer.cell.held + (i64)outer.inner.b.x; }\n\
+         Shape shape(i32 n) { return Shape.At(7, make(n).inner); }\n\
+         i64 sizes() { return @size(Aligned) * 1000 + @size(Outer) + @align(Outer) + @size(Shape); }\n",
+    );
+    project.write(
+        "main.ag",
+        "import shapes;\n\
+         i64 size_of<T>() { return @size(T); }\n\
+         i64 align_of<T>() { return @align(T); }\n\
+         i32 main() {\n    \
+         u8 before = 1;\n    Outer outer = make(9);\n    u8 between = 2;\n    Aligned local = shared[1];\n    \
+         i64 base = (i64)&outer;\n    \
+         @println(\"{} {} {} {}\", @size(Aligned), @align(Aligned), size_of<Cell<u8>>(), align_of<Cell<u8>>());\n    \
+         @println(\"{} {}\", @size(Outer), @align(Outer));\n    \
+         @println(\"{}\", sizes() == @size(Aligned) * 1000 + @size(Outer) + @align(Outer) + @size(Shape));\n    \
+         @println(\"{} {} {}\", (i64)&outer.inner - base, (i64)&outer.cell - base, (i64)&outer.end - base);\n    \
+         @println(\"{} {} {}\", base % 32, (i64)&local % 16, (i64)&shared[1] % 16);\n    \
+         @println(\"{} {} {}\", outer.inner.b.x, end_of(outer), local.b.y);\n    \
+         match (shape(8)) { Dot : @println(\"dot\"), At(n, inner) : @println(\"{} {}\", n, inner.b.x), }\n    \
+         return (i32)(before + between) - 3;\n}\n",
+    );
+    for args in [&["--cache-dir", "cache"][..], &["--cache-dir", "cache", "-O2"], &["--no-cache"]] {
+        // The second build reads the published interface.
+        for _ in 0..2 {
+            let (build, bin) = project.link(args, "main");
+            assert_success(&build, &format!("{args:?}"));
+            let run = Command::new(&bin).output().unwrap();
+            assert_success(&run, &format!("{args:?}"));
+            assert_eq!(
+                text(&run.stdout).lines().collect::<Vec<_>>(),
+                ["16 16 32 32", "96 32", "true", "16 32 64", "0 0 0", "9 20 6", "7 8"],
+                "{args:?}"
+            );
+        }
     }
 }

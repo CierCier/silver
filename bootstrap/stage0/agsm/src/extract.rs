@@ -562,13 +562,23 @@ fn export_record(
         .get_type()
         .ok_or_else(|| ExtractError::Unsupported(format!("record `{name}` has no type")))?;
     let fields = collect_record_fields(entity, name, extra_exports)?;
+    let align = record_type
+        .get_alignof()
+        .map_err(|error| ExtractError::Unsupported(format!("record `{name}` alignment: {error}")))?;
+    let field_align = record_type
+        .get_fields()
+        .into_iter()
+        .flatten()
+        .filter_map(|field| field.get_type()?.get_alignof().ok())
+        .max()
+        .unwrap_or(1);
     let layout = ModuleTypeLayout {
         size: Some(record_type.get_sizeof().map_err(|error| {
             ExtractError::Unsupported(format!("record `{name}` size: {error}"))
         })? as u64),
-        align: Some(record_type.get_alignof().map_err(|error| {
-            ExtractError::Unsupported(format!("record `{name}` alignment: {error}"))
-        })? as u64),
+        align: Some(align as u64),
+        // More than its fields need comes from an attribute, as in Silver.
+        declared_align: (align > field_align).then_some(align as u64),
         // C records carry no Silver packed attribute; size/align above
         // already reflect the true ABI.
         packed: false,
@@ -1172,6 +1182,32 @@ static inline void repro_free(void* p) { (void)p; }
         assert_eq!(function_link_name(&artifact, "repro_hidden"), None);
         assert_eq!(function_link_name(&artifact, "repro_log_complex"), None);
         assert_eq!(function_link_name(&artifact, "repro_denied_complex"), None);
+    }
+
+    #[test]
+    fn only_a_raised_alignment_is_a_declared_one() {
+        let artifact = build_header(
+            "repro_align",
+            r#"
+struct Empty {};
+struct Plain { char tag; long long id; };
+struct Raised { char tag; int id; } __attribute__((aligned(16)));
+struct RaisedEmpty {} __attribute__((aligned(32)));
+struct Holder { char tag; struct Raised inner; };
+"#,
+            "",
+        );
+        for (name, align, declared) in [
+            ("Empty", 1, None),
+            ("Plain", 8, None),
+            ("Raised", 16, Some(16)),
+            ("RaisedEmpty", 32, Some(32)),
+            ("Holder", 16, None),
+        ] {
+            let export = artifact.exports.iter().find(|export| export.name == name).unwrap();
+            let layout = export.layout.unwrap();
+            assert_eq!((layout.align, layout.declared_align), (Some(align), declared), "{name}");
+        }
     }
 
     #[test]

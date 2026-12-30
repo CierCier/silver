@@ -7,7 +7,6 @@ use inkwell::values::{
 use super::LlvmIrGenerator;
 use super::aggregate::Operand;
 use super::function_abi::PassMode;
-use crate::codegen::abi::AbiSlot;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -165,13 +164,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 result_type.is_some_and(|ty| PassMode::of(ty).returns_in_memory());
             let params = self.internal_params(adapter, &param_types, returns_in_memory)?;
             let mut arguments = Vec::with_capacity(signature.params.len());
-            for (param, parameter) in params.into_iter().zip(&signature.params) {
+            let slots = self.argument_slots(
+                signature.linkage.as_ref(),
+                &signature.params,
+                signature.return_type.as_ref(),
+            )?;
+            for ((param, parameter), slot) in params.into_iter().zip(&signature.params).zip(slots) {
                 let value = self.operand_value(param, "arg")?;
                 arguments.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
                     value,
                     parameter,
                     &ast::ExternLinkage::C,
-                    AbiSlot::Argument,
+                    slot,
                 )?));
             }
             let (_, value) = self.build_foreign_call(function, Some(signature), arguments, "")?;

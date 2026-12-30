@@ -35,7 +35,6 @@ use inkwell::targets::TargetData;
 use inkwell::types::{BasicTypeEnum, StructType};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue};
 
-use crate::codegen::abi::AbiSlot;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
 use crate::codegen::llvm_ir::{FunctionSig, LlvmIrGenerator};
@@ -181,7 +180,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )
             })?;
         let size_val = self.context.i64_type().const_int(pack_size, false);
-        let align_val = self.context.i64_type().const_int(16, false);
+        let pack_align = target_data.get_abi_alignment(&pack_struct).max(16);
+        let align_val = self
+            .context
+            .i64_type()
+            .const_int(u64::from(pack_align), false);
         let raw_pack = self
             .builder
             .build_call(alloc_fn, &[size_val.into(), align_val.into()], "pack.alloc")?
@@ -479,13 +482,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // A foreign callee gets C-ABI arguments and, for a large struct
             // result, the hidden `sret` slot that `build_foreign_call` adds.
             let mut values = Vec::with_capacity(args.len());
-            for (arg, param_ty) in args.into_iter().zip(&signature.params) {
+            let slots = self.argument_slots(
+                Some(linkage),
+                &signature.params,
+                signature.return_type.as_ref(),
+            )?;
+            for ((arg, param_ty), slot) in args.into_iter().zip(&signature.params).zip(slots) {
                 let value = self.operand_value(arg, "arg")?;
                 values.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
                     value,
                     param_ty,
                     linkage,
-                    AbiSlot::Argument,
+                    slot,
                 )?));
             }
             self.build_foreign_call(callee, Some(signature), values, "task.call")?

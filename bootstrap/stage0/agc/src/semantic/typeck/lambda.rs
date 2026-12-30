@@ -736,6 +736,8 @@ impl TypeChecker {
                 // Captures are checked field by field.
                 thread_safe: false,
                 packed: false,
+                aligned: false,
+                module: None,
             },
         );
         let field_types: Vec<_> = definition

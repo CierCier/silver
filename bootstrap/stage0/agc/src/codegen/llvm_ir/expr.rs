@@ -579,6 +579,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
 
+                // The field that `set_struct_layout` adds for `#[align]`.
+                let added = struct_ty.get_field_types_iter().skip(values.len());
+                values.extend(added.map(|ty| ty.const_zero()).collect::<Vec<_>>());
                 Ok(struct_ty.const_named_struct(&values).as_basic_value_enum())
             }
             ast::TypeKind::Array(array) => {

@@ -354,9 +354,40 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         })?;
         let pass = match slot {
             AbiSlot::Argument => handler.argument(context, &target_data, struct_ty),
+            AbiSlot::StackArgument => StructPass::ByVal,
             AbiSlot::Result => handler.result(context, &target_data, struct_ty),
         };
         Ok(Some((struct_ty, pass)))
+    }
+
+    /// The slot of each parameter in a call of `linkage`. How a struct passes
+    /// can depend on the parameters before it.
+    pub(crate) fn argument_slots(
+        &mut self,
+        linkage: Option<&ast::ExternLinkage>,
+        params: &[ast::Type],
+        return_type: Option<&ast::Type>,
+    ) -> CodegenResult<Vec<AbiSlot>> {
+        if !matches!(linkage, Some(ast::ExternLinkage::C)) {
+            return Ok(vec![AbiSlot::Argument; params.len()]);
+        }
+        let returns_in_memory = self.c_sret_struct(linkage, return_type)?.is_some();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mut types = Vec::with_capacity(params.len());
+        for param in params {
+            types.push(match param.kind.as_ref() {
+                ast::TypeKind::Reference(_) | ast::TypeKind::Function(_) => pointer.into(),
+                _ => self.lower_basic_type(param)?,
+            });
+        }
+        let (context, target_data) = (self.context, self.target_data());
+        Ok(match self.abi_handler.as_deref() {
+            Some(handler) => {
+                handler.argument_slots(context, &target_data, &types, returns_in_memory)
+            }
+            // Only scalars pass on this target.
+            None => vec![AbiSlot::Argument; params.len()],
+        })
     }
 
     /// The `sret`, `byval` and `alignstack` attributes of a C signature, by
@@ -395,9 +426,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
             offset = 1;
         }
-        for (index, param) in params.iter().enumerate() {
+        let slots = self.argument_slots(Some(&ast::ExternLinkage::C), params, return_type)?;
+        for (index, (param, slot)) in params.iter().zip(slots).enumerate() {
             let index = index as u32 + offset;
-            match self.c_struct_pass(param, AbiSlot::Argument)? {
+            match self.c_struct_pass(param, slot)? {
                 Some((struct_ty, StructPass::ByVal)) => {
                     attributes.push((index, type_attribute(self.context, "byval", struct_ty)));
                     let align = target_data.get_abi_alignment(&struct_ty).into();
@@ -776,11 +808,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if sret {
             llvm_params.push(self.context.ptr_type(AddressSpace::default()).into());
         }
-        for param in params {
-            llvm_params.push(
-                self.lower_abi_type(param, &linkage, AbiSlot::Argument)?
-                    .into(),
-            );
+        let slots = self.argument_slots(Some(&linkage), params, return_type)?;
+        for (param, slot) in params.iter().zip(slots) {
+            llvm_params.push(self.lower_abi_type(param, &linkage, slot)?.into());
         }
         match return_type {
             Some(ret) if !sret && !Self::is_void_primitive(ret) => Ok(self

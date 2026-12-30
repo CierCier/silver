@@ -45,7 +45,7 @@ impl Deque<T> {
             while (cap < capacity) {
                 cap = cap * 2;
             }
-            d.data = (T*)(malloc(@size(T) * cap));
+            d.data = (T*)silver_rt_alloc(@size(T) * cap, @align(T));
             d.cap = cap;
         } else {
             d.data = null;
@@ -88,7 +88,7 @@ impl Deque<T> {
             new_cap = new_cap * 2;
         }
         i64 old_cap = self.cap;
-        T* new_data = (T*)(malloc(@size(T) * new_cap));
+        T* new_data = (T*)silver_rt_alloc(@size(T) * new_cap, @align(T));
         if (old_cap > 0 && self.len > 0) {
             i64 first = old_cap - self.head;
             if (first > self.len) {

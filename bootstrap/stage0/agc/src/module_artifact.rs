@@ -17,7 +17,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x1c";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x1d";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleArtifact {
@@ -294,6 +294,8 @@ pub struct ModuleTypeLayout {
     pub align: Option<u64>,
     /// Whether the struct was declared `#[packed]`.
     pub packed: bool,
+    /// The `n` of `#[align(n)]`. `align` is unknown when a field's layout is.
+    pub declared_align: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -883,6 +885,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> (Vec<ModuleExport>,
                         size: layout.size.map(|size| size as u64),
                         align: layout.align.map(|align| align as u64),
                         packed: attrs.packed,
+                        declared_align: attrs.align.map(|align| align as u64),
                     }),
                     thread_safe: attrs.safe,
                     ..ModuleExport::new(ExportKind::Struct, &s.name.name, signature)
@@ -977,6 +980,7 @@ fn enum_export(e: &ast::EnumItem) -> ModuleExport {
             size: layout.size.map(|size| size as u64),
             align: layout.align.map(|align| align as u64),
             packed: false,
+            declared_align: None,
         }),
         enum_backing_type: Some(backing.canonical_key()),
         enum_variants: variants,

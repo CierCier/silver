@@ -18,7 +18,7 @@ use crate::parser::ast;
 use crate::semantic::methods::{ImplTemplate, LateMethods};
 use crate::semantic::monomorph::{ImportedTemplates, Lineage};
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
-use crate::types::Type;
+use crate::types::{StructAttributes, Type};
 
 /// Visibility boundary of a private symbol in codegen, so overload dispatch
 /// skips out-of-file private overloads when an accessible overload matches.
@@ -281,7 +281,8 @@ pub struct LlvmIrGenerator<'ctx> {
     pub(crate) struct_types: HashMap<String, StructType<'ctx>>,
     pub(crate) struct_fields: HashMap<String, Vec<(String, ast::Type)>>,
     pub(crate) union_types: HashSet<String>,
-    pub(crate) struct_packed: HashSet<String>,
+    /// The layout attributes of structs, by name without type arguments.
+    pub(crate) struct_attributes: HashMap<String, StructAttributes>,
     pub(crate) enum_backing_types: HashMap<String, ast::PrimitiveType>,
     pub(crate) enum_variants: HashMap<String, HashMap<String, i128>>,
     pub(crate) enum_payload_layouts: HashMap<String, StructType<'ctx>>,

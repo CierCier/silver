@@ -1,0 +1,61 @@
+// safety: run-pass
+// flags: --leak-check
+//
+// An allocation of no bytes keeps its alignment. A dangling pointer serves up to
+// 32,768. Above that it is a real allocation, which its owner has to free.
+import std.collections;
+import std.mem.alloc;
+import std.mem.box;
+import std.mem.vec;
+
+#[align(32768)]
+struct Low { }
+
+#[align(65536)]
+struct High { }
+
+i32 check_vector<T>(T first, i64 align) {
+    Vec<T> items = Vec<T>.new();
+    items.push(first);
+    for (i64 i = 0; i < 20; i += 1) {
+        T next = {};
+        items.push(next);
+        if ((i64)items.get_ptr(0) % align != 0) { return 1; }
+    }
+    items.shrink_to_fit();
+    if ((i64)items.get_ptr(0) % align != 0 || items.len() != 21) { return 2; }
+    Vec<T> reserved = Vec<T>.with_capacity(4);
+    if ((i64)reserved.data % align != 0) { return 3; }
+    return 0;
+}
+
+i32 main() {
+    if (@size(High) != 0 || @align(High) != 65536) { return 1; }
+    Low low = {};
+    High high = {};
+    if (check_vector<Low>(low, 32768) != 0) { return 2; }
+    if (check_vector<High>(high, 65536) != 0) { return 3; }
+    Box<High> boxed = Box<High>.new(high);
+    if ((i64)boxed.get() % 65536 != 0) { return 4; }
+    High* zeroed = alloc_n<High>(3);
+    High* resized = realloc<High>(zeroed, 5);
+    if ((i64)resized % 65536 != 0) { return 5; }
+    free(resized);
+
+    // A size of 0 frees the old block whatever alignment the call asks for. The
+    // leak checker counts what is left.
+    u8* lowered = silver_rt_realloc(silver_rt_alloc(0, 65536), 0, 0, 16);
+    if ((i64)lowered != 16) { return 6; }
+    silver_rt_dealloc(silver_rt_alloc(0, 65536), 0, 16);
+
+    // No address space has room for this alignment. The old block stays valid.
+    // The sanitizers abort instead.
+    if (!@cfg(sanitize.address) && !@cfg(sanitize.leak)) {
+        u8* kept = silver_rt_alloc(8, 16);
+        if (mem_realloc_impl(kept, 0, (i64)1 << 60) != null) { return 7; }
+        if (silver_rt_realloc(kept, 8, 0, (i64)1 << 60) != null) { return 8; }
+        kept[7] = 1;
+        free(kept);
+    }
+    return 0;
+}

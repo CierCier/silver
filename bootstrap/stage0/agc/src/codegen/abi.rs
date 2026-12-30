@@ -24,6 +24,8 @@ use inkwell::types::{BasicType, BasicTypeEnum, FloatType, StructType};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AbiSlot {
     Argument,
+    /// An argument of a struct type that no longer fits in the registers.
+    StackArgument,
     Result,
 }
 
@@ -75,6 +77,18 @@ pub trait AbiHandler {
         struct_ty: StructType<'ctx>,
     ) -> StructPass<'ctx>;
 
+    /// The slot of each of a signature's `arguments`, given by the LLVM types
+    /// of their C types. `returns_in_memory` is set for an `sret` result.
+    fn argument_slots<'ctx>(
+        &self,
+        _context: &'ctx Context,
+        _target_data: &TargetData,
+        arguments: &[BasicTypeEnum<'ctx>],
+        _returns_in_memory: bool,
+    ) -> Vec<AbiSlot> {
+        vec![AbiSlot::Argument; arguments.len()]
+    }
+
     /// How `struct_ty` returns. Never `ByVal`.
     fn result<'ctx>(
         &self,
@@ -93,88 +107,80 @@ fn int_of_bytes(context: &Context, bytes: u64) -> BasicTypeEnum<'_> {
         .as_basic_type_enum()
 }
 
-/// Classification of a field for SysV eightbyte packing: INTEGER or SSE,
-/// with its byte size.
+/// The registers an eightbyte passes in, under the SysV classification.
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum AbiClass {
-    Integer(u64),
-    Float(u64),
+    Integer,
+    Sse,
 }
 
 /// System V AMD64 ABI:
 ///
-/// 1. Up to 8 bytes pass as an integer of the exact width, except two `f32`s,
-///    which pass as `<2 x float>` in one SSE register.
-/// 2. 9-16 bytes split into two eightbytes, each INTEGER unless all of its
-///    fields are floats.
-/// 3. Larger structs pass `byval` and return through `sret`.
+/// 1. A struct of up to 16 bytes splits into eightbytes by the offsets of its
+///    fields. An eightbyte is SSE if it holds only floats, and INTEGER
+///    otherwise. One that holds only padding, as `#[align]` can add, passes
+///    nothing.
+/// 2. Larger structs pass `byval` and return through `sret`.
+/// 3. A struct whose eightbytes do not all fit in the registers that are left
+///    passes `byval` as well. Its registers stay free for later arguments.
 pub struct Amd64Abi;
 
 impl Amd64Abi {
-    /// Flattens nested structs and arrays into per-field classes.
-    fn classify_fields(target_data: &TargetData, ty: BasicTypeEnum, classes: &mut Vec<AbiClass>) {
-        match ty {
+    /// Merges the classes of the scalars in `ty`, which is at `offset` in a
+    /// struct of up to 16 bytes, into the eightbytes they occupy.
+    fn classify(
+        target_data: &TargetData,
+        ty: BasicTypeEnum,
+        offset: u64,
+        eightbytes: &mut [Option<AbiClass>; 2],
+    ) {
+        let class = match ty {
             BasicTypeEnum::StructType(t) => {
-                for field in t.get_field_types_iter() {
-                    Self::classify_fields(target_data, field, classes);
+                for (index, field) in t.get_field_types_iter().enumerate() {
+                    let field_offset = target_data
+                        .offset_of_element(&t, index as u32)
+                        .expect("field of a sized struct");
+                    Self::classify(target_data, field, offset + field_offset, eightbytes);
                 }
+                return;
             }
             BasicTypeEnum::ArrayType(t) => {
-                let field = t.get_element_type();
-                for _ in 0..t.len() {
-                    Self::classify_fields(target_data, field, classes);
+                let element = t.get_element_type();
+                let stride = target_data.get_abi_size(&element);
+                // Elements without a size hold no scalars.
+                for index in 0..if stride == 0 { 0 } else { t.len() } {
+                    let element_offset = offset + stride * u64::from(index);
+                    Self::classify(target_data, element, element_offset, eightbytes);
                 }
+                return;
             }
-            BasicTypeEnum::FloatType(t) => {
-                classes.push(AbiClass::Float(target_data.get_abi_size(&t)))
-            }
-            BasicTypeEnum::IntType(t) => {
-                classes.push(AbiClass::Integer(target_data.get_abi_size(&t)))
-            }
-            BasicTypeEnum::PointerType(t) => {
-                classes.push(AbiClass::Integer(target_data.get_abi_size(&t)))
-            }
+            BasicTypeEnum::FloatType(_) => AbiClass::Sse,
+            BasicTypeEnum::IntType(_) | BasicTypeEnum::PointerType(_) => AbiClass::Integer,
             BasicTypeEnum::VectorType(_) | BasicTypeEnum::ScalableVectorType(_) => {
                 panic!("vector types are not yet supported in ABI classification");
             }
-        }
-    }
-
-    /// Packs field classes into two eightbytes; an eightbyte holding any
-    /// INTEGER field is INTEGER.
-    fn combine_classes(classes: Vec<AbiClass>, align: u64) -> (AbiClass, AbiClass) {
-        let (mut a_size, mut a_is_float) = (0, true);
-        let (mut b_size, mut b_is_float) = (0, true);
-        for class in classes {
-            match class {
-                AbiClass::Integer(v) if a_size + v <= 8 => {
-                    a_size += v;
-                    a_is_float = false;
-                }
-                AbiClass::Float(v) if a_size + v <= 8 => a_size += v,
-                AbiClass::Integer(v) => {
-                    b_size += v;
-                    b_is_float = false;
-                }
-                AbiClass::Float(v) => b_size += v,
-            }
-        }
-        let class = |size: u64, is_float| {
-            let size = size.max(align);
-            if is_float {
-                AbiClass::Float(size)
-            } else {
-                AbiClass::Integer(size)
-            }
         };
-        (class(a_size, a_is_float), class(b_size, b_is_float))
+        let last = offset + target_data.get_abi_size(&ty) - 1;
+        for eightbyte in &mut eightbytes[(offset / 8) as usize..=(last / 8) as usize] {
+            if *eightbyte != Some(AbiClass::Integer) {
+                *eightbyte = Some(class);
+            }
+        }
     }
 
-    fn class_type(context: &Context, class: AbiClass) -> BasicTypeEnum<'_> {
-        match class {
-            AbiClass::Integer(bytes) => int_of_bytes(context, bytes),
-            AbiClass::Float(4) => context.f32_type().as_basic_type_enum(),
-            AbiClass::Float(_) => context.f64_type().as_basic_type_enum(),
+    /// How many INTEGER and SSE registers a value of type `ty` passes in, for
+    /// a scalar or the type that carries a struct.
+    fn registers(target_data: &TargetData, ty: BasicTypeEnum) -> (usize, usize) {
+        match ty {
+            BasicTypeEnum::StructType(carrier) => carrier
+                .get_field_types_iter()
+                .map(|part| Self::registers(target_data, part))
+                .fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1)),
+            // `f80` always passes in memory.
+            BasicTypeEnum::FloatType(float) => {
+                (0, usize::from(target_data.get_abi_size(&float) <= 8))
+            }
+            _ => (target_data.get_abi_size(&ty).div_ceil(8) as usize, 0),
         }
     }
 }
@@ -187,24 +193,57 @@ impl AbiHandler for Amd64Abi {
         struct_ty: StructType<'ctx>,
     ) -> StructPass<'ctx> {
         let size = target_data.get_abi_size(&struct_ty);
-        if size <= 8 {
-            let fields = struct_ty.get_field_types();
-            if size == 8 && fields.len() == 2 && fields.iter().all(|f| f.is_float_type()) {
-                return StructPass::direct(context.f32_type().vec_type(2));
-            }
-            StructPass::direct(int_of_bytes(context, size))
-        } else if size <= 16 {
-            let mut classes = Vec::new();
-            Self::classify_fields(target_data, struct_ty.as_basic_type_enum(), &mut classes);
-            let (a, b) =
-                Self::combine_classes(classes, target_data.get_abi_alignment(&struct_ty) as u64);
-            StructPass::direct(context.struct_type(
-                &[Self::class_type(context, a), Self::class_type(context, b)],
-                false,
-            ))
-        } else {
-            StructPass::ByVal
+        if size > 16 {
+            return StructPass::ByVal;
         }
+        let mut classes = [None; 2];
+        Self::classify(target_data, struct_ty.into(), 0, &mut classes);
+        let carrier = |class, bytes| match class {
+            AbiClass::Integer => int_of_bytes(context, bytes),
+            AbiClass::Sse if bytes == 4 => context.f32_type().into(),
+            AbiClass::Sse => context.f64_type().into(),
+        };
+        let first = carrier(classes[0].unwrap_or(AbiClass::Integer), size.min(8));
+        match classes[1] {
+            None => StructPass::direct(first),
+            Some(class) => {
+                let second = carrier(class, size - 8);
+                StructPass::direct(context.struct_type(&[first, second], false))
+            }
+        }
+    }
+
+    fn argument_slots<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        arguments: &[BasicTypeEnum<'ctx>],
+        returns_in_memory: bool,
+    ) -> Vec<AbiSlot> {
+        // rdi, rsi, rdx, rcx, r8 and r9, of which `sret` takes the first, and
+        // xmm0 to xmm7.
+        let mut integer = 6 - usize::from(returns_in_memory);
+        let mut sse = 8;
+        let slot = |&argument: &BasicTypeEnum<'ctx>| {
+            let carrier = match argument {
+                BasicTypeEnum::StructType(ty) => match self.argument(context, target_data, ty) {
+                    StructPass::Direct { ty, .. } => ty,
+                    StructPass::ByVal | StructPass::Indirect => return AbiSlot::Argument,
+                },
+                scalar => scalar,
+            };
+            let needed = Self::registers(target_data, carrier);
+            if needed.0 <= integer && needed.1 <= sse {
+                integer -= needed.0;
+                sse -= needed.1;
+                AbiSlot::Argument
+            } else if argument.is_struct_type() {
+                AbiSlot::StackArgument
+            } else {
+                AbiSlot::Argument
+            }
+        };
+        arguments.iter().map(slot).collect()
     }
 
     fn result<'ctx>(
@@ -263,8 +302,8 @@ impl AbiHandler for Win64Abi {
 ///    float type, through nested structs and arrays) passes as `[N x T]` in
 ///    consecutive FP registers and returns as itself in `s0`-`s3`/`d0`-`d3`.
 /// 2. Other structs of up to 16 bytes pass as `i64`, `[2 x i64]`, or `i128`
-///    when 16-byte aligned, and return as an exact-width integer when they fit
-///    8 bytes.
+///    when a member is 16-byte aligned, and return as an exact-width integer
+///    when they fit 8 bytes.
 /// 3. Larger structs pass as a pointer to a caller copy (not `byval`) and
 ///    return through `sret`, which AArch64 places in `x8`.
 pub struct Arm64Abi;
@@ -314,6 +353,25 @@ impl Arm64Abi {
             == target_data.get_abi_size(&base) * u64::from(count);
         ((1..=4).contains(&count) && packed).then_some((base, count))
     }
+
+    /// The alignment of the most-aligned member, or 1 in a packed struct.
+    /// AAPCS64 picks the argument registers by it, whatever alignment the
+    /// struct itself declares.
+    fn natural_alignment(target_data: &TargetData, struct_ty: StructType) -> u32 {
+        if struct_ty.is_packed() {
+            return 1;
+        }
+        let mut fields = struct_ty.get_field_types();
+        // `#[align]` ends the LLVM struct with an array of no vectors. Silver
+        // has no vector types, so no declared field looks like it.
+        if matches!(fields.last(), Some(BasicTypeEnum::ArrayType(array))
+            if array.is_empty() && array.get_element_type().is_vector_type())
+        {
+            fields.pop();
+        }
+        let alignments = fields.iter().map(|field| target_data.get_abi_alignment(field));
+        alignments.max().unwrap_or(1)
+    }
 }
 
 impl AbiHandler for Arm64Abi {
@@ -337,7 +395,7 @@ impl AbiHandler for Arm64Abi {
         if size > 16 {
             return StructPass::Indirect;
         }
-        let unit: u64 = if target_data.get_abi_alignment(&struct_ty) >= 16 {
+        let unit: u64 = if Self::natural_alignment(target_data, struct_ty) >= 16 {
             16
         } else {
             8
@@ -497,7 +555,7 @@ pub fn target_is_x86_64(target_triple: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::target_is_x86_64;
+    use super::*;
 
     #[test]
     fn target_is_x86_64_matches_arch_prefix() {
@@ -507,5 +565,92 @@ mod tests {
         assert!(!target_is_x86_64(Some("aarch64-unknown-linux-gnu")));
         assert!(!target_is_x86_64(Some("wasm32-unknown-wasi")));
         assert!(!target_is_x86_64(Some("nvptx64-nvidia-cuda")));
+    }
+
+    /// How clang passes C structs, `#[align]` ones included. Each last field
+    /// `[0 x T]` is what `#[align]` adds to the LLVM type.
+    #[test]
+    fn small_structs_pass_in_the_registers_of_their_fields() {
+        let context = Context::create();
+        let (byte, int, long) = (context.i8_type(), context.i32_type(), context.i64_type());
+        let (float, double) = (context.f32_type(), context.f64_type());
+        let i128_type = context.i128_type();
+        let to_16 = byte.vec_type(16).array_type(0);
+        let to_32 = byte.vec_type(32).array_type(0);
+        let amd64 = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+        let arm64 = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
+        let cases: [(&[BasicTypeEnum], &str, &str); 13] = [
+            (&[int.into()], "i32", "i64"),
+            (&[double.into()], "double", "[1 x double]"),
+            (&[float.into(), float.into()], "double", "[2 x float]"),
+            (&[byte.into(), int.into(), byte.into()], "{ i64, i32 }", "[2 x i64]"),
+            (&[float.into(), int.into(), float.into()], "{ i64, float }", "[2 x i64]"),
+            (&[double.into(), long.into()], "{ double, i64 }", "[2 x i64]"),
+            (&[i128_type.into()], "{ i64, i64 }", "i128"),
+            // `i128 tail[0]` is a member, and aligns the struct as one.
+            (&[long.into(), i128_type.array_type(0).into()], "i64", "i128"),
+            // The second eightbyte is padding.
+            (&[byte.into(), int.into(), to_16.into()], "i64", "[2 x i64]"),
+            (&[double.into(), to_16.into()], "double", "[2 x i64]"),
+            (&[int.into(), long.into(), to_16.into()], "{ i64, i64 }", "[2 x i64]"),
+            // Padded to 32 bytes.
+            (&[byte.into(), to_32.into()], "byval", "indirect"),
+            (&[long.into(), long.into(), byte.into(), to_16.into()], "byval", "indirect"),
+        ];
+        let shown = |pass: StructPass| match pass {
+            StructPass::Direct { ty, .. } => ty.print_to_string().to_string(),
+            StructPass::ByVal => "byval".to_string(),
+            StructPass::Indirect => "indirect".to_string(),
+        };
+        for (fields, on_amd64, on_arm64) in cases {
+            let ty = context.struct_type(fields, false);
+            let pass = Amd64Abi.argument(&context, &TargetData::create(amd64), ty);
+            assert_eq!(shown(pass), on_amd64, "x86_64 {}", ty.print_to_string());
+            let pass = Arm64Abi.argument(&context, &TargetData::create(arm64), ty);
+            assert_eq!(shown(pass), on_arm64, "aarch64 {}", ty.print_to_string());
+        }
+        // A packed struct has an alignment of 1, whatever it holds.
+        let packed = context.struct_type(&[i128_type.into()], true);
+        let pass = Arm64Abi.argument(&context, &TargetData::create(arm64), packed);
+        assert_eq!(shown(pass), "[2 x i64]");
+    }
+
+    /// A struct that does not fit in the registers left keeps its size on the
+    /// stack: its carrier can be smaller than the struct.
+    #[test]
+    fn a_struct_without_registers_passes_on_the_stack() {
+        use AbiSlot::{Argument, StackArgument};
+        let context = Context::create();
+        let target_data = TargetData::create(
+            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+        );
+        let long: BasicTypeEnum = context.i64_type().into();
+        let double: BasicTypeEnum = context.f64_type().into();
+        let to_16 = context.i8_type().vec_type(16).array_type(0).into();
+        let raised_double: BasicTypeEnum = context.struct_type(&[double, to_16], false).into();
+        let raised_long: BasicTypeEnum = context.struct_type(&[long, to_16], false).into();
+        let two_longs: BasicTypeEnum = context.struct_type(&[long, long], false).into();
+        let mixed: BasicTypeEnum = context.struct_type(&[long, double], false).into();
+        let large: BasicTypeEnum = context.struct_type(&[long, long, long], false).into();
+        let i128: BasicTypeEnum = context.i128_type().into();
+        let f80: BasicTypeEnum = context.x86_f80_type().into();
+        let slots = |arguments: &[BasicTypeEnum], returns_in_memory| {
+            Amd64Abi.argument_slots(&context, &target_data, arguments, returns_in_memory)
+        };
+        let after = |count: usize, scalar, rest: &[BasicTypeEnum], returns_in_memory| {
+            let arguments = [vec![scalar; count], rest.to_vec()].concat();
+            slots(&arguments, returns_in_memory).split_off(count)
+        };
+        assert_eq!(after(7, double, &[raised_double], false), [Argument]);
+        assert_eq!(after(8, double, &[raised_double, raised_long], false), [StackArgument, Argument]);
+        assert_eq!(after(5, long, &[raised_long, raised_long], false), [Argument, StackArgument]);
+        // The hidden result pointer takes a register.
+        assert_eq!(after(5, long, &[raised_long], true), [StackArgument]);
+        // A struct is never split, and the register it skips stays free.
+        assert_eq!(after(5, long, &[two_longs, raised_long], false), [StackArgument, Argument]);
+        assert_eq!(after(6, long, &[mixed, raised_double], false), [StackArgument, Argument]);
+        assert_eq!(after(4, long, &[i128, raised_long], false), [Argument, StackArgument]);
+        // These take no registers.
+        assert_eq!(after(5, long, &[large, f80, raised_long], false), [Argument; 3]);
     }
 }

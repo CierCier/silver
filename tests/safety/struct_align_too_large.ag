@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: align value is too large
+//
+// 2^29 is the largest alignment of a struct.
+#[align(1073741824)]
+struct Huge { u8 a; }
+
+i32 main() { return 0; }

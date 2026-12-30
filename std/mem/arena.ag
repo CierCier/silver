@@ -69,11 +69,21 @@ i64 align_up(i64 value, i64 alignment) {
     return value + alignment - remainder;
 }
 
+/// The offset of the next free address in arena `a` that suits a `T`, and at
+/// least a multiple of 16. The block itself is only 16-byte aligned.
+private i64 arena_offset<T>(Arena* a) {
+    i64 alignment = @align(T);
+    if (alignment < 16) {
+        alignment = 16;
+    }
+    i64 base = (i64)a.base;
+    return align_up(base + a.offset, alignment) - base;
+}
+
 /// Allocate space for one `T` from arena `a`.
 /// Returns `null` if out of memory.
 T* arena_alloc<T>(Arena* a) {
-    i64 alignment = 16;
-    i64 aligned_offset = align_up(a.offset, alignment);
+    i64 aligned_offset = arena_offset<T>(a);
     i64 needed = @size(T);
     i64 new_offset = aligned_offset + needed;
     if (new_offset > a.capacity) {
@@ -86,8 +96,7 @@ T* arena_alloc<T>(Arena* a) {
 
 /// Allocate space for `count` elements of `T` from arena `a`.
 T* arena_alloc_n<T>(Arena* a, i64 count) {
-    i64 alignment = 16;
-    i64 aligned_offset = align_up(a.offset, alignment);
+    i64 aligned_offset = arena_offset<T>(a);
     i64 needed = @size(T) * count;
     i64 new_offset = aligned_offset + needed;
     if (new_offset > a.capacity) {

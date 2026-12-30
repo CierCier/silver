@@ -373,7 +373,7 @@ i32 main() {
 
         u8* ptr_huge = silver_rt_alloc(0, 33554432);
         assert_true(ptr_huge != null, "silver_rt_alloc(0, 33554432) returns non-null");
-        assert_true((i64)ptr_huge < 33554432, "silver_rt_alloc(0, 33554432) returns sentinel below threshold");
+        assert_true(((i64)ptr_huge % 33554432) == 0, "silver_rt_alloc(0, 33554432) is aligned");
         
         free(ptr_4096);
         free(ptr_8192);

@@ -156,6 +156,9 @@ pub struct StructAttrError {
     pub span: Span,
 }
 
+/// The largest alignment `#[align]` accepts, which is also rustc's limit.
+const MAX_STRUCT_ALIGN: usize = 1 << 29;
+
 impl Default for TypeContext {
     fn default() -> Self {
         Self::new(8)
@@ -257,8 +260,9 @@ pub fn parse_struct_attributes(
                 if *value <= 0 {
                     return fail("align must be greater than zero");
                 }
-                let Ok(align) = usize::try_from(*value) else {
-                    return fail("align value is too large");
+                let align = match usize::try_from(*value) {
+                    Ok(align) if align <= MAX_STRUCT_ALIGN => align,
+                    _ => return fail("align value is too large"),
                 };
                 if !align.is_power_of_two() {
                     return fail("align must be a power of two");
