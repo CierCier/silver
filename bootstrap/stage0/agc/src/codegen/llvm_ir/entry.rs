@@ -884,7 +884,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .collect::<CodegenResult<Vec<_>>>()?;
         let opaque = struct_ty.count_fields() == 0;
         if opaque {
-            self.set_struct_layout(struct_ty, &export.name, field_types, llvm_fields)?;
+            self.set_struct_layout(struct_ty, &export.name, llvm_fields)?;
         }
         Ok(opaque)
     }

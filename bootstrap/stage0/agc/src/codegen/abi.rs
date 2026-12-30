@@ -289,12 +289,19 @@ impl Arm64Abi {
         ((1..=4).contains(&count) && packed).then_some((base, count))
     }
 
-    /// The alignment of the most-aligned member. AAPCS64 picks the argument
-    /// registers by it, whatever alignment the struct itself declares.
+    /// The alignment of the most-aligned member, or 1 in a packed struct.
+    /// AAPCS64 picks the argument registers by it, whatever alignment the
+    /// struct itself declares.
     fn natural_alignment(target_data: &TargetData, struct_ty: StructType) -> u32 {
+        if struct_ty.is_packed() {
+            return 1;
+        }
         let mut fields = struct_ty.get_field_types();
-        // `#[align]` ends the LLVM struct with an array of no elements.
-        if matches!(fields.last(), Some(BasicTypeEnum::ArrayType(array)) if array.is_empty()) {
+        // `#[align]` ends the LLVM struct with an array of no vectors. Silver
+        // has no vector types, so no declared field looks like it.
+        if matches!(fields.last(), Some(BasicTypeEnum::ArrayType(array))
+            if array.is_empty() && array.get_element_type().is_vector_type())
+        {
             fields.pop();
         }
         let alignments = fields.iter().map(|field| target_data.get_abi_alignment(field));
@@ -502,18 +509,21 @@ mod tests {
         let context = Context::create();
         let (byte, int, long) = (context.i8_type(), context.i32_type(), context.i64_type());
         let (float, double) = (context.f32_type(), context.f64_type());
-        let to_16 = context.i128_type().array_type(0);
+        let i128_type = context.i128_type();
+        let to_16 = byte.vec_type(16).array_type(0);
         let to_32 = byte.vec_type(32).array_type(0);
         let amd64 = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
         let arm64 = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
-        let cases: [(&[BasicTypeEnum], &str, &str); 12] = [
+        let cases: [(&[BasicTypeEnum], &str, &str); 13] = [
             (&[int.into()], "i32", "i64"),
             (&[double.into()], "double", "[1 x double]"),
             (&[float.into(), float.into()], "double", "[2 x float]"),
             (&[byte.into(), int.into(), byte.into()], "{ i64, i32 }", "[2 x i64]"),
             (&[float.into(), int.into(), float.into()], "{ i64, float }", "[2 x i64]"),
             (&[double.into(), long.into()], "{ double, i64 }", "[2 x i64]"),
-            (&[context.i128_type().into()], "{ i64, i64 }", "i128"),
+            (&[i128_type.into()], "{ i64, i64 }", "i128"),
+            // `i128 tail[0]` is a member, and aligns the struct as one.
+            (&[long.into(), i128_type.array_type(0).into()], "i64", "i128"),
             // The second eightbyte is padding.
             (&[byte.into(), int.into(), to_16.into()], "i64", "[2 x i64]"),
             (&[double.into(), to_16.into()], "double", "[2 x i64]"),
@@ -534,5 +544,9 @@ mod tests {
             let pass = Arm64Abi.argument(&context, &TargetData::create(arm64), ty);
             assert_eq!(shown(pass), on_arm64, "aarch64 {}", ty.print_to_string());
         }
+        // A packed struct has an alignment of 1, whatever it holds.
+        let packed = context.struct_type(&[i128_type.into()], true);
+        let pass = Arm64Abi.argument(&context, &TargetData::create(arm64), packed);
+        assert_eq!(shown(pass), "[2 x i64]");
     }
 }

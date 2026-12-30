@@ -23,7 +23,8 @@
 /// and are munmap'd on free.
 ///
 /// Size-0 allocations return a dangling non-null pointer; freeing null or a
-/// dangling pointer is a no-op.
+/// dangling pointer is a no-op. An alignment of MEM_MIN_VALID_ADDR or more has
+/// no such pointer, so there they get a mapping, which `free` releases.
 ///
 /// Allocator state is a static .bss struct of free-list heads, zero-initialized
 /// by the OS loader — no lazy init, no hot-path branch.
@@ -93,19 +94,18 @@ i64 mem_page_round(i64 n) {
     return mem_align_up(n, MEM_PAGE_SIZE);
 }
 
-/// Dangling non-null pointer used for size-0 allocations.
-/// Lies inside the (never-mapped) zero page, so free() can detect it.
+/// Whether an allocation is only a dangling pointer: it holds nothing, and a
+/// multiple of `align` lies below MEM_MIN_VALID_ADDR, where free() detects it.
+bool mem_is_dangling(i64 size, i64 align) {
+    return size <= 0 && align < MEM_MIN_VALID_ADDR;
+}
+
+/// The non-null pointer for an allocation that `mem_is_dangling`.
 u8* mem_dangling(i64 align) {
-    i64 a = 16;
     if (align > 16) {
-        a = align;
+        return (u8*)align;
     }
-    // Cap the dangling sentinel value to ensure it lies safely below
-    // the MEM_MIN_VALID_ADDR boundary.
-    if (a >= MEM_MIN_VALID_ADDR) {
-        a = 16;
-    }
-    return (u8*)a;
+    return (u8*)16;
 }
 
 /// Free-list head table (static `.bss` — always available).
@@ -342,15 +342,16 @@ void mem_mark_multithreaded() {
 // -- Raw allocator core -----------------------------------------------------
 
 /// Core allocation: `size` bytes with at least `align` alignment.
-/// Returns dangling non-null for size <= 0, null on OOM.
+/// Returns null on OOM.
 u8* mem_alloc_raw_impl(i64 size, i64 align) {
     if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
         return null;
     }
-    if (size <= 0) {
+    if (mem_is_dangling(size, align)) {
         return mem_dangling(align);
     }
+    if (size < 0) { size = 0; }
     if (align <= MEM_HEADER_SIZE && size <= MEM_MAX_CLASS_SIZE) {
         i64 idx = mem_class_index(size);
         // Single-threaded fast path: slot 0 needs no gettid syscall or table
@@ -679,9 +680,10 @@ void __silver_leak_ignore(u8* ptr) {
 u8* __silver_leak_alloc(i64 size, i64 align) {
     if (align <= 0 || (align & (align - 1)) != 0
         || size > 9223372036854775807 - align - 16) { return null; }
-    if (size <= 0) {
-        return mem_alloc_raw_impl(size, align);
+    if (mem_is_dangling(size, align)) {
+        return mem_dangling(align);
     }
+    if (size < 0) { size = 0; }
     // Allocate extra for canaries + alignment slop
     i64 raw_size = size + align + 16;
     u8* raw = mem_alloc_raw_impl(raw_size, align);
@@ -809,7 +811,7 @@ u8* __silver_leak_realloc(u8* ptr, i64 new_size, i64 align) {
     }
     if (new_size <= 0) {
         __silver_leak_free(ptr);
-        return mem_alloc_raw_impl(0, align);
+        return __silver_leak_alloc(0, align);
     }
     i64 slot = __leak_find_user(user);
     if (slot < 0) {
@@ -900,12 +902,14 @@ u8* mem_alloc_impl(i64 size, i64 align) {
     if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
         return null;
     }
-    if (size <= 0) {
+    if (mem_is_dangling(size, align)) {
         return mem_dangling(align);
     }
     if (align <= 16) {
         return (u8*)__asan_libc_malloc(size);
     }
+    // A size of 0 lets posix_memalign return null.
+    if (size < 1) { size = 1; }
     i64 req_align = align;
     if (req_align < 8) { req_align = 8; }
     void* out = null;
@@ -934,7 +938,7 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
     }
     if (new_size <= 0) {
         mem_free_impl(ptr);
-        return mem_dangling(align);
+        return mem_alloc_impl(0, align);
     }
     if (new_size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
         return null;
@@ -961,7 +965,7 @@ u8* silver_rt_alloc(i64 size, i64 align) {
 /// Allocate zeroed memory under ASAN/LSan without touching any Silver header.
 u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
     if (align <= 0 || (align & (align - 1)) != 0) { return null; }
-    if (size <= 0) { return mem_dangling(align); }
+    if (size <= 0) { return mem_alloc_impl(0, align); }
     if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
         return null;
     }
@@ -979,14 +983,14 @@ u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
 u8* silver_rt_realloc(u8* ptr0, i64 old_size, i64 new_size, i64 align) {
     if (new_size <= 0) {
         silver_rt_dealloc(ptr0, old_size, align);
-        return mem_dangling(align);
+        return mem_alloc_impl(0, align);
     }
     return mem_realloc_impl(ptr0, new_size, align);
 }
 
-/// Deallocate. Null pointer or size 0 is a no-op.
+/// Deallocate. A null or dangling pointer is a no-op.
 void silver_rt_dealloc(u8* ptr0, i64 size, i64 align) {
-    if ((i64)ptr0 == 0 || size <= 0) {
+    if ((i64)ptr0 == 0 || mem_is_dangling(size, align)) {
         return;
     }
     mem_free_impl(ptr0);
@@ -1044,7 +1048,7 @@ void mem_free_impl(u8* ptr) {
 }
 
 /// Core realloc. Null/dangling input behaves like a fresh allocation;
-/// new_size <= 0 frees and returns a dangling pointer.
+/// new_size <= 0 frees and returns a size-0 allocation.
 u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
     if (align <= 0 || (align & (align - 1)) != 0) { return null; }
     if (__silver_leak_check_enabled) {
@@ -1056,7 +1060,7 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
     }
     if (new_size <= 0) {
         mem_free_raw_impl(ptr);
-        return mem_dangling(align);
+        return mem_alloc_raw_impl(0, align);
     }
     i64* header = (i64*)(a - MEM_HEADER_SIZE);
     i64 cap = header[0];
@@ -1077,7 +1081,7 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
 // -- Frozen C-ABI runtime surface (mirrors silver_runtime ffi.rs) -----------
 
 /// Allocate `size` bytes with `align` alignment.
-/// Size 0 returns a dangling non-null pointer; OOM returns null.
+/// Size 0 returns a non-null pointer; OOM returns null.
 u8* silver_rt_alloc(i64 size, i64 align) {
     return mem_alloc_impl(size, align);
 }
@@ -1085,7 +1089,7 @@ u8* silver_rt_alloc(i64 size, i64 align) {
 /// Allocate zeroed memory (same contract as silver_rt_alloc).
 u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
     u8* ptr = mem_alloc_impl(size, align);
-    if ((i64)ptr >= MEM_MIN_VALID_ADDR) {
+    if (size > 0 && (i64)ptr >= MEM_MIN_VALID_ADDR) {
         i64* header = (i64*)((i64)ptr - MEM_HEADER_SIZE);
         if (__silver_leak_check_enabled || header[1] >= 0) {
             // Recycled size-class block: may hold stale data.
@@ -1096,19 +1100,19 @@ u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
     return ptr;
 }
 
-/// Reallocate to `new_size`. new_size 0 deallocates and returns dangling;
+/// Reallocate to `new_size`. new_size 0 frees and returns a size-0 allocation;
 /// null input behaves like silver_rt_alloc.
 u8* silver_rt_realloc(u8* ptr0, i64 old_size, i64 new_size, i64 align) {
     if (new_size <= 0) {
         silver_rt_dealloc(ptr0, old_size, align);
-        return mem_dangling(align);
+        return mem_alloc_impl(0, align);
     }
     return mem_realloc_impl(ptr0, new_size, align);
 }
 
-/// Deallocate. Null pointer or size 0 is a no-op.
+/// Deallocate. A null or dangling pointer is a no-op.
 void silver_rt_dealloc(u8* ptr0, i64 size, i64 align) {
-    if ((i64)ptr0 == 0 || size <= 0) {
+    if ((i64)ptr0 == 0 || mem_is_dangling(size, align)) {
         return;
     }
     mem_free_impl(ptr0);

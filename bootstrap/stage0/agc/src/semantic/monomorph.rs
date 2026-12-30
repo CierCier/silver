@@ -522,6 +522,7 @@ pub fn append_monomorphs(
         }
     }
     check_instance_calls(program, &generic_fns, &methods)?;
+    check_packed_instances(program, &generic_types, checker)?;
     Ok(all_new_items)
 }
 
@@ -608,6 +609,8 @@ struct TypeInstance {
     args: Vec<Type>,
     mapping: HashMap<String, Type>,
     item: ast::Item,
+    /// Where the instance is first written.
+    span: Span,
 }
 
 enum GenericTypeItem {
@@ -765,16 +768,13 @@ fn collect_struct_instantiations(
     generic_structs: &HashMap<String, GenericTypeItem>,
     instantiations: &mut HashMap<String, TypeInstance>,
 ) -> Result<(), Vec<Diagnostic>> {
-    let mut collector = Instantiations {
-        generic_structs,
-        instantiations,
-        scopes: Vec::new(),
-        lineage: Lineage::default(),
-        holder: None,
-        growth: None,
-    };
+    let mut collector = Instantiations::new(generic_structs, instantiations);
     program.items.iter().for_each(|item| collector.item(item));
+    collect_nested_instantiations(&mut collector)
+}
 
+/// Records the instances that the fields of the recorded ones need.
+fn collect_nested_instantiations(collector: &mut Instantiations) -> Result<(), Vec<Diagnostic>> {
     // A concrete generic type can contain another generic type after substitution,
     // e.g. HashSet<i64> has a HashMap<i64, bool> field even though HashSet<K>'s
     // source field is HashMap<K, bool>. Walk generated instances to a fixpoint so
@@ -808,6 +808,46 @@ fn collect_struct_instantiations(
     Ok(())
 }
 
+/// Reports each instance of a packed struct whose type arguments put a struct
+/// with `#[align]` in it. It runs once every generic body has its instances.
+fn check_packed_instances(
+    program: &ast::Program,
+    generic_structs: &HashMap<String, GenericTypeItem>,
+    checker: &TypeChecker,
+) -> Result<(), Vec<Diagnostic>> {
+    if !checker.has_packed_template() {
+        return Ok(());
+    }
+    let mut instantiations = HashMap::default();
+    let mut collector = Instantiations::new(generic_structs, &mut instantiations);
+    for item in &program.items {
+        match &item.kind {
+            // Codegen instantiates the types of these itself.
+            ast::ItemKind::GlobalVariable(_) => walk_item(&mut collector, item),
+            ast::ItemKind::ExternFunction(function) => collector.signature(&function.signature),
+            ast::ItemKind::ExternBlock(block) => {
+                block.functions.iter().for_each(|function| collector.signature(&function.signature));
+                block.variables.iter().for_each(|variable| collector.ty(&variable.var_type));
+            }
+            ast::ItemKind::ExternVariable(variable) => collector.ty(&variable.var_type),
+            _ => collector.item(item),
+        }
+    }
+    collect_nested_instantiations(&mut collector)?;
+    let mut errors = Vec::new();
+    for instance in instantiations.values() {
+        let ast::ItemKind::Struct(definition) = &instance.item.kind else { continue };
+        for field in &definition.fields {
+            let ty = Type::from_ast(&field.field_type);
+            if let Some(message) = checker.misaligned_field(&instance.base, ty) {
+                errors.push(Diagnostic::error(instance.span, message));
+            }
+        }
+    }
+    errors.sort_by_key(|error| error.span.map(|span| (span.file, span.start)));
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
 /// Records an instance for every concrete use of a generic struct or enum.
 struct Instantiations<'a> {
     generic_structs: &'a HashMap<String, GenericTypeItem>,
@@ -820,6 +860,27 @@ struct Instantiations<'a> {
     holder: Option<String>,
     /// Why a type that keeps needing a larger one was given up on.
     growth: Option<Growth>,
+}
+
+impl<'a> Instantiations<'a> {
+    fn new(
+        generic_structs: &'a HashMap<String, GenericTypeItem>,
+        instantiations: &'a mut HashMap<String, TypeInstance>,
+    ) -> Self {
+        Self {
+            generic_structs,
+            instantiations,
+            scopes: Vec::new(),
+            lineage: Lineage::default(),
+            holder: None,
+            growth: None,
+        }
+    }
+
+    fn signature(&mut self, signature: &ast::FunctionSignature) {
+        signature.parameters.iter().for_each(|parameter| self.ty(&parameter.param_type));
+        signature.return_type.iter().for_each(|ty| self.ty(ty));
+    }
 }
 
 impl<'ast> Visit<'ast> for Instantiations<'_> {
@@ -879,7 +940,7 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
                     return;
                 }
                 let item = item.instantiate(&mangled, &mapping);
-                self.instantiations.insert(key, TypeInstance { base, mangled, args, mapping, item });
+                self.instantiations.insert(key, TypeInstance { base, mangled, args, mapping, item, span: ty.span });
             }
         }
         walk_type(self, ty);

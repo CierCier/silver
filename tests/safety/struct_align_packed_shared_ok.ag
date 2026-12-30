@@ -1,0 +1,38 @@
+// safety: compile-pass
+//
+// `P` holds 2^30 values of `D0`, in 31 types. The check for an `#[align]` struct
+// in a packed one visits each type once.
+struct D0 { }
+struct D1 { D0 a; D0 b; }
+struct D2 { D1 a; D1 b; }
+struct D3 { D2 a; D2 b; }
+struct D4 { D3 a; D3 b; }
+struct D5 { D4 a; D4 b; }
+struct D6 { D5 a; D5 b; }
+struct D7 { D6 a; D6 b; }
+struct D8 { D7 a; D7 b; }
+struct D9 { D8 a; D8 b; }
+struct D10 { D9 a; D9 b; }
+struct D11 { D10 a; D10 b; }
+struct D12 { D11 a; D11 b; }
+struct D13 { D12 a; D12 b; }
+struct D14 { D13 a; D13 b; }
+struct D15 { D14 a; D14 b; }
+struct D16 { D15 a; D15 b; }
+struct D17 { D16 a; D16 b; }
+struct D18 { D17 a; D17 b; }
+struct D19 { D18 a; D18 b; }
+struct D20 { D19 a; D19 b; }
+struct D21 { D20 a; D20 b; }
+struct D22 { D21 a; D21 b; }
+struct D23 { D22 a; D22 b; }
+struct D24 { D23 a; D23 b; }
+struct D25 { D24 a; D24 b; }
+struct D26 { D25 a; D25 b; }
+struct D27 { D26 a; D26 b; }
+struct D28 { D27 a; D27 b; }
+struct D29 { D28 a; D28 b; }
+struct D30 { D29 a; D29 b; }
+#[packed]
+struct P { u8 tag; D30 value; }
+i32 main() { P* p = null; return p == null ? 0 : 1; }

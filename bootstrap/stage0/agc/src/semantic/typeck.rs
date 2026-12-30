@@ -6562,22 +6562,34 @@ impl TypeChecker {
     /// `#[align]`: a packed field can be at any address, so its alignment
     /// would not hold.
     fn check_packed_fields(&mut self, program: &ast::Program) {
-        let is_aligned = |checker: &Self, name: &str| {
-            checker.struct_defs.get(name).is_some_and(|def| def.aligned)
-        };
         for item in &program.items {
             let ast::ItemKind::Struct(definition) = &item.kind else { continue };
             let name = &definition.name.name;
-            if !self.struct_defs.get(name).is_some_and(|def| def.packed) {
-                continue;
-            }
+            // A type parameter holds nothing known here, even one with the name
+            // of a struct. Monomorphization checks the fields of each instance.
+            let parameters = Self::type_param_names(definition.generics.as_ref());
+            let unknown = parameters.zip(std::iter::repeat(Type::Unknown)).collect();
             for field in &definition.fields {
-                let ty = Type::from_ast(&field.field_type);
-                if self.holds_in_place(vec![ty.clone()], |inner| is_aligned(self, inner)) {
-                    self.error(msg::packed_holds_aligned(name, &ty), field.name.span);
+                let ty = Type::from_ast(&field.field_type).substitute(&unknown);
+                if let Some(message) = self.misaligned_field(name, ty) {
+                    self.error(message, field.name.span);
                 }
             }
         }
+    }
+
+    /// The error for a field of type `ty` in the struct `name`, if that struct
+    /// is packed and the field holds a struct with `#[align]`.
+    pub(crate) fn misaligned_field(&self, name: &str, ty: Type) -> Option<String> {
+        let is_aligned = |inner: &str| self.struct_defs.get(inner).is_some_and(|def| def.aligned);
+        let is_packed = self.struct_defs.get(name).is_some_and(|def| def.packed);
+        (is_packed && self.holds_in_place(vec![ty.clone()], is_aligned))
+            .then(|| msg::packed_holds_aligned(name, &ty))
+    }
+
+    /// Whether a generic struct is packed.
+    pub(crate) fn has_packed_template(&self) -> bool {
+        self.struct_defs.values().any(|def| def.packed && !def.type_params.is_empty())
     }
 
     /// Whether a value of one of the types in `pending` holds, in place, a

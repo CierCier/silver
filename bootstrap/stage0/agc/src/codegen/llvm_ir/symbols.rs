@@ -319,71 +319,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for (_, field_ty) in &concrete_fields {
             lowered.push(self.lower_basic_type(field_ty)?);
         }
-        let fields = concrete_fields.iter().map(|(_, field)| field);
-        self.set_struct_layout(struct_ty, &base_name, fields, lowered)?;
+        self.set_struct_layout(struct_ty, &base_name, lowered)?;
         Ok(struct_ty)
     }
 
-    /// Gives `struct_ty` the body of struct `name`, whose `fields` lower to
-    /// `lowered`. LLVM has no attribute for the alignment of a struct, so
+    /// Gives `struct_ty` the body of struct `name`, whose fields lower to
+    /// `fields`. LLVM has no attribute for the alignment of a struct, so
     /// `#[align(n)]` adds a last field that takes no space and has alignment
     /// `n`. It raises the alignment, and pads the size, wherever the type is
     /// used. The declared fields keep their indices.
-    pub(crate) fn set_struct_layout<'a>(
+    pub(crate) fn set_struct_layout(
         &self,
         struct_ty: StructType<'ctx>,
         name: &str,
-        fields: impl IntoIterator<Item = &'a ast::Type>,
-        mut lowered: Vec<BasicTypeEnum<'ctx>>,
+        mut fields: Vec<BasicTypeEnum<'ctx>>,
     ) -> CodegenResult<()> {
         let attributes = self.struct_attributes.get(name);
         let is_packed = attributes.is_some_and(|attributes| attributes.packed);
-        // The checker reports this, except in an instance of a generic struct.
-        if is_packed
-            && let Some(field) = fields.into_iter().find(|field| self.holds_aligned_struct(field))
-        {
-            return Err(CodegenError::with_span(
-                msg::packed_holds_aligned(name, &Type::from_ast(field)),
-                field.span,
-            ));
-        }
         if let Some(align) = attributes.and_then(|attributes| attributes.align) {
             let align = align as u32;
-            let natural = self.context.struct_type(&lowered, false);
+            let natural = self.context.struct_type(&fields, false);
             if !natural.is_sized() {
                 return Err(CodegenError::new(msg::aligned_struct_undefined(name)));
             }
-            if self.target_data().get_abi_alignment(&natural) < align {
-                lowered.push(self.type_of_alignment(align)?.array_type(0).into());
+            let target_data = self.target_data();
+            if target_data.get_abi_alignment(&natural) < align {
+                // A vector, because no declared field has one: the C ABI has to
+                // tell this field from a declared array of no elements.
+                let vector = self.context.i8_type().vec_type(align);
+                if target_data.get_abi_alignment(&vector) != align {
+                    return Err(CodegenError::new(msg::no_type_of_alignment(align)));
+                }
+                fields.push(vector.array_type(0).into());
             }
         }
-        struct_ty.set_body(&lowered, is_packed);
+        struct_ty.set_body(&fields, is_packed);
         Ok(())
-    }
-
-    /// Whether a value of type `ty` holds a struct with `#[align]` in place.
-    fn holds_aligned_struct(&self, ty: &ast::Type) -> bool {
-        match ty.kind.as_ref() {
-            ast::TypeKind::Array(array) => self.holds_aligned_struct(&array.element_type),
-            ast::TypeKind::Optional(inner) => self.holds_aligned_struct(inner),
-            ast::TypeKind::Tuple(items) => items.iter().any(|item| self.holds_aligned_struct(item)),
-            ast::TypeKind::Named(named) => {
-                let fields = self.struct_fields.get(&Self::named_type_key(named));
-                let payloads = self
-                    .enum_variant_payload_types
-                    .get(&Self::monomorph_owner_name_from_named(named));
-                self.struct_attributes
-                    .get(&Self::named_type_name(named))
-                    .is_some_and(|attributes| attributes.align.is_some())
-                    || fields.is_some_and(|fields| {
-                        fields.iter().any(|(_, field)| self.holds_aligned_struct(field))
-                    })
-                    || payloads.is_some_and(|payloads| {
-                        payloads.values().flatten().any(|field| self.holds_aligned_struct(field))
-                    })
-            }
-            _ => false,
-        }
     }
 
     /// An LLVM type whose size and alignment are `align` bytes.

@@ -21,6 +21,10 @@ struct Natural { u8 a; i64 b; }
 
 #[align(32)]
 struct Cell<T> { T held; }
+impl<T> Cell<T> {
+    i64 address(&self) { return (i64)self; }
+    T into_held(self) { return self.held; }
+}
 
 struct Outer { u8 tag; Aligned inner; u8 end; Line line; }
 
@@ -90,6 +94,7 @@ void locals() {
     check(@size(three) == 48 && @align(three) == 16, "array value");
     check(three[1].a == 3 && three[2].b == 6 && two.value == 9, "local values");
     check(before + between == 3 && cell.held == 3 && kept.value == 4, "other values");
+    check(cell.address() == (i64)&cell && cell.into_held() == 3, "generic methods");
     check(deep_sum(two, 1, three[2], 5) == 16, "calls");
 }
 

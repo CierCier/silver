@@ -1355,8 +1355,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for field in &item.fields {
             field_types.push(self.lower_basic_type(&field.field_type)?);
         }
-        let fields = item.fields.iter().map(|field| &field.field_type);
-        self.set_struct_layout(struct_ty, &name, fields, field_types)
+        self.set_struct_layout(struct_ty, &name, field_types)
     }
 
     fn generate_enum_item(&mut self, item: &ast::EnumItem) -> CodegenResult<()> {
