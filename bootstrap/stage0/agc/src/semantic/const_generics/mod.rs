@@ -255,7 +255,7 @@ enum Added {
     Symbol(String),
     Read((u32, usize)),
     /// An unconditioned use made this application's bounds unconditional.
-    Unconditioned(String, Obligation),
+    Unconditioned(String, Box<Obligation>),
 }
 
 enum GlobalVisibility {
@@ -306,7 +306,7 @@ struct Engine {
     conditioned: bool,
     /// Bounds of applications first made by a conditioned impl. A later use
     /// outside it records them again.
-    conditional_bounds: Map<String, Obligation>,
+    conditional_bounds: Map<String, Box<Obligation>>,
     fields: Map<String, Vec<Field>>,
     enums: Map<String, EnumItem>,
     shapes: Map<String, Vec<G>>,

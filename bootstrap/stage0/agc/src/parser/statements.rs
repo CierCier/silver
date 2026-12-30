@@ -546,12 +546,7 @@ impl<'t> Parser<'t> {
             Ok((init_binding, Box::new(condition), Box::new(increment)))
         })?;
         let body = self.block("missing for block")?;
-        let kind = ExpressionKind::For {
-            init,
-            condition,
-            increment,
-            body,
-        };
+        let kind = ExpressionKind::For { init: Box::new(init), condition, increment, body };
         Ok(expression_statement(kind, self.span_from(start)))
     }
 

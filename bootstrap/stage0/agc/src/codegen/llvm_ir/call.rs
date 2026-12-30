@@ -6,11 +6,11 @@ use inkwell::values::{
 };
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
-use crate::codegen::llvm_ir::{CalledMethod, GenericMethod, LlvmIrGenerator};
+use crate::codegen::llvm_ir::FunctionSig;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
 use crate::codegen::llvm_ir::operators::built;
-use crate::codegen::llvm_ir::FunctionSig;
+use crate::codegen::llvm_ir::{CalledMethod, GenericMethod, LlvmIrGenerator, Receiver};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -571,9 +571,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(ptr.as_basic_value_enum());
         }
         let value = self.emit_expression_value(argument)?;
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for argument spill"))?;
+        let function = self.active_function("argument spill")?;
         let temp = self.create_entry_alloca(function, "arg.ref.tmp", value.get_type())?;
         self.store_value(temp, value)?;
         Ok(temp.as_basic_value_enum())
@@ -766,9 +764,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         arguments: &[ast::Expression],
         span: Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let function_ctx = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for variadic stack pack"))?;
+        let function_ctx = self.active_function("variadic stack pack")?;
         let elem_ast_ty = match slice_ast_ty.kind.as_ref() {
             ast::TypeKind::Slice(s) => &s.element_type,
             _ => {
@@ -1195,7 +1191,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         allow_void: bool,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        self.emit_method_call_with_values(CalledMethod::Named(None), receiver, method, arguments, allow_void, span, None)
+        self.emit_method_call_with_values(
+            CalledMethod::Named(None),
+            Receiver::unevaluated(receiver),
+            method,
+            arguments,
+            allow_void,
+            span,
+        )
     }
 
     /// Calls what type checking recorded in `methods` for `method`.
@@ -1208,7 +1211,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         allow_void: bool,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        self.emit_method_call_with_values(CalledMethod::Checked(methods), receiver, method, arguments, allow_void, span, None)
+        self.emit_method_call_with_values(
+            CalledMethod::Checked(methods),
+            Receiver::unevaluated(receiver),
+            method,
+            arguments,
+            allow_void,
+            span,
+        )
     }
 
     /// An array value such as `(flag ? a : b)` lowers to the address of the
@@ -1313,13 +1323,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_method_call_with_values(
         &mut self,
         callee: CalledMethod,
-        receiver: &ast::Expression,
+        receiver: Receiver<'_, 'ctx>,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
         allow_void: bool,
         span: &Span,
-        prepared: Option<(super::reference::ResolvedPlace<'ctx>, BasicValueEnum<'ctx>)>,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        let Receiver { expression: receiver, prepared } = receiver;
         if method.name == "started"
             && arguments.is_empty()
             && let Some(receiver_ty) = self.resolve_receiver_type(receiver)
@@ -1361,7 +1371,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .to_ast(),
             );
             return self
-                .emit_method_call_with_values(callee, &view, method, arguments, allow_void, span, None);
+                .emit_method_call_with_values(callee, Receiver::unevaluated(&view), method, arguments, allow_void, span);
         }
         let callee = match callee {
             // The slice operations are built in for the checker.
@@ -1522,9 +1532,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 } else {
                     let mut value = self.emit_expression_value(receiver)?;
-                    let function_ctx = self
-                        .current_fn
-                        .ok_or_else(|| CodegenError::new("no active function for method call"))?;
+                    let function_ctx = self.active_function("method call")?;
                     // The temporary owns an array receiver, whether moved
                     // from a place or returned by value, and drops its
                     // elements through its owner state, also for `*self`.

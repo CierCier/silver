@@ -444,9 +444,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // of its own scope that reuses a name.
             let later_scopes = (start + offset + 1, self.variables.len());
             for entry in scope.iter_mut().rev() {
-                let function = self.current_fn.ok_or_else(|| {
-                    CodegenError::new("no active function for defer emission".to_string())
-                })?;
+                let function = self.active_function("defer emission")?;
 
                 // Build conditional guard if drop flag is present
                 let after_bb = if let Some(flag_ptr) = entry.flag {
@@ -839,9 +837,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
 
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for enum payload drop"))?;
+        let function = self.active_function("enum payload drop")?;
         let tag_ptr = self
             .builder
             .build_struct_gep(struct_ty, var_ptr, 0, "epd.tag.ptr")?;
@@ -923,7 +919,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 active.push(key);
                 let base = Self::named_type_name(named);
-                let substitutions = self.type_arguments(&base, &named);
+                let substitutions = self.type_arguments(&base, named);
                 let payload_types = self
                     .enum_variant_payload_types
                     .get(&base)
@@ -1136,7 +1132,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let payload_ty = if substitutions.is_empty() {
                         payload_ty.clone()
                     } else {
-                        Self::substitute_generic_type(&payload_ty, &substitutions)
+                        Self::substitute_generic_type(payload_ty, &substitutions)
                     };
                     if self.type_needs_drop_glue(&payload_ty, &mut Vec::new())? {
                         has_drop_payload = true;
@@ -1148,7 +1144,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !has_drop_payload {
             return Ok(());
         }
-        let flag = self.create_live_drop_flag(name, "no active function for enum cascade flag")?;
+        let flag = self.create_live_drop_flag(name, "enum cascade flag")?;
         self.defer_guarded(DeferAction::EnumPayloadDrop(ty.clone(), var_ptr), flag);
         Ok(())
     }
@@ -1157,11 +1153,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     fn create_live_drop_flag(
         &mut self,
         name: &str,
-        no_function: &str,
+        purpose: &str,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new(no_function))?;
+        let function = self.active_function(purpose)?;
         let flag = self.create_entry_alloca(
             function,
             &format!("{name}.drop"),
@@ -1187,7 +1181,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         let drop_fn_name = self.get_drop_function_name(ty)?;
         if let Some(drop_fn_name) = drop_fn_name {
-            let flag = self.create_live_drop_flag(name, "no active function for destructor")?;
+            let flag = self.create_live_drop_flag(name, "destructor")?;
             let field_flags = self.register_field_drops(ty, var_ptr)?;
             if let Some(var) = self.innermost_variable(name) {
                 var.field_flags = field_flags;
@@ -1195,9 +1189,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.defer_guarded(DeferAction::DropCall(drop_fn_name, var_ptr), flag);
         } else {
             // Struct without its own Drop impl: register field drop cascade if any fields have Drop.
-            let function = self
-                .current_fn
-                .ok_or_else(|| CodegenError::new("no active function for destructor"))?;
+            let function = self.active_function("destructor")?;
             // Nothing reads this guard, but the emitted IR has it.
             self.create_entry_alloca(
                 function,
@@ -1343,9 +1335,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(drop_fn) = self.get_drop_function_name(field_ty)? else {
             return Ok(());
         };
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for field drop flag"))?;
+        let function = self.active_function("field drop flag")?;
         let flag = self.create_entry_alloca(
             function,
             &format!("field.{field_name}.drop"),
@@ -1373,12 +1363,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if named.path.len() == 1
                     && named.generics.is_none()
                     && named.path[0].name.contains('<')
+                    && let Ok(parsed) = Type::from_canonical_key(&named.path[0].name)
                 {
-                    if let Ok(parsed) = Type::from_canonical_key(&named.path[0].name) {
-                        let ast_ty = parsed.to_ast();
-                        if let ast::TypeKind::Named(parsed_named) = *ast_ty.kind {
-                            return Some(parsed_named);
-                        }
+                    let ast_ty = parsed.to_ast();
+                    if let ast::TypeKind::Named(parsed_named) = *ast_ty.kind {
+                        return Some(parsed_named);
                     }
                 }
                 Some(named.clone())

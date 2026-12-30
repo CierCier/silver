@@ -463,7 +463,7 @@ impl<'t> Parser<'t> {
                 if p.terminator().is_none() {
                     return p.error("unterminated extern block declaration");
                 }
-                match p.extern_member(block.linkage.clone(), attributes)? {
+                match p.extern_member(block.linkage, attributes)? {
                     ast::ItemKind::ExternFunction(function) => block.functions.push(function),
                     ast::ItemKind::ExternVariable(variable) => block.variables.push(variable),
                     _ => unreachable!("an extern member is a function or a variable"),
@@ -1268,10 +1268,10 @@ impl<'t> Parser<'t> {
             match first.param_type.kind.as_mut() {
                 kind if kind.is_self_named() => first.param_type = self_type.clone(),
                 ast::TypeKind::Reference(reference) if reference.inner.kind.is_self_named() => {
-                    reference.inner = Box::new(self_type.clone());
+                    *reference.inner = self_type.clone();
                 }
                 ast::TypeKind::Pointer(pointer) if pointer.inner.kind.is_self_named() => {
-                    pointer.inner = Box::new(self_type.clone());
+                    *pointer.inner = self_type.clone();
                 }
                 _ => {}
             }

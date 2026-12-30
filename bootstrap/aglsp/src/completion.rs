@@ -815,7 +815,7 @@ fn callees(snapshot: &Snapshot, file: &Arc<SourceFile>, callee: Bytes, offset: u
 
 fn signature(client: &Client, decl: &Decl) -> SignatureInformation {
     let label = decl.signature.clone();
-    let mut from = label.find(&format!("{}", decl.name)).map_or(0, |at| at + decl.name.len());
+    let mut from = label.find(&decl.name).map_or(0, |at| at + decl.name.len());
     from += label[from..].find('(').unwrap_or(0);
     let units = |text: &str| text.encode_utf16().count() as u32;
     let parameters = decl.parameters.iter().map(|parameter| {

@@ -4,11 +4,12 @@
 //! The compiler's existing module loader and semantic pipeline remain the only
 //! consumers of Silver source code.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 
 pub const MANIFEST_FILE: &str = "silver.toml";
@@ -397,7 +398,7 @@ impl PackageGraph {
             git_dir: cache_dir
                 .map_or_else(crate::cache_store::CacheStore::default_cache_dir, Path::to_path_buf)
                 .join("git"),
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             packages: Vec::new(),
             stack: Vec::new(),
         };

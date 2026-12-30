@@ -350,7 +350,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let args_align =
                 unsafe { LLVMABIAlignmentOfType(nv_td.as_mut_ptr(), nv_st.as_type_ref()) };
             let align_u64 = u64::from(args_align.max(8));
-            let padded_args = (args_size + align_u64 - 1) / align_u64 * align_u64;
+            let padded_args = args_size.next_multiple_of(align_u64);
             if padded_args.saturating_add(8) > CUDA_MAX_PARAM_BYTES {
                 return Err(CodegenError::new(format!(
                     "#[kernel] '{}' argument pack ({args_size} bytes) exceeds the {CUDA_MAX_PARAM_BYTES}-byte CUDA parameter limit",
@@ -1004,6 +1004,11 @@ fn internalize_and_strip_host_attrs(nv_mod_ref: LLVMModuleRef, wrapper_names: &H
     }
 }
 
+/// Removes the attributes that only host code uses.
+///
+/// # Safety
+///
+/// `f` must be a live function.
 unsafe fn strip_host_fn_attrs(f: LLVMValueRef) {
     for &attr in HOST_ONLY_FN_ATTRS {
         let c = CString::new(attr).unwrap();
@@ -1139,6 +1144,12 @@ fn validate_nvptx_module(nv_mod: &Module<'_>, allow_any_llvm_intrinsic: bool) ->
     Ok(())
 }
 
+/// Rejects a constant that refers, at any depth, to a global the device cannot
+/// read: a thread-local, mutable or external one.
+///
+/// # Safety
+///
+/// `val` must be a live value.
 unsafe fn validate_constant_refs(
     val: LLVMValueRef,
     seen: &mut HashSet<usize>,
@@ -1325,6 +1336,9 @@ fn verify_llvm_module(nv_mod_ref: LLVMModuleRef, stage: &str) -> CodegenResult<(
     Ok(())
 }
 
+/// # Safety
+///
+/// `val` must be a live value.
 unsafe fn llvm_value_name(val: LLVMValueRef) -> String {
     let mut len: usize = 0;
     let ptr = unsafe { LLVMGetValueName2(val, &mut len) };

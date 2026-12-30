@@ -8,7 +8,9 @@
 //! Transitions call one shared helper that sets the subtree and refreshes the
 //! ancestors' summaries, keeping each transition O(1) in emitted code.
 
-use std::sync::Arc;
+use std::rc::Rc;
+
+use rustc_hash::FxHashSet as HashSet;
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
@@ -48,7 +50,7 @@ enum OwnerNodes<'ctx> {
 
 #[derive(Clone)]
 pub(crate) struct RuntimeOwner<'ctx> {
-    plan: Arc<OwnerLocalPlan>,
+    plan: Rc<OwnerLocalPlan>,
     nodes: OwnerNodes<'ctx>,
     /// Address of the root value; node values are projected from it on use.
     data: PointerValue<'ctx>,
@@ -244,7 +246,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let size = target_data.get_abi_size(&storage_type);
         self.build_memcpy(storage, 4, template, 4, size)?;
         let owner = RuntimeOwner {
-            plan: Arc::new(plan),
+            plan: Rc::new(plan),
             nodes: OwnerNodes::Local(storage),
             data,
         };
@@ -378,7 +380,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?);
         }
         Ok(RuntimeOwner {
-            plan: Arc::new(plan),
+            plan: Rc::new(plan),
             nodes: OwnerNodes::Borrowed(nodes),
             data,
         })
@@ -580,14 +582,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     fn type_may_contain_reference(&self, ty: &ast::Type) -> bool {
-        let mut visited = std::collections::HashSet::new();
+        let mut visited = HashSet::default();
         self.type_may_contain_reference_inner(ty, &mut visited)
     }
 
     fn type_may_contain_reference_inner(
         &self,
         ty: &ast::Type,
-        visited: &mut std::collections::HashSet<String>,
+        visited: &mut HashSet<String>,
     ) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Reference(_) => true,

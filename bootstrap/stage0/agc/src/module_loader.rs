@@ -4,19 +4,6 @@ use std::path::{Path, PathBuf};
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
 
-#[derive(Debug, Clone)]
-pub struct ModuleCatalog {
-    pub modules: Vec<ModuleArtifact>,
-    pub native_libs: Vec<String>,
-    pub loaded_paths: Vec<PathBuf>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SourceImportCatalog {
-    pub imports: Vec<ResolvedSourceImport>,
-    pub loaded_paths: Vec<PathBuf>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSourceImport {
     pub module_path: String,
@@ -112,9 +99,13 @@ impl ModuleLoader {
     }
 
     /// The object cache key of `source_path`, with the keys of its dependencies.
-    pub fn compute_cache_key(&self, source_path: &Path, deps: &[(String, String)]) -> Option<CacheKey> {
+    pub fn compute_cache_key(
+        &self,
+        source_path: &Path,
+        deps: &[(String, String)],
+    ) -> Option<CacheKey> {
         let canonical = canonical_or_self(source_path);
-        let mut builder = CacheKeyBuilder::new(&canonical.display().to_string());
+        let mut builder = CacheKeyBuilder::new(canonical.display().to_string());
         if builder.add_file(&canonical).is_err() {
             return None;
         }
@@ -478,19 +469,18 @@ pub fn module_loader_default_dirs(sysroot: Option<&Path>) -> Vec<PathBuf> {
     }
 
     // 3. Build-time configured sysroot (from build.rs)
-    if let Some(build_sysroot) = option_env!("SILVER_BUILD_SYSROOT") {
-        if !build_sysroot.is_empty() {
-            add_sysroot_candidates(&mut dirs, Path::new(build_sysroot));
-        }
+    if let Some(build_sysroot) = option_env!("SILVER_BUILD_SYSROOT")
+        && !build_sysroot.is_empty()
+    {
+        add_sysroot_candidates(&mut dirs, Path::new(build_sysroot));
     }
 
     // 4. Executable-relative sysroot (e.g. <prefix>/bin/agc -> <prefix>/include, <prefix>/lib)
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(bin_dir) = current_exe.parent() {
-            if let Some(prefix) = bin_dir.parent() {
-                add_sysroot_candidates(&mut dirs, prefix);
-            }
-        }
+    if let Ok(current_exe) = std::env::current_exe()
+        && let Some(bin_dir) = current_exe.parent()
+        && let Some(prefix) = bin_dir.parent()
+    {
+        add_sysroot_candidates(&mut dirs, prefix);
     }
 
     // 5. User installation directory (~/.local/share/silver, $XDG_DATA_HOME/silver, etc.)
@@ -499,11 +489,11 @@ pub fn module_loader_default_dirs(sysroot: Option<&Path>) -> Vec<PathBuf> {
             let user_silver = Path::new(&xdg_data).join("silver");
             add_sysroot_candidates(&mut dirs, &user_silver);
         }
-    } else if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            let user_silver = Path::new(&home).join(".local").join("share").join("silver");
-            add_sysroot_candidates(&mut dirs, &user_silver);
-        }
+    } else if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        let user_silver = Path::new(&home).join(".local").join("share").join("silver");
+        add_sysroot_candidates(&mut dirs, &user_silver);
     }
 
     // Standard system share directories
@@ -527,14 +517,17 @@ pub fn module_loader_default_dirs(sysroot: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
+/// A function export's signature, implemented trait and trait arguments: what
+/// tells two overloads apart.
+type OverloadKey = (String, Option<String>, Vec<String>);
+
 pub fn validate_import_conflicts<'a>(
     imports: impl IntoIterator<Item = (&'a str, &'a ModuleArtifact)>,
 ) -> Result<(), String> {
     let mut non_function_exports: HashMap<String, (String, ExportKind)> = HashMap::default();
-    let mut function_exports: HashMap<String, HashMap<(String, Option<String>, Vec<String>), String>> =
-        HashMap::default();
+    let mut function_exports: HashMap<String, HashMap<OverloadKey, String>> = HashMap::default();
     let mut function_owner: HashMap<String, String> = HashMap::default();
-    let mut seen_source_hashes = std::collections::HashSet::new();
+    let mut seen_source_hashes = HashSet::default();
 
     for (module_path, module) in imports {
         if !seen_source_hashes.insert(module.source_hash_fnv1a64) {

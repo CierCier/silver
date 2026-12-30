@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use rustc_hash::FxHashMap as HashMap;
 use rustc_hash::FxHashSet;
 
@@ -5,16 +7,20 @@ use inkwell::targets::TargetData;
 use inkwell::types::{BasicType, BasicTypeEnum, StructType};
 use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue};
 
-use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
-use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
+use crate::codegen::llvm_ir::{
+    FreeFunctionSig, FunctionBody, FunctionSig, GenericMethod, LlvmIrGenerator,
+};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
-use crate::semantic::methods::ImplTemplate;
-use crate::semantic::typeck::{TypeChecker, operator_method_name, unary_operator_method_name};
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
-use crate::semantic::monomorph::{declaration_key, impl_arguments, instance_declaration, mangle_function_instance, signature, template_type_params};
+use crate::semantic::methods::ImplTemplate;
+use crate::semantic::monomorph::{
+    declaration_key, impl_arguments, instance_declaration, mangle_function_instance, signature,
+    template_type_params,
+};
+use crate::semantic::typeck::{TypeChecker, operator_method_name, unary_operator_method_name};
 use crate::types::Type;
 
 /// Applies a generic mapping to the types in a cloned body.
@@ -117,7 +123,7 @@ impl<'ast> Visit<'ast> for ConcreteGenericCalls<'_> {
             && named.path.len() == 1
             && let Some(generics) = named.generics.as_ref().filter(|generics| !generics.is_empty())
         {
-            self.0.push((named.path[0].name.clone(), generics.to_vec(), arguments.len(), expr.span));
+            self.0.push((named.path[0].name.clone(), generics.clone(), arguments.len(), expr.span));
         }
         walk_expression(self, expr);
     }
@@ -763,7 +769,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
                     && let Some(sig) = self.signature_for_name(&ident.name)
                 {
-                    return sig.return_type.clone();
+                    return sig.return_type;
                 }
                 None
             }
@@ -790,12 +796,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let _ = self.ensure_named_struct_type(named);
                 }
                 for candidate in Self::owner_name_candidates_from_type(&obj_ty) {
-                    if let Some(fields) = self.struct_fields.get(&candidate) {
-                        if let Some((_, field_ty)) =
+                    if let Some(fields) = self.struct_fields.get(&candidate)
+                        && let Some((_, field_ty)) =
                             fields.iter().find(|(name, _)| *name == field.name)
-                        {
-                            return Some(field_ty.clone());
-                        }
+                    {
+                        return Some(field_ty.clone());
                     }
                 }
                 None
@@ -1236,11 +1241,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let caller = self.late_caller.replace(instance.clone());
             self.emit_nested_function(
                 function,
-                &func.parameters,
-                func.return_type.as_ref(),
-                &func.body,
-                &instance,
-                &func.name.span,
+                FunctionBody {
+                    symbol: &instance,
+                    parameters: &func.parameters,
+                    return_type: func.return_type.as_ref(),
+                    block: &func.body,
+                    span: &func.name.span,
+                },
                 false,
             )?;
             self.late_caller = caller;
@@ -1523,7 +1530,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// The method `index` of `template` with `mapping` for its type parameters.
     fn generic_method(
         &self,
-        template: &std::sync::Arc<ImplTemplate>,
+        template: &Rc<ImplTemplate>,
         index: usize,
         mapping: &HashMap<String, ast::Type>,
     ) -> GenericMethod {
@@ -1589,7 +1596,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Emits a generic impl's method for one type, unless the module has it.
-    pub(crate) fn instantiate_generic_method(&mut self, method: GenericMethod) -> CodegenResult<()> {
+    pub(crate) fn instantiate_generic_method(
+        &mut self,
+        method: GenericMethod,
+    ) -> CodegenResult<()> {
         let GenericMethod { base: base_name, owner, mapping, symbol: mangled_name, .. } = method;
         let function = &method.template.methods[method.index];
         if self.module.get_function(&mangled_name).is_some() {
@@ -1721,11 +1731,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.emit_nested_function(
             function,
-            &func.parameters,
-            func.return_type.as_ref(),
-            &func.body,
-            &mangled_name,
-            &func.name.span,
+            FunctionBody {
+                symbol: &mangled_name,
+                parameters: &func.parameters,
+                return_type: func.return_type.as_ref(),
+                block: &func.body,
+                span: &func.name.span,
+            },
             is_drop_method,
         )?;
         self.late_caller = caller;
@@ -1739,15 +1751,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Emits a function in the middle of another, whose state it keeps.
-    #[allow(clippy::too_many_arguments)]
     fn emit_nested_function(
         &mut self,
         function: FunctionValue<'ctx>,
-        parameters: &[ast::Parameter],
-        return_type: Option<&ast::Type>,
-        body: &ast::Block,
-        name: &str,
-        span: &Span,
+        source: FunctionBody,
         is_drop_method: bool,
     ) -> CodegenResult<()> {
         let saved_fn = self.current_fn;
@@ -1766,16 +1773,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .as_mut()
             .map(|debug| (debug.current_subprogram, std::mem::take(&mut debug.current_lexical_blocks)));
 
-        self.emit_function_body(
-            function,
-            parameters,
-            return_type,
-            body,
-            name,
-            span,
-            false,
-            is_drop_method,
-        )?;
+        self.emit_function_body(function, source, false, is_drop_method)?;
 
         self.current_fn = saved_fn;
         self.defers = saved_defers;
@@ -1983,7 +1981,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
                     && let Some(sig) = self.signature_for_name(&ident.name)
                 {
-                    return sig.return_type.clone();
+                    return sig.return_type;
                 }
                 if let Some(func_ty) = self.resolve_receiver_type(function) {
                     match func_ty.kind.as_ref() {

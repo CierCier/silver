@@ -244,7 +244,7 @@ impl TypeChecker {
                     let count = named.generics.as_ref().map_or(0, Vec::len);
                     msg::ptr_arity(count)
                 }
-                [ident] => msg::type_not_callable(&ident.name).into(),
+                [ident] => msg::type_not_callable(&ident.name),
                 _ => "cannot call a namespaced type path; calls must use a single function name".into(),
             },
             _ => msg::TYPE_EXPRESSION_NOT_CALLABLE.into(),

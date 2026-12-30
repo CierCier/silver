@@ -484,7 +484,7 @@ pub unsafe extern "C" fn silver_fs_remove_file(
     path: *const SilverSlice,
     error: *mut SilverError,
 ) -> i32 {
-    with_path(path, error, |path| std::fs::remove_file(path))
+    with_path(path, error, std::fs::remove_file)
 }
 
 #[unsafe(no_mangle)]
@@ -497,7 +497,7 @@ pub unsafe extern "C" fn silver_fs_create_dir(
     path: *const SilverSlice,
     error: *mut SilverError,
 ) -> i32 {
-    with_path(path, error, |path| std::fs::create_dir_all(path))
+    with_path(path, error, std::fs::create_dir_all)
 }
 
 #[unsafe(no_mangle)]
@@ -510,7 +510,7 @@ pub unsafe extern "C" fn silver_fs_remove_dir(
     path: *const SilverSlice,
     error: *mut SilverError,
 ) -> i32 {
-    with_path(path, error, |path| std::fs::remove_dir(path))
+    with_path(path, error, std::fs::remove_dir)
 }
 
 #[unsafe(no_mangle)]

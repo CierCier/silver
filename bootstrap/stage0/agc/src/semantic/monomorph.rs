@@ -1,6 +1,6 @@
 use super::const_generics::flow::assignment;
 use super::methods::{MethodInstance, MethodTemplates, method_declaration, method_type_params};
-use std::sync::Arc;
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -270,7 +270,7 @@ pub enum MonomorphRequest {
     Function {
         /// Shared with the typeck signature: one request per call site, so a
         /// copy here would clone the whole body per call.
-        source: Arc<ast::FunctionItem>,
+        source: Rc<ast::FunctionItem>,
         type_params: Vec<String>,
         mapping: HashMap<String, Type>,
         call_span: Span,
@@ -282,8 +282,8 @@ pub enum MonomorphRequest {
     /// An instance that checking has to look into. The program's calls say which
     /// methods it needs.
     ImplMethod {
-        impl_item: Arc<ast::ImplItem>,
-        method: Arc<ast::ImplFunction>,
+        impl_item: Rc<ast::ImplItem>,
+        method: Rc<ast::ImplFunction>,
         mapping: HashMap<String, Type>,
         call_span: Span,
     },
@@ -305,7 +305,7 @@ pub fn refresh_monomorph_bodies(monomorphs: &mut [MonomorphRequest], program: &a
     let mut functions = HashMap::default();
     for request in monomorphs {
         let MonomorphRequest::Function { source, .. } = request else { continue };
-        update_shared(&mut functions, Arc::as_ptr(source), source, |source| {
+        update_shared(&mut functions, Rc::as_ptr(source), source, |source| {
             for item in &program.items {
                 if let ast::ItemKind::Function(f) = &item.kind
                     && f.name.name == source.name.name
@@ -326,17 +326,17 @@ pub fn refresh_monomorph_bodies(monomorphs: &mut [MonomorphRequest], program: &a
 /// updating each request's copy would clone the template per call site.
 /// The cache keeps the original alive, so its address stays a valid key.
 fn update_shared<K: Eq + std::hash::Hash, T: Clone>(
-    cache: &mut HashMap<K, (Arc<T>, Arc<T>)>,
+    cache: &mut HashMap<K, (Rc<T>, Rc<T>)>,
     key: K,
-    value: &mut Arc<T>,
+    value: &mut Rc<T>,
     update: impl FnOnce(&mut T),
 ) {
     let (_, updated) = cache.entry(key).or_insert_with(|| {
         let mut copy = T::clone(value);
         update(&mut copy);
-        (Arc::clone(value), Arc::new(copy))
+        (Rc::clone(value), Rc::new(copy))
     });
-    *value = Arc::clone(updated);
+    *value = Rc::clone(updated);
 }
 
 /// The generic declarations of the imported modules, and the signature of the
@@ -446,16 +446,18 @@ pub fn append_monomorphs(
     // them (linkonce_odr deduplicates across units).
     let mut imported_fn_templates = ImportedFunctions::default();
     for item in imported_generic_items {
-        if let ast::ItemKind::Function(func) = &item.kind {
-            if func.generics.is_some() {
-                generic_fns.insert(func.name.name.clone());
-                let overloads = imported_fn_templates.entry(func.name.name.clone()).or_default();
-                if overloads.iter().all(|(known, _)| signature(known) != signature(func)) {
-                    overloads.push((func.clone(), no_sanitize_attrs(&item.attributes)));
-                }
+        if let ast::ItemKind::Function(func) = &item.kind
+            && func.generics.is_some()
+        {
+            generic_fns.insert(func.name.name.clone());
+            let overloads = imported_fn_templates.entry(func.name.name.clone()).or_default();
+            if overloads.iter().all(|(known, _)| signature(known) != signature(func)) {
+                overloads.push((func.clone(), no_sanitize_attrs(&item.attributes)));
             }
         }
     }
+
+    let imported = Imported { functions: &imported_fn_templates, templates: imported_templates };
 
     let original_len = program.items.len();
     let track_packed = checker.has_packed_template();
@@ -493,8 +495,15 @@ pub fn append_monomorphs(
     let mut called = MethodCalls::new(&methods, checker, &mut lineage);
     program.items.iter_mut().for_each(|item| called.item(item));
     let (_, mut current_methods) = called.finish()?;
-    let (mut found_requests, mut found_methods) =
-        discover_generic_calls(&mut impl_items, program, &imported_fn_templates, imported_templates, &methods, checker, &generated, &mut lineage)?;
+    let (mut found_requests, mut found_methods) = discover_generic_calls(
+        &mut impl_items,
+        program,
+        imported,
+        &methods,
+        checker,
+        &generated,
+        &mut lineage,
+    )?;
     current_methods.append(&mut found_methods);
     // Collect all newly generated items for remaining-call scanning
     all_new_items.reserve(impl_items.len());
@@ -538,9 +547,8 @@ pub fn append_monomorphs(
             program,
             &current_requests,
             &mut generated,
-            &imported_fn_templates,
+            imported,
             checker,
-            imported_templates,
             &lineage,
             track_packed.then_some(&mut imported_packed_roots),
         );
@@ -558,8 +566,7 @@ pub fn append_monomorphs(
         let (mut called_requests, called_methods) = discover_generic_calls(
             &mut new_items,
             program,
-            &imported_fn_templates,
-            imported_templates,
+            imported,
             &methods,
             checker,
             &generated,
@@ -1341,9 +1348,8 @@ fn instantiate_requests(
     program: &mut ast::Program,
     requests: &[MonomorphRequest],
     generated: &mut HashSet<String>,
-    imported_fn_templates: &ImportedFunctions,
+    imported: Imported,
     checker: &TypeChecker,
-    imported_templates: &ImportedTemplates,
     lineage: &Lineage,
     mut packed_roots: Option<&mut Vec<(Type, Span)>>,
 ) -> Vec<ast::Item> {
@@ -1366,7 +1372,7 @@ fn instantiate_requests(
                 let template;
                 let mut imported_no_sanitize = None;
                 let (source, is_imported) = if *is_imported {
-                    let overloads = imported_fn_templates.get(&source.name.name).map_or(&[][..], Vec::as_slice);
+                    let overloads = imported.functions.get(&source.name.name).map_or(&[][..], Vec::as_slice);
                     let found = match overloads {
                         [only] => Some(only),
                         _ => overloads.iter().find(|(known, _)| signature(known) == signature(source)),
@@ -1381,7 +1387,6 @@ fn instantiate_requests(
                 } else {
                     (source.as_ref(), false)
                 };
-                let source = source;
                 let args = ordered_args(type_params, mapping);
 
                 let mangled = mangle_function_instance(source, &args, mapping);
@@ -1404,7 +1409,7 @@ fn instantiate_requests(
                     continue;
                 }
                 if let Some(out) = packed_roots.as_deref_mut()
-                    && let Some(module) = imported_templates.module_of(source.name.span.file)
+                    && let Some(module) = imported.templates.module_of(source.name.span.file)
                 {
                     let params: Vec<String> = mapping.keys().cloned().collect();
                     let span = lineage.origin(&mangled).unwrap_or(*call_span);
@@ -1633,6 +1638,13 @@ fn holds_value(ty: &ast::Type) -> bool {
 /// The generic functions of imported modules by name, each overload with its
 /// `#[no_sanitize]` attributes, which a `FunctionItem` does not carry.
 type ImportedFunctions = HashMap<String, Vec<(ast::FunctionItem, Vec<ast::Attribute>)>>;
+
+/// What the imported modules declare for instances made here.
+#[derive(Clone, Copy)]
+struct Imported<'a> {
+    functions: &'a ImportedFunctions,
+    templates: &'a ImportedTemplates,
+}
 
 /// The declared parameter and return types, which tell overloads apart.
 pub(crate) fn signature(func: &ast::FunctionItem) -> (Vec<Type>, Type) {
@@ -2391,7 +2403,7 @@ fn collect_remaining_function_requests(
                         .unwrap_or(0)
             {
                 requests.push(MonomorphRequest::Function {
-                    source: Arc::new(source.clone()),
+                    source: Rc::new(source.clone()),
                     type_params,
                     mapping,
                     call_span,
@@ -2674,7 +2686,7 @@ pub(crate) fn settle_late_calls(
     mapping: &HashMap<String, Type>,
     templates: &MethodTemplates,
     checker: &mut TypeChecker,
-) -> Result<(), Diagnostic> {
+) -> Result<(), Box<Diagnostic>> {
     struct Recorded<'a>(&'a HashMap<String, Type>);
     impl VisitMut for Recorded<'_> {
         fn expression(&mut self, expr: &mut ast::Expression) {
@@ -2689,7 +2701,7 @@ pub(crate) fn settle_late_calls(
     let mut lineage = Lineage::default();
     let mut called = MethodCalls::new(templates, checker, &mut lineage);
     called.block(body);
-    called.errors.into_iter().next().map_or(Ok(()), Err)
+    called.errors.into_iter().next().map_or(Ok(()), |error| Err(Box::new(error)))
 }
 
 /// Names `instance` in a call of `name`, and returns the new name. An index
@@ -2769,8 +2781,7 @@ struct CallDiscoverer<'a> {
     called: MethodCalls<'a>,
     /// The program's generic functions, by name.
     functions: HashMap<&'a str, Vec<&'a ast::FunctionItem>>,
-    imported: &'a ImportedFunctions,
-    imported_templates: &'a ImportedTemplates,
+    imported: Imported<'a>,
     generated: &'a HashSet<String>,
 }
 
@@ -2809,9 +2820,15 @@ impl<'a> CallDiscoverer<'a> {
     /// The generic function that the call at `span` names, and whether it is
     /// imported. The checker's choice tells overloads apart, which an imported
     /// module exports for its templates.
-    fn template(&self, name: &str, explicit: &[Type], arguments: &[ast::Expression], span: Span) -> Option<(&ast::FunctionItem, bool)> {
+    fn template(
+        &self,
+        name: &str,
+        explicit: &[Type],
+        arguments: &[ast::Expression],
+        span: Span,
+    ) -> Option<(&ast::FunctionItem, bool)> {
         let resolved = self.called.checker.resolved_callables().get(&(span.file, span.start, span.end, span.expansion));
-        let imported = self.imported_templates.chosen(span);
+        let imported = self.imported.templates.chosen(span);
         let fits = |func: &ast::FunctionItem| {
             func.parameters.len() == arguments.len()
                 && template_type_params(func).len() == explicit.len()
@@ -2826,7 +2843,7 @@ impl<'a> CallDiscoverer<'a> {
         let mut found: Vec<&ast::FunctionItem> = local.filter(|func| fits(func)).collect();
         let is_imported = found.is_empty();
         if is_imported {
-            let imported = self.imported.get(name).into_iter().flatten().map(|(func, _)| func);
+            let imported = self.imported.functions.get(name).into_iter().flatten().map(|(func, _)| func);
             found.extend(imported.filter(|func| fits(func)));
         }
         // Without a choice, one of several overloads would be a guess.
@@ -2838,7 +2855,12 @@ impl<'a> CallDiscoverer<'a> {
 
     /// Points a call at the instance for its type arguments, which checking
     /// wrote out, and requests that instance if it is new.
-    fn visit_function_call(&mut self, function: &mut ast::Expression, arguments: &[ast::Expression], span: Span) {
+    fn visit_function_call(
+        &mut self,
+        function: &mut ast::Expression,
+        arguments: &[ast::Expression],
+        span: Span,
+    ) {
         let Some((name, args)) = written_type_arguments(function) else { return };
         let Some((template, is_imported)) = self.template(name, &args, arguments, span) else { return };
         let type_params = template_type_params(template);
@@ -2853,8 +2875,13 @@ impl<'a> CallDiscoverer<'a> {
         if self.generated.contains(&key) || !self.called.seen.insert(key) {
             return;
         }
-        let request =
-            MonomorphRequest::Function { source: Arc::new(source), type_params, mapping, call_span: span, is_imported };
+        let request = MonomorphRequest::Function {
+            source: Rc::new(source),
+            type_params,
+            mapping,
+            call_span: span,
+            is_imported,
+        };
         self.request(request);
     }
 }
@@ -2901,8 +2928,7 @@ impl VisitMut for CallDiscoverer<'_> {
 fn discover_generic_calls(
     new_items: &mut [ast::Item],
     program: &ast::Program,
-    imported_fn_templates: &ImportedFunctions,
-    imported_templates: &ImportedTemplates,
+    imported: Imported,
     methods: &MethodTemplates,
     checker: &mut TypeChecker,
     generated: &HashSet<String>,
@@ -2919,8 +2945,7 @@ fn discover_generic_calls(
     let mut discoverer = CallDiscoverer {
         called: MethodCalls::new(methods, checker, lineage),
         functions,
-        imported: imported_fn_templates,
-        imported_templates,
+        imported,
         generated,
     };
     for item in new_items {

@@ -605,11 +605,9 @@ impl Server {
                     self.set_roots(roots);
                 }
             }
-            "workspace/didChangeConfiguration" => {
-                if self.client.has_configuration {
-                    let params = json!({ "items": [{ "section": SOURCE }] });
-                    self.ask("workspace/configuration", Some(params), Asked::Configuration);
-                }
+            "workspace/didChangeConfiguration" if self.client.has_configuration => {
+                let params = json!({ "items": [{ "section": SOURCE }] });
+                self.ask("workspace/configuration", Some(params), Asked::Configuration);
             }
             _ => {}
         }

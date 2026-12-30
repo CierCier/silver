@@ -434,7 +434,7 @@ impl Engine {
                             self.lowered.obligations.push(Obligation {
                                 span: s,
                                 kernel_element,
-                                ..bounds.clone()
+                                ..Obligation::clone(bounds)
                             });
                             if !self.conditioned
                                 && let Some(bounds) = self.conditional_bounds.remove(&instance)
@@ -466,7 +466,7 @@ impl Engine {
                             // Kernel data is `Copy`, so a type with elements has a bound.
                             bounds.kernel_element = kernel_element;
                             if self.conditioned {
-                                self.conditional_bounds.insert(instance.clone(), bounds.clone());
+                                self.conditional_bounds.insert(instance.clone(), Box::new(bounds.clone()));
                             }
                             self.lowered.obligations.push(bounds);
                         }
@@ -735,7 +735,10 @@ impl Engine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one candidate, the call it is tried for and both scopes"
+    )]
     fn candidate(
         &mut self,
         f: &mut FunctionItem,

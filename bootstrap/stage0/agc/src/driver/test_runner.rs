@@ -115,8 +115,10 @@ fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 fn discover(cli: &Cli) -> Vec<TestTarget> {
     let stem = |path: &Path| path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("test").to_string();
     let (files, filters): (Vec<&PathBuf>, Vec<&PathBuf>) = cli.inputs.iter().partition(|input| is_source(input));
-    let mut targets: Vec<TestTarget> =
-        files.iter().map(|path| TestTarget { name: stem(path), path: path.to_path_buf(), sanitize: None }).collect();
+    let mut targets: Vec<TestTarget> = files
+        .iter()
+        .map(|&path| TestTarget { name: stem(path), path: path.clone(), sanitize: None })
+        .collect();
     if targets.is_empty() {
         let root = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
         let manifest = root.join(MANIFEST_FILE);

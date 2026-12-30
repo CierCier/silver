@@ -105,7 +105,7 @@ mod tests {
         let bytes = manifest.encode().unwrap();
         assert_eq!(BuildManifest::decode(&bytes), Some(manifest));
         assert_eq!(BuildManifest::decode(&bytes[..bytes.len() - 1]), None);
-        let mut trailing = bytes.clone();
+        let mut trailing = bytes;
         trailing.push(0);
         assert_eq!(BuildManifest::decode(&trailing), None);
     }

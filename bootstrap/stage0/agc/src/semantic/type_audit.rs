@@ -7,7 +7,8 @@
 
 use crate::lexer::Span;
 use crate::parser::ast;
-use std::collections::{BTreeMap, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::BTreeMap;
 
 /// One expression with no resolved type.
 pub struct Untyped {

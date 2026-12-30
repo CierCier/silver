@@ -157,12 +157,11 @@ impl ProgramInitPlan {
         ty: &ast::Type,
         initialized: bool,
     ) -> Result<OwnerLocalPlan, InitPlanError> {
-        if let Some(owner) = self.functions.get(function).and_then(|f| f.owner(&id)) {
-            if owner.initialized_at_declaration == initialized
-                && Type::from_ast(&owner.ty).canonical_key() == Type::from_ast(ty).canonical_key()
-            {
-                return Ok(owner.clone());
-            }
+        if let Some(owner) = self.functions.get(function).and_then(|f| f.owner(&id))
+            && owner.initialized_at_declaration == initialized
+            && Type::from_ast(&owner.ty).canonical_key() == Type::from_ast(ty).canonical_key()
+        {
+            return Ok(owner.clone());
         }
         self.layouts.owner(id, ty, initialized)
     }

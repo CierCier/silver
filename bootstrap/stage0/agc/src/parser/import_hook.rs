@@ -1,7 +1,5 @@
-use parking_lot::Mutex;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer;
@@ -11,9 +9,6 @@ use crate::module_loader::{
 };
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
-
-/// Cache keyed by file path: (mtime_nanos, fully-parsed program).
-pub type FileItemCache = HashMap<PathBuf, (u128, ast::Program)>;
 
 /// The std module to import when the source names an enum or one of its constructors.
 const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
@@ -72,7 +67,6 @@ pub struct FileImportResolverHook<'a> {
     module_imports: Vec<(String, ModuleArtifact)>,
     /// Where the source imports each of those, unless another module does.
     import_spans: HashMap<String, lexer::Span>,
-    file_cache: Option<&'a Mutex<FileItemCache>>,
     /// Whether the default `std.sys.entry` import (the `_start` entry point)
     /// is injected. Libraries emitted as modules have no entry point of
     /// their own and must not define the runtime; disable for --emit=module.
@@ -95,18 +89,10 @@ impl<'a> FileImportResolverHook<'a> {
             seen_files: HashSet::default(),
             module_imports: Vec::new(),
             import_spans: HashMap::default(),
-            file_cache: None,
             include_entry_import: true,
             pending_selections: Vec::new(),
             recover: false,
             diagnostics: Vec::new(),
-        }
-    }
-
-    pub fn with_cache(loader: &'a ModuleLoader, file_cache: &'a Mutex<FileItemCache>) -> Self {
-        Self {
-            file_cache: Some(file_cache),
-            ..Self::new(loader)
         }
     }
 
@@ -485,19 +471,18 @@ impl<'a> FileImportResolverHook<'a> {
                 ResolvedSourceImportKind::File => {
                     // Check on-disk module cache (templates, concurrency intrinsics, and mutual-import tests are source-inlined)
                     let is_inlined_module = crate::build_graph::is_inlined_source_module(&resolved.source_path);
-                    if !is_inlined_module {
-                        if let Some(cached) = self.loader.get_cached_module(&resolved.source_path) {
-                            if let Ok(artifact) = ModuleArtifact::from_path(&cached.agm_path) {
-                                if crate::profiler::verbose() {
-                                    crate::profiler::skip_phase(&format!(
-                                        "import {module_path} (cache hit: {})",
-                                        cached.key.hash_hex
-                                    ));
-                                }
-                                self.import_module(&import_item.path, resolved.module_path, artifact);
-                                continue;
-                            }
+                    if !is_inlined_module
+                        && let Some(cached) = self.loader.get_cached_module(&resolved.source_path)
+                        && let Ok(artifact) = ModuleArtifact::from_path(&cached.agm_path)
+                    {
+                        if crate::profiler::verbose() {
+                            crate::profiler::skip_phase(&format!(
+                                "import {module_path} (cache hit: {})",
+                                cached.key.hash_hex
+                            ));
                         }
+                        self.import_module(&import_item.path, resolved.module_path, artifact);
+                        continue;
                     }
 
                     if !self.mark_file_seen(&resolved.source_path) {
@@ -515,34 +500,8 @@ impl<'a> FileImportResolverHook<'a> {
                         crate::profiler::begin_phase(&import_phase);
                     }
 
-                    // Check file cache for pre-parsed program (mtime-based).
-                    let cache_hit = self.file_cache.and_then(|cache| {
-                        let mtime = mtime_nanos(&resolved.source_path);
-                        let guard = cache.lock();
-                        guard.get(&resolved.source_path).and_then(|(cm, prog)| {
-                            if *cm == mtime {
-                                Some(prog.clone())
-                            } else {
-                                None
-                            }
-                        })
-                    });
-
-                    let mut imported_program = match cache_hit {
-                        Some(prog) => prog,
-                        None => {
-                            let (prog, errors) = parse_program_from_file(&resolved.source_path)?;
-                            self.skip_or_fail(errors)?;
-                            // Populate cache.
-                            if let Some(cache) = &self.file_cache {
-                                let mtime = mtime_nanos(&resolved.source_path);
-                                cache
-                                    .lock()
-                                    .insert(resolved.source_path.clone(), (mtime, prog.clone()));
-                            }
-                            prog
-                        }
-                    };
+                    let (mut imported_program, errors) = parse_program_from_file(&resolved.source_path)?;
+                    self.skip_or_fail(errors)?;
                     self.lower_program_recursive(
                         &mut imported_program,
                         resolved.source_path.parent(),
@@ -599,16 +558,6 @@ fn synthesized_import(path: &[&str]) -> ast::Item {
         visibility: ast::Visibility::Private,
         attributes: Vec::new(),
     }
-}
-
-/// The modification time of `path` that keys `FileItemCache`, or 0.
-fn mtime_nanos(path: &Path) -> u128 {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
 }
 
 fn cfg_diagnostics(errors: Vec<crate::cfg::CfgError>) -> Vec<Diagnostic> {
@@ -863,10 +812,10 @@ impl<'a> Visit<'a> for CastCalls {
                     self.0.insert(id.name.clone());
                 }
             }
-            ast::ExpressionKind::MethodCall { method, .. } => {
-                if ast::CheckedMathOp::from_method_name(&method.name).is_some() {
-                    self.1 = true;
-                }
+            ast::ExpressionKind::MethodCall { method, .. }
+                if ast::CheckedMathOp::from_method_name(&method.name).is_some() =>
+            {
+                self.1 = true;
             }
             _ => {}
         }

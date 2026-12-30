@@ -137,6 +137,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .ok_or_else(|| CodegenError::new("call emitted outside a function"))
     }
 
+    /// The function being lowered, which `purpose` needs.
+    pub(crate) fn active_function(&self, purpose: &str) -> CodegenResult<FunctionValue<'ctx>> {
+        self.current_fn
+            .ok_or_else(|| CodegenError::new(format!("no active function for {purpose}")))
+    }
+
     /// Emits an internal call of a function with source-level `params` and
     /// `return_type`. Arguments past `params` (a C-style variadic tail) pass
     /// as themselves. Returns the call site and the source-level result.

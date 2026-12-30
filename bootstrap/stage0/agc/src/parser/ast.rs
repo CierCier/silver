@@ -555,8 +555,8 @@ pub fn apply_generic_defaults(
                             args.len()
                         ));
                     }
-                    for index in args.len()..params.len() {
-                        let Some(default) = &params[index] else {
+                    for (index, param) in params.iter().enumerate().skip(args.len()) {
+                        let Some(default) = param else {
                             return Err(format!(
                                 "missing required type argument {} for '{}'",
                                 index + 1,
@@ -731,10 +731,6 @@ pub struct Statement {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "variant sizes are inherent to the AST; boxing ripples through the compiler and LSP for no gain"
-)]
 pub enum StatementKind {
     Block(Block),
     Expression(Expression),
@@ -1101,7 +1097,7 @@ pub enum ExpressionKind {
         iterator_type: Option<Box<Type>>,
     },
     For {
-        init: LetStatement,
+        init: Box<LetStatement>,
         condition: Box<Expression>,
         increment: Box<Expression>,
         body: Block,

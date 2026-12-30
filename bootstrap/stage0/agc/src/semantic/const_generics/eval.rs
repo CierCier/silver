@@ -326,7 +326,7 @@ fn literal(lit: &L, span: Span, hint: Option<&Type>) -> Result<Value> {
                     crate::diagnostics::messages::integer_literal_not_exact(
                         *n < 0,
                         magnitude,
-                        &Resolved::Primitive(target_prim.clone()),
+                        Resolved::Primitive(target_prim.clone()),
                     ),
                 );
             }
@@ -909,7 +909,7 @@ impl Engine {
                                 crate::diagnostics::messages::integer_literal_not_exact(
                                     negated,
                                     magnitude,
-                                    &Resolved::from_ast(&target),
+                                    Resolved::from_ast(&target),
                                 ),
                             );
                         }

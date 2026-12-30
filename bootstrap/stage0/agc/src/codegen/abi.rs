@@ -334,7 +334,7 @@ impl Arm64Abi {
                     // Walk the element once; a huge array must not cost a walk
                     // per element before the four-member limit rejects it.
                     let mut members = 0;
-                    if array.len() > 0 && !visit(array.get_element_type(), base, &mut members) {
+                    if !array.is_empty() && !visit(array.get_element_type(), base, &mut members) {
                         return false;
                     }
                     *count = count.saturating_add(members.saturating_mul(array.len()));

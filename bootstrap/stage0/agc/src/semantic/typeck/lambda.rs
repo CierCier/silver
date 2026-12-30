@@ -9,6 +9,7 @@ use crate::semantic::type_properties::{TypePropertiesContext, is_copy_with};
 use crate::symbol_table::CompilerSymbolTable;
 use crate::types::{Type, struct_layout};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::rc::Rc;
 
 // Macro expansions copy body spans, so the expansion id is part of node identity.
 type ExprKey = (u32, usize, usize, u32);
@@ -661,7 +662,7 @@ impl TypeChecker {
                 expression.span = span;
             }
             if frame.implicit_moves.contains(&key(expression.span)) {
-                expression.kind = Box::new(ast::ExpressionKind::Move(Box::new(expression.clone())));
+                *expression.kind = ast::ExpressionKind::Move(Box::new(expression.clone()));
             }
         });
         let receiver_type = if mode == CaptureMode::Owned {
@@ -760,12 +761,12 @@ impl TypeChecker {
                     .iter()
                     .map(|param| Type::from_ast(&param.param_type))
                     .collect(),
-                return_type: return_type.clone(),
+                return_type,
                 type_params: Vec::new(),
                 owner: closure_type.clone(),
                 bounds: Vec::new(),
-                source_impl: std::sync::Arc::new(implementation.clone()),
-                source_method: std::sync::Arc::new(method),
+                source_impl: Rc::new(implementation.clone()),
+                source_method: Rc::new(method),
             },
         );
         self.methods
