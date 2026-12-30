@@ -614,6 +614,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.builder
                         .build_load(llvm_ty, target_ptr, "assign.load")?
                 };
+                let right_deref = self.auto_deref_operand(right);
+                let right = right_deref.as_ref().unwrap_or(right);
                 let rhs = self.emit_expression_value(right)?;
                 let is_unsigned = type_is_unsigned(&target_ty);
                 // A pointer steps by an integer count, which keeps its type.
@@ -638,7 +640,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             &whole_expr.span,
                         )?;
                     }
-                    let rhs = self.cast_value_to_basic_type(rhs, llvm_ty, &right.span)?;
+                    let rhs = self.cast_expr_to_ast_type(rhs, Some(right), &target_ty, &right.span)?;
                     self.emit_arith_values(&lhs, operator, &rhs, whole_expr, is_unsigned)?
                 };
                 self.emit_assignment_pre_drop(left, target_ptr, &target_ty)?;

@@ -412,6 +412,7 @@ impl TypeChecker {
             unreachable!("not a compound assignment");
         };
         if self.enum_backing_type(&left_ty).is_some() {
+            let right_ty = self.deref_primitive_operand(right_ty);
             if left_ty != right_ty && !self.is_implicitly_castable(&right_ty, &left_ty) {
                 self.error(
                     msg::assignment_type_mismatch(&left_ty, &right_ty)

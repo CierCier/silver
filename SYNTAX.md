@@ -967,7 +967,8 @@ Compound assignments evaluate the target receiver and index once, before the
 right-hand side. The current value is combined with the right-hand side and
 stored back into that captured target. If target or index evaluation exits or
 aborts, neither the right-hand side nor the store runs. Overloaded operators and
-indexed collection access follow the same evaluation order.
+indexed collection access follow the same evaluation order. Numeric operands
+convert as they do for the corresponding binary operator.
 
 All compound assignment operators are supported:
 
@@ -982,6 +983,10 @@ sub   -= 5;
 total *= 2;
 div   /= 4;
 rem   %= 3;
+
+u8 byte = 200;
+i64 sum = 0;
+sum += byte;     // 200, just like sum = sum + byte
 ```
 
 ### Defer Cleanup Statements
