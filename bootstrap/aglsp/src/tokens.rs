@@ -168,7 +168,11 @@ fn lexical_type(token: &Token) -> Option<SemanticTokenType> {
         | Token::BitwiseXor
         | Token::BitwiseNot
         | Token::Increment
-        | Token::Decrement => SemanticTokenType::OPERATOR,
+        | Token::Decrement
+        | Token::DotDot
+        | Token::DotDotEq
+        | Token::DotDotDot
+        | Token::Question => SemanticTokenType::OPERATOR,
         Token::Identifier(name) if matches!(name.as_str(), "shared" | "lock") => {
             SemanticTokenType::KEYWORD
         }

@@ -1,4 +1,4 @@
-// Ownership contract for iteration (Phase 12):
+// Ownership contract for iteration:
 //
 // - `iter(&self)` borrows the container and yields element copies/borrows
 //   without consuming the container. Implemented as `SliceIter<T> iter(&Vec<T> self)`

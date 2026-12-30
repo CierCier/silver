@@ -1,5 +1,6 @@
 // Ring-buffer deque. Move transfers owned elements; Copy is bitwise.
-// `iter` borrows; `into_iter`/`drain` own the buffer. Drop frees buffers only.
+// `iter` borrows; `into_iter`/`drain` own the buffer. Drop runs element destructors
+// via `deque_drop_ring` before freeing the buffer.
 import std.clone;
 import std.mem;
 import std.optional;

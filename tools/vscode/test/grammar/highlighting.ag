@@ -104,3 +104,10 @@ Ptr<const u8> ptr_demo(Ptr<void> raw) {
 //                              ^^^^^ storage.modifier.silver
     return Ptr<const u8>(p);
 }
+
+bool in_range(i32 x) {
+    for i in 0..3 { }
+//            ^^ keyword.operator.range.silver
+    return match x { 1..=9: true, _: false };
+//                    ^^^ keyword.operator.range.silver
+}

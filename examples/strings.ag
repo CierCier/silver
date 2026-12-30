@@ -23,7 +23,7 @@ i32 main() {
     clone.clear();
     @println("after clear, len={}", clone.len());
     @println("greeting still intact: {}", (str)greeting.to_str());
-    // equals takes a C string — compare clone against "HelloSilver!"
+    // equals takes a C string — compare greeting against "HelloSilver!!"
     if (greeting.equals("HelloSilver!!")) {
         @println("greeting equals 'HelloSilver!!': true");
     } else {

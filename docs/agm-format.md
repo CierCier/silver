@@ -1,12 +1,12 @@
 # AGM module artifact format
 
-The compiler reads and writes **v28**. Rebuild modules and their compiled
+The compiler reads and writes **v29**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 
 ## Layout
 
-1. Six bytes `41 47 4d 00 00 1c` in hex. The last one is the version.
+1. Six bytes `41 47 4d 00 00 1d` in hex. The last one is the version.
 2. One JSON object, UTF-8, up to the end of the file. Bytes after it are an error.
 
 The object is the `ModuleArtifact` struct in the
@@ -31,6 +31,8 @@ Rust name, such as `"Function"`.
 | `type_names` | The names that are types everywhere in the module's source |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
 | `view_flows` | Link name and stores of each function whose arguments can lead to a view: what one argument holds that a call may leave in another place |
+| `device_bitcode` | Base64-encoded LLVM bitcode for non-generic `#[kernel]` / `#[device]` helpers so importers can link them on GPU targets |
+| `device_trap_symbols` | Device-side trap helper symbol names referenced by `device_bitcode` |
 
 An exported struct includes every field in declaration order so importers can
 compute its layout. Each field records `is_private`. Importers cannot read,

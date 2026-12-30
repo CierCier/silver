@@ -1,6 +1,6 @@
 // SwissTable map. Iteration borrows; into_iter/drain move buffers out.
-// Move transfers owned K/V values; Copy is bitwise. `erase` tombstones
-// without moving, so use `remove` or drain when owned values matter.
+// Move transfers owned K/V values; Copy is bitwise. `erase` drops the removed
+// key and value in place; `remove` moves the value out to the caller.
 import std.clone;
 import std.optional;
 import std.mem.alloc;

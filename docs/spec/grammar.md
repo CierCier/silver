@@ -81,7 +81,8 @@ A statement that starts with `Type name` is a declaration. In `a * b;`, where
 The operators are in `expr.precedence`.
 
 ```text
-primary     = LITERAL | "null" | NAME | "(" expr ")" | tuple | initializer | lambda | match | macro_call | asm .
+primary     = LITERAL | "null" | NAME [ "<" generic_args ">" ] | ptr_cast
+            | "(" expr ")" | tuple | initializer | lambda | match | macro_call | asm .
 tuple       = "[" expr { "," expr } "]" .
 initializer = "{" [ init { "," init } ] "}" .
 init        = expr | "." NAME "=" expr | "[" expr "]" "=" expr .
@@ -95,7 +96,7 @@ asm         = "asm" "(" STRING { STRING } [ "," "[" [ expr { "," expr } ] "]" [ 
 
 match       = "match" expr "{" arms "}" .
 arms        = { pattern [ "," expr ] ":" ( expr | block ) [ "," ] } .
-pattern     = "_" | LITERAL | NAME | "move" NAME | [ "move" ] tuple_pattern
+pattern     = "_" | [ "-" ] LITERAL | [ "-" ] "inf" | "nan" | NAME | "move" NAME | [ "move" ] tuple_pattern
             | unary ( ".." | "..=" ) unary
             | [ NAME "." ] NAME [ "(" pattern { "," pattern } ")" ] .
 tuple_pattern = "[" ( NAME | "_" | tuple_pattern ) { "," ... } "]" .

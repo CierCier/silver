@@ -59,13 +59,13 @@ i32 main() {
         Buffer b = move a;
         @println("  moved a -> b  (b.len={})", b.length);
 
-        // At scope exit, only `b` is destroyed.  Without `move`,
-        // both `a` and `b` would call `free()` on the same pointer.
+        // At scope exit, only `b` is destroyed. Because `Buffer` implements
+        // `Drop`, writing `Buffer b = a;` without `move` is a compile-time error.
     }
     @println("  (after move scope) live={}\n", live_count);
 
-    // Without move, a copy would alias the same pointer and both
-    // destructors would fire.  `move` makes the intent explicit.
+    // Non-Copy owners cannot be copied implicitly; `move` transfers ownership
+    // explicitly so only one destructor runs.
     @println("=== Default: without move, destructor runs ===");
     {
         Buffer x;

@@ -557,8 +557,7 @@ hides the slice method of the same name, as an inherent method does, so
 Homogeneous tuples still borrow a slice. Calling `a.as_slice()` through that fallback
 is distinct from satisfying an `AsSlice<T>` trait bound on the array itself.
 
-The following stage0 impl provides that bound. Shared std modules still
-use syntax that does not need const generics.
+The following impl provides that bound:
 
 ```silver
 import std.slice;
@@ -653,8 +652,8 @@ behavior checks and link the evidence here.
   public constants. A string, float or aggregate constant used as a const
   argument needs the source of its module. Only public templates travel
   with a module interface, so building a module rejects a public template
-  that names a private one; make the private template public. User macros do
-  not travel with a module interface either, so a template that calls one
-  also needs its module's source.
+  that names a private one; make the private template public. A module's own
+  macros travel with its `.agm` interface, and macros of other modules used by
+  templates are recorded in `trait_defaults` (see [the AGM format](agm-format.md#templates)).
 - An integer literal above `i128::MAX` is out of range in a value argument,
   including for `u128`.

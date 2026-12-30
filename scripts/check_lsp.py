@@ -5666,7 +5666,7 @@ class NativeLsp(unittest.TestCase):
         nd_fix = next((a for a in stmt_actions if "Guard 'np' against null" in a["title"]), None)
         self.assertIsNotNone(nd_fix, f"expected null guard quickfix for `*np = 1;`, got: {stmt_actions}")
         applied_nd = apply_edits(text, nd_fix["edit"]["changes"][uri])
-        self.assertIn("if ((i64)np != 0) { *np = 1; }", applied_nd)
+        self.assertIn("if (np != null) { *np = 1; }", applied_nd)
 
         decl_actions = session.query("codeAction", uri, range=nd_diags[1]["range"],
             context={"diagnostics": [nd_diags[1]], "only": ["quickfix"]})

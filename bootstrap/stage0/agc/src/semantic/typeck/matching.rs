@@ -208,7 +208,7 @@ impl TypeChecker {
                 }
                 (Scrutinee::Value(_), _) => self.error(
                     format!(
-                        "unsupported pattern in match on a {scrutinee_ty} value; expected a literal pattern, a binding, or '_'"
+                        "unsupported pattern in match on a {scrutinee_ty} value; expected a literal pattern, range pattern, binding, or '_'"
                     ),
                     arm.pattern.span,
                 ),

@@ -18,7 +18,7 @@ and `libasan`:
 | Memory intrinsics | SIMD fast paths on x86_64 | Scalar loops; libc-named shims renamed to `silver_*` |
 | Threads | Raw `clone()` with an mmapped stack | `pthread_create` + `pthread_detach` |
 | `exit` | `exit_group` syscall | libc `exit` |
-| Codegen | Line-table DWARF | Full DWARF and `frame-pointer=all`; under `address`, also `sanitize_address` and the LLVM `asan` pass (leak-only builds do not instrument memory accesses) |
+| Codegen | Full DWARF and `frame-pointer=all` in debug builds (line-table/optimized at `-O1+`) | Full DWARF and `frame-pointer=all` at every optimization level; under `address`, also `sanitize_address` and the LLVM `asan` pass (leak-only builds do not instrument memory accesses) |
 | Link | `ld.lld` (or `cc -nostdlib`) | `cc -fsanitize=... -no-pie -g`, without `-nostdlib` |
 
 The static analysis is a separate pass over the typed program
@@ -86,9 +86,9 @@ Files: `codegen/llvm_ir/{mod,generate,entry}.rs`.
    its specializations, and only to those of that template (the compiler copies the
    attribute onto specializations during monomorphization). Source calls and
    references to `main` resolve to `__silver_main` when user `main` was renamed.
-4. **Debug info.** The compile unit uses `LLVMDWARFEmissionFull` instead of
-   line tables only. GCC's `libasan` symbolizes through its built-in
-   `libbacktrace`, which needs full DWARF to resolve `.ag:line` frames.
+4. **Debug info.** The compile unit always uses `LLVMDWARFEmissionFull`, even at
+   `-O1+`. GCC's `libasan` symbolizes through its built-in `libbacktrace`, which
+   needs full DWARF to resolve `.ag:line` frames.
 5. **Pass pipeline.** The pipeline is `asan` at `-O0`; `-O1` and above append
    `,asan` to the optimization pipeline.
 6. **Object splitting.** The compiler does not split a module into per-function ELF

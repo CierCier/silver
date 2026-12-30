@@ -72,7 +72,7 @@ impl<T> Rc<T> {
 impl<T> Clone for Rc<T> {
     /// Clone the handle — increments the reference count.
     Rc<T> clone(&self) {
-        if ((i64)self.count != 0) {
+        if (self.count != null) {
             *(self.count) = *(self.count) + 1;
         }
         Rc<T> c;
@@ -86,7 +86,7 @@ impl<T> Drop for Rc<T> {
     /// Drop one handle — decrements the reference count.
     /// Frees the co-allocated box after dropping the value when it reaches zero.
     void drop(*self) {
-        if ((i64)self.count != 0) {
+        if (self.count != null) {
             *(self.count) = *(self.count) - 1;
             if (*(self.count) == 0) {
                 if (self.ptr != null) {

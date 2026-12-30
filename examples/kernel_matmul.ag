@@ -46,7 +46,7 @@ i32 main() {
     f32 max_err = 0.0;
     for (i64 i = 0; i < c.len(); i += 1) {
         f32 err = fabsf(c.flat_get(i) - reference.flat_get(i));
-        if (err != err) { return 1; }
+        if (is_nan(err)) { return 1; }
         max_err = fmaxf(max_err, err);
     }
     @println("C[0,0]={}, C[{},{}]={}", c[{ 0, 0 }], rows - 1, cols - 1, c[{ rows - 1, cols - 1 }]);

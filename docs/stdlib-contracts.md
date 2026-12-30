@@ -36,8 +36,9 @@ fallible output trait.
 `Optional<T>` provides `map` with `U(T)` and `and_then` with `Optional<U>(T)`.
 Methods infer their type arguments from the callback. All consume the original
 container and move the selected payload into the callback. The other variant
-passes through without calling it. Callbacks are ordinary function pointers;
-these APIs do not introduce closures or implicit error propagation.
+passes through without calling it. Callbacks use callable bounds (`F{U(T)}` and
+similar), so both named functions and capturing lambdas work; there is no
+implicit error propagation.
 
 ```silver
 import std.result;
@@ -84,9 +85,12 @@ before calling it. A floating-point argument needs an explicit `(i128)` cast,
 which truncates before the method runs.
 
 Implicit numeric conversions are lossless only (#214): narrowing, sign changes,
-float to integer, and conversions to or from `bool` need an explicit cast.
-User-declared `cast` implementations also participate in implicit
-conversion. `(T)value` requests an explicit cast, without an overflow result.
+float to integer, and conversions to or from `bool` need an explicit conversion.
+User-declared `cast` implementations also participate in implicit conversion.
+Built-in `T(value)` conversions perform checked conversion returning
+`Result<T, CastError>`, and are required for integer-to-`char` and
+integer-to-enum conversions; `(T)value` performs an explicit cast (saturating
+for float-to-integer, wrapping/truncating for integer-to-integer).
 `TryFrom` is a separate opt-in contract and never runs implicitly.
 Calls and trait bounds inside ordinary casts are still validated.
 

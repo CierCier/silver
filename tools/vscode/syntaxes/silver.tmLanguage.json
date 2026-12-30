@@ -292,7 +292,7 @@
         },
         {
           "name": "keyword.operator.range.silver",
-          "match": "\\.\\.\\.?"
+          "match": "\\.\\.(?:=|\\.)?"
         },
         {
           "name": "keyword.operator.silver",

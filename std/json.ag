@@ -64,13 +64,9 @@ trait JsonDecode {
     Result<Self, JsonError> json_decode(*self, JsonReader* input);
 }
 
-/// Release resources owned by a JSON-decoded value. The decoder creates the
-/// elements, so when a container decode fails part-way it must destroy the
-/// elements it already decoded (containers own only their backing buffer,
-/// never element contents). Every type with a JsonDecode impl must also
-/// provide JsonDispose so containers can clean up partial results: element
-/// impls no-op for scalars and recurse for containers; #[serialize]
-/// synthesis emits one per struct.
+/// Release resources owned by a JSON-decoded value explicitly. Every type with
+/// a JsonDecode impl also provides JsonDispose: element impls no-op for scalars
+/// and recurse for containers; #[serialize] synthesis emits one per struct.
 trait JsonDispose {
     /// Frees resources this decoded value owns. Scalars do nothing.
     void dispose(*self);
