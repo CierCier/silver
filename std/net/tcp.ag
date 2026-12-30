@@ -262,9 +262,8 @@ impl TcpStream {
 }
 
 impl Drop for TcpStream {
-    void drop(*self) {
-        self.sock.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // --- TcpListener ---
@@ -389,7 +388,6 @@ impl TcpListener {
 }
 
 impl Drop for TcpListener {
-    void drop(*self) {
-        self.sock.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }

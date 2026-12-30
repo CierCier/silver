@@ -1,0 +1,61 @@
+// safety: compile-fail
+// error: 'self.cleared' is dropped by hand, and its owner drops it again
+// error: 'self.nested.inner' is dropped by hand, and its owner drops it again
+// error: 'self.items[1]' is dropped by hand, and its owner drops it again
+// error: 'self.sometimes' is dropped by hand, and its owner drops it again
+// error: 'self.deferred' is dropped by hand, and its owner drops it again
+// error: 'self.borrowed' is dropped by hand, and its owner drops it again
+// error: 'self.destroyed' is dropped by hand, and its owner drops it again
+// error: 'self.generic' is dropped by hand, and its owner drops it again
+// error: '*self' is dropped by hand, and its owner drops it again
+// error: use of moved value 'self.read.id'
+//
+// The owner of `self` drops its fields, whatever a method did to them. A `drop`
+// method is no exception: the fields are dropped after it returns.
+
+struct Owner { i32 id; }
+impl Drop for Owner { void drop(*self) {} }
+struct Nested { Owner inner; }
+
+Owner make(i32 id) { return { .id = id }; }
+
+struct Fields {
+    Owner cleared;
+    Nested nested;
+    Owner items[2];
+    Owner sometimes;
+    Owner deferred;
+    Owner borrowed;
+    Owner read;
+}
+impl Fields {
+    void clear(*self) { self.cleared.drop(); }
+    void clear_nested(*self) { self.nested.inner.drop(); }
+    void clear_item(*self) { self.items[1].drop(); }
+    void clear_sometimes(*self, bool c) {
+        self.sometimes.drop();
+        if (c) { return; }
+        self.sometimes = make(1);
+    }
+    void clear_deferred(*self) { defer self.deferred.drop(); }
+    void clear_borrowed(&mut self) { self.borrowed.drop(); }
+    i32 clear_read(*self) {
+        self.read.drop();
+        i32 id = self.read.id;
+        self.read = make(id);
+        return id;
+    }
+}
+
+impl Owner { void clear_all(*self) { self.drop(); } }
+
+struct Holder { Owner destroyed; }
+impl Drop for Holder { void drop(*self) { self.destroyed.drop(); } }
+
+struct Wrap<T> { T generic; }
+impl<T{Drop}> Drop for Wrap<T> { void drop(*self) { self.generic.drop(); } }
+
+i32 main() {
+    Wrap<Owner> _wrap = { .generic = make(1) };
+    return 0;
+}

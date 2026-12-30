@@ -286,9 +286,8 @@ impl CastResult {
 }
 
 impl Drop for CastResult {
-    void drop(*self) {
-        self.msg.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -646,9 +645,8 @@ impl CastRegistry {
 }
 
 impl Drop for CastRegistry {
-    void drop(*self) {
-        self.by_type.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------

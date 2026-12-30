@@ -23,11 +23,10 @@
 //
 // DROP DISCIPLINE
 // ───────────────
-// The compiler cascades drops into value-type fields only for variables it
-// tracks (locals/params of Drop-implementing types).  Elements stored inside
-// Vec buffers are NEVER dropped automatically, so every drop() below frees
-// owned members manually (idempotently — null checks live in String/Vec) and
-// container types iterate their elements before releasing the buffer.
+// The compiler cascades drops into value-type fields after a struct's own
+// drop(), and Vec's drop() destroys its buffered elements before freeing the
+// buffer. Empty drop() methods leave fields to the compiler's cascade — never
+// drop struct fields or Vec elements manually inside drop().
 
 import std.io.file;
 import std.mem.alloc;
@@ -138,9 +137,8 @@ struct Field {
 }
 
 impl Drop for Field {
-    void drop(*self) {
-        self.name.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// The fields of a struct type. Owns them; dropping it frees each name.
@@ -158,15 +156,8 @@ impl StructType {
 }
 
 impl Drop for StructType {
-    void drop(*self) {
-        i64 i = 0;
-        while (i < self.fields.len()) {
-            Field* f = self.fields.get_ptr(i);
-            f.drop();
-            i += 1;
-        }
-        self.fields.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// One enum variant: discriminant, owned name, and payload types.
@@ -177,10 +168,8 @@ struct EnumVariant {
 }
 
 impl Drop for EnumVariant {
-    void drop(*self) {
-        self.name.drop();
-        self.payload.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// The variants of an enum type. Owns them; dropping it frees each one.
@@ -198,15 +187,8 @@ impl EnumType {
 }
 
 impl Drop for EnumType {
-    void drop(*self) {
-        i64 i = 0;
-        while (i < self.variants.len()) {
-            EnumVariant* v = self.variants.get_ptr(i);
-            v.drop();
-            i += 1;
-        }
-        self.variants.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 /// A function type: parameter types and return type.
@@ -226,9 +208,8 @@ impl FunctionType {
 }
 
 impl Drop for FunctionType {
-    void drop(*self) {
-        self.params.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -268,12 +249,8 @@ impl Type {
 }
 
 impl Drop for Type {
-    void drop(*self) {
-        self.name.drop();
-        self.struct_data.drop();
-        self.enum_data.drop();
-        self.fn_data.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------

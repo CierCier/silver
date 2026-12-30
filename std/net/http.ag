@@ -248,7 +248,6 @@ impl Drop for ConnectionPool {
             PoolEntry e = self.entries.take(0);
             e.conn.close();
         }
-        self.entries.drop();
     }
 }
 
@@ -1123,17 +1122,8 @@ impl HttpRequest {
 }
 
 impl Drop for HttpRequest {
-    void drop(*self) {
-        self.headers.drop();
-        self.method_str.drop();
-        self.target_str.drop();
-        self.host_str.drop();
-        self.path_str.drop();
-        self.query_str.drop();
-        self.body_buf.drop();
-        self.raw_buf.drop();
-        self.tls_version_str.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // --- Responses ------------------------------------------------------------
@@ -1357,12 +1347,8 @@ impl HttpResponse {
 }
 
 impl Drop for HttpResponse {
-    void drop(*self) {
-        self.reason.drop();
-        self.headers.drop();
-        self.body.drop();
-        self.trailers.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // --- Streaming responses (Go's Response.Body) -----------------------------
@@ -1511,8 +1497,6 @@ impl HttpStream {
         } else {
             self.conn.close();
         }
-        self.chunk_line.drop();
-        self.head.drop();
     }
 }
 
@@ -2117,11 +2101,8 @@ impl HttpClient {
 }
 
 impl Drop for HttpClient {
-    void drop(*self) {
-        self.jar.drop();
-        self.tls_ca_file.drop();
-        self.pool.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 impl HttpConnection {
@@ -2504,10 +2485,8 @@ impl ResponseWriter {
 }
 
 impl Drop for ResponseWriter {
-    void drop(*self) {
-        self.headers.drop();
-        self.wire_buf.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // --- Routing & Multiplexer (Go's http.ServeMux) ---------------------------
@@ -2670,9 +2649,8 @@ impl ServeMux {
 }
 
 impl Drop for ServeMux {
-    void drop(*self) {
-        self.routes.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // --- Server (Go's http.Server) --------------------------------------------
@@ -3243,9 +3221,8 @@ impl HttpServer {
 }
 
 impl Drop for HttpServer {
-    void drop(*self) {
-        self.mux.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // --- Top-Level Go-like Functions ------------------------------------------

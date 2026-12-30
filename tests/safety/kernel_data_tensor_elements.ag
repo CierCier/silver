@@ -1,0 +1,29 @@
+// safety: compile-fail
+// error: tensor elements must be pointer-free `Copy` data, but `i32*` is not: raw pointer types
+// error: but `&i32` is not: reference types
+// error: but `str` is not: type 'str' contains a host pointer
+// error: but `Slice<i32>` is not: slice types
+// error: but `HasPointer` is not: field 'HasPointer.p': raw pointer types
+// error: but `Nested` is not: field 'Nested.inner': field 'HasPointer.p': raw pointer types
+// error: but `Payload` is not: variant 'Payload.Text': type 'str' contains a host pointer
+// error: function pointers cannot be passed
+//
+// `kernel.data`: host code cannot make a tensor of elements that hold pointers.
+import std.kernel;
+import std.slice;
+
+struct HasPointer { i32* p; }
+struct Nested { i32 n; HasPointer inner; }
+enum Payload { Number(i32); Text(str); }
+
+i32 main() {
+    let pointers = Tensor<i32*, 1>.zeros({ 1 });
+    let references = Tensor<&i32, 1>.zeros({ 1 });
+    let strings = Tensor<str, 1>.zeros({ 1 });
+    let slices = Tensor<Slice<i32>, 1>.zeros({ 1 });
+    let structs = Tensor<HasPointer, 1>.zeros({ 1 });
+    let nested = Tensor<Nested, 1>.zeros({ 1 });
+    let enums = Tensor<Payload, 1>.zeros({ 1 });
+    let functions = Tensor<i32(i32), 1>.zeros({ 1 });
+    return 0;
+}

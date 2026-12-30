@@ -60,6 +60,14 @@ pub fn non_ascii_character(found: char) -> String {
     )
 }
 
+pub fn kernel_element(element: impl Display, reason: &str) -> String {
+    format!("tensor elements must be pointer-free `Copy` data, but `{element}` is not: {reason}")
+}
+
+pub fn kernel_uniform(reason: &str) -> String {
+    format!("#[kernel] invalid uniform type: {reason}")
+}
+
 pub fn reference_carrier_expected() -> &'static str {
     "internal reference requires a data pointer and initialization-state capability"
 }
@@ -490,6 +498,13 @@ pub fn use_of_partially_moved_value(name: &str, part: &str, maybe: bool) -> Stri
     format!("use of partially moved value '{name}': '{part}' {moved}")
 }
 
+/// `part` was moved by a computed index, so `name` may be or hold that element
+/// of `holder`.
+pub fn use_after_computed_move(name: &str, part: &str, holder: &str, maybe: bool) -> String {
+    let used = use_of_partially_moved_value(name, part, maybe);
+    format!("{used}, and only the same unchanged index, or all of '{holder}', can give it a value again")
+}
+
 pub fn cannot_move_partially_moved_value(name: &str) -> String {
     format!("cannot move already partially moved value '{name}'")
 }
@@ -506,6 +521,12 @@ pub fn needs_an_initializer(name: &str, ty: &impl Display) -> String {
 pub fn reference_left_empty(place: &str) -> String {
     format!(
         "'{place}' is taken out of a reference, and some path leaves it empty while its owner still uses it; assign '{place}' again on every path, or take the value itself as a parameter"
+    )
+}
+
+pub fn reference_left_dropped(place: &str) -> String {
+    format!(
+        "'{place}' is dropped by hand, and its owner drops it again; remove this call, or assign '{place}' again on every path"
     )
 }
 
@@ -562,6 +583,7 @@ pub const NOTE_DECLARED_WITHOUT_VALUE: &str = "declared here without a value";
 pub const NOTE_VALUE_EXPLICITLY_MOVED: &str = "value explicitly moved here";
 pub const NOTE_VALUE_MOVED_BY_RETURN: &str = "value moved by return";
 pub const NOTE_VALUE_CONSUMED_BY_METHOD: &str = "value consumed by by-value method call";
+pub const NOTE_VALUE_DROPPED: &str = "value dropped here";
 pub const NOTE_VALUE_MOVED_INTO_PARAM: &str = "value moved into by-value parameter";
 pub const NOTE_VALUE_MOVED_INTO_LAUNCH: &str = "value moved into thread launch";
 

@@ -1281,6 +1281,7 @@ impl JsonDispose for str { void dispose(*self) {} }
 impl JsonDispose for String {
     void dispose(*self) {
         self.drop();
+        *self = String.new();
     }
 }
 
@@ -1301,6 +1302,7 @@ impl<T{JsonDispose}> JsonDispose for Vec<T> {
             i = i + 1;
         }
         self.drop();
+        *self = Vec<T>.new();
     }
 }
 

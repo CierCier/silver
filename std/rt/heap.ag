@@ -10,10 +10,10 @@
 //
 // Ownership notes:
 // - Object owns a String (string payload) and a Vec<RtValue> (vec items /
-//   struct fields / enum payload).  Vec<T> does not drop its elements, so
-//   Object internals are released explicitly on free/sweep via Object.drop().
-// - Heap owns every live Object stored in its slot vector.  Heap.drop()
-//   releases all occupied slots and then the backing vectors.
+//   struct fields / enum payload).  A freed slot stays in the slot vector, so
+//   sweep releases its Object explicitly via Object.drop().
+// - Heap owns every Object stored in its slot vector, and dropping the Heap
+//   destroys them.
 
 import std.mem;
 import std.string;
@@ -296,13 +296,8 @@ impl Object {
 }
 
 impl Drop for Object {
-    /// Release owned payload (string buffer and value vector).
-    /// RtValue elements own no resources, so dropping the Vec buffer
-    /// is sufficient.
-    void drop(*self) {
-        self.text.drop();
-        self.values.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -520,22 +515,6 @@ impl Heap {
 }
 
 impl Drop for Heap {
-    /// Release every live object, then the backing vectors.
-    void drop(*self) {
-        i64 i = 0;
-        i64 n = self.objects.len();
-        while (i < n) {
-            if (self.occupied.get(i)) {
-                Object* object = self.objects.get_ptr(i);
-                object.drop();
-                *object = Object.blank();
-            }
-            i += 1;
-        }
-        self.objects.drop();
-        self.occupied.drop();
-        self.marked.drop();
-        self.generations.drop();
-        self.free_list.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }

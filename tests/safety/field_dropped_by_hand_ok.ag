@@ -1,0 +1,79 @@
+// safety: run-pass
+// A `*self` method can drop a field early if every path fills it again. Each
+// value is dropped once, its own fields included.
+
+i32 dropped;
+
+struct Inner { i32 id; }
+impl Drop for Inner { void drop(*self) { dropped = dropped * 10 + self.id; } }
+struct Owner { i32 id; Inner inner; }
+impl Drop for Owner { void drop(*self) { dropped = dropped * 10 + self.id; } }
+
+Owner make(i32 id) { return { .id = id, .inner = { .id = id } }; }
+
+struct Fields { Owner one; Owner items[2]; }
+impl Fields {
+    void by_pointer(*self, bool c) {
+        self.one.drop();
+        if (c) { self.one = make(2); return; }
+        self.one = make(3);
+    }
+    void by_reference(&mut self) { self.one.drop(); self.one = make(4); }
+    void literal_item(*self) { self.items[1].drop(); self.items[1] = make(5); }
+    void computed_item(*self, i32 i) { self.items[i].drop(); self.items[i] = make(6); }
+}
+impl Owner {
+    void whole(*self) { self.drop(); *self = make(7); }
+    void whole_reference(&mut self) { self.drop(); *self = make(8); }
+}
+
+// An enum's own `drop` destroys the payload, and nothing does so after it.
+enum Slot { Full(Owner); Empty; }
+impl Drop for Slot {
+    void drop(*self) { match *self { Full(move value): value.drop(), Empty: {} }; }
+}
+
+// A pointer field on a tracked struct still drops its pointee's fields when
+// `holder.ptr.drop()` is called, leaving unrelated fields intact.
+struct PtrHolder { Owner* ptr; Inner marker; }
+
+i32 main() {
+    {
+        Fields f = { .one = make(1), .items = { make(8), make(9) } };
+        f.by_pointer(true);
+        if (dropped != 11) { return 1; }
+        dropped = 0;
+        f.by_pointer(false);
+        if (dropped != 22) { return 2; }
+        dropped = 0;
+        f.by_reference();
+        if (dropped != 33) { return 3; }
+        dropped = 0;
+        f.literal_item();
+        if (dropped != 99) { return 4; }
+        dropped = 0;
+        f.computed_item(1);
+        if (dropped != 55) { return 5; }
+        dropped = 0;
+        f.one.whole();
+        f.one.whole_reference();
+        if (dropped != 4477) { return 6; }
+        dropped = 0;
+    }
+    if (dropped != 888866) { return 7; }
+    dropped = 0;
+    {
+        Owner target = make(5);
+        {
+            PtrHolder holder = { .ptr = &target, .marker = { .id = 3 } };
+            holder.ptr.drop();
+            if (dropped != 55) { return 9; }
+            dropped = 0;
+        }
+        if (dropped != 3) { return 10; }
+        dropped = 0;
+    }
+    dropped = 0;
+    { Slot _slot = Slot.Full(make(1)); }
+    return dropped == 11 ? 0 : 8;
+}

@@ -76,10 +76,6 @@ impl Runtime {
 }
 
 impl Drop for Runtime {
-    void drop(*self) {
-        self.methods.drop();
-        self.casts.drop();
-        self.heap.drop();
-        self.types.drop();
-    }
+    /// The fields are destroyed after this, which is all there is to free.
+    void drop(*self) {}
 }
