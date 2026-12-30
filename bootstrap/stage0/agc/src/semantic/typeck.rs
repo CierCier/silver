@@ -4084,12 +4084,11 @@ impl TypeChecker {
             (Type::Array { element, size }, Type::Array { element: other, size: len }) => {
                 size == len && infer(element, other, mapping)
             }
-            (Type::Primitive(ast::PrimitiveType::Str), Type::Pointer { inner, .. })
-            | (Type::Pointer { inner, .. }, Type::Primitive(ast::PrimitiveType::Str)) => {
-                Self::is_byte_element(inner)
-            }
             (Type::Primitive(_), _) | (Type::Unit, _) => {
                 expected == found || Self::void_compatible(expected, found)
+            }
+            (Type::Pointer { is_mutable, inner, .. }, Type::Primitive(ast::PrimitiveType::Str)) => {
+                !*is_mutable && Self::is_byte_element(inner)
             }
             (
                 Type::Named { path, generics },
@@ -8172,6 +8171,9 @@ mod tests {
                   void take_str(str s) {}\n\
                   T take_gen_ptr<T>(u8* p, T x) { return x; }\n\
                   T take_gen_str<T>(str s, T x) { return x; }\n\
+                  struct Box<T> { T value; }\n\
+                  impl Box<str> { i32 tag() { return 1; } }\n\
+                  impl Box<u8*> { i32 tag() { return 2; } }\n\
                   i32 f(str s, u8* p) {\n\
                       u8* a = s;\n\
                       const u8* b = s;\n\
@@ -8181,7 +8183,7 @@ mod tests {
                       take_str(p);\n\
                       i32 x = take_gen_ptr(s, 1);\n\
                       i32 y = take_gen_str(p, 2);\n\
-                      return x + y;\n\
+                      return x + y + Box<u8*>.tag() + Box<str>.tag();\n\
                   }\n";
         assert!(type_errors_in(ok).is_empty(), "{:?}", type_errors_in(ok));
     }

@@ -33,16 +33,8 @@ No variable, field or parameter has type `void`. `void*` is a pointer to
 anything.
 
 **`type.str`** `str` is a pointer to UTF-8 bytes that end in a zero byte. It
-does not own them, and a program must not write to them. Because `str` is a byte
-pointer internally, it converts on its own to and from byte pointers (`u8*`,
-`const u8*`, `i8*`, `const i8*`). Two `str` values are equal when their bytes
-are.
-
-```silver prints="65"
-str s = "A";
-u8* p = s;
-@println("{}", p[0]);
-```
+does not own them, and a program must not write to them. Two `str` values are
+equal when their bytes are.
 
 **`type.array`** `T[N]` is `N` values of type `T` stored in place, and
 `Array<T, N>` is another name for it. In `T[H][W]` the first dimension is the
@@ -146,10 +138,8 @@ type and convert freely.
 each aligned as the C compiler for the target aligns it. `#[packed]` removes the
 padding. `#[align(n)]` raises the alignment to `n`, a power of two up to 2^29, and
 rounds the size up to a multiple of it. An `n` below the alignment that the fields
-need changes nothing. `#[packed]` and `#[align(n)]` are not compatible: a struct
-cannot carry both, and a `#[packed]` struct cannot hold a struct marked
-`#[align(n)]` in place (only a pointer to one). The layout of an enum, and of a
-type that holds a reference or a function value, is unspecified.
+need changes nothing. The layout of an enum, and of a type that holds a reference or
+a function value, is unspecified.
 
 ```silver prints="12 4"
 struct Header { u8 kind; i32 size; u8 flags; }
@@ -167,6 +157,10 @@ i32 main() {
     return 0;
 }
 ```
+
+**`type.packed-align`** `#[packed]` and `#[align(n)]` are not compatible: a
+struct cannot carry both, and a `#[packed]` struct cannot hold a struct marked
+`#[align(n)]` in place (only a pointer to one).
 
 ```silver error="packed and align cannot be combined"
 #[packed]
@@ -259,6 +253,16 @@ i32 main() {
 ```
 
 Tests: `reference_argument_*`, `cast_implicit_*`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
+
+**`conv.str`** Because `str` is a byte pointer internally, it converts on its
+own to and from byte pointers (`u8*`, `const u8*`, `i8*`, `const i8*`). Writing
+through a pointer obtained from a `str` remains forbidden (`type.str`).
+
+```silver prints="65"
+str s = "A";
+u8* p = s;
+@println("{}", p[0]);
+```
 
 **`conv.operands`** When an operator has operands of two number types, both
 convert to the type that holds all values of both. If neither type does, it is
