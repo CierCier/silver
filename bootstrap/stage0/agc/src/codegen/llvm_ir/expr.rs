@@ -1132,7 +1132,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             })
         });
-        let kept = attributes.iter().any(|attr| attr.name.name == "volatile");
+        let kept = attributes.iter().any(|attr| attr.name.name == "used");
         // Another object defines a constant that this module does not own. Its
         // value is still visible here, for the optimizer and for device code,
         // which cannot link to a host object.
@@ -1161,7 +1161,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.volatile_globals.insert(item.name.name.clone());
         }
         if kept {
-            // #[volatile] — never dead-strip this global: listed in
+            // #[used] — never dead-strip this global: listed in
             // @llvm.used so globaldce keeps it even when internal and
             // unreferenced.
             self.keep_items.push(item.name.name.clone());

@@ -1,7 +1,6 @@
 //! Extensible serialization system and automatic ToJson/FromJson synthesis.
 //!
-//! Supports `#[serialize]` (defaulting to JSON, extensible to YAML, TOML, etc.)
-//! and auto-synthesizes `ToJson` and `FromJson` implementations for structs
+//! Supports `#[serialize]` and `#[serialize(json)]`, and auto-synthesizes `ToJson` and `FromJson` implementations for structs
 //! referenced in `@json(...)` or `@from_json(...)` when explicit implementations
 //! are not present.
 
@@ -19,14 +18,13 @@ pub fn check_serialize_attribute(attr: &ast::Attribute) -> Result<(), String> {
             ast::AttributeArg::Literal(ast::Literal::String(s)) => s.as_str(),
             _ => {
                 return Err(
-                    "serialize expects format identifiers or strings (e.g. json, yaml, toml)"
-                        .to_string(),
+                    "serialize expects format identifiers or strings (e.g. json)".to_string()
                 );
             }
         };
-        if !matches!(format.to_ascii_lowercase().as_str(), "json" | "yaml" | "yml" | "toml") {
+        if !format.eq_ignore_ascii_case("json") {
             return Err(format!(
-                "unknown serialization format '{format}'; supported formats: json, yaml, toml"
+                "unknown serialization format '{format}'; supported formats: json"
             ));
         }
     }
@@ -100,7 +98,7 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
             ast::ItemKind::Struct(s) => {
                 structs.push(s.clone());
                 for attr in &item.attributes {
-                    if attr.name.name == "serialize" || attr.name.name == "serialise" {
+                    if attr.name.name == "serialize" {
                         structs_with_attr.insert(s.name.name.clone());
                     }
                 }

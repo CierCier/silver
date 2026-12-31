@@ -204,11 +204,7 @@ fn is_kept_method(of_trait: bool, method: &ImplFunction, root_file_id: Option<u3
 
 fn has_keep_attribute(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|attr| {
-        attr.name.name == "volatile"
-            || attr.name.name == "link_name"
-            || attr.name.name == "export"
-            || attr.name.name == "test"
-            || attr.name.name == "used"
+        attr.name.name == "used" || attr.name.name == "link_name" || attr.name.name == "test"
     })
 }
 

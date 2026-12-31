@@ -360,10 +360,20 @@ Tests: `generic_default_arguments_ok`
 ## Attributes and configuration
 
 **`decl.attribute`** `#[name]` or `#[name(args)]` before an item changes how it is
-compiled. The attributes are `align`, `cfg`, `export`, `inline(always)`,
-`kernel`, `link`, `link_module`, `link_name`, `no_sanitize`, `noreturn`,
-`packed`, `repr(C)`, `safe`, `serialize`, `target_feature`, `test`, `used` and
-`volatile`.
+compiled. The attributes are `align`, `inline(always)`, `kernel`, `link`,
+`link_module`, `link_name`, `no_sanitize`, `noreturn`, `packed`, `repr(C)`,
+`safe`, `serialize`, `target_feature`, `test` and `used`. `#[cfg]`, `#[export]`,
+`#[serialise]` and `#[volatile]` are errors that name their replacement
+(`decl.cfg`, `#[used]`, `#[serialize]`), and so is a `#[serialize]` format other
+than `json`.
+
+```silver error="is kept with"
+#[volatile]
+i32 shim() { return 0; }
+i32 main() { return 0; }
+```
+
+Tests: `retired_keep_attribute`
 
 **`decl.cfg`** A top-level `if (@cfg(key)) { ... } else { ... }` keeps or drops
 items before their names and imports are looked up. A key that is not set is

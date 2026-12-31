@@ -15,6 +15,22 @@ pub mod retired {
     pub const INCREMENT: &str = "`++` was removed: write `x += 1`";
     pub const DECREMENT: &str = "`--` was removed: write `x -= 1`";
 
+    pub const SERIALISE: &str = "the attribute is spelled `#[serialize]`, not `#[serialise]`";
+
+    /// `#[volatile]` or `#[export]` on an item, which `#[used]` keeps.
+    pub fn keep_attribute(name: &str) -> String {
+        format!(
+            "an item that nothing references is kept with `#[used]`, not `#[{name}]`; the `volatile` qualifier is for memory accesses"
+        )
+    }
+
+    /// `#[serialize(yaml)]`: a format that generates nothing.
+    pub fn serialize_format(format: &str) -> String {
+        format!(
+            "`#[serialize]` generates JSON only: remove `{format}`, and write `#[serialize]` or `#[serialize(json)]`"
+        )
+    }
+
     /// `#[cfg(a, b)]`, with `keys` as written.
     pub fn cfg_attribute(keys: &[String]) -> String {
         let keys = if keys.is_empty() { vec!["key".to_string()] } else { keys.to_vec() };

@@ -259,7 +259,7 @@ impl<'t> Parser<'t> {
             let close = self.bracket(&Token::LeftBracket, "unterminated attribute list")?;
             self.inside(close, |p| {
                 while !p.eof() {
-                    // `#[volatile]` is spelled with the qualifier keyword.
+                    // The retired `#[volatile]` is spelled with the qualifier keyword.
                     let name = match p.peek() {
                         Some(Token::Identifier(name)) => name.clone(),
                         Some(Token::Volatile) => "volatile".to_string(),

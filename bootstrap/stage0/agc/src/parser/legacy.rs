@@ -54,6 +54,26 @@ impl Parser<'_> {
                     .collect();
                 retired::cfg_attribute(&keys)
             }
+            "serialise" => retired::SERIALISE.to_string(),
+            "volatile" | "export" => retired::keep_attribute(name),
+            "serialize" => {
+                let Some(close) = self.close_of(self.pos + 1) else { return Ok(()) };
+                let formats = &self.tokens[self.pos + 2..close];
+                let unbuilt = formats.iter().find_map(|token| match &token.kind {
+                    Token::Identifier(format) | Token::StringLiteral(format)
+                        if ["yaml", "yml", "toml"]
+                            .iter()
+                            .any(|unbuilt| format.eq_ignore_ascii_case(unbuilt)) =>
+                    {
+                        Some(format.as_str())
+                    }
+                    _ => None,
+                });
+                match unbuilt {
+                    Some(format) => retired::serialize_format(format),
+                    None => return Ok(()),
+                }
+            }
             _ => return Ok(()),
         };
         Err(ParseError { message, span: self.here() })

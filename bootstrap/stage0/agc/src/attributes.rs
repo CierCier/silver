@@ -108,7 +108,6 @@ pub fn is_known_attribute(name: &str) -> bool {
     matches!(
         name,
         "align"
-            | "export"
             | "inline"
             | "kernel"
             | "link"
@@ -119,12 +118,10 @@ pub fn is_known_attribute(name: &str) -> bool {
             | "packed"
             | "repr"
             | "safe"
-            | "serialise"
             | "serialize"
             | "target_feature"
             | "test"
             | "used"
-            | "volatile"
             | "silver_monomorph_instance"
             | "agm_import"
     )

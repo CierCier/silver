@@ -615,7 +615,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut original_linkages: rustc_hash::FxHashMap<String, inkwell::module::Linkage> =
             rustc_hash::FxHashMap::default();
 
-        // #[volatile] items: list them in `@llvm.used` so `globaldce`
+        // #[used] items: list them in `@llvm.used` so `globaldce`
         // treats them as roots. This is what keeps private (internal
         // linkage) functions and globals alive even when nothing in the
         // module references them — the same mechanism C's
@@ -820,7 +820,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
 
-        let keep_item = attributes.iter().any(|attr| attr.name.name == "volatile");
+        let keep_item = attributes.iter().any(|attr| attr.name.name == "used");
         let link_name = function_link_name(attributes);
         let symbol_name = self.function_item_symbol(func, link_name);
         let llvm_name = link_name.unwrap_or(&symbol_name);
@@ -831,7 +831,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.register_source_function_symbol(&func.name.name, &symbol_name);
 
         if keep_item {
-            // #[volatile] — never dead-strip this item. root_symbols keeps
+            // #[used] — never dead-strip this item. root_symbols keeps
             // it out of the globaldce internalization pass; keep_items also
             // lists it in @llvm.used so private (internal-linkage) instances
             // survive even when nothing references them.

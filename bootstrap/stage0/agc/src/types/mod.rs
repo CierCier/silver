@@ -248,7 +248,7 @@ pub fn parse_struct_attributes(
                 }
                 out.align = Some(align);
             }
-            "serialize" | "serialise" => {
+            "serialize" => {
                 if let Err(message) = crate::semantic::serialize::check_serialize_attribute(attr) {
                     return fail(&message);
                 }

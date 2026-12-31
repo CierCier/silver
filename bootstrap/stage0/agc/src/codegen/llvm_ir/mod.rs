@@ -408,7 +408,7 @@ pub struct LlvmIrGenerator<'ctx> {
     /// Suppressed for per-module unit builds (see entry.rs emit_bt_tables).
     pub(crate) emit_bt_tables: bool,
     pub(crate) root_symbols: HashSet<String>,
-    /// LLVM names of `#[volatile]` items (functions and globals): emitted
+    /// LLVM names of `#[used]` items (functions and globals): emitted
     /// into `@llvm.used` so `globaldce` treats them as roots and never
     /// dead-strips them, even when private and unreferenced.
     pub(crate) keep_items: Vec<String>,

@@ -31,7 +31,7 @@ const MACRO_MODULES: [(&[&str], &[&str]); 5] = [
     (&["hash"], &["std", "hash"]),
     // `__silver_assert_failed`.
     (&["assert"], &["std", "mem", "memory"]),
-    // Also wanted by `#[serialize]` / `#[serialise]`.
+    // Also wanted by `#[serialize]`.
     (&["json", "from_json"], &["std", "json"]),
     (&["vec"], &["std", "mem", "vec"]),
 ];
@@ -871,11 +871,7 @@ fn uses(items: &[ast::Item], names: &[&str], types: bool, hit: Hit) -> bool {
 }
 
 fn uses_json_or_serialize(items: &[ast::Item]) -> bool {
-    items.iter().any(|item| {
-        item.attributes
-            .iter()
-            .any(|attr| attr.name.name == "serialize" || attr.name.name == "serialise")
-    })
+    items.iter().any(|item| item.attributes.iter().any(|attr| attr.name.name == "serialize"))
 }
 
 #[cfg(test)]

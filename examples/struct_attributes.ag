@@ -24,8 +24,8 @@ struct DefaultLayout {
     i8 c;
 }
 
-// Struct with #[serialize(json, yaml)] attribute and field metadata tags
-#[serialize(json, yaml)]
+// Struct with #[serialize(json)] attribute and field metadata tags
+#[serialize(json)]
 struct TaggedRecord {
     i32 id "json:id db:record_id";
     str title "json:title yaml:Title";
