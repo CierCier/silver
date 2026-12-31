@@ -1843,6 +1843,8 @@ class NativeLsp(unittest.TestCase):
                 errors = [item for item in published["diagnostics"] if item["severity"] == 1]
                 expected = [] if message is None else [{"range": location(text, token), "severity": 1,
                                                        "source": "silver", "message": message}]
+                if token == "missing_local":
+                    expected[0]["code"] = "unknown-name"
                 self.assertEqual(errors, expected)
 
     def test_push_diagnostics_report_core_type_errors_and_clear_after_fixes(self):
@@ -1986,10 +1988,10 @@ class NativeLsp(unittest.TestCase):
                 tokens = ("missing_method", "missing_imported") if version in (2, 3) else ()
                 self.assertCountEqual([item for item in imported["items"] if item["severity"] == 1], [{
                     "range": location(helper, token), "severity": 1, "source": "silver",
-                    "message": f"unknown identifier '{token}'"} for token in tokens])
+                    "code": "unknown-name", "message": f"unknown identifier '{token}'"} for token in tokens])
                 expected = [] if version != 3 else [
                     {"range": location(text, "item.read()"), "severity": 1,
-                     "source": "silver", "message": "unknown method 'read' on type Gauge"}]
+                     "source": "silver", "code": "unknown-name", "message": "unknown method 'read' on type Gauge"}]
                 self.assertEqual([item for item in report.get("items", []) if item["severity"] == 1], expected)
             previous = report["resultId"]
 
@@ -2215,6 +2217,7 @@ class NativeLsp(unittest.TestCase):
                   "unused parameter 'unused_named' (help: prefix with _ to ignore: '_unused_named')"]
         self.assertEqual(len(unused), 1, diagnostics)
         self.assertEqual(unused[0]["range"], location(text, "unused_named"))
+        self.assertEqual(unused[0]["code"], "unused-parameter")
         self.assertEqual(unused[0]["severity"], 2)
 
     def test_parameter_hints_distinguish_names_from_expressions(self):
@@ -5588,6 +5591,8 @@ class NativeLsp(unittest.TestCase):
         self.assertTrue(leak_diag.get("relatedInformation"), "expected relatedInformation on leak diagnostic")
 
         # Quick fix for leak: Add defer free(leaked);
+        self.assertEqual(leak_diag["code"], "sanitizer-leak")
+        leak_diag = dict(leak_diag, message="localized finding")
         leak_actions = session.query("codeAction", uri, range=leak_diag["range"],
             context={"diagnostics": [leak_diag], "only": ["quickfix"]})
         leak_fix = next((a for a in leak_actions if "defer free(leaked)" in a["title"]), None)

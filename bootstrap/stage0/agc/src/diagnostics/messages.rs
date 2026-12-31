@@ -146,11 +146,13 @@ pub fn cache_dependency_key_failed(dependency: &str, module: &str) -> String {
 // Semantic & Analyzer Messages
 // =========================================================================
 
-pub fn unknown_type(name: &str, suggestion: &str) -> String {
+pub fn unknown_type(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown type '{name}'{suggestion}")
 }
 
-pub fn unknown_trait(name: &str, suggestion: &str) -> String {
+pub fn unknown_trait(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown trait '{name}'{suggestion}")
 }
 
@@ -184,11 +186,13 @@ pub fn duplicate_variable(name: &str) -> String {
 // Type Checker Messages
 // =========================================================================
 
-pub fn unknown_identifier(name: &str, suggestion: &str) -> String {
+pub fn unknown_identifier(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown identifier '{name}'{suggestion}")
 }
 
-pub fn unknown_function(name: &str, suggestion: &str) -> String {
+pub fn unknown_function(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown function '{name}'{suggestion}")
 }
 
@@ -200,7 +204,8 @@ pub fn private_member(kind: &str, owner: &impl Display, name: &str) -> String {
     format!("{kind} '{name}' on '{owner}' is private to its declaring file")
 }
 
-pub fn unknown_field(field: &str, ty: &impl Display, suggestion: &str) -> String {
+pub fn unknown_field(field: &str, ty: &impl Display, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown field '{field}' on type {ty}{suggestion}")
 }
 
@@ -222,19 +227,23 @@ pub fn array_designator_out_of_bounds(index: i128, count: i128) -> String {
 pub const GLOBAL_INITIALIZER_NOT_CONSTANT: &str =
     "global initializer must be a compile-time constant expression";
 
-pub fn unknown_method(method: &str, ty: &impl Display, suggestion: &str) -> String {
+pub fn unknown_method(method: &str, ty: &impl Display, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown method '{method}' on type {ty}{suggestion}")
 }
 
-pub fn unknown_enum(name: &str, suggestion: &str) -> String {
+pub fn unknown_enum(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown enum '{name}'{suggestion}")
 }
 
-pub fn unknown_enum_type(name: &str, suggestion: &str) -> String {
+pub fn unknown_enum_type(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown enum type '{name}'{suggestion}")
 }
 
-pub fn unknown_builtin_macro(name: &str, suggestion: &str) -> String {
+pub fn unknown_builtin_macro(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown builtin macro '@{name}'{suggestion}")
 }
 

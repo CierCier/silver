@@ -520,7 +520,12 @@ impl TypeChecker {
 
         let Some(candidate_ids) = self.functions.get(&ident.name).cloned() else {
             let suggestion = self.function_suggestion(&ident.name);
-            self.error(msg::unknown_function(&ident.name, &suggestion), span);
+            self.unknown_name(
+                msg::unknown_function(&ident.name, suggestion.as_deref()),
+                span,
+                &ident.name,
+                suggestion,
+            );
             return (Type::Unknown, arg_types);
         };
         let call = Arguments { types: &arg_types, expressions: Some(arguments), lends: false };
@@ -821,19 +826,23 @@ impl TypeChecker {
             .filter_map(|id| self.method_symbols.get(id))
             .map(|candidate| signature_text(name, &candidate.params))
             .collect();
-        let message = if candidates.is_empty() {
+        if candidates.is_empty() {
             let known: Vec<&str> = self
                 .methods
                 .keys()
                 .filter(|(ty, _)| *ty == owner)
                 .map(|(_, method)| method.as_str())
                 .collect();
-            let suggestion = crate::diagnostics::suggestion_suffix(name, known);
-            msg::unknown_method(name, receiver_ty.strip_refs(), &suggestion)
+            let suggestion = crate::diagnostics::find_best_match(name, known);
+            let message =
+                msg::unknown_method(name, receiver_ty.strip_refs(), suggestion.as_deref());
+            self.unknown_name(message, span, name, suggestion);
         } else {
-            msg::no_matching_overload(name, &argument_description(arg_types), &candidates, "")
-        };
-        self.error(message, span);
+            self.error(
+                msg::no_matching_overload(name, &argument_description(arg_types), &candidates, ""),
+                span,
+            );
+        }
     }
 
     /// Why an array or tuple has no Slice methods, or cannot be iterated when

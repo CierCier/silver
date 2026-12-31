@@ -3,7 +3,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::attributes::validate_global_attributes;
-use crate::diagnostics::{Diagnostic, messages as msg};
+use crate::diagnostics::{Diagnostic, DiagnosticCode, messages as msg};
 use crate::lexer::Span;
 use crate::module_artifact::{
     ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key, synthetic_generics,
@@ -250,6 +250,7 @@ impl CallableIdentity {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeError {
+    pub code: Option<DiagnosticCode>,
     pub message: String,
     pub span: Span,
 }
@@ -701,12 +702,20 @@ impl TypeChecker {
         let mut analyzer = Analyzer::new();
         analyzer.inject_imported_modules(&self.imported_modules);
         for error in analyzer.analyze_program(program) {
-            self.errors.push(TypeError { message: error.message, span: error.span });
+            self.errors.push(TypeError {
+                code: error.code,
+                message: error.message,
+                span: error.span,
+            });
         }
         for trait_error in
             validate_traits_with_imports(program, &self.imported_traits, &self.imported_modules)
         {
-            self.errors.push(TypeError { message: trait_error.message, span: trait_error.span });
+            self.errors.push(TypeError {
+                code: None,
+                message: trait_error.message,
+                span: trait_error.span,
+            });
         }
         self.collect_known_types(program);
         self.known_types.extend(self.imported_types.iter().cloned());
@@ -758,6 +767,7 @@ impl TypeChecker {
                 if crate::attributes::is_test_function(&item.attributes) {
                     if !func.parameters.is_empty() {
                         self.errors.push(TypeError {
+                            code: None,
                             message: msg::test_fn_must_take_no_parameters(&func.name.name),
                             span: func.name.span,
                         });
@@ -767,6 +777,7 @@ impl TypeChecker {
                         if !matches!(ret_ty, Type::Unit | Type::Primitive(ast::PrimitiveType::Void))
                         {
                             self.errors.push(TypeError {
+                                code: None,
                                 message: msg::test_fn_must_return_void(&func.name.name),
                                 span: ret.span,
                             });
@@ -829,7 +840,7 @@ impl TypeChecker {
             let instance = match lineage.add(caller.as_deref(), &request) {
                 Ok(instance) => instance,
                 Err(message) => {
-                    self.errors.push(TypeError { message, span: request.call_span() });
+                    self.errors.push(TypeError { code: None, message, span: request.call_span() });
                     break;
                 }
             };
@@ -1446,7 +1457,7 @@ impl TypeChecker {
                     ("test", [_, ..]) => msg::TEST_TAKES_NO_ARGUMENTS.to_string(),
                     _ => return None,
                 };
-                Some(TypeError { message, span: attr.span })
+                Some(TypeError { code: None, message, span: attr.span })
             })
             .collect()
     }
@@ -2117,7 +2128,12 @@ impl TypeChecker {
                         };
                     }
                     let suggestion = self.identifier_suggestion(&ident.name);
-                    self.error(msg::unknown_identifier(&ident.name, &suggestion), ident.span);
+                    self.unknown_name(
+                        msg::unknown_identifier(&ident.name, suggestion.as_deref()),
+                        ident.span,
+                        &ident.name,
+                        suggestion,
+                    );
                     Type::Unknown
                 }
             },
@@ -2335,8 +2351,13 @@ impl TypeChecker {
                             "dbg",
                         ];
                         let suggestion =
-                            crate::diagnostics::suggestion_suffix(&name.name, known_macros);
-                        self.error(msg::unknown_builtin_macro(&name.name, &suggestion), expr.span);
+                            crate::diagnostics::find_best_match(&name.name, known_macros);
+                        self.unknown_name(
+                            msg::unknown_builtin_macro(&name.name, suggestion.as_deref()),
+                            expr.span,
+                            &name.name,
+                            suggestion,
+                        );
                         Type::Unknown
                     }
                 }
@@ -2489,7 +2510,12 @@ impl TypeChecker {
                     }
                 } else {
                     let suggestion = self.type_suggestion(enum_name);
-                    self.error(msg::unknown_enum(enum_name, &suggestion), expr.span);
+                    self.unknown_name(
+                        msg::unknown_enum(enum_name, suggestion.as_deref()),
+                        expr.span,
+                        enum_name,
+                        suggestion,
+                    );
                     Type::Unknown
                 }
             }
@@ -5935,7 +5961,7 @@ impl TypeChecker {
                     &method.receiver,
                     &argument_texts(method),
                 );
-                errors.push(TypeError { message, span: expr.span });
+                errors.push(TypeError { code: None, message, span: expr.span });
             }
             return if errors.is_empty() { Ok(InstanceMethod::default()) } else { Err(errors) };
         }
@@ -6293,7 +6319,12 @@ impl TypeChecker {
                 match item {
                     ast::InitializerItem::Field { name, .. } => {
                         let suggestion = self.field_suggestion(ty, &name.name);
-                        self.error(msg::unknown_field(&name.name, ty, &suggestion), name.span);
+                        self.unknown_name(
+                            msg::unknown_field(&name.name, ty, suggestion.as_deref()),
+                            name.span,
+                            &name.name,
+                            suggestion,
+                        );
                     }
                     ast::InitializerItem::Positional(value) => {
                         self.error(msg::too_many_initializer_entries(ty), value.span);
@@ -6420,7 +6451,7 @@ impl TypeChecker {
         Some(field_ty.substitute(&type_mapping(&struct_def.type_params, generics)))
     }
 
-    fn identifier_suggestion(&self, name: &str) -> String {
+    fn identifier_suggestion(&self, name: &str) -> Option<String> {
         let mut candidates: Vec<&str> = Vec::new();
         for scope in self.scopes.iter().rev() {
             candidates.extend(scope.keys().map(|s| s.as_str()));
@@ -6430,40 +6461,38 @@ impl TypeChecker {
         candidates.extend(self.functions.keys().map(|s| s.as_str()));
         candidates.extend(self.imported_functions.keys().map(|s| s.as_str()));
         candidates.extend(self.known_types.iter().map(|s| s.as_str()));
-        crate::diagnostics::suggestion_suffix(name, candidates)
+        crate::diagnostics::find_best_match(name, candidates)
     }
 
-    fn function_suggestion(&self, name: &str) -> String {
+    fn function_suggestion(&self, name: &str) -> Option<String> {
         let mut candidates: Vec<&str> = Vec::new();
         candidates.extend(self.functions.keys().map(|s| s.as_str()));
         candidates.extend(self.imported_functions.keys().map(|s| s.as_str()));
         for scope in self.scopes.iter().rev() {
             candidates.extend(scope.keys().map(|s| s.as_str()));
         }
-        crate::diagnostics::suggestion_suffix(name, candidates)
+        crate::diagnostics::find_best_match(name, candidates)
     }
 
-    fn field_suggestion(&self, object_ty: &Type, field_name: &str) -> String {
+    fn field_suggestion(&self, object_ty: &Type, field_name: &str) -> Option<String> {
         let mut current = object_ty;
         while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = current {
             current = inner.as_ref();
         }
         let Type::Named { path, .. } = current else {
-            return String::new();
+            return None;
         };
-        let Some(type_name) = path.last() else {
-            return String::new();
-        };
+        let type_name = path.last()?;
         if let Some(enum_def) = self.enum_defs.get(type_name) {
-            return crate::diagnostics::suggestion_suffix(field_name, enum_def.variants.keys());
+            return crate::diagnostics::find_best_match(field_name, enum_def.variants.keys());
         }
         if let Some(struct_def) = self.struct_defs.get(type_name) {
-            return crate::diagnostics::suggestion_suffix(field_name, struct_def.fields.keys());
+            return crate::diagnostics::find_best_match(field_name, struct_def.fields.keys());
         }
-        String::new()
+        None
     }
 
-    fn type_suggestion(&self, name: &str) -> String {
+    fn type_suggestion(&self, name: &str) -> Option<String> {
         let mut candidates: Vec<&str> = Vec::new();
         candidates.extend(self.known_types.iter().map(|s| s.as_str()));
         candidates.extend(self.struct_defs.keys().map(|s| s.as_str()));
@@ -6473,7 +6502,7 @@ impl TypeChecker {
             "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64",
             "bool", "str", "char", "void",
         ]);
-        crate::diagnostics::suggestion_suffix(name, candidates)
+        crate::diagnostics::find_best_match(name, candidates)
     }
 
     fn collect_struct_layouts(&mut self, program: &ast::Program) {
@@ -7130,8 +7159,19 @@ impl TypeChecker {
         self.volatile_vars.iter().rev().any(|scope| scope.contains(name))
     }
 
+    fn unknown_name(
+        &mut self,
+        message: String,
+        span: Span,
+        name: &str,
+        suggestion: Option<String>,
+    ) {
+        let code = DiagnosticCode::UnknownName { name: name.into(), suggestion };
+        self.errors.push(TypeError { code: Some(code), message, span });
+    }
+
     pub(crate) fn error(&mut self, message: impl Into<String>, span: Span) {
-        self.errors.push(TypeError { message: message.into(), span });
+        self.errors.push(TypeError { code: None, message: message.into(), span });
     }
     fn check_struct_attributes(&mut self, attributes: &[ast::Attribute]) {
         if attributes.is_empty() {

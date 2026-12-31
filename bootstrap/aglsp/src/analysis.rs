@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use agc::diagnostics::Severity;
+use agc::diagnostics::{DiagnosticCode, Severity};
 use agc::frontend::{self, FrontendOptions, Placement, Tooling, UnsafeScope};
 use agc::module_loader::ModuleLoader;
 use agc::semantic::linter::WarningConfig;
@@ -20,6 +20,7 @@ pub struct Location {
 
 #[derive(Debug, Clone)]
 pub struct Problem {
+    pub code: Option<DiagnosticCode>,
     pub location: Location,
     pub message: String,
     pub is_warning: bool,
@@ -102,6 +103,7 @@ fn analyze(
         .diagnostics
         .iter()
         .map(|diagnostic| Problem {
+            code: diagnostic.code.clone(),
             location: diagnostic
                 .span
                 .and_then(|span| location(span.file, (span.start, span.end)))

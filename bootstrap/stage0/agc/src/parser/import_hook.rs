@@ -456,10 +456,10 @@ impl<'a> FileImportResolverHook<'a> {
 
             let Some(resolved) = self.loader.find_source_import(&effective_import_path, base_dir)
             else {
-                self.skip_or_fail(vec![import_error(
-                    &import_item.path,
-                    msg::unresolved_import(&module_path),
-                )])?;
+                self.skip_or_fail(vec![
+                    import_error(&import_item.path, msg::unresolved_import(&module_path))
+                        .with_code(crate::diagnostics::DiagnosticCode::UnresolvedImport),
+                ])?;
                 continue;
             };
             match resolved.kind {

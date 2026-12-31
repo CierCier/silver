@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
-use crate::diagnostics::{Diagnostic, messages as msg};
+use crate::diagnostics::{Diagnostic, DiagnosticCode, messages as msg};
 use crate::lexer::Span;
 use crate::parser::ast::{
     self, BinaryOperator as Op, Expression, ExpressionKind as E, StatementKind as S, TypeKind,
@@ -166,6 +166,7 @@ impl<'a> Checker<'a> {
     /// A deferred statement runs at several exits, so one finding can recur.
     fn report(
         &mut self,
+        code: DiagnosticCode,
         span: Span,
         message: impl Into<String>,
         note_span: Span,
@@ -175,7 +176,7 @@ impl<'a> Checker<'a> {
         let repeated =
             || self.findings.iter().any(|old| old.span == Some(span) && old.message == message);
         if !self.quiet && !repeated() {
-            let finding = Diagnostic::warning(span, message);
+            let finding = Diagnostic::warning(span, message).with_code(code);
             self.findings.push(finding.with_note(Some(note_span), Some(note.into())));
         }
     }
@@ -269,7 +270,13 @@ impl<'a> Checker<'a> {
             if self.locals[slot].owned && !self.leaked.contains(&site) && !self.quiet {
                 self.leaked.push(site);
                 let name = self.locals[slot].name;
-                self.report(site, msg::sanitizer_leak(name), end, msg::sanitizer_leak_note(name));
+                self.report(
+                    DiagnosticCode::SanitizerLeak(name.to_string()),
+                    site,
+                    msg::sanitizer_leak(name),
+                    end,
+                    msg::sanitizer_leak_note(name),
+                );
             }
         }
     }
@@ -420,7 +427,7 @@ impl<'a> Checker<'a> {
         );
         let note_span = target.or(pointer).map_or(span, |(_, declared)| declared);
         let note = msg::sanitizer_stack_escape_note(target.map(|(name, _)| name));
-        self.report(span, message, note_span, note);
+        self.report(DiagnosticCode::SanitizerStackEscape, span, message, note_span, note);
     }
 
     /// The top-level function a call names, unless a local shadows it.
@@ -435,7 +442,13 @@ impl<'a> Checker<'a> {
     fn access(&mut self, pointer: &Expression, span: Span) {
         if is_null(pointer) {
             let note = msg::SANITIZER_NULL_LITERAL_NOTE;
-            self.report(span, msg::SANITIZER_NULL_LITERAL, span, note);
+            self.report(
+                DiagnosticCode::SanitizerNull(None),
+                span,
+                msg::SANITIZER_NULL_LITERAL,
+                span,
+                note,
+            );
             return;
         }
         let Some(slot) = self.local(pointer) else { return };
@@ -443,11 +456,23 @@ impl<'a> Checker<'a> {
         match self.states[slot] {
             State::Null => {
                 let note = msg::sanitizer_null_note(name);
-                self.report(span, msg::sanitizer_null(name), declared, note);
+                self.report(
+                    DiagnosticCode::SanitizerNull(Some(name.to_string())),
+                    span,
+                    msg::sanitizer_null(name),
+                    declared,
+                    note,
+                );
             }
             State::Freed(site) => {
                 let note = msg::sanitizer_use_after_free_note(name);
-                self.report(span, msg::sanitizer_use_after_free(name), site, note);
+                self.report(
+                    DiagnosticCode::SanitizerUseAfterFree,
+                    span,
+                    msg::sanitizer_use_after_free(name),
+                    site,
+                    note,
+                );
             }
             _ => {}
         }
@@ -461,7 +486,13 @@ impl<'a> Checker<'a> {
             State::Freed(site) => {
                 let name = self.locals[slot].name;
                 let note = msg::sanitizer_double_free_note(name);
-                self.report(span, msg::sanitizer_double_free(name), site, note);
+                self.report(
+                    DiagnosticCode::SanitizerDoubleFree(name.to_string()),
+                    span,
+                    msg::sanitizer_double_free(name),
+                    site,
+                    note,
+                );
             }
             // Freeing null does nothing.
             State::Null => {}
@@ -620,7 +651,13 @@ impl<'a> Checker<'a> {
             self.leaked.push(site);
             let name = self.locals[slot].name;
             let note = msg::sanitizer_overwrite_note(name);
-            self.report(span, msg::sanitizer_overwrite(name), site, note);
+            self.report(
+                DiagnosticCode::SanitizerOverwrite(name.to_string()),
+                span,
+                msg::sanitizer_overwrite(name),
+                site,
+                note,
+            );
         }
         self.escape(&carried);
         self.states[slot] = if plain { self.value_state(right, span) } else { State::Unknown };
@@ -655,7 +692,13 @@ impl<'a> Checker<'a> {
                     && !(0..i128::from(array.size)).contains(&at)
                 {
                     let note = msg::sanitizer_bounds_note(array.size);
-                    self.report(span, msg::sanitizer_bounds(at, array.size), span, note);
+                    self.report(
+                        DiagnosticCode::SanitizerBounds,
+                        span,
+                        msg::sanitizer_bounds(at, array.size),
+                        span,
+                        note,
+                    );
                 }
                 self.expression(object);
                 self.consume(index);

@@ -1,6 +1,7 @@
 //! Code actions.
 
-use lsp_types::{Diagnostic, Range, TextEdit};
+use agc::diagnostics::DiagnosticCode;
+use lsp_types::{Diagnostic, NumberOrString, Range, TextEdit};
 use serde_json::{Value, json};
 
 use crate::analysis::Problem;
@@ -56,9 +57,16 @@ pub fn code_actions(
             if let Some((title, edits)) = fix {
                 offer(title, "quickfix", edits);
             }
-        }
-        for diagnostic in diagnostics {
-            if let Some((title, edit)) = sanitizer_fixes::fix(file, diagnostic) {
+            // Use the checker's name for edits. A client may localize the
+            // message or send a stale diagnostic for a different binding.
+            if let Some(code) = &problem.code
+                && diagnostics.iter().any(|diagnostic| {
+                    diagnostic.source.as_deref() == Some(crate::diagnostics::SOURCE)
+                        && matches!(&diagnostic.code, Some(NumberOrString::String(id)) if id == code.id())
+                        && file.text.bytes(diagnostic.range) == Some(problem.location.span)
+                })
+                && let Some((title, edit)) = sanitizer_fixes::fix(file, problem.location.span, code)
+            {
                 offer(title, "quickfix", vec![edit]);
             }
         }
@@ -92,9 +100,11 @@ fn indentation(text: &str, offset: usize) -> &str {
 
 /// Replaces the misspelled name by the one the checker suggests.
 fn did_you_mean(file: &SourceFile, problem: &Problem) -> Fix {
-    let (message, suggestion) = problem.message.split_once(", did you mean '")?;
-    let suggestion = suggestion.split('\'').next()?;
-    let misspelled = message.split('\'').nth(1)?;
+    let DiagnosticCode::UnknownName { name: misspelled, suggestion: Some(suggestion) } =
+        problem.code.as_ref()?
+    else {
+        return None;
+    };
     let span = problem.location.span;
     let name = file.index.names.iter().rfind(|name| {
         span.0 <= name.span.0 && name.span.1 <= span.1 && file.text.slice(name.span) == misspelled
@@ -104,17 +114,17 @@ fn did_you_mean(file: &SourceFile, problem: &Problem) -> Fix {
 
 /// An empty arm for each variant or `bool` a `match` leaves out.
 fn missing_arms(resolver: &Resolver, problem: &Problem) -> Fix {
-    let rest = problem.message.strip_prefix("non-exhaustive match on '")?;
-    let (owner, rest) = rest.split_once("': no arm covers ")?;
-    let (missing, _) = rest.split_once(';')?;
+    let DiagnosticCode::NonExhaustiveMatch { owner, missing } = problem.code.as_ref()? else {
+        return None;
+    };
     let file = &resolver.file;
     let content = &file.text.content;
     let span = problem.location.span;
     let close = span.1.checked_sub(1).filter(|_| file.text.slice(span).ends_with('}'))?;
     let (newline, outer) = (file.text.newline(), indentation(content, close));
     let mut arms = String::new();
-    for variant in missing.split(", ").map(|name| name.trim_matches('\'')) {
-        let payload = match owner {
+    for variant in missing {
+        let payload = match owner.as_str() {
             "bool" => 0,
             _ => resolver.members(owner, variant).first()?.decl().parameters.len(),
         };
