@@ -754,13 +754,27 @@ impl<'a> Walker<'a> {
     /// reference there goes on without it.
     fn forget_tree(&self, state: &mut State, holder: SlotId) {
         state.forget(holder);
-        if let Some(referent) = self.referents.get(&holder) {
+        self.detach(state, holder);
+        for child in self.children(holder) {
+            self.forget_tree(state, child);
+        }
+    }
+
+    /// Forgets that views were taken through the reference in `slot`, which now
+    /// refers to something else.
+    fn detach(&self, state: &mut State, slot: SlotId) {
+        if let Some(referent) = self.referents.get(&slot) {
             state
                 .edges
                 .retain(|(_, root)| !self.enclosing(root.slot).any(|slot| slot == *referent));
         }
-        for child in self.children(holder) {
-            self.forget_tree(state, child);
+    }
+
+    /// `detach` for `slot` and its fields.
+    fn detach_tree(&self, state: &mut State, slot: SlotId) {
+        self.detach(state, slot);
+        for child in self.children(slot) {
+            self.detach_tree(state, child);
         }
     }
 
@@ -1564,17 +1578,7 @@ impl<'a> Walker<'a> {
                 return;
             }
         }
-        if self.is_mutable_reference(expr) {
-            let access = match target {
-                Some(Type::Reference { is_mutable: false, .. } | Type::Slice { .. }) => {
-                    Access::Share
-                }
-                Some(Type::Pointer { .. } | Type::Primitive(_)) => Access::Read,
-                _ => Access::Borrow,
-            };
-            return self.eval_reference(state, expr, access, out);
-        }
-        self.eval(state, expr, out);
+        self.eval_as(state, expr, target, out);
         let borrows = matches!(
             target,
             Some(
@@ -1600,10 +1604,18 @@ impl<'a> Walker<'a> {
     ) {
         self.access(state, expr, expr.span, access);
         self.subscripts(state, expr);
-        self.held_roots(state, expr, out);
-        if access != Access::Read {
-            self.reborrow(state, expr, access == Access::Borrow, out);
+        let mut roots = Roots::new();
+        self.held_roots(state, expr, &mut roots);
+        if access == Access::Share {
+            for root in roots.iter_mut().filter(|root| root.is_borrow()) {
+                let loan = self.loans[root.loan as usize];
+                root.loan = self.loan(Loan { is_mutable: false, ..loan });
+            }
         }
+        if access != Access::Read {
+            self.reborrow(state, expr, access == Access::Borrow, &mut roots);
+        }
+        add_roots(out, &roots);
     }
 
     /// Evaluates `expr` to read the value, also if it is a `&mut` to one.
@@ -1642,12 +1654,31 @@ impl<'a> Walker<'a> {
 
     /// Applies `expr`'s effects to `state` and appends its value's roots.
     fn eval(&mut self, state: &mut State, expr: &'a ast::Expression, out: &mut Roots) {
+        self.eval_as(state, expr, None, out);
+    }
+
+    /// `eval`, where the value becomes one of type `target`: a `&mut` that becomes
+    /// a `&` only shares what it refers to.
+    fn eval_as(
+        &mut self,
+        state: &mut State,
+        expr: &'a ast::Expression,
+        target: Option<&Type>,
+        out: &mut Roots,
+    ) {
         use ast::ExpressionKind as E;
         if !state.reachable {
             return;
         }
         if self.is_mutable_reference(expr) {
-            return self.eval_reference(state, expr, Access::Borrow, out);
+            let access = match target {
+                Some(Type::Reference { is_mutable: false, .. } | Type::Slice { .. }) => {
+                    Access::Share
+                }
+                Some(Type::Pointer { .. } | Type::Primitive(_)) => Access::Read,
+                _ => Access::Borrow,
+            };
+            return self.eval_reference(state, expr, access, out);
         }
         match expr.kind.as_ref() {
             E::Literal(_) | E::TypeName(_) | E::Lambda { .. } => {}
@@ -1727,7 +1758,13 @@ impl<'a> Walker<'a> {
                     _ => None,
                 };
                 let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
-                let roots = self.arguments(state, arguments, callable, parameters);
+                // `Some(x)`
+                let known = match (function.kind.as_ref(), callable) {
+                    (E::Identifier(name), None) => self.index.payload(&self.ty(expr), &name.name),
+                    (E::Identifier(name), Some(_)) => self.index.declared_parameters(&name.name),
+                    _ => Vec::new(),
+                };
+                let roots = self.arguments(state, arguments, callable, parameters, &known);
                 self.keep_operands(state, callable, arguments, &roots);
                 match function.kind.as_ref() {
                     E::Identifier(name) if self.lookup(&name.name).is_none() => {
@@ -1764,42 +1801,61 @@ impl<'a> Walker<'a> {
             E::Ternary { condition, then_expr, else_expr } => {
                 self.effects(state, condition);
                 let mut other = state.clone();
-                self.eval(state, then_expr, out);
-                self.eval(&mut other, else_expr, out);
+                self.eval_as(state, then_expr, target, out);
+                self.eval_as(&mut other, else_expr, target, out);
                 state.join(&other);
             }
             E::UnwrapOr { value, fallback } => {
                 self.eval(state, value, out);
                 let mut other = state.clone();
-                self.eval(&mut other, fallback, out);
+                self.eval_as(&mut other, fallback, target, out);
                 state.join(&other);
             }
             E::If { condition, then_branch, else_branch } => {
                 self.effects(state, condition);
                 let mut other = state.clone();
-                self.block(state, then_branch, out);
+                self.block(state, then_branch, target, out);
                 if let Some(else_branch) = else_branch {
-                    self.block(&mut other, else_branch, out);
+                    self.block(&mut other, else_branch, target, out);
                 }
                 state.join(&other);
             }
-            E::Block(block) => self.block(state, block, out),
-            E::Match { expression, arms } => self.match_arms(state, expression, arms, out),
+            E::Block(block) => self.block(state, block, target, out),
+            E::Match { expression, arms } => self.match_arms(state, expression, arms, target, out),
             E::Cast { expression, .. } => self.inspect(state, expression, out),
             E::Array(items) | E::Tuple(items) | E::EnumVariant { fields: items, .. } => {
-                self.eval_parts(state, items, out);
+                let ty = target.cloned().map_or_else(|| self.ty(expr), Rc::new);
+                let types = match (expr.kind.as_ref(), ty.as_ref()) {
+                    (_, Type::Tuple(types)) => types.clone(),
+                    (_, Type::Array { element, .. }) => vec![(**element).clone(); items.len()],
+                    (E::EnumVariant { variant, .. }, ty) => self.index.payload(ty, &variant.name),
+                    _ => Vec::new(),
+                };
+                let types = types.into_iter().map(Some).chain(std::iter::repeat(None));
+                self.eval_parts(state, items.iter().zip(types), out);
             }
             E::StructLiteral { fields, .. } => {
-                self.eval_parts(state, fields.iter().map(|field| &field.value), out);
+                let ty = self.ty(expr);
+                let index = self.index;
+                let parts =
+                    fields.iter().map(|field| (&field.value, index.member(&ty, &field.name.name)));
+                self.eval_parts(state, parts, out);
                 self.capture(state, expr);
             }
             E::Initializer { items } => {
-                let values = items.iter().map(|item| match item {
+                let ty = target.cloned().map_or_else(|| self.ty(expr), Rc::new);
+                let index = self.index;
+                let parts = items.iter().map(|item| match item {
+                    ast::InitializerItem::Field { name, value } => {
+                        (value, index.member(&ty, &name.name))
+                    }
                     ast::InitializerItem::Positional(value)
-                    | ast::InitializerItem::Field { value, .. }
-                    | ast::InitializerItem::Index { value, .. } => value,
+                    | ast::InitializerItem::Index { value, .. } => match ty.as_ref() {
+                        Type::Array { element, .. } => (value, Some((**element).clone())),
+                        _ => (value, None),
+                    },
                 });
-                self.eval_parts(state, values, out);
+                self.eval_parts(state, parts, out);
             }
             E::Binary { left, operator, right } if operator.is_assignment() => {
                 let compound = *operator != ast::BinaryOperator::Assign;
@@ -1813,14 +1869,14 @@ impl<'a> Walker<'a> {
             }
             E::While { condition, body } => {
                 self.walk_loop(state, Some(condition), None, |walker, state| {
-                    walker.block(state, body, &mut Roots::new());
+                    walker.block(state, body, None, &mut Roots::new());
                 });
             }
             E::For { init, condition, increment, body } => {
                 self.push_scope();
                 self.let_statement(state, init, expr.span);
                 self.walk_loop(state, Some(condition), Some(increment), |walker, state| {
-                    walker.block(state, body, &mut Roots::new());
+                    walker.block(state, body, None, &mut Roots::new());
                 });
                 self.pop_scope(state);
             }
@@ -1832,7 +1888,7 @@ impl<'a> Walker<'a> {
                     let callable = self.index.function(call);
                     let parameters =
                         callable.map(|callable| callable.parameters).unwrap_or_default();
-                    let roots = self.arguments(state, arguments, callable, parameters);
+                    let roots = self.arguments(state, arguments, callable, parameters, &[]);
                     self.apply_flows(state, callable, arguments.iter(), &roots, false, call.span);
                     roots.iter().for_each(|roots| add_roots(out, roots));
                 }
@@ -1845,7 +1901,7 @@ impl<'a> Walker<'a> {
                     self.forget_tree(state, slot);
                 }
             }
-            E::Comptime(inner) => self.eval(state, inner, out),
+            E::Comptime(inner) => self.eval_as(state, inner, target, out),
             E::Asm { inputs, .. } => {
                 for input in inputs {
                     self.effects(state, input);
@@ -1901,18 +1957,18 @@ impl<'a> Walker<'a> {
         state.forget(slot);
     }
 
-    /// Evaluates the parts of a literal. Each keeps what it borrows while the
-    /// ones after it are evaluated.
+    /// Evaluates the parts of a literal, each with its declared type. Each keeps
+    /// what it borrows while the ones after it are evaluated.
     fn eval_parts(
         &mut self,
         state: &mut State,
-        parts: impl IntoIterator<Item = &'a ast::Expression>,
+        parts: impl IntoIterator<Item = (&'a ast::Expression, Option<Type>)>,
         out: &mut Roots,
     ) {
         let mut held = Vec::new();
-        for part in parts {
+        for (part, ty) in parts {
             let mut roots = Roots::new();
-            self.eval_into(state, part, None, &mut roots);
+            self.eval_into(state, part, ty.filter(is_shared_view).as_ref(), &mut roots);
             held.push(self.hold(state, part, &roots));
             add_roots(out, &roots);
         }
@@ -2000,7 +2056,11 @@ impl<'a> Walker<'a> {
             // `Vec.new()`, or a variant that holds what it is given.
             let callable = self.index.function(expr).filter(|callable| callable.name == method);
             let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
-            let roots = self.arguments(state, arguments, callable, parameters);
+            let known = match callable {
+                Some(_) => Vec::new(),
+                None => self.index.payload(&self.ty(expr), method),
+            };
+            let roots = self.arguments(state, arguments, callable, parameters, &known);
             self.keep_operands(state, callable, arguments, &roots);
             self.apply_flows(state, callable, arguments.iter(), &roots, false, expr.span);
             if carries {
@@ -2039,7 +2099,10 @@ impl<'a> Walker<'a> {
             self.view_of_place(state, receiver, true, false, &mut lent);
             self.hold(state, receiver, &lent)
         });
-        let roots = self.arguments(state, arguments, callable, parameters);
+        let known = callable.map_or_else(Vec::new, |callable| {
+            self.receiver_parameters(callable.generics[1], receiver_ty.strip_refs(), parameters)
+        });
+        let roots = self.arguments(state, arguments, callable, parameters, &known);
         if let Some(held) = held {
             self.release(state, held);
         }
@@ -2123,20 +2186,62 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The types of `parameters` in a call on `receiver`, whose impl has `generics`.
+    /// If its type arguments hold no `&mut`, one is passed for them as a `&`.
+    fn receiver_parameters(
+        &self,
+        generics: Option<&ast::Generics>,
+        receiver: &Type,
+        parameters: &[ast::Parameter],
+    ) -> Vec<Type> {
+        let Type::Named { generics: arguments, .. } = receiver else { return Vec::new() };
+        // Without type arguments nothing says what a parameter stands for.
+        if arguments.is_empty()
+            || arguments.iter().any(|argument| self.index.may_hold_mutable(argument))
+        {
+            return Vec::new();
+        }
+        let names: Vec<&str> = generics
+            .iter()
+            .flat_map(|generics| &generics.params)
+            .filter_map(|parameter| match parameter {
+                ast::GenericParam::Type(parameter) => Some(parameter.name.name.as_str()),
+                ast::GenericParam::Const { .. } => None,
+            })
+            .collect();
+        parameters
+            .iter()
+            .map(|parameter| match Type::from_ast(&parameter.param_type) {
+                Type::Named { path, generics }
+                    if generics.is_empty()
+                        && path.len() == 1
+                        && names.contains(&path[0].as_str()) =>
+                {
+                    Type::Reference { is_mutable: false, inner: Box::new(Type::Unknown) }
+                }
+                ty => ty,
+            })
+            .collect()
+    }
+
     /// Evaluates the arguments of a call of `callable`, or of a value, and
     /// returns each one's roots. If nothing says what the call stores, one that
     /// passes mutable access to storage that can hold a view (`&mut out`) may
-    /// receive any other argument's view.
+    /// receive any other argument's view. `known` has the types of the
+    /// parameters where this call says more than their declarations.
     fn arguments(
         &mut self,
         state: &mut State,
         arguments: &'a [ast::Expression],
         callable: Option<Callable<'a>>,
         parameters: &[ast::Parameter],
+        known: &[Type],
     ) -> Vec<Roots> {
         let targets: Vec<Option<Type>> = (0..arguments.len())
             .map(|position| {
-                parameters.get(position).map(|parameter| Type::from_ast(&parameter.param_type))
+                let declared = parameters.get(position);
+                let known = known.get(position).filter(|ty| is_shared_view(ty)).cloned();
+                known.or_else(|| Some(Type::from_ast(&declared?.param_type)))
             })
             .collect();
         let mut held = Vec::new();
@@ -2812,6 +2917,7 @@ impl<'a> Walker<'a> {
         state: &mut State,
         scrutinee: &'a ast::Expression,
         arms: &'a [ast::MatchArm],
+        target: Option<&Type>,
         out: &mut Roots,
     ) {
         let mut roots = Roots::new();
@@ -2834,7 +2940,7 @@ impl<'a> Walker<'a> {
                 self.exit_scopes(&mut missed, self.scopes.len() - 1);
                 state.join(&missed);
             }
-            self.eval(&mut branch, &arm.body, out);
+            self.eval_as(&mut branch, &arm.body, target, out);
             self.pop_scope(&mut branch);
             merged.join(&branch);
         }
@@ -2965,7 +3071,7 @@ impl<'a> Walker<'a> {
             if walker.index.carries(&item) {
                 walker.add_views(state, bound, &roots);
             }
-            walker.block(state, body, &mut Roots::new());
+            walker.block(state, body, None, &mut Roots::new());
             walker.pop_scope(state);
         });
         self.pop_scope(state);
@@ -3019,14 +3125,20 @@ impl<'a> Walker<'a> {
     }
 
     /// Walks a block and appends the roots of the value it yields.
-    fn block(&mut self, state: &mut State, block: &'a ast::Block, out: &mut Roots) {
+    fn block(
+        &mut self,
+        state: &mut State,
+        block: &'a ast::Block,
+        target: Option<&Type>,
+        out: &mut Roots,
+    ) {
         self.push_scope();
         if let Some((last, rest)) = block.statements.split_last() {
             for statement in rest {
                 self.statement(state, statement);
             }
             match &last.kind {
-                ast::StatementKind::Expression(value) => self.eval(state, value, out),
+                ast::StatementKind::Expression(value) => self.eval_as(state, value, target, out),
                 _ => self.statement(state, last),
             }
         }
@@ -3038,7 +3150,7 @@ impl<'a> Walker<'a> {
             return;
         }
         match &statement.kind {
-            ast::StatementKind::Block(block) => self.block(state, block, &mut Roots::new()),
+            ast::StatementKind::Block(block) => self.block(state, block, None, &mut Roots::new()),
             ast::StatementKind::Expression(expr) => self.effects(state, expr),
             ast::StatementKind::Let(binding) => self.let_statement(state, binding, statement.span),
             ast::StatementKind::Return(value) => {
@@ -3147,6 +3259,7 @@ impl<'a> Walker<'a> {
         let Some(fields) = named_fields(value) else {
             return false;
         };
+        let owner = self.ty(value);
         let mut held = Vec::new();
         for (name, value) in fields {
             let mut nested = Vec::new();
@@ -3160,7 +3273,8 @@ impl<'a> Walker<'a> {
                 }));
             } else {
                 let mut roots = Roots::new();
-                self.eval_into(state, value, None, &mut roots);
+                let target = self.index.member(&owner, name).filter(is_shared_view);
+                self.eval_into(state, value, target.as_ref(), &mut roots);
                 held.push(self.hold(state, value, &roots));
                 out.push((vec![name], self.ty(value), roots));
             }
@@ -3267,6 +3381,19 @@ impl<'a> Walker<'a> {
             // A lambda's captures outlive the call that assigns one.
             place =
                 Place { roots: vec![holder], external: self.slot(holder).lent, ..Place::default() };
+        } else if !compound {
+            // `p.r = q` through a `&mut` points that `r` elsewhere too.
+            let named = match *ty {
+                Type::Reference { .. } => self.named_place(state, target),
+                _ => self.named_storage(state, target),
+            };
+            if let Some(slot) = named {
+                self.detach_tree(state, slot);
+                let taken = fields.iter_mut().map(|(_, _, roots)| roots).chain([&mut roots]);
+                for roots in taken {
+                    roots.retain(|root| !self.is_behind_reference(root.slot, slot));
+                }
+            }
         }
         if by_field {
             self.store_fields(state, place.roots[0], &fields, target.span);
@@ -3274,6 +3401,12 @@ impl<'a> Walker<'a> {
             self.store(state, &place, place.external, &roots, &ty, target.span);
         }
     }
+}
+
+/// Whether a value of type `ty` reads what it views, so that a `&mut` stored as
+/// one is only shared.
+fn is_shared_view(ty: &Type) -> bool {
+    matches!(ty, Type::Reference { is_mutable: false, .. })
 }
 
 /// What the first index of place `expr` reads: `a.items` in `a.items[0].n`.

@@ -23,6 +23,7 @@ Each file starts with `//` header lines; the first non-comment line ends them.
 | `// safety: run-pass` | The program must compile, then exit 0. Use it when the borderline is a computed value, such as what an overload receives. |
 | `// exit: <n>` | Run-trap exit status must be exactly `n` (a signal N counts as 128+N, so an abort is 134). |
 | `// stderr: <text>` | Each line is a substring that must appear in the program's stderr. |
+| `// stdout: <line>` | On a run-pass case, these are all the lines that the program prints, in order. |
 | `// flags: <flags>` | Extra compiler flags. |
 | `// warning: <text>` | Compile-pass only. Each line is a substring that must appear in the compiler output. |
 | `// no-warning: <text>` | Compile-pass only. Each line is a substring that must not appear in the compiler output. |

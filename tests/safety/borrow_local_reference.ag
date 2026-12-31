@@ -12,6 +12,8 @@
 // error: cannot borrow 'passed_twice' as mutable more than once at a time
 // error: cannot borrow 'in_literal' as mutable more than once at a time
 // error: cannot borrow 'in_tuple' as mutable more than once at a time
+// error: cannot assign to 'by_share' because it is borrowed
+// error: cannot assign to 'repointed.r' because it is borrowed
 //
 // A use of a local `&mut` is a use of what it refers to, so it conflicts with the
 // views that were taken through it. `borrow_local_reference_ok` has the sound twins.
@@ -20,6 +22,7 @@ import std.mem.vec;
 
 struct Holder { &i64 r; }
 struct Owner { &mut Vec<i64> v; i64 n; }
+struct Writer { &mut i64 r; }
 struct Two { &mut i64 a; &mut i64 b; }
 struct Pair { i64 a; i64 b; Vec<i64> v; }
 
@@ -115,6 +118,24 @@ void test_in_tuple() {
     i64 in_tuple = 1;
     [&mut i64, &mut i64] t = [&mut in_tuple, &mut in_tuple];
     two(t[0], t[1]);
+}
+void test_by_share() {
+    i64 n = 1;
+    &mut i64 by_share = &mut n;
+    [&i64, &i64] pair = [by_share, by_share];
+    *by_share = 5;
+    show(*pair[1]);
+}
+// Pointing the reference elsewhere later does not make up for the write.
+void test_repointed() {
+    i64 n = 1;
+    i64 m = 2;
+    Writer w = { .r = &mut n };
+    &mut Writer repointed = &mut w;
+    &i64 x = &*repointed.r;
+    *repointed.r = 3;
+    repointed.r = &mut m;
+    show(*x);
 }
 
 i32 main() { return 0; }

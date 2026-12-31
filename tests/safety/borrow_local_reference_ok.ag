@@ -1,15 +1,18 @@
 // safety: run-pass
 // stdout: 7 8 1 3 9
+// stdout: 7 8 4
 //
 // The sound twins of `borrow_local_reference`.
 import std.io;
 import std.mem.vec;
+import std.optional;
 
 struct Holder { &i64 r; }
 struct Owner { &mut Vec<i64> v; i64 n; }
 struct Two { &mut i64 a; &mut i64 b; }
 struct Pair { i64 a; i64 b; Vec<i64> v; }
 struct Node { i64 v; Vec<Node> kids; }
+struct Shared { &i64 a; &i64 b; }
 
 void grow(&mut Vec<i64> v) { v.push(2); }
 i64 look(&Vec<i64> v) { return v.len(); }
@@ -64,6 +67,42 @@ i64 repointed() {
     return *copied;
 }
 
+// So does one that is pointed elsewhere through a reference to its owner.
+i64 repointed_behind() {
+    Vec<i64> v = seven();
+    Vec<i64> w = seven();
+    Owner o = { .v = &mut v, .n = 0 };
+    &mut Owner p = &mut o;
+    &i64 first = p.v.get_ref(0);
+    p.v = &mut w;
+    grow(p.v);
+    return *first;
+}
+
+T pick<T>(T a, T b) { return a; }
+
+// A `&mut` that becomes a `&` only shares what it refers to.
+i64 shared() {
+    i64 n = 1;
+    &mut i64 x = &mut n;
+    Shared s = { .a = x, .b = x };
+    [&i64, &i64] pair = [x, x];
+    Optional<&i64> some = Some(x);
+    Vec<&i64> all = Vec.new();
+    all.push(x);
+    all.push(x);
+    &i64 matched = match all.len() { 2: x, _: x };
+    &i64 picked = pick<&i64>(x, x);
+    i64 sum = *s.a + *s.b + *pair[0] + *pair[1] + *some.unwrap() + *matched + *picked + *x;
+    *x = 0;
+    return sum + *x;
+}
+
+i64 shared_parameter(&mut i64 x) {
+    Shared s = { .a = x, .b = x };
+    return *s.a + *s.b;
+}
+
 i64 literals() {
     i64 a = 0;
     i64 b = 0;
@@ -92,6 +131,8 @@ i64 walk() {
 }
 
 i32 main() {
+    i64 two = 2;
     @println("{} {} {} {} {}", views(), fields(), repointed(), literals(), walk());
+    @println("{} {} {}", repointed_behind(), shared(), shared_parameter(&mut two));
     return 0;
 }

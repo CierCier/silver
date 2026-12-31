@@ -157,6 +157,9 @@ pub(super) struct Index<'a> {
     pub(super) facts: Facts,
     members: FxHashMap<String, Members>,
     callables: FxHashMap<CallableIdentity, Callable<'a>>,
+    /// The parameters of each free function, and of each instance of a generic one,
+    /// by its symbol. Those of an overloaded name are left out.
+    functions: FxHashMap<&'a str, &'a [ast::Parameter]>,
     imported: &'a [Imported],
     methods: FxHashMap<String, FxHashMap<&'a str, Vec<Callable<'a>>>>,
     trait_methods: FxHashMap<&'a str, Vec<Callable<'a>>>,
@@ -224,6 +227,7 @@ impl<'a> Index<'a> {
             facts,
             members,
             callables: FxHashMap::default(),
+            functions: FxHashMap::default(),
             imported,
             methods: FxHashMap::default(),
             trait_methods: FxHashMap::default(),
@@ -240,6 +244,11 @@ impl<'a> Index<'a> {
             callable_bounds: RefCell::default(),
         };
         for item in &program.items {
+            if let ast::ItemKind::Function(function) = &item.kind {
+                // Overloads share a name, so it says nothing about either.
+                let known = index.functions.entry(&function.name.name);
+                known.and_modify(|known| *known = &[]).or_insert(&function.parameters);
+            }
             index.add_item(item);
         }
         for method in imported {
@@ -396,6 +405,13 @@ impl<'a> Index<'a> {
                 published: None,
                 generics: [None, None],
             });
+    }
+
+    /// The parameter types that the function called `name` declares. Those of a
+    /// generic instance have its type arguments.
+    pub(super) fn declared_parameters(&self, name: &str) -> Vec<Type> {
+        let parameters = self.functions.get(name).copied().unwrap_or_default();
+        parameters.iter().map(|parameter| Type::from_ast(&parameter.param_type)).collect()
     }
 
     /// The function that `call` runs, when it is declared here or in a module.
