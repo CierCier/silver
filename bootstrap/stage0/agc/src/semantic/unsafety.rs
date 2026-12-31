@@ -178,6 +178,11 @@ fn cast_message(operand: &ast::Expression, target: &ast::Type) -> Option<String>
     }
 }
 
+/// Whether `expression` is `T(value)` between a pointer and an address.
+fn is_address_cast(expression: &ast::Expression) -> bool {
+    matches!(expression.ty.numeric_cast.borrow().as_deref(), Some(ast::NumericCast::Address))
+}
+
 /// Whether `expression` makes a pointer out of an integer or reinterprets one.
 fn forges(expression: &ast::Expression, forged: &FxHashSet<&str>) -> bool {
     match expression.kind.as_ref() {
@@ -185,6 +190,11 @@ fn forges(expression: &ast::Expression, forged: &FxHashSet<&str>) -> bool {
         ExpressionKind::Cast { expression: operand, target_type } => {
             is_pointer(target_type) && cast_message(operand, target_type).is_some()
                 || forges(operand, forged)
+        }
+        ExpressionKind::Call { arguments, .. } if is_address_cast(expression) => {
+            let target = expression.ty.get();
+            target.is_some_and(|ty| is_pointer(&ty) && cast_message(&arguments[0], &ty).is_some())
+                || forges(&arguments[0], forged)
         }
         ExpressionKind::Binary { left, right, .. } => forges(left, forged) || forges(right, forged),
         ExpressionKind::Ternary { then_expr, else_expr, .. } => {
@@ -318,6 +328,12 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                 "drop_in_place" => site(msg::UNSAFE_DROP_IN_PLACE.to_string(), expression),
                 _ => {}
             },
+            ExpressionKind::Call { arguments, .. } if is_address_cast(expression) => {
+                let target = expression.ty.get();
+                if let Some(message) = target.and_then(|ty| cast_message(&arguments[0], &ty)) {
+                    site(message, &arguments[0]);
+                }
+            }
             ExpressionKind::Call { function, arguments } => {
                 self.program.call(expression, function, arguments, scope, &mut self.scan);
             }

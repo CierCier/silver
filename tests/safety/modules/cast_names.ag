@@ -1,0 +1,2 @@
+// Helper module for `numeric_cast_targets_ok.ag`: not a case on its own.
+type Count = i64;

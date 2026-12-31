@@ -505,6 +505,7 @@ impl<'a> Checker<'a> {
                 E::FieldAccess { object, .. } | E::Index { object, .. } => object,
                 E::Unary { operand, .. } => operand,
                 E::Cast { expression, .. } => expression,
+                E::Call { arguments, .. } if is_value_cast(root) => &arguments[0],
                 _ => break,
             };
         }
@@ -667,6 +668,9 @@ impl<'a> Checker<'a> {
         match expression.kind.as_ref() {
             E::Identifier(name) => return self.find(&name.name).into_iter().collect(),
             E::Cast { expression, .. } | E::Move(expression) => return self.expression(expression),
+            E::Call { arguments, .. } if is_value_cast(expression) => {
+                return self.expression(&arguments[0]);
+            }
             E::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
                 if is_pointer(operand) {
                     self.access(operand, span);
@@ -882,8 +886,18 @@ fn is_one_of(callee: &str, names: &[&str]) -> bool {
 fn uncast(expression: &Expression) -> &Expression {
     match expression.kind.as_ref() {
         E::Cast { expression, .. } | E::Move(expression) => uncast(expression),
+        E::Call { arguments, .. } if is_value_cast(expression) => uncast(&arguments[0]),
         _ => expression,
     }
+}
+
+/// Whether `expression` is a `T(value)` that keeps its operand's address, as
+/// `(T)value` does.
+fn is_value_cast(expression: &Expression) -> bool {
+    matches!(
+        expression.ty.numeric_cast.borrow().as_deref(),
+        Some(ast::NumericCast::Direct | ast::NumericCast::Address)
+    )
 }
 
 fn is_pointer(expression: &Expression) -> bool {
@@ -940,6 +954,19 @@ mod tests {
     fn assert_finds(kind: &str, body: &str) {
         let found = findings(body);
         assert!(found.len() == 1 && found[0].starts_with(kind), "{body}: {found:?}");
+    }
+
+    #[test]
+    fn a_call_cast_keeps_the_pointer_it_converts() {
+        let raw = "type Raw = i32*;\n";
+        assert_finds(
+            "double-free",
+            &format!("{raw}void f() {{ i32* p = malloc(4); free(Raw(p)); free(Raw(p)); }}"),
+        );
+        assert_finds(
+            "stack-escape",
+            &format!("{raw}i32* f() {{ i32 local = 3; return Raw(&local); }}"),
+        );
     }
 
     #[test]

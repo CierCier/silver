@@ -1,0 +1,9 @@
+// safety: compile-pass
+// warning: unsafe operation: casts `i64` to `i64(i64)` through a function type
+//
+// The call form of a cast is as unsafe as what it does (`safe.ops`).
+type Unary = i64(i64);
+
+i64 apply(i64 address) { return Unary(address)(1); }
+
+i32 main() { return apply(0) == 0 ? 0 : 1; }

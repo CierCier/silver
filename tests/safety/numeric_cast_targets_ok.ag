@@ -1,0 +1,23 @@
+// safety: run-pass
+import modules.cast_names;
+
+struct Tagged<T> { T value; }
+impl Tagged<i64> {
+    cast Tagged<u64>(Tagged<i64> self) { return { .value = u64.same_bits(self.value) + 1 }; }
+}
+
+struct Filled<const u8 BYTE> { i64 size; }
+
+// The imported type `Count` does not take the calls of this function.
+i64 Count(i64 x) { return x + 1; }
+
+i32 main() {
+    Tagged<i64> tagged = { .value = 4 };
+    Tagged<u64> other = Tagged<u64>(tagged);
+    if (other.value != 5) { return 1; }
+    Filled<u8('-')> dashes = { .size = 3 };
+    Filled<45> same = dashes;
+    if (same.size != 3) { return 2; }
+    if (Count(7) != 8) { return 3; }
+    return 0;
+}

@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: a `i64(&i64)` has no single address, because it takes or returns a reference
+type Read = i64(&i64);
+i64 read(&i64 value) { return *value; }
+i32 main() {
+    i64 address = i64(read);
+    Read again = Read(address);
+    i64 n = 1;
+    return i32.low_bits(again(&n));
+}
