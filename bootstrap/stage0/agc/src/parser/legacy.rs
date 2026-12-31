@@ -67,6 +67,13 @@ impl Parser<'_> {
         Err(ParseError { message: retired::let_list(names.trim_end()), span: self.here() })
     }
 
+    /// `&str` as a declared type, which read as `[u8]`. A type is tried, not
+    /// required, so the error waits in `type_error` for the item to fail.
+    pub(super) fn retired_str_view<T>(&mut self, span: crate::lexer::Span) -> Option<T> {
+        self.type_error = Some(ParseError { message: retired::STR_VIEW.to_string(), span });
+        None
+    }
+
     /// `(move T x) => ...`, at the `move`: a parameter takes its argument by
     /// value without it.
     pub(super) fn retired_move_parameter<T>(&self) -> Result<T, ParseError> {

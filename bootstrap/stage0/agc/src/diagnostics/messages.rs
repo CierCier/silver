@@ -21,6 +21,8 @@ pub mod retired {
     }
 
     pub const MOVE_PARAMETER: &str = "a lambda parameter takes its argument by value as written: `(T x) =>`, not `(move T x) =>`; the caller writes `move`";
+    pub const STR_VIEW: &str =
+        "`&str` is not a type: write `[u8]` for a view of the bytes, or `str`";
     pub const SLICE_STEP: &str = "a slice takes a start and an end, `a[start:end]`, and no step: use `.iter().step_by(n)` to skip elements";
     pub const BREAK_VALUE: &str = "a loop yields no value, so `break` takes none: assign the value to a variable declared before the loop, then `break;`";
     pub const INCREMENT: &str = "`++` was removed: write `x += 1`";

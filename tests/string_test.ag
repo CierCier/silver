@@ -21,7 +21,7 @@ i64 whitespace_token_count(str text) {
     return n;
 }
 
-u8 first_byte(&str text) {
+u8 first_byte([u8] text) {
     return text[0];
 }
 

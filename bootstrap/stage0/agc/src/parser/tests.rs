@@ -672,6 +672,8 @@ fn retired_forms_name_their_replacement() {
             retired::MOVE_PARAMETER.to_string(),
             "move",
         ),
+        ("u8 f(&str s) { return s[0]; }", retired::STR_VIEW.to_string(), "&str"),
+        ("void f(str s) { &str held = &s; }", retired::STR_VIEW.to_string(), "&str"),
         ("static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
         ("const static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
         ("static i64 f() { return 0; }", retired::STATIC_ITEM.to_string(), "static"),

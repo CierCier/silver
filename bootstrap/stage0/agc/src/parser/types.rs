@@ -6,8 +6,7 @@ use super::cursor::{Parser, expr, ident};
 use crate::diagnostics::messages as msg;
 use crate::lexer::{Span, Token};
 
-/// Where a type is written. Expressions read `[T]` as a tuple and have no
-/// `&str` slices; a cast is a declaration type without the slices.
+/// Where a type is written. Expressions read `[T]` as a tuple.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Grammar {
     Declaration,
@@ -216,9 +215,7 @@ impl<'t> Parser<'t> {
         let span = self.span_from(start);
         if grammar == Grammar::Declaration && !is_mutable {
             if matches!(*inner.kind, TypeKind::Primitive(ast::PrimitiveType::Str)) {
-                let element_type = ty_of(TypeKind::Primitive(ast::PrimitiveType::U8), inner.span);
-                let slice = ast::SliceType { element_type: Box::new(element_type) };
-                return Some(ty_of(TypeKind::Slice(Box::new(slice)), span));
+                return self.retired_str_view(span);
             }
             if matches!(*inner.kind, TypeKind::Slice(_)) {
                 return Some(inner);

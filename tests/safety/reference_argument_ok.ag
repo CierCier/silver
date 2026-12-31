@@ -43,7 +43,7 @@ i32 main() {
     if (second(slices) != 20) { return 11; }
     if (sum_pair([1, 2]) != 3) { return 12; }
     str word = "hello";
-    &str held = &word;
+    [u8] held = &word;
     if (length(held) != 5 || length(&word) != 5) { return 10; }
     if (length(word) != 5 || length("hi") != 2 || length(String.from_str("hey")) != 3) { return 7; }
 
