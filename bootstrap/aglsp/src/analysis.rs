@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use agc::diagnostics::{Diagnostic, Severity};
+use agc::diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use agc::frontend::{self, Facts, FrontendOptions, Placement, Tooling, UnsafeScope};
 use agc::module_loader::ModuleLoader;
 use agc::semantic::linter::WarningConfig;
@@ -22,6 +22,7 @@ pub struct Location {
 
 #[derive(Debug, Clone)]
 pub struct Problem {
+    pub code: Option<DiagnosticCode>,
     pub location: Location,
     pub message: String,
     pub is_warning: bool,
@@ -110,6 +111,7 @@ fn translate(path: &Path, unit: Unit, links: &FxHashMap<PathBuf, PathBuf>) -> An
         .diagnostics
         .iter()
         .map(|diagnostic| Problem {
+            code: diagnostic.code.clone(),
             location: diagnostic
                 .span
                 .and_then(|span| location(span.file, (span.start, span.end)))

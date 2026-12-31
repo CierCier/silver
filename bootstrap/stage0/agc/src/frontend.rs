@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::attributes::collect_program_link_libraries;
-use crate::diagnostics::{Diagnostic, Severity, messages as msg};
+use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity, messages as msg};
 use crate::module_artifact::{
     ModuleArtifact, ModuleCodeArtifacts, TraitDefaults, hash_source_text, published_templates,
 };
@@ -368,8 +368,9 @@ impl Frontend {
                 return Err(declaration_errors);
             }
         }
-        semantic::kernels::lower(&mut self.program, &self.sources)
-            .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
+        semantic::kernels::lower(&mut self.program, &self.sources).map_err(|error| {
+            vec![Diagnostic::error(error.span, error.message).with_code(error.code)]
+        })?;
 
         let layout = loader.build.target.layout;
         let const_generics = semantic::const_generics::lower(
@@ -379,7 +380,9 @@ impl Frontend {
             &self.sources,
             self.file,
         )
-        .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
+        .map_err(|error| {
+            vec![Diagnostic::error(error.span, error.message).with_code(error.code)]
+        })?;
         // A module carries its public templates; one that needs a private
         // template would fail in every importer.
         if options.module {
@@ -387,7 +390,7 @@ impl Frontend {
                 const_generics
                     .private_uses
                     .into_iter()
-                    .map(|error| Diagnostic::error(error.span, error.message))
+                    .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
                     .collect(),
             )?;
         }
@@ -447,11 +450,12 @@ impl Frontend {
             &const_reads,
         );
         self.diagnostics.extend(warnings.into_iter().map(|warning| {
-            if options.warnings.warnings_as_errors {
+            let diagnostic = if options.warnings.warnings_as_errors {
                 Diagnostic::error(warning.span, warning.message)
             } else {
                 Diagnostic::warning(warning.span, warning.message)
-            }
+            };
+            diagnostic.with_code(warning.code)
         }));
         if options.warnings.unsafe_operations {
             self.report_unsafety(&options.warnings);
@@ -480,7 +484,11 @@ impl Frontend {
                 Diagnostic::warning(warning.span, warning.message)
             };
             let note = msg::note_unsafe_scope(&warning.function);
-            self.diagnostics.push(diagnostic.with_note(Some(warning.scope), Some(note)));
+            self.diagnostics.push(
+                diagnostic
+                    .with_code(DiagnosticCode::UnsafeOperation)
+                    .with_note(Some(warning.scope), Some(note)),
+            );
         }
     }
 
@@ -559,7 +567,7 @@ impl Frontend {
         ensure_none(
             errors
                 .into_iter()
-                .map(|error| Diagnostic::error(error.span, error.message))
+                .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
                 .chain(display_errors)
                 .collect(),
         )
@@ -604,7 +612,10 @@ impl Frontend {
         let errors = analyzer.analyze_program(&self.program);
         profiler::end_phase("semantic");
         ensure_none(
-            errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
+            errors
+                .into_iter()
+                .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
+                .collect(),
         )
     }
 
@@ -648,7 +659,10 @@ impl Frontend {
         // Request bodies were cloned before these rewrites.
         semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, program);
         ensure_none(
-            errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
+            errors
+                .into_iter()
+                .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
+                .collect(),
         )?;
         profiler::end_phase("type check");
 
@@ -780,6 +794,7 @@ impl Frontend {
                 .into_iter()
                 .map(|error| {
                     Diagnostic::error(error.span, error.message)
+                        .with_code(error.code)
                         .with_note(error.note_span, error.note_message)
                 })
                 .collect(),

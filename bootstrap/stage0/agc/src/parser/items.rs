@@ -8,8 +8,6 @@ use crate::attributes;
 use crate::diagnostics::messages as msg;
 use crate::lexer::{LexToken, Span, Token};
 
-const MUT_QUALIFIER: &str = "`mut` is not a declaration qualifier; variables are mutable by default, use `const` for immutable values";
-
 /// Declaration qualifiers. Like `const`, they qualify the declaration, not the type.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Qualifiers {
@@ -172,7 +170,7 @@ impl<'t> Parser<'t> {
             return Ok(None);
         }
         let kind = match self.peek() {
-            Some(Token::Mut) => return self.error(MUT_QUALIFIER),
+            Some(Token::Mut) => return self.error(msg::mut_qualifier()),
             Some(Token::If) => ast::ItemKind::CfgIf(self.nested(Self::cfg_if)?),
             Some(Token::Import) => ast::ItemKind::Import(self.import()?),
             Some(Token::Extern) => self.extern_item()?,
@@ -199,14 +197,14 @@ impl<'t> Parser<'t> {
         };
         let is_function = self.looks_like_function();
         if !declares && !(is_function && matches!(self.peek(), Some(Token::Identifier(_)))) {
-            return self.error("expected a declaration");
+            return self.error(msg::expected_declaration());
         }
         if !is_function {
             return Ok(ast::ItemKind::GlobalVariable(self.global()?));
         }
         match self.tokens[start].kind {
-            Token::Static => self.error("static functions are not supported"),
-            Token::Volatile => self.error("volatile functions are not supported"),
+            Token::Static => self.error(msg::static_functions_are_not_supported()),
+            Token::Volatile => self.error(msg::volatile_functions_are_not_supported()),
             _ => Ok(ast::ItemKind::Function(self.function()?)),
         }
     }
@@ -255,23 +253,23 @@ impl<'t> Parser<'t> {
         while self.at(&Token::Hash) && self.nth(2).is_some() {
             self.pos += 1;
             if !self.at(&Token::LeftBracket) {
-                return self.error("expected '[' after '#'");
+                return self.error(msg::expected_open_bracket_after_hash());
             }
-            let close = self.bracket(&Token::LeftBracket, "unterminated attribute list")?;
+            let close = self.bracket(&Token::LeftBracket, msg::unterminated_attribute_list())?;
             self.inside(close, |p| {
                 while !p.eof() {
                     // `#[volatile]` is spelled with the qualifier keyword.
                     let name = match p.peek() {
                         Some(Token::Identifier(name)) => name.clone(),
                         Some(Token::Volatile) => "volatile".to_string(),
-                        _ => return p.error("expected attribute name"),
+                        _ => return p.error(msg::expected_attribute_name()),
                     };
                     let span = p.here();
                     p.pos += 1;
                     let mut args = Vec::new();
                     if p.at(&Token::LeftParen) {
                         let close =
-                            p.bracket(&Token::LeftParen, "unterminated attribute arguments")?;
+                            p.bracket(&Token::LeftParen, msg::unterminated_attribute_arguments())?;
                         args = p.inside(close, Self::attribute_args)?;
                     }
                     let end = p.prev().end;
@@ -294,9 +292,11 @@ impl<'t> Parser<'t> {
             args.push(match token {
                 Token::Identifier(_) => {
                     // Dotted path: `cpu.sse41`.
-                    let mut path = vec![self.ident("expected identifier")?];
+                    let mut path = vec![self.ident(msg::expected_identifier())?];
                     while self.eat(&Token::Dot) {
-                        path.push(self.ident("expected identifier after '.' in attribute path")?);
+                        path.push(
+                            self.ident(msg::expected_identifier_after_dot_in_attribute_path())?,
+                        );
                     }
                     match <[_; 1]>::try_from(path) {
                         Ok([name]) => ast::AttributeArg::Identifier(name),
@@ -312,11 +312,11 @@ impl<'t> Parser<'t> {
                         self.pos += 1;
                         ast::AttributeArg::Literal(literal)
                     }
-                    _ => return self.error("invalid attribute argument"),
+                    _ => return self.error(msg::invalid_attribute_argument()),
                 },
             });
             if !self.eof() {
-                self.expect(&Token::Comma, "expected ',' between attribute arguments")?;
+                self.expect(&Token::Comma, msg::expected_comma_between_attribute_arguments())?;
             }
         }
         Ok(args)
@@ -327,13 +327,13 @@ impl<'t> Parser<'t> {
         let start = self.pos;
         self.pos += 1;
         if !self.at(&Token::LeftParen) {
-            return self.error_at(self.tokens[start].span, "expected '(' after top-level 'if'");
+            return self.error_at(self.tokens[start].span, msg::expected_top_level_if_paren());
         }
-        let condition = self.parenthesized("unterminated top-level if condition")?;
+        let condition = self.parenthesized(msg::unterminated_top_level_if_condition())?;
         if !self.at(&Token::LeftBrace) {
-            return self.error("expected '{' after top-level if condition");
+            return self.error(msg::expected_open_brace_after_top_level_if_condition());
         }
-        let then_items = self.cfg_block("unterminated top-level if block")?;
+        let then_items = self.cfg_block(msg::unterminated_top_level_if_block())?;
         let mut else_items = Vec::new();
         if self.eat(&Token::Else) {
             if self.at(&Token::If) {
@@ -346,9 +346,9 @@ impl<'t> Parser<'t> {
                     attributes: Vec::new(),
                 });
             } else if self.at(&Token::LeftBrace) {
-                else_items = self.cfg_block("unterminated top-level else block")?;
+                else_items = self.cfg_block(msg::unterminated_top_level_else_block())?;
             } else {
-                return self.error("expected '{' or 'if' after 'else'");
+                return self.error(msg::expected_open_brace_or_if_after_else());
             }
         }
         Ok(ast::CfgIfItem { condition, then_items, else_items, span: self.span_from(start) })
@@ -373,43 +373,37 @@ impl<'t> Parser<'t> {
     /// `import a.b;` or `import a.b { name, other as alias };`.
     fn import(&mut self) -> Result<ast::ImportItem, ParseError> {
         self.pos += 1;
-        let mut path = vec![self.ident("invalid import path segment")?];
+        let mut path = vec![self.ident(msg::invalid_import_path_segment())?];
         while self.eat(&Token::Dot) {
-            path.push(self.ident("invalid import path segment")?);
+            path.push(self.ident(msg::invalid_import_path_segment())?);
         }
         // A module alias has no meaning to the compiler, but editors rewrite the
         // path of `import a as b;`, so it must parse.
         if self.eat(&Token::As) {
-            self.ident("expected a name after 'as'")?;
+            self.ident(msg::expected_alias_name())?;
         }
         if !self.at(&Token::LeftBrace) {
-            self.expect(&Token::Semicolon, "expected ';' after import path")?;
+            self.expect(&Token::Semicolon, msg::expected_semicolon_after_import_path())?;
             return Ok(ast::ImportItem { path, selection: None });
         }
-        let close =
-            self.bracket(&Token::LeftBrace, "expected '}' to close the selective import list")?;
+        let close = self.bracket(&Token::LeftBrace, msg::expected_selective_import_close())?;
         let selection = self.inside(close, Self::import_selection)?;
-        self.expect(&Token::Semicolon, "unexpected tokens after the selective import list")?;
+        self.expect(&Token::Semicolon, msg::unexpected_tokens_after_the_selective_import_list())?;
         Ok(ast::ImportItem { path, selection: Some(selection) })
     }
 
     fn import_selection(&mut self) -> Result<Vec<ast::ImportedName>, ParseError> {
         if self.eof() {
-            return self.error(
-                "selective import list cannot be empty; use `import <module>;` for all items",
-            );
+            return self.error(msg::selective_import_list_cannot_be_empty());
         }
         let names = self.list(&Token::RightBrace, |p| {
-            let name = p.ident("expected an item name in the selective import list")?;
-            let local_name = if p.eat(&Token::As) {
-                p.ident("expected a name after 'as'")?
-            } else {
-                name.clone()
-            };
+            let name = p.ident(msg::expected_selective_import_name())?;
+            let local_name =
+                if p.eat(&Token::As) { p.ident(msg::expected_alias_name())? } else { name.clone() };
             Ok(ast::ImportedName { name, local_name })
         })?;
         if !self.eof() {
-            return self.error("expected ',' or '}' in the selective import list");
+            return self.error(msg::expected_selective_import_separator());
         }
         Ok(names)
     }
@@ -429,12 +423,7 @@ impl<'t> Parser<'t> {
             "cdecl" => Ok(ast::ExternLinkage::Cdecl),
             "stdcall" => Ok(ast::ExternLinkage::Stdcall),
             "fastcall" => Ok(ast::ExternLinkage::Fastcall),
-            _ => self.error_at(
-                span,
-                format!(
-                    "unknown extern ABI '{abi}'; expected \"C\", \"system\", \"cdecl\", \"stdcall\", \"fastcall\", \"Rust\" or \"Silver\""
-                ),
-            ),
+            _ => self.error_at(span, msg::unknown_extern_abi(&abi)),
         }
     }
 
@@ -446,14 +435,14 @@ impl<'t> Parser<'t> {
             // The item carries the attributes of a lone declaration.
             return self.extern_member(linkage, Vec::new());
         }
-        let close = self.bracket(&Token::LeftBrace, "unterminated extern block")?;
+        let close = self.bracket(&Token::LeftBrace, msg::unterminated_extern_block())?;
         let mut block =
             ast::ExternBlockItem { linkage, functions: Vec::new(), variables: Vec::new() };
         self.inside(close, |p| {
             while !p.eof() {
                 let attributes = p.attributes()?;
                 if p.terminator().is_none() {
-                    return p.error("unterminated extern block declaration");
+                    return p.error(msg::unterminated_extern_block_declaration());
                 }
                 match p.extern_member(block.linkage, attributes)? {
                     ast::ItemKind::ExternFunction(function) => block.functions.push(function),
@@ -471,8 +460,8 @@ impl<'t> Parser<'t> {
         linkage: ast::ExternLinkage,
         attributes: Vec<ast::Attribute>,
     ) -> Result<ast::ItemKind, ParseError> {
-        let ty = self.require_ty("invalid extern declaration type")?;
-        let name = self.ident("expected extern declaration name")?;
+        let ty = self.require_ty(msg::invalid_extern_declaration_type())?;
+        let name = self.ident(msg::expected_extern_declaration_name())?;
         if self.eat(&Token::Semicolon) {
             return Ok(ast::ItemKind::ExternVariable(ast::ExternVariableItem {
                 name,
@@ -480,7 +469,7 @@ impl<'t> Parser<'t> {
                 linkage,
             }));
         }
-        self.expect(&Token::LeftParen, "expected '(' or ';' after extern declaration name")?;
+        self.expect(&Token::LeftParen, msg::expected_extern_parameters_or_semicolon())?;
         let mut parameters: Vec<ast::Parameter> = Vec::new();
         let mut is_variadic = false;
         while !self.eof() && !self.eat(&Token::RightParen) {
@@ -490,10 +479,10 @@ impl<'t> Parser<'t> {
             }
             let first = self.here();
             let is_mutable = !self.at(&Token::Const);
-            let param_type = self.require_ty("invalid extern parameter type")?;
+            let param_type = self.require_ty(msg::invalid_extern_parameter_type())?;
             let (name, end) = match self.peek() {
                 Some(Token::Identifier(_)) => {
-                    let name = self.ident("expected parameter name")?;
+                    let name = self.ident(msg::expected_parameter_name())?;
                     let end = name.span.end;
                     (name, end)
                 }
@@ -512,7 +501,7 @@ impl<'t> Parser<'t> {
             });
             self.eat(&Token::Comma);
         }
-        self.expect(&Token::Semicolon, "expected ';' after extern declaration")?;
+        self.expect(&Token::Semicolon, msg::expected_semicolon_after_extern_declaration())?;
         Ok(ast::ItemKind::ExternFunction(ast::ExternFunctionItem {
             name,
             signature: ast::FunctionSignature { parameters, return_type: Some(ty), is_variadic },
@@ -527,19 +516,19 @@ impl<'t> Parser<'t> {
             return Ok(false);
         }
         if !self.at(&Token::RightParen) {
-            return self.error_at(self.prev(), "variadic marker must be last parameter");
+            return self.error_at(self.prev(), msg::variadic_marker_must_be_last_parameter());
         }
         Ok(true)
     }
 
     fn struct_item(&mut self) -> Result<ast::StructItem, ParseError> {
         self.pos += 1;
-        let name = self.ident("expected struct identifier")?;
+        let name = self.ident(msg::expected_struct_identifier())?;
         let generics = self.header()?;
         if !self.at(&Token::LeftBrace) {
-            return self.error("expected '{' after struct name");
+            return self.error(msg::expected_open_brace_after_struct_name());
         }
-        let close = self.bracket(&Token::LeftBrace, "unterminated struct body")?;
+        let close = self.bracket(&Token::LeftBrace, msg::unterminated_struct_body())?;
         let mut fields = Vec::new();
         self.inside(close, |p| {
             while !p.eof() {
@@ -547,7 +536,7 @@ impl<'t> Parser<'t> {
                 let semicolon =
                     (p.pos..p.end).find(|&index| p.tokens[index].kind == Token::Semicolon);
                 let Some(semicolon) = semicolon else {
-                    return p.error("expected ';' after struct field");
+                    return p.error(msg::expected_semicolon_after_struct_field());
                 };
                 for field in p.within(semicolon, |p| p.declarators(false, true))? {
                     fields.push(ast::Field {
@@ -571,15 +560,15 @@ impl<'t> Parser<'t> {
         while let Some(Token::StringLiteral(text)) = self.peek() {
             for pair in text.split_whitespace() {
                 let Some((key, value)) = pair.split_once(':') else {
-                    return self.error(format!("tag entry `{pair}` must be a key:value pair"));
+                    return self.error(msg::malformed_tag(pair));
                 };
                 let is_key = key.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
                     && key.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
                 if !is_key || value.is_empty() || value.contains(':') {
-                    return self.error(format!("invalid tag entry `{pair}`; expected key:value"));
+                    return self.error(msg::invalid_tag_entry(pair));
                 }
                 if tags.insert(key.to_string(), value.to_string()).is_some() {
-                    return self.error(format!("duplicate tag key `{key}`"));
+                    return self.error(msg::duplicate_tag_key(key));
                 }
             }
             self.pos += 1;
@@ -594,25 +583,25 @@ impl<'t> Parser<'t> {
         allow_tags: bool,
     ) -> Result<Vec<Declarator>, ParseError> {
         if self.at(&Token::Mut) {
-            return self.error(MUT_QUALIFIER);
+            return self.error(msg::mut_qualifier());
         }
-        let base = self.require_ty("expected declaration type")?;
+        let base = self.require_ty(msg::expected_declaration_type())?;
         let height = self.type_height;
         let mut declarators = Vec::new();
         loop {
-            let name = self.ident("expected declaration name")?;
+            let name = self.ident(msg::expected_declaration_name())?;
             let ty = self.declared_array(base.clone(), height)?;
             let tags = if allow_tags { self.tags()? } else { Default::default() };
             let mut end = self.prev().end;
             let mut initializer = None;
             if self.at(&Token::Assign) {
                 if !allow_initializers {
-                    return self.error("initializer is not allowed in this declaration");
+                    return self.error(msg::initializer_is_not_allowed_in_this_declaration());
                 }
                 let assign = self.here();
                 self.pos += 1;
                 if self.eof() || self.at(&Token::Comma) {
-                    return self.error_at(assign, "expected initializer expression");
+                    return self.error_at(assign, msg::expected_initializer_expression());
                 }
                 let value = self.expression()?;
                 end = value.span.end;
@@ -628,9 +617,9 @@ impl<'t> Parser<'t> {
             if self.eof() {
                 return Ok(declarators);
             }
-            self.expect(&Token::Comma, "expected ',' or end of declaration")?;
+            self.expect(&Token::Comma, msg::expected_comma_or_end_of_declaration())?;
             if self.eof() {
-                return self.error_at(self.prev(), "expected declaration name after ','");
+                return self.error_at(self.prev(), msg::expected_declaration_name_after_comma());
             }
         }
     }
@@ -638,12 +627,12 @@ impl<'t> Parser<'t> {
     fn global(&mut self) -> Result<ast::GlobalVariableItem, ParseError> {
         let start = self.pos;
         let Some(qualifiers) = self.qualifiers() else {
-            return self.error("duplicate declaration qualifier");
+            return self.error(msg::duplicate_declaration_qualifier());
         };
-        self.through_semicolon("expected a function, or a global variable ending in ';'", |p| {
-            let mut var_type = p.require_ty("expected global variable type")?;
+        self.through_semicolon(msg::expected_function_or_global(), |p| {
+            let mut var_type = p.require_ty(msg::expected_global_variable_type())?;
             let height = p.type_height;
-            let name = p.ident("expected global variable name")?;
+            let name = p.ident(msg::expected_global_variable_name())?;
             let is_volatile = volatile_binding(&mut var_type, qualifiers.is_volatile);
             if p.at(&Token::LeftBracket) && p.nth(1).is_some() {
                 var_type = p.declared_array(var_type, height)?;
@@ -659,7 +648,7 @@ impl<'t> Parser<'t> {
             let initializer =
                 if p.eat(&Token::Assign) { Some(p.whole_expression()?) } else { None };
             if !p.eof() {
-                return p.error("unsupported global variable declaration syntax");
+                return p.error(msg::unsupported_global_variable_declaration_syntax());
             }
             Ok(ast::GlobalVariableItem {
                 name,
@@ -674,10 +663,10 @@ impl<'t> Parser<'t> {
 
     fn type_alias(&mut self) -> Result<ast::TypeAliasItem, ParseError> {
         self.pos += 1;
-        let name = self.ident("expected type alias identifier")?;
-        self.expect(&Token::Assign, "expected '=' in type alias")?;
-        let type_def = self.require_ty("expected type in type alias")?;
-        self.expect(&Token::Semicolon, "expected ';' after type alias")?;
+        let name = self.ident(msg::expected_type_alias_identifier())?;
+        self.expect(&Token::Assign, msg::expected_equals_in_type_alias())?;
+        let type_def = self.require_ty(msg::expected_type_in_type_alias())?;
+        self.expect(&Token::Semicolon, msg::expected_semicolon_after_type_alias())?;
         Ok(ast::TypeAliasItem { name, type_def })
     }
 
@@ -690,7 +679,7 @@ impl<'t> Parser<'t> {
             self.pos += 1;
             let mut seen = Vec::<String>::new();
             let params = self.list(&Token::RightBracket, |p| {
-                let name = p.ident("expected a type parameter name")?;
+                let name = p.ident(msg::expected_type_parameter_name())?;
                 if seen.iter().any(|prev| prev == &name.name) {
                     return p.error_at(name.span, msg::duplicate_generic_parameter(&name.name));
                 }
@@ -703,7 +692,10 @@ impl<'t> Parser<'t> {
                     span,
                 }))
             })?;
-            self.expect(&Token::RightBracket, "expected ']' after macro type parameters")?;
+            self.expect(
+                &Token::RightBracket,
+                msg::expected_close_bracket_after_macro_type_parameters(),
+            )?;
             let span = self.span_from(start);
             if params.is_empty() {
                 return self.error_at(span, msg::EMPTY_GENERIC_PARAM_LIST);
@@ -719,7 +711,7 @@ impl<'t> Parser<'t> {
             named.then_some(ty)
         });
         // Without a name either, the type's own error says more.
-        let name = self.ident("expected macro identifier")?;
+        let name = self.ident(msg::expected_macro_identifier())?;
         if return_type.is_none() {
             self.type_error = saved_type_error;
         }
@@ -728,7 +720,7 @@ impl<'t> Parser<'t> {
         }
         generics = self.finish_generics(generics)?;
         if !self.eat(&Token::LeftParen) {
-            return self.error_at(name.span, "expected '(' after macro name");
+            return self.error_at(name.span, msg::expected_open_paren_after_macro_name());
         }
         let mut parameters = Vec::new();
         let mut is_variadic = false;
@@ -737,19 +729,16 @@ impl<'t> Parser<'t> {
             is_variadic |= parameter.is_variadic;
             self.eat(&Token::Comma);
             if parameter.is_variadic && !self.at(&Token::RightParen) {
-                return self.error_at(
-                    parameter.name.span,
-                    "variadic parameter must be the last parameter",
-                );
+                return self.error_at(parameter.name.span, msg::variadic_parameter_must_be_last());
             }
             parameters.push(parameter);
         }
-        self.expect(&Token::RightParen, "unterminated macro parameter list")?;
+        self.expect(&Token::RightParen, msg::unterminated_macro_parameter_list())?;
         if !self.at(&Token::LeftBrace) {
-            return self.error("expected '{' for macro body");
+            return self.error(msg::expected_open_brace_for_macro_body());
         }
         let body = self.with_type_params(type_params(generics.as_ref()), |p| {
-            p.block("unterminated macro body")
+            p.block(msg::unterminated_macro_body())
         })?;
         Ok(ast::MacroDef { name, generics, is_variadic, parameters, return_type, body })
     }
@@ -765,7 +754,7 @@ impl<'t> Parser<'t> {
                 matches!(p.peek(), Some(Token::Identifier(_))).then_some((ty, variadic))
             });
         }
-        let name = self.ident("expected parameter identifier")?;
+        let name = self.ident(msg::expected_parameter_identifier())?;
         let untyped = || {
             let kind = Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Void));
             (ast::Type { kind, span: name.span }, is_variadic)
@@ -778,25 +767,25 @@ impl<'t> Parser<'t> {
 
     fn enum_item(&mut self) -> Result<ast::EnumItem, ParseError> {
         self.pos += 1;
-        let name = self.ident("expected enum identifier")?;
+        let name = self.ident(msg::expected_enum_identifier())?;
         let generics = self.header()?;
         if !self.at(&Token::LeftBrace) {
-            return self.error("expected '{' after enum name");
+            return self.error(msg::expected_open_brace_after_enum_name());
         }
-        let close = self.bracket(&Token::LeftBrace, "unterminated enum body")?;
+        let close = self.bracket(&Token::LeftBrace, msg::unterminated_enum_body())?;
         let variants = self.members(close, Self::variant)?;
         Ok(ast::EnumItem { name, generics, variants })
     }
 
     fn variant(&mut self) -> Result<ast::EnumVariant, ParseError> {
-        let name = self.ident("expected enum variant identifier")?;
+        let name = self.ident(msg::expected_enum_variant_identifier())?;
         let data = if self.eat(&Token::LeftParen) {
             let mut fields = Vec::new();
             while !self.eat(&Token::RightParen) {
                 if self.eof() {
-                    return self.error("unterminated tuple variant");
+                    return self.error(msg::unterminated_tuple_variant());
                 }
-                fields.push(self.require_ty("invalid tuple variant field type")?);
+                fields.push(self.require_ty(msg::invalid_tuple_variant_field_type())?);
                 self.eat(&Token::Comma);
             }
             ast::EnumVariantData::Tuple(fields)
@@ -804,10 +793,10 @@ impl<'t> Parser<'t> {
             let mut fields = Vec::new();
             while !self.eat(&Token::RightBrace) {
                 if self.eof() {
-                    return self.error("unterminated struct variant");
+                    return self.error(msg::unterminated_struct_variant());
                 }
-                let field_type = self.require_ty("invalid struct variant field type")?;
-                let name = self.ident("expected identifier as field name")?;
+                let field_type = self.require_ty(msg::invalid_struct_variant_field_type())?;
+                let name = self.ident(msg::expected_identifier_as_field_name())?;
                 let tags = self.tags()?;
                 let span = field_type.span.extend_to(&self.prev());
                 fields.push(ast::Field {
@@ -825,7 +814,8 @@ impl<'t> Parser<'t> {
         };
         let discriminant = if self.eat(&Token::Assign) { Some(self.discriminant()?) } else { None };
         let display = self.display_tag()?;
-        let semicolon = self.expect(&Token::Semicolon, "expected ';' after enum variant")?;
+        let semicolon =
+            self.expect(&Token::Semicolon, msg::expected_semicolon_after_enum_variant())?;
         let span = name.span.with_end(semicolon.end);
         Ok(ast::EnumVariant { name, data, discriminant, display, span })
     }
@@ -849,7 +839,7 @@ impl<'t> Parser<'t> {
     fn discriminant(&mut self) -> Result<i128, ParseError> {
         let negative = self.eat(&Token::Minus);
         if !matches!(self.peek(), Some(Token::IntLiteral(_))) {
-            return self.error("enum discriminant must be an integer literal");
+            return self.error(msg::enum_discriminant_must_be_an_integer_literal());
         }
         // Integer tokens keep u128 bit patterns; enum tags are signed, so the
         // spelling is read again.
@@ -876,10 +866,10 @@ impl<'t> Parser<'t> {
 
     fn trait_item(&mut self) -> Result<ast::TraitItem, ParseError> {
         self.pos += 1;
-        let name = self.ident("expected trait identifier")?;
+        let name = self.ident(msg::expected_trait_identifier())?;
         let generics = self.trait_generics()?;
         if self.at(&Token::Colon) {
-            return self.error("supertraits are written `trait X = A + B`, not `trait X: A`");
+            return self.error(msg::supertrait_colon_form());
         }
         let mut super_traits = Vec::new();
         if self.eat(&Token::Assign) {
@@ -888,7 +878,7 @@ impl<'t> Parser<'t> {
                     self.peek(),
                     None | Some(Token::Plus | Token::LeftBrace | Token::Semicolon)
                 ) {
-                    return self.error("expected a supertrait after `=` in `trait X = A + B`");
+                    return self.error(msg::expected_supertrait());
                 }
                 let start = self.here();
                 super_traits.push(self.bound()?);
@@ -898,7 +888,7 @@ impl<'t> Parser<'t> {
                     Some(Token::Plus) => self.pos += 1,
                     None | Some(Token::LeftBrace | Token::Semicolon) => break,
                     Some(Token::Identifier(word)) if word == "where" => break,
-                    _ => return self.error_at(start, "invalid trait reference"),
+                    _ => return self.error_at(start, msg::invalid_trait_reference()),
                 }
             }
         }
@@ -907,9 +897,7 @@ impl<'t> Parser<'t> {
         // supertraits implements it.
         if self.at(&Token::Semicolon) {
             if super_traits.is_empty() {
-                return self.error(
-                    "a trait without a body is an alias and needs its traits: `trait X = A + B;`",
-                );
+                return self.error(msg::trait_alias_needs_traits());
             }
             self.pos += 1;
             return Ok(ast::TraitItem {
@@ -921,9 +909,9 @@ impl<'t> Parser<'t> {
             });
         }
         if !self.at(&Token::LeftBrace) {
-            return self.error("expected trait body");
+            return self.error(msg::expected_trait_body());
         }
-        let close = self.bracket(&Token::LeftBrace, "unterminated trait body")?;
+        let close = self.bracket(&Token::LeftBrace, msg::unterminated_trait_body())?;
         let items = self.with_type_params(type_params(generics.as_ref()), |p| {
             p.members(close, Self::trait_member)
         })?;
@@ -934,7 +922,7 @@ impl<'t> Parser<'t> {
     fn trait_member(&mut self) -> Result<ast::TraitItemKind, ParseError> {
         let start = self.pos;
         if self.eat(&Token::Type) {
-            let name = self.ident("expected associated type name")?;
+            let name = self.ident(msg::expected_associated_type_name())?;
             let mut bounds = Vec::new();
             if self.eat(&Token::Colon) {
                 loop {
@@ -945,11 +933,11 @@ impl<'t> Parser<'t> {
                 }
             }
             let default = if self.eat(&Token::Assign) {
-                Some(self.require_ty("invalid associated type default")?)
+                Some(self.require_ty(msg::invalid_associated_type_default())?)
             } else {
                 None
             };
-            self.expect(&Token::Semicolon, "expected ';' after associated type")?;
+            self.expect(&Token::Semicolon, msg::expected_semicolon_after_associated_type())?;
             let span = self.span_from(start);
             return Ok(ast::TraitItemKind::AssociatedType(ast::AssociatedType {
                 name,
@@ -959,13 +947,15 @@ impl<'t> Parser<'t> {
             }));
         }
         if matches!(self.peek(), Some(Token::Identifier(_))) && self.nth(1) == Some(&Token::Colon) {
-            let name = self.ident("expected associated function value name")?;
+            let name = self.ident(msg::expected_associated_function_value_name())?;
             self.pos += 1;
-            let ty = self.require_ty("invalid associated function value type")?;
-            self.expect(&Token::Semicolon, "expected ';' after associated function value")?;
+            let ty = self.require_ty(msg::invalid_associated_function_value_type())?;
+            self.expect(
+                &Token::Semicolon,
+                msg::expected_semicolon_after_associated_function_value(),
+            )?;
             let ast::TypeKind::Function(fn_type) = *ty.kind else {
-                return self
-                    .error_at(ty.span, "associated function value must have a function type");
+                return self.error_at(ty.span, msg::expected_associated_function_type());
             };
             let value = ast::AssociatedFunctionValue { name, fn_type, span: self.span_from(start) };
             return Ok(ast::TraitItemKind::AssociatedFunctionValue(value));
@@ -977,18 +967,18 @@ impl<'t> Parser<'t> {
             method.then_some(ty)
         });
         let Some(return_type) = return_type else {
-            return self.error("unsupported trait item");
+            return self.error(msg::unsupported_trait_item());
         };
-        let name = self.ident("expected trait method name")?;
+        let name = self.ident(msg::expected_trait_method_name())?;
         let generics = self.generics()?;
-        self.expect(&Token::LeftParen, "expected '(' after trait method name")?;
+        self.expect(&Token::LeftParen, msg::expected_open_paren_after_trait_method_name())?;
         let (parameters, _) = self.parameters(true)?;
         let generics = self.finish_generics(generics)?;
         let default_body = if self.eat(&Token::Semicolon) {
             None
         } else {
             let params = type_params(generics.as_ref());
-            Some(self.with_type_params(params, |p| p.block("unterminated trait method body"))?)
+            Some(self.with_type_params(params, |p| p.block(msg::unterminated_trait_method_body()))?)
         };
         Ok(ast::TraitItemKind::Function(ast::TraitFunction {
             name,
@@ -1021,20 +1011,20 @@ impl<'t> Parser<'t> {
             let is_mutable = !self.at(&Token::Const);
             let nested_reference = !in_trait && self.at(&Token::And);
             let param_type = self.require_ty(match (in_trait, nested_reference) {
-                (true, _) => "invalid trait method parameter type",
-                (false, true) => "a reference to a reference (`&&T`) is not supported",
-                (false, false) => "invalid parameter type",
+                (true, _) => msg::invalid_trait_method_parameter_type(),
+                (false, true) => msg::nested_reference(),
+                (false, false) => msg::invalid_parameter_type(),
             })?;
             let variadic = !in_trait && self.eat(&Token::DotDotDot);
             let name = self.ident(if in_trait {
-                "expected trait method parameter name"
+                msg::expected_trait_method_parameter_name()
             } else {
-                "expected parameter identifier"
+                msg::expected_parameter_identifier()
             })?;
             let span = param_type.span.extend_to(&name.span);
             self.eat(&Token::Comma);
             if variadic && !self.at(&Token::RightParen) {
-                return self.error_at(name.span, "variadic parameter must be the last parameter");
+                return self.error_at(name.span, msg::variadic_parameter_must_be_last());
             }
             parameters.push(ast::Parameter {
                 name,
@@ -1093,21 +1083,21 @@ impl<'t> Parser<'t> {
     }
 
     fn function(&mut self) -> Result<ast::FunctionItem, ParseError> {
-        let return_type = self.require_ty("invalid function return type")?;
-        let name = self.ident("expected function identifier")?;
+        let return_type = self.require_ty(msg::invalid_function_return_type())?;
+        let name = self.ident(msg::expected_function_identifier())?;
         let generics = self.generics()?;
         if !self.at(&Token::LeftParen) {
-            return self.error_at(name.span, "expected '(' after function name");
+            return self.error_at(name.span, msg::expected_open_paren_after_function_name());
         }
-        self.bracket(&Token::LeftParen, "unterminated function parameter list")?;
+        self.bracket(&Token::LeftParen, msg::unterminated_function_parameter_list())?;
         self.pos += 1;
         let (parameters, is_variadic) = self.parameters(false)?;
         let generics = self.finish_generics(generics)?;
         if !self.at(&Token::LeftBrace) {
-            return self.error("expected function block");
+            return self.error(msg::expected_function_block());
         }
         let body = self.with_type_params(type_params(generics.as_ref()), |p| {
-            p.block("unterminated function block")
+            p.block(msg::unterminated_function_block())
         })?;
         Ok(ast::FunctionItem {
             name,
@@ -1132,7 +1122,7 @@ impl<'t> Parser<'t> {
         let Some(body) =
             (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace)
         else {
-            return self.error_at(keyword, "expected impl body");
+            return self.error_at(keyword, msg::expected_impl_body());
         };
         let mut trait_ref = None;
         if let Some(index) = (self.pos..body).find(|&index| self.tokens[index].kind == Token::For) {
@@ -1140,18 +1130,18 @@ impl<'t> Parser<'t> {
             trait_ref = Some(self.within(index, |p| {
                 let trait_ref = p.trait_ref()?;
                 if !p.eof() {
-                    return p.error_at(start, "invalid trait reference");
+                    return p.error_at(start, msg::invalid_trait_reference());
                 }
                 Ok(trait_ref)
             })?);
             self.pos += 1;
         }
-        let self_type = self.require_ty("invalid impl self type")?;
+        let self_type = self.require_ty(msg::invalid_impl_self_type())?;
         let generics = self.finish_generics(generics)?;
         if !self.at(&Token::LeftBrace) {
-            return self.error("unexpected tokens before impl body");
+            return self.error(msg::unexpected_tokens_before_impl_body());
         }
-        let close = self.bracket(&Token::LeftBrace, "unterminated impl body")?;
+        let close = self.bracket(&Token::LeftBrace, msg::unterminated_impl_body())?;
         // Implicit parameters are decided now, from this file's types: a type
         // declared elsewhere must not steal a parameter's name.
         let mut implicit_type_params = Vec::new();
@@ -1173,10 +1163,10 @@ impl<'t> Parser<'t> {
             return Ok(ast::ImplItemKind::Cast(self.impl_cast(start)?));
         }
         if self.eat(&Token::Type) {
-            let name = self.ident("expected associated type name")?;
-            self.expect(&Token::Assign, "expected '=' for impl associated type")?;
-            let type_def = self.require_ty("invalid associated type value")?;
-            self.expect(&Token::Semicolon, "expected ';' after associated type")?;
+            let name = self.ident(msg::expected_associated_type_name())?;
+            self.expect(&Token::Assign, msg::expected_equals_for_impl_associated_type())?;
+            let type_def = self.require_ty(msg::invalid_associated_type_value())?;
+            self.expect(&Token::Semicolon, msg::expected_semicolon_after_associated_type())?;
             let span = self.span_from(start);
             return Ok(ast::ImplItemKind::AssociatedType(ast::ImplAssociatedType {
                 name,
@@ -1186,7 +1176,7 @@ impl<'t> Parser<'t> {
         }
         let attributes = self.attributes()?;
         if self.eof() {
-            return self.error_at(self.tokens[start].span, "invalid impl item");
+            return self.error_at(self.tokens[start].span, msg::invalid_impl_item());
         }
         let mut method = self.method(self_type)?;
         method.attributes = attributes;
@@ -1199,15 +1189,15 @@ impl<'t> Parser<'t> {
         let item_start = self.pos;
         // A method takes no `where` after its parameters; check the header's
         // shape before reading it as a function.
-        self.require_ty("invalid method return type")?;
-        self.ident("expected method identifier")?;
+        self.require_ty(msg::invalid_method_return_type())?;
+        self.ident(msg::expected_method_identifier())?;
         self.generics()?;
         if !self.at(&Token::LeftParen) {
-            return self.error("expected '(' after method name");
+            return self.error(msg::expected_open_paren_after_method_name());
         }
-        let close = self.bracket(&Token::LeftParen, "unterminated method parameter list")?;
+        let close = self.bracket(&Token::LeftParen, msg::unterminated_method_parameter_list())?;
         self.pos = close + 1;
-        self.bracket(&Token::LeftBrace, "unterminated method block")?;
+        self.bracket(&Token::LeftBrace, msg::unterminated_method_block())?;
         self.pos = item_start;
         let mut function = self.function()?;
         let method_kind = classify_impl_method(&function.parameters, self_type);
@@ -1242,11 +1232,11 @@ impl<'t> Parser<'t> {
     }
 
     fn impl_cast(&mut self, start: usize) -> Result<ast::ImplCast, ParseError> {
-        let target_type = self.require_ty("invalid cast target type")?;
+        let target_type = self.require_ty(msg::invalid_cast_target_type())?;
         if !self.at(&Token::LeftParen) {
-            return self.error("expected '(' after cast target type");
+            return self.error(msg::expected_open_paren_after_cast_target_type());
         }
-        let close = self.bracket(&Token::LeftParen, "unterminated cast parameter list")?;
+        let close = self.bracket(&Token::LeftParen, msg::unterminated_cast_parameter_list())?;
         self.pos += 1;
         let mut parameters = Vec::new();
         while self.pos < close {
@@ -1255,8 +1245,8 @@ impl<'t> Parser<'t> {
             }
             let first = self.here();
             let is_mutable = !self.at(&Token::Const);
-            let param_type = self.require_ty("invalid cast parameter type")?;
-            let name = self.ident("expected cast parameter name")?;
+            let param_type = self.require_ty(msg::invalid_cast_parameter_type())?;
+            let name = self.ident(msg::expected_cast_parameter_name())?;
             let span = first.extend_to(&name.span);
             parameters.push(ast::Parameter {
                 name,
@@ -1268,9 +1258,9 @@ impl<'t> Parser<'t> {
         }
         self.pos = close + 1;
         if !self.at(&Token::LeftBrace) {
-            return self.error("expected '{' after cast parameters");
+            return self.error(msg::expected_open_brace_after_cast_parameters());
         }
-        let body = self.block("unterminated cast body")?;
+        let body = self.block(msg::unterminated_cast_body())?;
         let span = self.tokens[start].span.with_end(self.prev().end);
         Ok(ast::ImplCast { target_type, parameters, body, span })
     }

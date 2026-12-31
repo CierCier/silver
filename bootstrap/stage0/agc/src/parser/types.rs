@@ -293,8 +293,7 @@ impl<'t> Parser<'t> {
             match self.generic_args(grammar) {
                 Ok(args) => Some(args),
                 Err(ArgsError::EmptySlot(span)) if !grammar.in_expression() => {
-                    let message =
-                        "expected a generic argument; empty slots are not allowed".to_string();
+                    let message = msg::expected_generic_argument().to_string();
                     self.type_error = Some(ParseError { message, span });
                     return None;
                 }
@@ -356,7 +355,7 @@ impl<'t> Parser<'t> {
     ) -> Result<Type, ParseError> {
         let bounds = self.nested(|p| {
             let bounds = p.array_bounds().map_err(|span| ParseError {
-                message: "expected array size expression".to_string(),
+                message: msg::expected_array_size_expression().to_string(),
                 span,
             })?;
             // The dimensions go around the element and the bounds.
@@ -477,7 +476,7 @@ impl<'t> Parser<'t> {
         }
         let start = self.pos;
         let Some(close) = self.angle_close(start) else {
-            return self.error("unterminated generic parameter list");
+            return self.error(msg::unterminated_generic_parameter_list());
         };
         let mut params = Vec::new();
         self.members(close, |p| p.generic_param(&mut params, in_trait))?;
@@ -493,7 +492,7 @@ impl<'t> Parser<'t> {
         params: &mut Vec<ast::GenericParam>,
         in_trait: bool,
     ) -> Result<(), ParseError> {
-        let trailing = "generic parameters with defaults must be trailing";
+        let trailing = msg::generic_defaults_must_trail();
         let has_default = params.iter().any(
             |param| matches!(param, ast::GenericParam::Type(param) if param.default.is_some()),
         );
@@ -530,7 +529,7 @@ impl<'t> Parser<'t> {
                     }
                 }
                 if self.at(&Token::Assign) {
-                    return self.error("lifetime parameters cannot have defaults");
+                    return self.error(msg::lifetime_parameters_cannot_have_defaults());
                 }
                 if has_default {
                     return self.error_at(first, trailing);
@@ -550,10 +549,10 @@ impl<'t> Parser<'t> {
             }
             Some(Token::Const) => {
                 self.pos += 1;
-                let ty = self.require_ty("expected type after 'const' in generic parameter")?;
-                let name = self.ident("expected const generic parameter name")?;
+                let ty = self.require_ty(msg::expected_type_after_const_in_generic_parameter())?;
+                let name = self.ident(msg::expected_const_generic_parameter_name())?;
                 if self.at(&Token::Assign) {
-                    return self.error("const generic parameters cannot have defaults");
+                    return self.error(msg::const_generic_parameters_cannot_have_defaults());
                 }
                 if has_default {
                     return self.error_at(first, trailing);
@@ -563,7 +562,7 @@ impl<'t> Parser<'t> {
                 }
                 params.push(ast::GenericParam::Const { name, ty });
                 if !self.eof() && !self.at(&Token::Comma) {
-                    return self.error("expected ',' or '>' after const generic parameter");
+                    return self.error(msg::expected_const_parameter_separator());
                 }
             }
             token => {
@@ -579,12 +578,12 @@ impl<'t> Parser<'t> {
                             },
                         );
                     }
-                    _ => return self.error("expected generic parameter name"),
+                    _ => return self.error(msg::expected_generic_parameter_name()),
                 };
                 self.pos += 1;
                 let bounds = self.bound_set(name)?;
                 let default = if self.eat(&Token::Assign) {
-                    Some(self.require_ty("expected type after generic parameter default")?)
+                    Some(self.require_ty(msg::expected_type_after_generic_parameter_default())?)
                 } else {
                     None
                 };
@@ -628,7 +627,7 @@ impl<'t> Parser<'t> {
                 let start = p.here();
                 bounds.push(p.bound()?);
                 if !p.eat(&Token::Comma) && !p.eof() {
-                    return p.error_at(start, "invalid trait reference");
+                    return p.error_at(start, msg::invalid_trait_reference());
                 }
             }
             Ok(bounds)
@@ -689,7 +688,7 @@ impl<'t> Parser<'t> {
         if let Some(Token::Lifetime(name)) = self.peek() {
             let lifetime = ast::Lifetime { name: name.clone(), span: self.here() };
             self.pos += 1;
-            self.expect(&Token::Colon, "expected ':' after lifetime in where-clause predicate")?;
+            self.expect(&Token::Colon, msg::expected_where_lifetime_colon())?;
             let mut bounds = Vec::new();
             loop {
                 let Some(Token::Lifetime(bound)) = self.peek() else {
@@ -707,9 +706,9 @@ impl<'t> Parser<'t> {
                             )
                         );
                     return self.error(if missing {
-                        "where-clause lifetime predicate must include at least one lifetime bound"
+                        msg::missing_where_lifetime_bound()
                     } else {
-                        "where-clause lifetime predicate bounds must be lifetimes"
+                        msg::invalid_where_lifetime_bound()
                     });
                 };
                 bounds.push(ast::Lifetime { name: bound.clone(), span: self.here() });
@@ -719,7 +718,7 @@ impl<'t> Parser<'t> {
                 }
             }
         }
-        let bounded_type = self.require_ty("expected where-clause type")?;
+        let bounded_type = self.require_ty(msg::expected_where_clause_type())?;
         if self.at(&Token::Colon) {
             return self.error(msg::where_bound_set_colon_form());
         }
@@ -739,7 +738,7 @@ impl<'t> Parser<'t> {
         })?;
         self.pos += 1;
         if bounds.is_empty() {
-            return self.error("where-clause predicate must include at least one trait bound");
+            return self.error(msg::missing_where_trait_bound());
         }
         Ok(ast::WherePredicate::Type { bounded_type, bounds })
     }
@@ -766,18 +765,18 @@ impl<'t> Parser<'t> {
             });
         }
         // Without a name either, the type's own error says more.
-        let mut path = vec![self.ident("expected trait name")?];
+        let mut path = vec![self.ident(msg::expected_trait_name())?];
         self.type_error = saved_type_error;
         while self.at(&Token::DoubleColon) && self.nth(1).is_some() {
             self.pos += 1;
-            path.push(self.ident("invalid trait path segment")?);
+            path.push(self.ident(msg::invalid_trait_path_segment())?);
         }
         let mut generics = None;
         let mut assoc_bindings = Vec::new();
         if self.at(&Token::Less) {
             let less_span = self.here();
             let Some(close) = self.angle_close(self.pos) else {
-                return self.error("unterminated trait generic arguments");
+                return self.error(msg::unterminated_trait_generic_arguments());
             };
             self.pos += 1;
             let mut args = Vec::new();
@@ -793,13 +792,13 @@ impl<'t> Parser<'t> {
                         }
                         _ => None,
                     };
-                    let arg = p.require_ty("invalid trait generic argument")?;
+                    let arg = p.require_ty(msg::invalid_trait_generic_argument())?;
                     match binding {
                         Some(name) => assoc_bindings.push((name, arg)),
                         None => args.push(arg),
                     }
                     if !p.eat(&Token::Comma) && !p.eof() {
-                        return p.error("expected ',' between trait generic arguments");
+                        return p.error(msg::expected_comma_between_trait_generic_arguments());
                     }
                 }
                 Ok(())

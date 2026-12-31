@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, TypeError>;
 fn error(span: Span, message: impl Into<String>) -> TypeError {
-    TypeError { span, message: message.into() }
+    TypeError { code: None, span, message: message.into() }
 }
 fn fail<T>(span: Span, message: impl Into<String>) -> Result<T> {
     Err(error(span, message))

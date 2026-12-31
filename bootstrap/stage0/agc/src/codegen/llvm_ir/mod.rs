@@ -370,6 +370,7 @@ pub struct LlvmIrGenerator<'ctx> {
     /// The instances made here, such as the destructors that scopes need, and
     /// the one being emitted. A chain of them can grow without end as well.
     pub(crate) late_instances: Lineage,
+    audits: audit::Audits,
     pub(crate) late_caller: Option<String>,
     /// LLVM symbols registered via `@kernel_entry(...)` for device codegen.
     pub(crate) kernel_entries: Vec<KernelEntryMeta<'ctx>>,
@@ -444,6 +445,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 }
 
 pub(crate) mod aggregate;
+pub(crate) mod audit;
 pub(crate) mod call;
 mod checked_math;
 pub(crate) mod entry;

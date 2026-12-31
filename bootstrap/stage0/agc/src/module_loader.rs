@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::diagnostics::messages as msg;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
 use crate::vfs::{DiskFs, Vfs};
@@ -160,8 +161,7 @@ impl ModuleLoader {
                     .then_some(resolved.source_path),
             }
         });
-        let artifact_path =
-            artifact_path.ok_or_else(|| format!("module `{module_path}` not found"))?;
+        let artifact_path = artifact_path.ok_or_else(|| msg::module_not_found(module_path))?;
         let result = ModuleArtifact::from_path(&artifact_path, self.vfs.as_ref());
         cache.insert(module_path.to_string(), result.clone());
         result
@@ -187,7 +187,10 @@ impl ModuleLoader {
                 match ensure_submodule_built(self.vfs.as_ref(), &submodule_config, &candidate) {
                     Ok(compiled) => return Some(compiled),
                     Err(err) => {
-                        eprintln!("agc: {err}");
+                        let _ = std::io::Write::write_fmt(
+                            &mut std::io::stderr(),
+                            format_args!("{}\n", msg::module_error(&err)),
+                        );
                     }
                 }
             }
@@ -338,9 +341,8 @@ fn ensure_submodule_built(
         return Ok(output_path.to_path_buf());
     }
 
-    let agsm_bin = find_agsm_binary().ok_or_else(|| {
-        format!("`agsm` binary not found to compile {}", submodule_config.display())
-    })?;
+    let agsm_bin =
+        find_agsm_binary().ok_or_else(|| msg::missing_agsm(submodule_config.display()))?;
 
     let output = std::process::Command::new(agsm_bin)
         .arg("build")
@@ -348,15 +350,11 @@ fn ensure_submodule_built(
         .arg("-o")
         .arg(output_path)
         .output()
-        .map_err(|err| format!("failed to execute agsm: {err}"))?;
+        .map_err(msg::agsm_execution_failed)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "agsm build failed for {}: {}",
-            submodule_config.display(),
-            stderr.trim()
-        ));
+        return Err(msg::agsm_build_failed(submodule_config.display(), stderr.trim()));
     }
 
     Ok(output_path.to_path_buf())
@@ -388,7 +386,10 @@ fn resolve_source_in_root(
         match ensure_submodule_built(vfs, &submodule_config, &joined.with_extension("agm")) {
             Ok(compiled) => return Some((compiled, ResolvedSourceImportKind::Module)),
             Err(err) => {
-                eprintln!("agc: {err}");
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("{}\n", msg::module_error(&err)),
+                );
             }
         }
     }
@@ -555,9 +556,12 @@ pub fn validate_import_conflicts<'a>(
             match export.kind {
                 ExportKind::Function => {
                     if let Some((prev_module, prev_kind)) = non_function_exports.get(&name) {
-                        return Err(format!(
-                            "import conflict for `{name}`: function from `{module_path}` conflicts with {} from `{prev_module}`",
-                            export_kind_label(*prev_kind)
+                        return Err(msg::import_conflict(
+                            &name,
+                            ExportKind::Function,
+                            module_path,
+                            *prev_kind,
+                            prev_module,
                         ));
                     }
                     function_owner.entry(name.clone()).or_insert_with(|| module_path.to_string());
@@ -568,25 +572,32 @@ pub fn validate_import_conflicts<'a>(
                         export.impl_trait_args.clone(),
                     );
                     if let Some(previous_module) = signatures.get(&sig_key) {
-                        return Err(format!(
-                            "import conflict for `{name}`: duplicate function signature `{}` from `{}` and `{}`",
-                            export.signature, previous_module, module_path
+                        return Err(msg::duplicate_import_signature(
+                            &name,
+                            &export.signature,
+                            previous_module,
+                            module_path,
                         ));
                     }
                     signatures.insert(sig_key, module_path.to_string());
                 }
                 kind => {
                     if let Some((prev_module, prev_kind)) = non_function_exports.get(&name) {
-                        return Err(format!(
-                            "import conflict for `{name}`: {} from `{module_path}` conflicts with {} from `{prev_module}`",
-                            export_kind_label(kind),
-                            export_kind_label(*prev_kind),
+                        return Err(msg::import_conflict(
+                            &name,
+                            kind,
+                            module_path,
+                            *prev_kind,
+                            prev_module,
                         ));
                     }
                     if let Some(prev_module) = function_owner.get(&name) {
-                        return Err(format!(
-                            "import conflict for `{name}`: {} from `{module_path}` conflicts with function from `{prev_module}`",
-                            export_kind_label(kind),
+                        return Err(msg::import_conflict(
+                            &name,
+                            kind,
+                            module_path,
+                            ExportKind::Function,
+                            prev_module,
                         ));
                     }
                     non_function_exports.insert(name, (module_path.to_string(), kind));
@@ -597,19 +608,6 @@ pub fn validate_import_conflicts<'a>(
 
     Ok(())
 }
-
-fn export_kind_label(kind: ExportKind) -> &'static str {
-    match kind {
-        ExportKind::Function => "function",
-        ExportKind::Struct => "struct",
-        ExportKind::Enum => "enum",
-        ExportKind::Trait => "trait",
-        ExportKind::Constant => "constant",
-        ExportKind::Global => "global",
-        ExportKind::TypeAlias => "type alias",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

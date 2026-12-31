@@ -33,6 +33,7 @@ impl<'a> AssignedValues<'a> {
             E::Binary { operator, .. } if operator.is_assignment() => {
                 if is_used && expr.ty.get().is_some_and(|ty| self.facts.is_tracked(&ty)) {
                     self.errors.push(MoveError {
+                        code: None,
                         message: msg::ASSIGNED_VALUE_USED.to_string(),
                         span: expr.span,
                         note_span: None,

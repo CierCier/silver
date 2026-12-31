@@ -3,6 +3,8 @@
 //! All user-facing compiler strings are defined here in one location, making them
 //! easy to audit, edit, customize, and translate (i18n/l10n).
 
+use crate::module_artifact::ExportKind;
+use crate::semantic::analyzer::SymbolKind;
 use crate::semantic::monomorph::GrowthLimit;
 use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
@@ -144,11 +146,13 @@ pub fn cache_dependency_key_failed(dependency: &str, module: &str) -> String {
 // Semantic & Analyzer Messages
 // =========================================================================
 
-pub fn unknown_type(name: &str, suggestion: &str) -> String {
+pub fn unknown_type(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown type '{name}'{suggestion}")
 }
 
-pub fn unknown_trait(name: &str, suggestion: &str) -> String {
+pub fn unknown_trait(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown trait '{name}'{suggestion}")
 }
 
@@ -182,11 +186,13 @@ pub fn duplicate_variable(name: &str) -> String {
 // Type Checker Messages
 // =========================================================================
 
-pub fn unknown_identifier(name: &str, suggestion: &str) -> String {
+pub fn unknown_identifier(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown identifier '{name}'{suggestion}")
 }
 
-pub fn unknown_function(name: &str, suggestion: &str) -> String {
+pub fn unknown_function(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown function '{name}'{suggestion}")
 }
 
@@ -198,7 +204,8 @@ pub fn private_member(kind: &str, owner: &impl Display, name: &str) -> String {
     format!("{kind} '{name}' on '{owner}' is private to its declaring file")
 }
 
-pub fn unknown_field(field: &str, ty: &impl Display, suggestion: &str) -> String {
+pub fn unknown_field(field: &str, ty: &impl Display, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown field '{field}' on type {ty}{suggestion}")
 }
 
@@ -220,19 +227,23 @@ pub fn array_designator_out_of_bounds(index: i128, count: i128) -> String {
 pub const GLOBAL_INITIALIZER_NOT_CONSTANT: &str =
     "global initializer must be a compile-time constant expression";
 
-pub fn unknown_method(method: &str, ty: &impl Display, suggestion: &str) -> String {
+pub fn unknown_method(method: &str, ty: &impl Display, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown method '{method}' on type {ty}{suggestion}")
 }
 
-pub fn unknown_enum(name: &str, suggestion: &str) -> String {
+pub fn unknown_enum(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown enum '{name}'{suggestion}")
 }
 
-pub fn unknown_enum_type(name: &str, suggestion: &str) -> String {
+pub fn unknown_enum_type(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown enum type '{name}'{suggestion}")
 }
 
-pub fn unknown_builtin_macro(name: &str, suggestion: &str) -> String {
+pub fn unknown_builtin_macro(name: &str, suggestion: Option<&str>) -> String {
+    let suggestion = suggestion.map(did_you_mean).unwrap_or_default();
     format!("unknown builtin macro '@{name}'{suggestion}")
 }
 
@@ -1727,4 +1738,464 @@ pub fn checked_math_shift_count(method: &str, found: &impl Display) -> String {
 
 pub fn built_in_method_conflict(method: &str, ty: &impl Display) -> String {
     format!("`{method}` is a built-in method of `{ty}`; give this method another name")
+}
+
+pub fn late_summary(total: usize, [methods, free, drops]: [usize; 3]) -> String {
+    let noun = if total == 1 { "instance" } else { "instances" };
+    format!("late audit: {total} {noun} (methods={methods}, free={free}, Drop={drops})")
+}
+
+pub fn layout_summary(checked: usize, differences: usize) -> String {
+    format!("layout audit: {checked} types, {differences} differences")
+}
+
+pub fn layout_difference(
+    name: &str,
+    part: &str,
+    semantic: Option<usize>,
+    llvm: Option<u64>,
+) -> String {
+    let semantic = semantic.map_or_else(|| "unknown".into(), |n| n.to_string());
+    let llvm = llvm.map_or_else(|| "unknown".into(), |n| n.to_string());
+    format!("layout audit: {name} {part}: semantic={semantic}, LLVM={llvm} (bytes)")
+}
+
+pub fn layout_unavailable(name: &str) -> String {
+    format!("layout audit: no sized LLVM type for {name}")
+}
+
+// Lexer, parser and module diagnostics.
+pub fn invalid_hex_escape(hi: char, lo: char) -> String {
+    format!("Invalid hex escape: \\x{hi}{lo}")
+}
+
+pub fn invalid_escape(escaped: char) -> String {
+    format!("Invalid escape sequence: \\{escaped}")
+}
+
+pub fn invalid_unicode_scalar(codepoint: u32) -> String {
+    format!("Invalid Unicode scalar: \\u{{{codepoint:X}}}")
+}
+
+pub fn missing_radix_digits(name: &str, prefix: char) -> String {
+    format!("Invalid {name} literal: expected {name} digits after 0{prefix}")
+}
+
+pub fn invalid_decimal_number(float: bool) -> String {
+    invalid_number(if float { "floating point" } else { "integer" })
+}
+
+pub fn invalid_number(kind: &str) -> String {
+    format!("Invalid {kind} number")
+}
+
+pub fn unterminated_string() -> &'static str {
+    "Unterminated string literal"
+}
+
+pub fn unterminated_character() -> &'static str {
+    "Unterminated character literal"
+}
+
+pub fn invalid_string_bytes() -> &'static str {
+    "string literal contains bytes that are not valid UTF-8; \
+                    use \\u{} escapes or literal characters for text"
+}
+
+pub fn unicode_open_brace() -> &'static str {
+    "Expected `{` after \\u"
+}
+
+pub fn unicode_hex_digit() -> &'static str {
+    "Invalid hex digit in \\u escape"
+}
+
+pub fn empty_unicode_escape() -> &'static str {
+    "Empty \\u{} escape"
+}
+
+pub fn unclosed_unicode_escape() -> &'static str {
+    "Unclosed \\u{ escape"
+}
+
+pub fn unexpected_character(found: char) -> String {
+    format!("unexpected character '{found}'")
+}
+
+pub fn unexpected_eof() -> &'static str {
+    "unexpected end of file"
+}
+
+pub fn invalid_number_literal(message: &str) -> String {
+    format!("invalid number literal: {message}")
+}
+
+pub fn invalid_string_literal(message: &str) -> String {
+    format!("invalid string literal: {message}")
+}
+
+pub fn invalid_character_literal(message: &str) -> String {
+    format!("invalid character literal: {message}")
+}
+
+pub fn too_many_type_arguments(name: &str, max: usize, found: usize) -> String {
+    format!("too many type arguments for '{name}': expected at most {max}, found {found}")
+}
+
+pub fn missing_type_argument(name: &str, index: usize) -> String {
+    format!("missing required type argument {index} for '{name}'")
+}
+
+pub fn nesting_depth(limit: usize) -> String {
+    format!("nesting exceeds maximum depth ({limit})")
+}
+
+pub fn range_upper_bound(op: &str) -> String {
+    format!("expected upper bound after '{op}' in range pattern")
+}
+
+pub fn unknown_extern_abi(abi: &str) -> String {
+    format!(
+        "unknown extern ABI '{abi}'; expected \"C\", \"system\", \"cdecl\", \"stdcall\", \"fastcall\", \"Rust\" or \"Silver\""
+    )
+}
+
+pub fn malformed_tag(pair: &str) -> String {
+    format!("tag entry `{pair}` must be a key:value pair")
+}
+
+pub fn invalid_tag_entry(pair: &str) -> String {
+    format!("invalid tag entry `{pair}`; expected key:value")
+}
+
+pub fn duplicate_tag_key(key: &str) -> String {
+    format!("duplicate tag key `{key}`")
+}
+
+// Parser helpers borrow these messages on the success path.
+macro_rules! parser_messages {
+    ($($name:ident => $text:literal,)*) => {
+        $(pub fn $name() -> &'static str { $text })*
+    };
+}
+
+parser_messages! {
+    mut_qualifier => "`mut` is not a declaration qualifier; variables are mutable by default, use `const` for immutable values",
+    move_tuple => "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`",
+    missing_if_let => "expected `if let Pattern = expression { ... }`",
+    expected_declaration => "expected a declaration",
+    static_functions_are_not_supported => "static functions are not supported",
+    volatile_functions_are_not_supported => "volatile functions are not supported",
+    expected_open_bracket_after_hash => "expected '[' after '#'",
+    unterminated_attribute_list => "unterminated attribute list",
+    expected_attribute_name => "expected attribute name",
+    unterminated_attribute_arguments => "unterminated attribute arguments",
+    expected_identifier => "expected identifier",
+    expected_identifier_after_dot_in_attribute_path => "expected identifier after '.' in attribute path",
+    invalid_attribute_argument => "invalid attribute argument",
+    expected_comma_between_attribute_arguments => "expected ',' between attribute arguments",
+    expected_top_level_if_paren => "expected '(' after top-level 'if'",
+    unterminated_top_level_if_condition => "unterminated top-level if condition",
+    expected_open_brace_after_top_level_if_condition => "expected '{' after top-level if condition",
+    unterminated_top_level_if_block => "unterminated top-level if block",
+    unterminated_top_level_else_block => "unterminated top-level else block",
+    expected_open_brace_or_if_after_else => "expected '{' or 'if' after 'else'",
+    invalid_import_path_segment => "invalid import path segment",
+    expected_alias_name => "expected a name after 'as'",
+    expected_semicolon_after_import_path => "expected ';' after import path",
+    expected_selective_import_close => "expected '}' to close the selective import list",
+    unexpected_tokens_after_the_selective_import_list => "unexpected tokens after the selective import list",
+    selective_import_list_cannot_be_empty => "selective import list cannot be empty; use `import <module>;` for all items",
+    expected_selective_import_name => "expected an item name in the selective import list",
+    expected_selective_import_separator => "expected ',' or '}' in the selective import list",
+    unterminated_extern_block => "unterminated extern block",
+    unterminated_extern_block_declaration => "unterminated extern block declaration",
+    invalid_extern_declaration_type => "invalid extern declaration type",
+    expected_extern_declaration_name => "expected extern declaration name",
+    expected_extern_parameters_or_semicolon => "expected '(' or ';' after extern declaration name",
+    invalid_extern_parameter_type => "invalid extern parameter type",
+    expected_parameter_name => "expected parameter name",
+    expected_semicolon_after_extern_declaration => "expected ';' after extern declaration",
+    variadic_marker_must_be_last_parameter => "variadic marker must be last parameter",
+    expected_struct_identifier => "expected struct identifier",
+    expected_open_brace_after_struct_name => "expected '{' after struct name",
+    unterminated_struct_body => "unterminated struct body",
+    expected_semicolon_after_struct_field => "expected ';' after struct field",
+    expected_declaration_type => "expected declaration type",
+    expected_declaration_name => "expected declaration name",
+    initializer_is_not_allowed_in_this_declaration => "initializer is not allowed in this declaration",
+    expected_initializer_expression => "expected initializer expression",
+    expected_comma_or_end_of_declaration => "expected ',' or end of declaration",
+    expected_declaration_name_after_comma => "expected declaration name after ','",
+    duplicate_declaration_qualifier => "duplicate declaration qualifier",
+    expected_function_or_global => "expected a function, or a global variable ending in ';'",
+    expected_global_variable_type => "expected global variable type",
+    expected_global_variable_name => "expected global variable name",
+    unsupported_global_variable_declaration_syntax => "unsupported global variable declaration syntax",
+    expected_type_alias_identifier => "expected type alias identifier",
+    expected_equals_in_type_alias => "expected '=' in type alias",
+    expected_type_in_type_alias => "expected type in type alias",
+    expected_semicolon_after_type_alias => "expected ';' after type alias",
+    expected_type_parameter_name => "expected a type parameter name",
+    expected_close_bracket_after_macro_type_parameters => "expected ']' after macro type parameters",
+    expected_macro_identifier => "expected macro identifier",
+    expected_open_paren_after_macro_name => "expected '(' after macro name",
+    variadic_parameter_must_be_last => "variadic parameter must be the last parameter",
+    unterminated_macro_parameter_list => "unterminated macro parameter list",
+    expected_open_brace_for_macro_body => "expected '{' for macro body",
+    unterminated_macro_body => "unterminated macro body",
+    expected_parameter_identifier => "expected parameter identifier",
+    expected_enum_identifier => "expected enum identifier",
+    expected_open_brace_after_enum_name => "expected '{' after enum name",
+    unterminated_enum_body => "unterminated enum body",
+    expected_enum_variant_identifier => "expected enum variant identifier",
+    unterminated_tuple_variant => "unterminated tuple variant",
+    invalid_tuple_variant_field_type => "invalid tuple variant field type",
+    unterminated_struct_variant => "unterminated struct variant",
+    invalid_struct_variant_field_type => "invalid struct variant field type",
+    expected_identifier_as_field_name => "expected identifier as field name",
+    expected_semicolon_after_enum_variant => "expected ';' after enum variant",
+    enum_discriminant_must_be_an_integer_literal => "enum discriminant must be an integer literal",
+    expected_trait_identifier => "expected trait identifier",
+    supertrait_colon_form => "supertraits are written `trait X = A + B`, not `trait X: A`",
+    expected_supertrait => "expected a supertrait after `=` in `trait X = A + B`",
+    invalid_trait_reference => "invalid trait reference",
+    trait_alias_needs_traits => "a trait without a body is an alias and needs its traits: `trait X = A + B;`",
+    expected_trait_body => "expected trait body",
+    unterminated_trait_body => "unterminated trait body",
+    expected_associated_type_name => "expected associated type name",
+    invalid_associated_type_default => "invalid associated type default",
+    expected_semicolon_after_associated_type => "expected ';' after associated type",
+    expected_associated_function_value_name => "expected associated function value name",
+    invalid_associated_function_value_type => "invalid associated function value type",
+    expected_semicolon_after_associated_function_value => "expected ';' after associated function value",
+    expected_associated_function_type => "associated function value must have a function type",
+    unsupported_trait_item => "unsupported trait item",
+    expected_trait_method_name => "expected trait method name",
+    expected_open_paren_after_trait_method_name => "expected '(' after trait method name",
+    unterminated_trait_method_body => "unterminated trait method body",
+    invalid_trait_method_parameter_type => "invalid trait method parameter type",
+    nested_reference => "a reference to a reference (`&&T`) is not supported",
+    invalid_parameter_type => "invalid parameter type",
+    expected_trait_method_parameter_name => "expected trait method parameter name",
+    invalid_function_return_type => "invalid function return type",
+    expected_function_identifier => "expected function identifier",
+    expected_open_paren_after_function_name => "expected '(' after function name",
+    unterminated_function_parameter_list => "unterminated function parameter list",
+    expected_function_block => "expected function block",
+    unterminated_function_block => "unterminated function block",
+    expected_impl_body => "expected impl body",
+    invalid_impl_self_type => "invalid impl self type",
+    unexpected_tokens_before_impl_body => "unexpected tokens before impl body",
+    unterminated_impl_body => "unterminated impl body",
+    expected_equals_for_impl_associated_type => "expected '=' for impl associated type",
+    invalid_associated_type_value => "invalid associated type value",
+    invalid_impl_item => "invalid impl item",
+    invalid_method_return_type => "invalid method return type",
+    expected_method_identifier => "expected method identifier",
+    expected_open_paren_after_method_name => "expected '(' after method name",
+    unterminated_method_parameter_list => "unterminated method parameter list",
+    unterminated_method_block => "unterminated method block",
+    invalid_cast_target_type => "invalid cast target type",
+    expected_open_paren_after_cast_target_type => "expected '(' after cast target type",
+    unterminated_cast_parameter_list => "unterminated cast parameter list",
+    invalid_cast_parameter_type => "invalid cast parameter type",
+    expected_cast_parameter_name => "expected cast parameter name",
+    expected_open_brace_after_cast_parameters => "expected '{' after cast parameters",
+    unterminated_cast_body => "unterminated cast body",
+    missing_semicolon_after_break => "missing ';' after break",
+    missing_semicolon_after_continue => "missing ';' after continue",
+    unterminated_nested_block => "unterminated nested block",
+    missing_semicolon_for_statement => "missing ';' for statement",
+    grouped_declaration_disallowed => "grouped declaration is not allowed in this context",
+    expected_identifier_in_let_pattern => "expected identifier in let pattern",
+    expected_comma_or_equals_in_let_pattern => "expected ',' or '=' in let pattern",
+    expected_let_binding_name => "expected a binding name after 'let'",
+    expected_initializer_after_equals => "expected an initializer expression after '='",
+    expected_semicolon_after_let_binding => "expected ';' after let binding",
+    unterminated_defer_block => "unterminated defer block",
+    missing_semicolon_after_defer_statement => "missing ';' after defer statement",
+    unterminated_while_condition => "unterminated while condition",
+    missing_while_block => "missing while block",
+    parenthesized_if_let => "`if (let ...)` is not supported; write `if let Pattern = expression { ... }` without parentheses",
+    unterminated_if_condition => "unterminated if condition",
+    missing_if_block => "missing if block",
+    if_let_guard => "`if let` does not support guards; use `match`, or nest an `if` in the body",
+    unexpected_tokens_in_if_let_pattern => "unexpected tokens in `if let` pattern",
+    unterminated_for_header => "unterminated for header",
+    missing_first_semicolon_in_for_header => "missing first ';' in for header",
+    for_init_needs_declaration => "for init must be a declaration in bootstrap parser",
+    missing_second_semicolon_in_for_header => "missing second ';' in for header",
+    missing_for_block => "missing for block",
+    expected_identifier_after_for => "expected identifier after for",
+    expected_in_after_for_binding => "expected 'in' after for binding",
+    missing_iterable_expression => "missing iterable expression",
+    missing_for_block_close => "missing for block close",
+    unsupported_expression_form => "unsupported expression form in bootstrap parser",
+    expected_expression => "expected expression",
+    expected_call_argument_separator => "expected ',' or ')' in call arguments",
+    unterminated_call_expression => "unterminated call expression",
+    expected_identifier_after_dot => "expected identifier after '.'",
+    expected_method_argument_separator => "expected ',' or ')' in method arguments",
+    unterminated_method_call_expression => "unterminated method call expression",
+    expected_close_bracket_in_index_expression => "expected ']' in index expression",
+    expected_close_bracket_in_slice_expression => "expected ']' in slice expression",
+    expected_close_paren => "expected ')'",
+    expected_close_brace_after_initializer => "expected '}' after initializer",
+    expected_close_bracket_after_array_tuple_literal => "expected ']' after array/tuple literal",
+    unsupported_primary_expression => "unsupported primary expression in bootstrap parser",
+    expected_field_name_in_initializer => "expected field name in initializer",
+    expected_equals_in_initializer_field => "expected '=' in initializer field",
+    expected_close_bracket_in_initializer_index => "expected ']' in initializer index",
+    expected_equals_in_initializer_index => "expected '=' in initializer index",
+    expected_open_paren_after_asm => "expected '(' after asm",
+    asm_expects_a_string_literal => "asm expects a string literal",
+    expected_asm_inputs_open => "expected '[' after ',' in asm inputs",
+    expected_close_bracket_after_asm_inputs => "expected ']' after asm inputs",
+    expected_asm_clobbers_open => "expected '[' after ',' in asm clobbers",
+    asm_clobbers_must_be_string_literals => "asm clobbers must be string literals",
+    expected_close_bracket_after_asm_clobbers => "expected ']' after asm clobbers",
+    expected_close_paren_after_asm_string => "expected ')' after asm string",
+    expected_identifier_as_macro_name => "expected identifier as macro name",
+    expected_type => "expected a type",
+    expected_close_paren_after_macro_arguments => "expected ')' after macro arguments",
+    expected_open_brace_after_match_expression => "expected '{' after match expression",
+    unterminated_match_expression => "unterminated match expression",
+    tuple_arm_guard => "a match arm with a tuple pattern cannot have a guard: the guard runs before the tuple's bindings \
+                     exist; destructure with `let [a, b] = ...;` in the arm body instead",
+    expected_colon_after_match_pattern => "expected ':' after match pattern",
+    unterminated_match_arm_block => "unterminated match arm block",
+    move_inside_tuple_pattern => "`move` cannot appear inside a tuple pattern; write `move [a, b]` to move the whole tuple",
+    expected_tuple_pattern_element => "expected a name, `_` or a nested `[...]` in tuple pattern",
+    expected_tuple_pattern_separator => "expected ',' between tuple pattern elements, or ']'",
+    expected_nonempty_tuple_pattern => "expected a non-empty tuple pattern closed by ']'",
+    range_ellipsis => "use '..' for an exclusive range or '..=' for an inclusive range, not '...'",
+    expected_range_operator => "expected '..' or '..=' in range pattern",
+    expected_match_pattern => "expected match pattern",
+    expected_negative_pattern_operand => "expected numeric literal or 'inf' after '-' in match pattern",
+    negative_integer_pattern_overflows_i128 => "negative integer pattern overflows 'i128'",
+    negative_nan_pattern => "'-nan' is not a valid match pattern; use 'nan' to match any NaN",
+    expected_identifier_after_move_in_pattern => "expected identifier after 'move' in pattern",
+    unsupported_match_pattern => "unsupported match pattern",
+    expected_variant_name_in_enum_pattern => "expected variant name in enum pattern",
+    expected_close_paren_in_enum_variant_pattern => "expected ')' in enum variant pattern",
+    expected_generic_argument => "expected a generic argument; empty slots are not allowed",
+    expected_array_size_expression => "expected array size expression",
+    unterminated_generic_parameter_list => "unterminated generic parameter list",
+    generic_defaults_must_trail => "generic parameters with defaults must be trailing",
+    lifetime_parameters_cannot_have_defaults => "lifetime parameters cannot have defaults",
+    expected_type_after_const_in_generic_parameter => "expected type after 'const' in generic parameter",
+    expected_const_generic_parameter_name => "expected const generic parameter name",
+    const_generic_parameters_cannot_have_defaults => "const generic parameters cannot have defaults",
+    expected_const_parameter_separator => "expected ',' or '>' after const generic parameter",
+    expected_generic_parameter_name => "expected generic parameter name",
+    expected_type_after_generic_parameter_default => "expected type after generic parameter default",
+    expected_where_lifetime_colon => "expected ':' after lifetime in where-clause predicate",
+    missing_where_lifetime_bound => "where-clause lifetime predicate must include at least one lifetime bound",
+    invalid_where_lifetime_bound => "where-clause lifetime predicate bounds must be lifetimes",
+    expected_where_clause_type => "expected where-clause type",
+    missing_where_trait_bound => "where-clause predicate must include at least one trait bound",
+    expected_trait_name => "expected trait name",
+    invalid_trait_path_segment => "invalid trait path segment",
+    unterminated_trait_generic_arguments => "unterminated trait generic arguments",
+    invalid_trait_generic_argument => "invalid trait generic argument",
+    expected_comma_between_trait_generic_arguments => "expected ',' between trait generic arguments",
+}
+
+pub fn unknown_attribute(name: &str) -> String {
+    format!("unknown attribute '#[{name}]'")
+}
+
+pub(crate) fn duplicate_declaration(existing: SymbolKind, name: &str) -> String {
+    let kind = match existing {
+        SymbolKind::Struct => "struct",
+        SymbolKind::Enum => "enum",
+        SymbolKind::Trait => "trait",
+        SymbolKind::Function => "function",
+        SymbolKind::GlobalVariable => "global variable",
+        SymbolKind::ExternVariable => "extern variable",
+        SymbolKind::TypeAlias => "type alias",
+    };
+    format!("duplicate {kind} '{name}'")
+}
+
+pub fn duplicate_field(name: &str, owner: &str) -> String {
+    format!("duplicate field '{name}' in struct '{owner}'")
+}
+
+pub fn duplicate_variant(name: &str, owner: &str) -> String {
+    format!("duplicate variant '{name}' in enum '{owner}'")
+}
+
+pub fn read_failed(path: impl Display, error: impl Display) -> String {
+    format!("failed to read {path}: {error}")
+}
+
+pub fn module_encode_error(e: impl Display) -> String {
+    format!("cannot encode module interface: {e}")
+}
+
+pub fn module_decode_error(e: impl Display) -> String {
+    format!("invalid module interface: {e}")
+}
+
+pub fn invalid_module_header() -> &'static str {
+    "invalid module interface header"
+}
+
+pub fn module_not_found(module_path: &str) -> String {
+    format!("module `{module_path}` not found")
+}
+
+pub fn agsm_execution_failed(err: impl Display) -> String {
+    format!("failed to execute agsm: {err}")
+}
+
+pub fn missing_agsm(config: impl Display) -> String {
+    format!("`agsm` binary not found to compile {config}")
+}
+
+pub fn agsm_build_failed(config: impl Display, stderr: &str) -> String {
+    format!("agsm build failed for {config}: {stderr}")
+}
+
+fn export_kind_label(kind: ExportKind) -> &'static str {
+    match kind {
+        ExportKind::Function => "function",
+        ExportKind::Struct => "struct",
+        ExportKind::Enum => "enum",
+        ExportKind::Trait => "trait",
+        ExportKind::Constant => "constant",
+        ExportKind::Global => "global",
+        ExportKind::TypeAlias => "type alias",
+    }
+}
+
+pub fn import_conflict(
+    name: &str,
+    kind: ExportKind,
+    module: &str,
+    previous_kind: ExportKind,
+    previous: &str,
+) -> String {
+    let kind = export_kind_label(kind);
+    let previous_kind = export_kind_label(previous_kind);
+    format!(
+        "import conflict for `{name}`: {kind} from `{module}` conflicts with {previous_kind} from `{previous}`"
+    )
+}
+
+pub fn duplicate_import_signature(
+    name: &str,
+    signature: &str,
+    previous: &str,
+    module: &str,
+) -> String {
+    format!(
+        "import conflict for `{name}`: duplicate function signature `{signature}` from `{previous}` and `{module}`"
+    )
+}
+
+pub fn module_error(error: &str) -> String {
+    format!("agc: {error}")
 }

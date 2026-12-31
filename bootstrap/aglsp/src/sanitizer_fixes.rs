@@ -1,6 +1,7 @@
 //! Quick fixes for the static `sanitizer[...]` findings.
 
-use lsp_types::{Diagnostic, TextEdit};
+use agc::diagnostics::DiagnosticCode;
+use lsp_types::TextEdit;
 
 use crate::index::{NodeKind, Role};
 use crate::text::Bytes;
@@ -16,12 +17,9 @@ fn statement(file: &SourceFile, span: Bytes) -> Option<Bytes> {
         .min_by_key(|node| node.1 - node.0)
 }
 
-/// The title and edit that resolve `diagnostic`, when one can be offered safely.
-pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEdit)> {
-    let message = diagnostic.message.strip_prefix("sanitizer[")?;
-    let (kind, message) = message.split_once("]: ")?;
-    let name = message.split('\'').nth(1)?;
-    let span = file.text.bytes(diagnostic.range)?;
+/// The title and edit for a current finding, when one can be offered safely.
+pub fn fix(file: &SourceFile, span: Bytes, code: &DiagnosticCode) -> Option<(String, TextEdit)> {
+    use DiagnosticCode::*;
     let statement = statement(file, span)?;
     let content = file.text.content.as_str();
     let line_start = |at: usize| content[..at].rfind('\n').map_or(0, |newline| newline + 1);
@@ -38,8 +36,8 @@ pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEd
     });
     let replace = |range: Bytes, new_text: String| TextEdit::new(file.text.range(range), new_text);
 
-    let fix = match kind {
-        "leak" if message.ends_with("is overwritten before being freed") => {
+    let fix = match code {
+        SanitizerOverwrite(name) => {
             // Only `x = value;` can free first: a compound assignment or
             // `x = x.next;` reads the allocation it replaces.
             let value = text.strip_prefix(name)?.trim_start().strip_prefix('=')?;
@@ -58,7 +56,7 @@ pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEd
         }
         // Deferring after an assignment would free at the end of its block,
         // while the variable may live on.
-        "leak" if declares => {
+        SanitizerLeak(name) if declares => {
             let defer = format!("defer free({name});");
             let edit = if ends_line || tail.starts_with("//") {
                 let end = line_end(statement.1);
@@ -69,7 +67,7 @@ pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEd
             };
             (format!("Add defer free({name});"), edit)
         }
-        "double-free" => {
+        SanitizerDoubleFree(name) => {
             let call = file.text.slice(span);
             if text.trim_end_matches(';').trim_end() != call {
                 return None;
@@ -86,7 +84,7 @@ pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEd
             };
             (format!("Remove duplicate free({name})"), replace(range, String::new()))
         }
-        "null-deref" => {
+        SanitizerNull(Some(name)) => {
             // Wrapping a declaration would hide it, a jump would change the
             // flow, and a second statement on the line would move too.
             let jumps = ["return", "break", "continue", "defer"];

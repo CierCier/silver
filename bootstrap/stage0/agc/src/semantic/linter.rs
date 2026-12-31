@@ -7,7 +7,7 @@
 //! Warnings are filtered to user source files (inlined standard library files
 //! do not produce lint warnings).
 
-use crate::diagnostics::messages as msg;
+use crate::diagnostics::{DiagnosticCode, messages as msg};
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_local};
@@ -16,6 +16,7 @@ use rustc_hash::FxHashSet;
 
 #[derive(Debug, Clone)]
 pub struct LintWarning {
+    pub code: DiagnosticCode,
     pub message: String,
     pub span: Span,
 }
@@ -124,7 +125,15 @@ impl<'a> Linter<'a> {
                 } else {
                     self.config.unused_variables.then(|| msg::unused_variable(&b.name))
                 };
-                self.warnings.extend(message.map(|message| LintWarning { message, span: b.span }));
+                self.warnings.extend(message.map(|message| LintWarning {
+                    message,
+                    span: b.span,
+                    code: if b.is_param {
+                        DiagnosticCode::UnusedParameter
+                    } else {
+                        DiagnosticCode::UnusedVariable
+                    },
+                }));
             }
         }
     }
@@ -220,6 +229,7 @@ impl<'ast> Visit<'ast> for Linter<'_> {
             if terminated && self.config.unreachable_code && !warned_unreachable {
                 if self.is_user_file(stmt.span.file) {
                     self.warnings.push(LintWarning {
+                        code: DiagnosticCode::UnreachableCode,
                         message: msg::UNREACHABLE_STATEMENT.to_string(),
                         span: stmt.span,
                     });

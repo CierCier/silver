@@ -379,6 +379,10 @@ impl LateMethods {
         Self { templates, checker: RefCell::new(checker) }
     }
 
+    pub(crate) fn type_context(&self) -> std::cell::Ref<'_, crate::types::TypeContext> {
+        std::cell::Ref::map(self.checker.borrow(), TypeChecker::type_context)
+    }
+
     pub(crate) fn templates(&self) -> &MethodTemplates {
         &self.templates
     }

@@ -804,6 +804,7 @@ impl<'a> TypeParser<'a> {
             return match self.parse_ident()?.as_str() {
                 "unit" => Ok(Type::Unit),
                 "never" => Ok(Type::Never),
+                "null" => Ok(Type::Null),
                 "unknown" => Ok(Type::Unknown),
                 _ => Err(format!("invalid type '{}'", self.text)),
             };
@@ -854,6 +855,7 @@ mod tests {
         let mut types = vec![
             Type::Unit,
             Type::Never,
+            Type::Null,
             Type::Unknown,
             i32_type(),
             Type::Primitive(ast::PrimitiveType::Str),
@@ -887,8 +889,28 @@ mod tests {
                 }
             }
         }
-        for ty in types {
-            assert_eq!(Type::from_canonical_key(&ty.canonical_key()), Ok(ty));
+        // Compose each constructor with every seed, including qualified names
+        // and both pointer qualifiers. Keep the product bounded and deterministic.
+        let empty = HashMap::default();
+        for (index, ty) in types.iter().enumerate() {
+            let other = &types[types.len() - 1 - index];
+            let inner = Box::new(ty.clone());
+            for nested in [
+                ty.clone(),
+                Type::Array { element: inner.clone(), size: index },
+                Type::Task(inner.clone()),
+                Type::Slice { element: inner.clone() },
+                Type::Optional { inner: inner.clone() },
+                Type::Tuple(vec![ty.clone(), other.clone()]),
+                Type::Function { params: vec![other.clone()], return_type: inner },
+                Type::Named {
+                    path: vec!["net".into(), "Map".into()],
+                    generics: vec![ty.clone(), other.clone()],
+                },
+            ] {
+                assert_eq!(nested.substitute(&empty), nested);
+                assert_eq!(Type::from_canonical_key(&nested.canonical_key()), Ok(nested));
+            }
         }
     }
 }

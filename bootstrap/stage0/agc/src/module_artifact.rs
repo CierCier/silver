@@ -509,17 +509,15 @@ impl ModuleArtifact {
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = MODULE_MAGIC.to_vec();
-        serde_json::to_writer(&mut out, self)
-            .map_err(|e| format!("cannot encode module interface: {e}"))?;
+        serde_json::to_writer(&mut out, self).map_err(msg::module_encode_error)?;
         Ok(out)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let body = bytes
             .strip_prefix(MODULE_MAGIC)
-            .ok_or_else(|| "invalid module interface header".to_string())?;
-        let mut artifact: Self =
-            serde_json::from_slice(body).map_err(|e| format!("invalid module interface: {e}"))?;
+            .ok_or_else(|| msg::invalid_module_header().to_string())?;
+        let mut artifact: Self = serde_json::from_slice(body).map_err(msg::module_decode_error)?;
         artifact.check_published()?;
         artifact.active_cfg = Self::default_cfg_for_target(&artifact.target_triple);
         Ok(artifact)
@@ -689,8 +687,7 @@ impl ModuleArtifact {
     }
 
     pub fn from_path(path: &Path, vfs: &dyn Vfs) -> Result<Self, String> {
-        let bytes =
-            vfs.read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let bytes = vfs.read(path).map_err(|e| msg::read_failed(path.display(), e))?;
         let mut artifact = Self::from_bytes(&bytes)
             .map_err(|error| msg::invalid_module_interface(path.display(), &error))?;
         artifact.artifact_path = Some(path.to_path_buf());
@@ -700,8 +697,7 @@ impl ModuleArtifact {
     /// An import built straight from a source file, for tests.
     #[cfg(test)]
     pub fn from_source(path: &Path, sources: &SourceMap) -> Result<Self, String> {
-        let src = std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let src = std::fs::read_to_string(path).map_err(|e| msg::read_failed(path.display(), e))?;
         let file_id = sources.register(&path.display().to_string(), &src);
         let render = |errors: Vec<Diagnostic>| {
             errors.iter().map(|error| error.render(sources)).collect::<String>()

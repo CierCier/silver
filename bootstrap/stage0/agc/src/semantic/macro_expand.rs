@@ -202,6 +202,7 @@ impl MacroContext<'_> {
             && self.sources.outside_file(def.name.span.file, expr.span.file)
         {
             self.errors.push(SemanticError {
+                code: None,
                 message: msg::private_item("macro", &name.name),
                 span: expr.span,
             });
@@ -227,7 +228,7 @@ impl MacroContext<'_> {
             None
         };
         if let Some(message) = message {
-            self.errors.push(SemanticError { message, span: expr.span });
+            self.errors.push(SemanticError { code: None, message, span: expr.span });
             return;
         }
 
@@ -688,6 +689,7 @@ fn expand_macro_invocation(
 
     if let Some(span) = returns_in(&body) {
         body = returned_value(body).ok_or_else(|| SemanticError {
+            code: None,
             message: msg::macro_return_not_final(&def.name.name),
             span,
         })?;
@@ -1005,7 +1007,7 @@ impl VisitMut for Substitution<'_> {
                 body.statements.iter().for_each(|statement| exits.statement(statement));
                 if let Some(span) = exits.leaves_loop {
                     let message = msg::MACRO_VARIADIC_LOOP_EXIT.to_string();
-                    self.errors.borrow_mut().push(SemanticError { message, span });
+                    self.errors.borrow_mut().push(SemanticError { code: None, message, span });
                 }
                 for argument in varargs.iter() {
                     let mut unrolled = body.clone();

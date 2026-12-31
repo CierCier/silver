@@ -20,6 +20,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::ParseError;
 use super::ast::{self, Expression, ExpressionKind, Identifier};
 use super::types::GenericArgs;
+use crate::diagnostics::messages as msg;
 use crate::lexer::{LexToken, Span, Token};
 
 /// Names that decide whether `name ...` starts a declaration.
@@ -175,7 +176,7 @@ impl<'t> Parser<'t> {
     pub fn wrap(&mut self, levels: usize) -> Result<(), ParseError> {
         self.deepest += levels;
         if self.deepest > MAX_NESTING && self.too_deep.is_none() {
-            let message = format!("nesting exceeds maximum depth ({MAX_NESTING})");
+            let message = msg::nesting_depth(MAX_NESTING);
             self.too_deep = self.error::<()>(message).err();
         }
         self.too_deep.clone().map_or(Ok(()), Err)

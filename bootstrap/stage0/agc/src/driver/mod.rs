@@ -572,8 +572,11 @@ fn compile(plan: CompilePlan) -> Result<i32> {
     let builds_objects = matches!(plan.emit, EmitKind::Exe | EmitKind::Obj);
     // Verbose and graph output describe frontend work that a reused build
     // skips, so those builds always run in full.
-    let may_reuse =
-        !plan.cli.no_cache && builds_objects && !plan.cli.verbose && !plan.cli.show_graph;
+    let may_reuse = !plan.cli.no_cache
+        && builds_objects
+        && !plan.cli.verbose
+        && !plan.cli.show_graph
+        && !crate::codegen::llvm_ir::audit::enabled();
     // Loader construction probes package import paths, so the recording
     // starts before it.
     let recording = may_reuse.then(|| Arc::new(RecordingFs::new()));
@@ -826,7 +829,11 @@ impl RootBuild<'_> {
                     None => plan.output.clone(),
                 };
                 let elements = crate::build_graph::CodegenElements::from_program(&unit.program);
-                let store = loader.cache_store.as_ref().filter(|_| !plan.cli.no_cache);
+                // A root object hit skips IR generation even without a manifest.
+                let store = loader
+                    .cache_store
+                    .as_ref()
+                    .filter(|_| !plan.cli.no_cache && !crate::codegen::llvm_ir::audit::enabled());
                 let key =
                     store.and_then(|_| root_cache_key(plan, loader, self.graph, &unit, input));
                 let cached = store.zip(key.as_ref()).and_then(|(store, key)| {

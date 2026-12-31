@@ -1,5 +1,6 @@
 // Abstract Syntax Tree node definitions for Silver language
 
+use crate::diagnostics::messages as msg;
 use crate::lexer::{CommentKind, Span, Token};
 use crate::parser::visit::{Visit, walk_expression};
 use rustc_hash::FxHashMap;
@@ -538,20 +539,11 @@ pub fn apply_generic_defaults(
                     }
                     let args = named.generics.get_or_insert_with(Vec::new);
                     if args.len() > params.len() {
-                        return Err(format!(
-                            "too many type arguments for '{}': expected at most {}, found {}",
-                            name,
-                            params.len(),
-                            args.len()
-                        ));
+                        return Err(msg::too_many_type_arguments(name, params.len(), args.len()));
                     }
                     for (index, param) in params.iter().enumerate().skip(args.len()) {
                         let Some(default) = param else {
-                            return Err(format!(
-                                "missing required type argument {} for '{}'",
-                                index + 1,
-                                name
-                            ));
+                            return Err(msg::missing_type_argument(name, index + 1));
                         };
                         let mut default = default.clone();
                         visit(&mut default, defaults, &|_| false)?;
