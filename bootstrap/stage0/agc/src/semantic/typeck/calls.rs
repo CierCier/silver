@@ -63,7 +63,7 @@ impl TypeChecker {
             inner.span,
         );
         // The structural Send gate runs on every argument: launch MOVES its
-        // args into the child thread, so shared-ownership (Rc), GC-handle and
+        // args into the child thread, so shared-ownership (Rc) and
         // raw-pointer types are rejected. A reference passed to a reference
         // parameter is a borrow (a scoped launch); its pointee must be Send.
         let span = inner.span;

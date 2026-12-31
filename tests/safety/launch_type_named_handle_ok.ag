@@ -1,0 +1,15 @@
+// safety: run-pass
+//
+// Whether a struct may move to a thread depends on its fields (`thread.send`),
+// not on its name.
+import std.thread;
+
+struct Handle { i64 id; }
+
+i64 read_id(Handle handle) { return handle.id; }
+
+i32 main() {
+    Handle handle = { .id = 7 };
+    Task<i64> task = launch read_id(move handle);
+    return wait task == 7 ? 0 : 1;
+}

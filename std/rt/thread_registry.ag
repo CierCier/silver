@@ -1,6 +1,8 @@
 // std/rt/thread_registry.ag — always-linked thread bookkeeping for static
 // (no-libc) runtimes that use the thread runtime (std/thread.ag).
 //
+// Required: std/sys/entry.ag and std/thread.ag.
+//
 // The registry owns the thread table and the join-all entry point called by
 // `_start` (std/sys/entry.ag) after `main` returns but before I/O flush, so
 // every spawned thread has finished before the process calls exit_group.

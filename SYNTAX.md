@@ -2208,7 +2208,7 @@ structural field walk:
   type arguments are Send; structs/enums whose fields/variant payloads are
   all Send (generic parameters substituted from the instantiation).
 - **Not Send** (compile error at the launch site): `Rc<T>` (shared,
-  non-atomic refcount), GC heap `Handle`s, `Guard<T>`, raw pointers (`T*`),
+  non-atomic refcount), `Guard<T>`, raw pointers (`T*`),
   slices, references stored in a by-value argument, and any struct holding
   a raw pointer that is not marked `#[safe]`. `&x` passed to a `T*`
   parameter is a raw pointer.
@@ -2343,7 +2343,6 @@ methods before extracting a value. There is no exception mechanism.
 | `Optional<T>` | `std.optional` | `None` or `Some(T)` |
 | `Result<T, E>` | `std.result` | `Ok(T)` or `Err(E)` |
 | `Error` | `std.error` | `i64 code`, borrowed `str message` |
-| `TypeResult` | `std.rt.types` | `bool ok`, `TypeId id`, `i32 err`, `String msg` |
 
 Typed syscall wrappers in `std.sys.result` return `Result<i64, Error>`.
 Their error codes are positive errno values.

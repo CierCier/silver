@@ -64,7 +64,7 @@ silver/
 ├── target/                      # Default Rust build output (cargo)
 ├── std/                         # Silver standard library sources
 │   ├── mem/                     # Allocator, smart pointers (Box, Rc, Vec, Arena)
-│   ├── rt/                      # Pure-Silver runtime: GC heap, type system, casts, method dispatch
+│   ├── rt/                      # Backtraces, 128-bit builtins, thread table, sanitizer reports
 │   └── ops.ag                   # Core arithmetic and index operator overloading traits
 ├── examples/                    # Silver example applications (.ag files)
 ├── tests/                       # Standard-library behavior suite

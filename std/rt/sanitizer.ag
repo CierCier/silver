@@ -1,5 +1,7 @@
 // std/rt/sanitizer.ag — In-binary AddressSanitizer DevX reporter.
 //
+// Required: std/sys/entry.ag installs it in `-fsanitize=address` builds.
+//
 // Registered via `__asan_set_error_report_callback` at program startup when
 // built with `-fsanitize=address`. Every function is allocation-free and
 // marked `#[no_sanitize("address")]` so it is safe to run inside an ASAN
