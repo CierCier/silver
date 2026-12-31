@@ -174,7 +174,8 @@ choose the resulting artifact path.
 directory it uses the current working directory; otherwise it creates or uses
 the supplied directory. The default package name is the target directory's
 final component. `--name NAME` overrides that detected name. Initialization
-`src/main.ag`. If `git` is available in `PATH`, initialization also initializes
+writes `silver.toml` and `src/main.ag` without overwriting an existing
+`silver.toml` or `src/main.ag`. If `git` is available in `PATH`, initialization also initializes
 a new Git repository in the package directory by default, preserving an existing
 `.git` directory if one is already present.
 

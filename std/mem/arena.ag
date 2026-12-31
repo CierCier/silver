@@ -12,7 +12,7 @@
 //   // arena.drop() called automatically — frees everything
 //
 // LIMITATIONS
-//   - Does not call per-element destructors on drop (same as Vec).
+//   - Does not call per-element destructors on drop (unlike Vec).
 //     Use with POD types or types that manage their own resources.
 //   - No per-object free — individual allocations cannot be recycled.
 //   - Returns null on OOM.

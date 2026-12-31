@@ -247,3 +247,11 @@ impl<T> Channel<T> {
         self.head = 0;
     }
 }
+
+impl<T> Drop for Channel<T> {
+    /// Drop only unreceived values when a channel leaves scope without
+    /// `destroy()`: slots before `head` were already moved out by `recv`.
+    void drop(*self) {
+        self.discard_received();
+    }
+}

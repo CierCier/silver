@@ -557,8 +557,8 @@ impl<T> Iterator for VecIter<T> {
     /// Returns the next element, moving ownership out of the buffer.
     /// The iterator owns the buffer after `into_iter`; `next` does
     /// `value = move data[idx]` so owned T (String) transfers and `Copy`
-    /// T bitwise-copies via the same `move`. Caller `drop`s each value;
-    /// un-drained tail is leaked on `VecIter::drop` (frees buffer only).
+    /// T bitwise-copies via the same `move`. Caller `drop`s each yielded value;
+    /// `VecIter::drop` drops any remaining un-drained tail and frees the buffer.
     Optional<T> next(*self) {
         if (self.idx < self.len) {
             T tmp = move self.data[self.idx];

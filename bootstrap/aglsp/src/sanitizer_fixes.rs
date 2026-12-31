@@ -91,7 +91,7 @@ pub fn fix(file: &SourceFile, diagnostic: &Diagnostic) -> Option<(String, TextEd
             if declares || !starts_line || !ends_line || jumps.iter().any(|jump| text.starts_with(jump)) {
                 return None;
             }
-            let guarded = format!("if ((i64){name} != 0) {{ {text} }}");
+            let guarded = format!("if ({name} != null) {{ {text} }}");
             (format!("Guard '{name}' against null"), replace(statement, guarded))
         }
         _ => return None,

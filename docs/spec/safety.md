@@ -12,8 +12,11 @@ behaviour. That is the goal and not yet a guarantee: issue
 **`safe.trap`** These stop the program in every build, whatever the optimization level:
 
 - an index out of bounds in an array, `Vec` or `Slice`
+- integer `/` or `%` by zero, or dividing a signed type's minimum by `-1` (`expr.divide`)
+- an integer `<<` or `>>` with a negative count or a count at least the type's width (`expr.bits`)
 - `unwrap()` on `None` or `Err`, and `unwrap_err()` on `Ok`
 - waiting for a task that never started
+- a kernel trap, dispatch failure, or invalid residency (`kernel.trap`, `kernel.dispatch`, `kernel.residency`)
 - a call to `abort()`
 
 A trap does not run `defer` statements or destructors.

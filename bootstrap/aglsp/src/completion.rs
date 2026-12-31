@@ -30,15 +30,16 @@ const MAX_ITEMS: usize = 100;
 /// How long a list waits for the first scan, which finds names to import.
 const PRELOAD_TIME: Duration = Duration::from_secs(1);
 
-const KEYWORDS: [&str; 34] = [
-    "as", "asm", "break", "cast", "comptime", "const", "continue", "defer", "else", "enum",
+const KEYWORDS: [&str; 37] = [
+    "Self", "as", "asm", "break", "cast", "comptime", "const", "continue", "defer", "else", "enum",
     "extern", "false", "for", "if", "impl", "import", "in", "launch", "let", "lock", "macro",
-    "match", "move", "mut", "private", "return", "shared", "static", "struct", "trait", "true",
-    "type", "wait", "while",
+    "match", "move", "mut", "null", "private", "return", "shared", "static", "struct", "trait",
+    "true", "type", "wait", "where", "while",
 ];
-const TYPES: [&str; 22] = [
-    "Optional", "Vec", "bool", "c32", "c64", "c80", "char", "f32", "f64", "f80", "i128", "i16",
-    "i32", "i64", "i8", "str", "u128", "u16", "u32", "u64", "u8", "void",
+const TYPES: [&str; 26] = [
+    "Optional", "Ptr", "Range", "RangeInclusive", "Result", "Vec", "bool", "c32", "c64", "c80",
+    "char", "f32", "f64", "f80", "i128", "i16", "i32", "i64", "i8", "str", "u128", "u16", "u32",
+    "u64", "u8", "void",
 ];
 
 /// What the text before the cursor asks for.

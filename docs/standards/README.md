@@ -24,4 +24,4 @@ This directory contains dedicated compliance tables for every networking standar
 
 | Protocol | Implementation | Support reference |
 | --- | --- | --- |
-| Language Server Protocol 3.18 | None in this repository yet | See the [language server](../language-server.md). |
+| Language Server Protocol 3.18 | `bootstrap/aglsp` (Rust, built on `agc`) | See the [language server](../language-server.md). |

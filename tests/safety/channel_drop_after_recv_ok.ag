@@ -1,0 +1,47 @@
+// safety: run-pass
+//
+// Dropping a Channel<T> after receiving some elements without calling
+// `destroy()` must not double-drop the already-received prefix.
+import std.channel;
+
+i64 drops[4] = { 0, 0, 0, 0 };
+i64 bad = 0;
+
+struct Token { i64 id; }
+impl Drop for Token {
+    void drop(*self) {
+        if (self.id >= 0 && self.id < 4) {
+            drops[self.id] += 1;
+        } else {
+            bad += 1;
+        }
+    }
+}
+
+void exercise() {
+    Channel<Token> ch = Channel<Token>.new();
+    ch.send({ .id = 1 });
+    ch.send({ .id = 2 });
+    ch.send({ .id = 3 });
+    if let Some(first) = ch.try_recv() {
+        if (first.id != 1) { bad += 1; }
+    } else {
+        bad += 1;
+    }
+    if let Some(second) = ch.try_recv() {
+        if (second.id != 2) { bad += 1; }
+    } else {
+        bad += 1;
+    }
+    // `first` and `second` were moved out and dropped; `id = 3` remains queued.
+    // Leaving scope drops `ch` without calling `destroy()`.
+}
+
+i32 main() {
+    exercise();
+    if (bad != 0) { return 1; }
+    if (drops[0] != 0 || drops[1] != 1 || drops[2] != 1 || drops[3] != 1) {
+        return 1;
+    }
+    return 0;
+}

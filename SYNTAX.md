@@ -104,16 +104,17 @@ These are hard keywords — they cannot be used as identifiers:
 | `macro` | Macro declaration | `true` / `false` | Boolean literals |
 | `null` | Context-typed null pointer literal | `void` | Empty/unit return type |
 | `match` | Match expression | `type` | Type alias / associated type |
-| `Self` | Implementing type keyword | | |
+| `Self` | Implementing type keyword | `as` | Import alias (`import m { a as b }`) |
+| `let` | Inferred local binding (`let x = expr;`) | | |
 
 **Not keywords**: `pub` (items are public by default; `private` restricts visibility), `fn`,
 and the names of standard library types such as `Vec` and `Optional`.
-`let` is a keyword introducing inferred local bindings (`let x = expr;`).
 
 **Contextual keywords**: `shared` is a keyword only before a type and a
-declared name (`shared i64 total`, `shared i64* p`), and `lock` only at the
-start of a statement before a place and a block (`lock total { ... }`); see
-[Shared values and `lock`](#shared-values-and-lock). Elsewhere both are
+declared name (`shared i64 total`, `shared i64* p`), `lock` only at the
+start of a statement before a place and a block (`lock total { ... }`; see
+[Shared values and `lock`](#shared-values-and-lock)), `where` before generic
+constraints, and `self` as a method receiver. Elsewhere they are
 ordinary names: `m.lock()`, `i64 lock = 0;`, and a type named `shared` in
 `shared create() { ... }`.
 
@@ -322,7 +323,7 @@ unsafe:
 | Casting a pointer to a different pointee | `(f64*)bits`, `Ptr<f64>(bits)` with `bits: i64*` |
 | Casting to or from a function type | `(i64(i64))p` |
 | Raw memory builtins | `@memcpy`, `@memmove`, `@memset`, `@drop_in_place` |
-| Inline assembly | `@asm(...)` |
+| Inline assembly | `asm(...)` |
 | Calling a foreign function (`extern "C"` and other non-Silver ABIs) | `abs(-3)` |
 
 Making, passing, returning, storing and comparing pointers is safe, and so
@@ -693,11 +694,11 @@ enum Shape {
 Discriminants accept signed decimal, hexadecimal, binary, and octal literals
 with digit separators. Automatic successors and literal overflow are diagnosed
 instead of wrapping. Payload enums use 16-bit tags; unit-only enums support
-signed 128-bit discriminants. The 16-bit range is `-32768..32767` if any variant is negative,
-otherwise `0..65535`. Values outside the supported range are rejected.
+signed 128-bit discriminants. The 16-bit range is `-32768..=32767` if any variant is negative,
+otherwise `0..=65535`. Values outside the supported range are rejected.
 Payload enums require unique discriminants. Unit-only enums may alias a value;
 aliases share identity and cannot be distinguished by matching or display.
-These limits do not establish a stable cross-stage or C enum ABI.
+These limits do not establish a stable C enum ABI.
 
 ### Trait Declarations
 
@@ -1197,6 +1198,8 @@ Result<T, MathError> sum3<T{Integer}>(T a, T b, T c) {
 A trait or `impl` cannot give an integer type another method with the name of a
 built-in one, such as `checked_add` or `low_bits`.
 
+### Pointer Casts, Legacy Casts & Implicit Conversions
+
 ```silver
 f64 float_val = (f64)int_val;       // primitive numeric cast
 Ptr<void> raw_ptr = Ptr<void>(buf); // pointer cast using Ptr<T>(value)
@@ -1232,9 +1235,9 @@ A scalar converts implicitly only when no value can change (#214), as in Zig:
 | Widening with the same signedness (`u8` → `u32`, `i16` → `i64`) | Narrowing (`i64` → `i32`) |
 | Unsigned to a strictly wider signed type (`u8` → `i16`, `u32` → `i64`) | Signed to unsigned, or unsigned to the same-width signed type |
 | Integer to a float whose mantissa holds every value (`i32` → `f64`, `u16` → `f32`) | `i64` → `f64`, float to integer |
-| Float widening (`f32` → `f64` → `f80`), real to complex | Float narrowing, complex to real |
-| `u8` → `char` | `char` → `u8`, any other integer → `char` (use checked `char(x)`) |
-|  | Anything to or from `bool`, a unit enum to an integer (for integer → enum, use checked `Enum(x)`) |
+| Float widening (`f32` → `f64` → `f80`) | Float narrowing (`f64` → `f32`) |
+| `u8` → `char`; `char` → `u32`, `i64`, `u64`, `i128`, `u128` | `char` → `u8`, any other integer → `char` (use checked `char(x)`) |
+| `str` ↔ `u8*`, `const u8*`, `i8*`, `const i8*` | Anything to or from `bool`, a unit enum to an integer (for integer → enum, use checked `Enum(x)`) |
 
 ```silver
 u8 byte = 200;
@@ -1439,8 +1442,8 @@ arr[1] = 100;             // index write (may invoke __index_set)
 
 Array, `Vec`, and `Slice` element access is checked in every build profile,
 including optimized builds. Negative indices, indices at or beyond the length,
-and access to empty containers abort before accessing memory. Both compiler
-stages reject indexing a zero-length array at compile time. This includes
+and access to empty containers abort before accessing memory. The compiler
+rejects indexing a zero-length array at compile time. This includes
 reads, writes, compound assignments, and checked element-pointer access.
 `Vec.try_get` returns `None` instead. No existing method signatures change.
 `Vec` and `Slice` index parameters remain `i64`; bounds checks apply after
@@ -1955,7 +1958,7 @@ state. An empty field has no old value to drop. Reinitializing a moved field
 restores its subtree without changing initialized siblings.
 
 This state belongs to local owners and their inline fields and fixed elements.
-Both backends carry a data pointer and projected owner-state pointer in internal
+Codegen carries a data pointer and projected owner-state pointer in internal
 references. Reborrows, stored references, returned references and indirect calls
 preserve that state. Assignment through a mutable borrow drops an initialized
 old value, stores the replacement and updates the original owner's state.
@@ -2356,9 +2359,11 @@ invalid Unicode scalars with U+FFFD. `BufWriter.write_u8` writes a raw byte.
 ### Checked conversions and hardware DMA
 
 `std.convert.TryFrom<i128>` provides explicit checked integer narrowing and
-Unicode scalar conversion through `Result`. Implicit conversions never narrow
-(see "Implicit conversions"), and an ordinary `(T)value` cast truncates or
-wraps without a check.
+Unicode scalar conversion through `Result`, alongside built-in checked `T(value)`
+conversions. Implicit conversions never narrow (see "Implicit conversions"); an
+ordinary `(T)value` cast truncates or wraps for integer-to-integer, saturates to
+the target range (`NaN` → `0`) for float-to-integer, and is rejected for
+integer-to-`char` or integer-to-enum (use `char(x)` or `Enum(x)`).
 
 On Linux, `std.dma.DmaBuffer` owns a DMA-BUF descriptor, supports explicit
 DMA-heap allocation and fd import, and brackets scoped CPU access with kernel

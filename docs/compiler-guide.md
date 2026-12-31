@@ -53,7 +53,7 @@ silver/
 │   │   │   │   │   ├── init.rs           # move_out / copy_from / initialize / read
 │   │   │   │   │   ├── type_properties.rs # TypeProperties {is_copy, needs_drop}
 │   │   │   │   │   ├── init_plan.rs      # Typed owner layouts and resolved places
-│   │   │   │   │   ├── move_check.rs / borrow_check.rs # Place-based analyses
+│   │   │   │   │   ├── move_check.rs / borrow_check/ # Place-based analyses
 │   │   │   │   ├── symbol_table.rs  # Small ids for symbol names
 │   │   │   │   ├── diagnostics/     # Centralized message catalog and error visualizer
 │   │   │   │   └── profiler.rs      # Phase timing instrumenter
@@ -172,7 +172,7 @@ replaces `comptime` expressions with their values. It shares the const argument
 evaluator, but only tracks immutable locals with known initializers. Layout
 queries that depend on a type parameter wait for its concrete type.
 
-#### 6. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `init_plan.rs`)
+#### 6. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check/` / `init_plan.rs`)
 - `Place {local, projections}` with `is_prefix_of` / `overlaps` (Index `v[i]` vs `v[j]` conservative, `v` overlaps `v[i]`).
 - `TypeProperties {is_copy, needs_drop}`: primitives/ptr/all-Copy struct = Copy, `String`/`Vec`/`HashMap`/`HashSet`/`Deque` = Move. A type with its own `Drop` impl is a drop owner, so it moves even when every field is Copy.
 - `move_check.rs` walks statements in order. Loops repeat until the state is stable (at most 8 passes) and join their `break` states into the exit and their `continue` states before the step. `return`, `break`, and `continue` check the defers of the scopes they leave. A `let`, an assignment, or an initializer element that reads a tracked place moves it and records an owner transfer; codegen clears the source's drop state only at recorded transfers. A borrowed call argument is checked again after the other arguments, so `f(&t, move t)` is rejected. Moving an owned element out of a heap container by index is rejected, also as a by-value argument or a returned value. A conditional transfers each arm on its own path and joins the results. Statements after a terminating statement are not checked. A `match` arm declares its `move` bindings in a scope of its own, and a guarded refutable arm joins the guard-miss state into the next arm. A condition yields one state for each outcome, so `a && b` keeps what `b` assigned only where the condition held. A local whose type copies has a state only if it is declared without a value. A `&mut` parameter or local, and the `self` of a `*self` method, has a state for the value it refers to, which must be full at each exit from its scope. A computed index in a moved place keeps the name of its variable until that variable is written, shadowed or leaves its scope; only an assignment through the same name fills the element again, and `UnstableIndexes` finds the variables whose writes the walk cannot see.
@@ -323,9 +323,10 @@ their sources, and aliases retain the underlying capture loans.
 
 `examples/lambdas.ag` demonstrates the supported forms. The existing collection
 drop-glue fixture checks owned Vec captures and transfers, and the HTTP server
-fixture exercises the local routing predicates in `std.net.http`. Generic
-lambda scopes and capturing callbacks through generic callable APIs remain
-unsupported.
+fixture exercises the local routing predicates in `std.net.http`. Standard
+callbacks (`Iterator`, `Optional`, `Result`, `Vec.sort_by_key`) take callable
+bounds so capturing lambdas work through generic callable APIs; lambdas inside
+generic functions or impls remain unsupported.
 
 ### Trait defaults and associated types
 
@@ -343,7 +344,7 @@ Each copy gets expansion ids of its own (`Span::expansion`), because the checker
 can decide differently about one place in each impl. An impl over const parameters gets its
 defaults later, once const generic resolution has specialized it.
 
-A bound that fixes an associated type (`Other: Iterator<Item = T>`) also infers
+A bound that fixes an associated type (`Other{Iterator<Item = T>}`) also infers
 a method type parameter the arguments leave open: once `Other` is known, `T` is
 the `Item` that `Other`'s impl defines (`infer_assoc_bindings` in
 [`typeck.rs`](../bootstrap/stage0/agc/src/semantic/typeck.rs)).

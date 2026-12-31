@@ -43,11 +43,11 @@ import std.uuid;
 
 // Generate a random UUIDv4
 Uuid id_v4 = Uuid.v4();
-println(id_v4.to_string()); // e.g. "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+@println("{}", id_v4.to_string()); // e.g. "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
 
 // Generate a time-ordered UUIDv7 (ideal for database primary keys)
 Uuid id_v7 = Uuid.v7();
-println(id_v7.to_string()); // e.g. "018e5b42-7a2c-7b9c-843e-c6f376f9d2bb"
+@println("{}", id_v7.to_string()); // e.g. "018e5b42-7a2c-7b9c-843e-c6f376f9d2bb"
 ```
 
 ### 2. Parsing UUIDs
@@ -55,7 +55,7 @@ println(id_v7.to_string()); // e.g. "018e5b42-7a2c-7b9c-843e-c6f376f9d2bb"
 Result<Uuid, Error> parsed = Uuid.parse("550e8400-e29b-41d4-a716-446655440000");
 if (parsed.is_ok()) {
     Uuid u = parsed.unwrap();
-    assert(u.version() == 4);
+    @assert(u.version() == 4, "expected UUIDv4");
 }
 
 // Accepts 32-char hex, braced, and URN formats
