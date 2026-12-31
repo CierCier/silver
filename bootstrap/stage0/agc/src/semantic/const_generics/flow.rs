@@ -473,9 +473,8 @@ impl Engine {
                         *function.kind = E::TypeName(bound.clone());
                         *x.ty.numeric_cast.borrow_mut() =
                             Some(Box::new(ast::NumericCast::Identity));
-                        // A number may give a `Result` instead.
-                        let number = |ty: &Type| matches!(*ty.kind, K::Primitive(_));
-                        return Ok(from.filter(|ty| !number(ty)).map(|_| bound));
+                        let is_total = from.is_some_and(|from| self.is_total_cast(&from, &bound));
+                        return Ok(is_total.then_some(bound));
                     }
                 }
                 if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))

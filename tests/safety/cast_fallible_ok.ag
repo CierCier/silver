@@ -1,0 +1,77 @@
+// safety: run-pass
+// A `cast` block that gives a `Result<T, E>` is run by `T(value)`, and one to the
+// type of its impl can take another type.
+import std.string;
+import std.mem.vec;
+
+enum PortError { Negative "display:a port is not negative"; Large(i64) "display:{} is too large"; }
+struct Port { private i64 number; }
+impl Port {
+    cast i64(Port self) { return self.number; }
+    cast Result<Port, PortError>(i64 number) {
+        if (number < 0) { return Err(PortError.Negative); }
+        if (number > 65535) { return Err(PortError.Large(number)); }
+        return Ok(Port.of(number));
+    }
+    cast Result<Self, CastError>(str text) {
+        i64 number = i64(text) ? -1;
+        if (number < 0) { return Err(CastError.OutOfRange); }
+        return Ok({ .number = number });
+    }
+    cast Result<u16, PortError>(Port self) {
+        if let Ok(short) = u16(self.number) { return Ok(short); }
+        return Err(PortError.Large(self.number));
+    }
+    cast Port(bool secure) { return { .number = secure ? 443 : 80 }; }
+    Self of(i64 number) { return { .number = number }; }
+}
+
+/// Owns text, so a cast from it that moved or freed the text would show.
+struct Name { String text; }
+impl Name {
+    cast Result<Name, i64>(String text) {
+        if (text.len == 0) { return Err(1); }
+        return Ok({ .text = text.clone() });
+    }
+}
+
+struct Pair<T> { T a; T b; }
+impl<T{Copy}> Pair<T> {
+    cast Result<Pair<T>, i64>(Slice<T> items) {
+        if (items.len != 2) { return Err(items.len); }
+        return Ok({ .a = items[0], .b = items[1] });
+    }
+}
+
+enum Color { Red; Green; }
+impl Color {
+    cast Result<Color, str>(i64 number) {
+        if (number == 7) { return Ok(Color.Green); }
+        return Err("only 7 is a color");
+    }
+}
+
+i32 main() {
+    Port port = Port(8080).unwrap();
+    if (i64(port) != 8080 || u16(port).unwrap() != 8080) { return 1; }
+    if (@format("{}", Port(-1).unwrap_err()) != "a port is not negative") { return 2; }
+    i64 large = 70000;
+    if (@format("{}", Port(large).unwrap_err()) != "70000 is too large") { return 3; }
+    if (i64(Port("22").unwrap()) != 22 || !Port("ssh").failed()) { return 5; }
+    if (i64(Port(true)) != 443) { return 6; }
+
+    String text = String.from_str("silver");
+    Name name = Name(text).unwrap();
+    if (name.text != text || text.len != 6) { return 7; }
+    if (Name(String.new()).unwrap_err() != 1) { return 8; }
+
+    Vec<i32> items = Vec<i32>.new();
+    items.push(3);
+    if (Pair<i32>(items.as_slice()).unwrap_err() != 1) { return 9; }
+    items.push(4);
+    Pair<i32> pair = Pair<i32>(items.as_slice()).unwrap();
+    if (pair.a != 3 || pair.b != 4) { return 10; }
+
+    if (Color(7).unwrap() != Color.Green || !Color(1).failed()) { return 11; }
+    return 0;
+}

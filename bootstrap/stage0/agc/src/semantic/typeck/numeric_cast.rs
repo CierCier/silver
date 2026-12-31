@@ -1,3 +1,4 @@
+use super::user_cast::cast_target;
 use super::*;
 use ast::{ExpressionKind as E, NumericCast as Cast, PrimitiveType as P};
 
@@ -79,7 +80,13 @@ impl TypeChecker {
             && ((integer && is_numeric(&to) && to != Type::Primitive(P::Char))
                 || (float && matches!(to, Type::Primitive(P::F32 | P::F64 | P::F80))));
         let wide = Type::Primitive(P::U128);
-        let expected = if context { Some(&to) } else { Self::needs_u128(arg).then_some(&wide) };
+        let operand =
+            if context || bits.is_some() { None } else { self.cast_literal_type(arg, &to) };
+        let expected = if context {
+            Some(&to)
+        } else {
+            operand.as_ref().or(Self::needs_u128(arg).then_some(&wide))
+        };
         let from = self.check_expr(arg, expected);
         if from == Type::Unknown && !self.errors.is_empty() {
             // The operand's own error says what is wrong.
@@ -102,6 +109,7 @@ impl TypeChecker {
                 return Some(Type::Unknown);
             }
         };
+        let user = matches!(kind, Cast::User).then(|| self.user_cast(&from, &to)).flatten();
         let checked = !matches!(
             kind,
             Cast::GenericLiteral
@@ -109,11 +117,13 @@ impl TypeChecker {
                 | Cast::Address
                 | Cast::Identity
                 | Cast::UnsignedTag
-                | Cast::User
                 | Cast::Format
+                | Cast::User
         );
         *expr.ty.numeric_cast.borrow_mut() = Some(Box::new(kind));
-        Some(if checked {
+        Some(if let Some(result) = user {
+            result
+        } else if checked {
             Type::Named {
                 path: vec!["Result".into()],
                 generics: vec![
@@ -137,19 +147,24 @@ impl TypeChecker {
 
     /// Whether a `cast` block converts something to the struct `name`.
     fn is_cast_target(&self, name: &str) -> bool {
-        self.casts.iter().any(|cast| cast.to.bare_name() == Some(name))
+        self.casts.iter().any(|cast| cast_target(&cast.to).bare_name() == Some(name))
     }
 
     /// Whether a `cast` block converts something to an instance of the generic
     /// type that `ty` names.
     fn is_generic_cast_target(&self, ty: &ast::Type) -> bool {
-        let ast::TypeKind::Named(named) = ty.kind.as_ref() else { return false };
-        let [name] = named.path.as_slice() else { return false };
-        !self.functions.contains_key(&name.name)
-            && self.casts.iter().any(|cast| {
-                matches!(&cast.to, Type::Named { path, generics }
-                    if !generics.is_empty() && path.len() == 1 && path[0] == name.name)
-            })
+        let targets = || self.casts.iter().map(|cast| cast_target(&cast.to));
+        match Type::from_ast(ty) {
+            Type::Slice { .. } => targets().any(|to| matches!(to, Type::Slice { .. })),
+            Type::Named { path: named, .. } => {
+                !self.functions.contains_key(&named.join("::"))
+                    && targets().any(|to| {
+                        matches!(to, Type::Named { path, generics }
+                            if !generics.is_empty() && *path == named)
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// Instances inherit recorded expression types without a second body
@@ -190,13 +205,13 @@ impl TypeChecker {
         }
         if from == to {
             return Ok(match from {
-                Type::Named { .. } if self.has_user_cast(from, to) => Cast::User,
+                Type::Named { .. } if self.user_cast(from, to).is_some() => Cast::User,
                 Type::Named { .. } => Cast::Identity,
                 _ => Cast::Direct,
             });
         }
         // One that a `cast` block defines means the same for every type parameter.
-        if self.has_user_cast(from, to) {
+        if self.user_cast(from, to).is_some() {
             return Ok(Cast::User);
         }
         if [from, to]

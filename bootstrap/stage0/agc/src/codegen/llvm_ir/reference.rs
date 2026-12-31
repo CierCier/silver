@@ -277,17 +277,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    /// Whether a user-defined cast makes the value that `argument` lends.
-    fn lends_cast(
-        &mut self,
-        argument: &ast::Expression,
-        source: &ast::Type,
-        target: &ast::Type,
-    ) -> bool {
-        !matches!(source.kind.as_ref(), ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_))
-            && self.is_cast_to_parameter(argument, target)
-    }
-
     pub(crate) fn emit_reference_argument(
         &mut self,
         argument: &ast::Expression,
@@ -305,8 +294,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )
         })?;
         if let Some(ast::TypeKind::Reference(target)) = parameter.map(|ty| ty.kind.as_ref())
-            && (Self::lends_converted_value(&ty, &target.inner)
-                || self.lends_cast(argument, &ty, &target.inner))
+            && Self::lends_converted_value(&ty, &target.inner)
         {
             let value = self.emit_value_with_target(argument, Some(&target.inner))?;
             let value = self.convert_argument(value, argument, &target.inner, None)?;

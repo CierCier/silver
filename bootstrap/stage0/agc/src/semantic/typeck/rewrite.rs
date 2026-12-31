@@ -10,7 +10,6 @@ fn rewrite_items(program: &mut ast::Program, mut visitor: impl VisitMut) {
 /// What typeck decided to spell out, by the place of the expression.
 #[derive(Default)]
 pub struct Rewrites {
-    pub casts: ImplicitCasts,
     pub loops: HashMap<CallSiteKey, IterationType>,
     pub constructors: HashMap<CallSiteKey, BareConstructorRewrite>,
     pub type_arguments: CallTypeArguments,
@@ -23,15 +22,6 @@ pub struct Rewrites {
 pub type CallTypeArguments = HashMap<CallSiteKey, HashMap<String, Vec<ast::Type>>>;
 
 impl Rewrites {
-    /// Writes out the user-defined casts that convert a stored value on their own,
-    /// so ownership checks and codegen treat them like any other cast. It runs
-    /// before lambdas are lowered: their captures share spans with the source.
-    pub fn write_casts(&self, item: &mut ast::Item) {
-        if !self.casts.is_empty() {
-            WrittenCasts(&self.casts).item(item);
-        }
-    }
-
     /// Writes out the type arguments that a call left to be inferred. They are in
     /// the terms of the calling body, so an instance of that body gets its own by
     /// substitution, and nothing has to infer them again.
@@ -130,84 +120,6 @@ impl VisitMut for InferredLets<'_> {
             self.annotate(init, init.pattern.span);
         }
         walk_expression_mut(self, expr);
-    }
-}
-
-/// Lambda bodies and calls are lowered from copies, which it also has to visit.
-pub(super) struct WrittenCasts<'a>(pub(super) &'a ImplicitCasts);
-
-impl VisitMut for WrittenCasts<'_> {
-    fn expression(&mut self, expr: &mut ast::Expression) {
-        walk_expression_mut(self, expr);
-        if let Some((from, to)) = self.0.get(&site_key(expr.span))
-            && expr.ty.get().is_some_and(|ty| Type::from_ast(&ty) == *from)
-        {
-            let target = to.to_ast();
-            let cast = ast::ExpressionKind::Cast {
-                expression: Box::new(expr.clone()),
-                target_type: Box::new(target.clone()),
-            };
-            *expr = typed(cast, target, expr.span);
-        }
-    }
-}
-
-/// Replaces a cast of `place` to the type it has already by `place`. Otherwise
-/// later passes would take the cast for a new value with an owner of its own.
-/// A user-defined `cast T(T self)` stays. Generic instances have to be there
-/// already: in a template, `T` does not tell whether it has such a cast.
-pub fn remove_same_type_casts(program: &mut ast::Program, imported_modules: &[ModuleArtifact]) {
-    let mut user_defined = HashSet::default();
-    for item in &program.items {
-        let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
-        let owner = Type::from_ast(&impl_item.self_type);
-        user_defined.extend(impl_item.items.iter().filter_map(|member| match member {
-            ast::ImplItemKind::Cast(cast) if Type::from_ast(&cast.target_type) == owner => {
-                Some(owner.canonical_key())
-            }
-            _ => None,
-        }));
-    }
-    for export in imported_modules.iter().flat_map(|module| &module.exports) {
-        if let Some((owner, method)) = export.name.rsplit_once("::")
-            && Type::from_canonical_key(owner)
-                .is_ok_and(|owner| method == crate::mangling::cast_method(&owner))
-        {
-            user_defined.insert(owner.to_string());
-        }
-    }
-    rewrite_items(program, SameTypeCasts { user_defined });
-}
-
-struct SameTypeCasts {
-    /// The types that define a cast to themselves.
-    user_defined: HashSet<String>,
-}
-
-impl VisitMut for SameTypeCasts {
-    fn expression(&mut self, expr: &mut ast::Expression) {
-        walk_expression_mut(self, expr);
-        let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() else {
-            return;
-        };
-        let place = matches!(
-            expression.kind.as_ref(),
-            ast::ExpressionKind::Identifier(_)
-                | ast::ExpressionKind::FieldAccess { .. }
-                | ast::ExpressionKind::Index { .. }
-                | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
-        );
-        let aggregate = matches!(
-            target_type.kind.as_ref(),
-            ast::TypeKind::Named(_) | ast::TypeKind::Tuple(_) | ast::TypeKind::Array(_)
-        );
-        let same_type = expression.ty.get().is_some_and(|ty| {
-            let ty = Type::from_ast(&ty);
-            ty == Type::from_ast(target_type) && !self.user_defined.contains(&ty.canonical_key())
-        });
-        if place && aggregate && same_type {
-            *expr = expression.as_ref().clone();
-        }
     }
 }
 

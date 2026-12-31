@@ -26,10 +26,10 @@ void moved(&mut Owner view) {
 void copied(&Owner view) { take(view.twin()); }
 // A user-defined cast only reads the value.
 void converted(&Owner view) {
-    number(*view);
-    Sink.make(*view);
-    Count _count = Count.Some(*view);
-    Optional<i64> _whole = Optional<i64>.Some(*view);
+    number(i64(*view));
+    Sink.make(i64(*view));
+    Count _count = Count.Some(i64(*view));
+    Optional<i64> _whole = Optional<i64>.Some(i64(*view));
 }
 // Raw pointers stay the programmer's responsibility.
 void raw(Owner* pointer) { take(move *pointer); }

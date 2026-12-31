@@ -1,0 +1,28 @@
+// safety: compile-fail
+// error: cast_not_implicit.ag:22:18: type mismatch: expected i64, found Port; write `i64(value)` to convert it
+// error: cast_not_implicit.ag:23:5: assignment type mismatch: i64 = Port; write `i64(value)` to convert it
+// error: cast_not_implicit.ag:24:14: no matching overload for 'number', given Port, expected one of: number(i64); argument 1: write `i64(value)` to convert it
+// error: cast_not_implicit.ag:25:29: type mismatch: expected i64, found Port; write `i64(value)` to convert it
+// error: cast_not_implicit.ag:26:17: type mismatch: expected Port, found i64; write `Port(value)` to convert it, which gives a `Result`
+// error: cast_not_implicit.ag:18:12: return type mismatch: expected str, found String; write `str(value)` to convert it
+// A `cast` block runs only where `T(value)` is written, as for numbers.
+import std.string;
+struct Port { i64 number; }
+impl Port {
+    cast i64(Port self) { return self.number; }
+    cast Result<Port, str>(i64 number) { return Ok({ .number = number }); }
+}
+struct Entry { i64 port; }
+i64 number(i64 n) { return n; }
+str text(&String name) {
+    return *name;
+}
+i32 main() {
+    Port port = { .number = 80 };
+    i64 stored = port;
+    stored = port;
+    stored = number(port);
+    Entry entry = { .port = port };
+    Port back = stored;
+    return 0;
+}

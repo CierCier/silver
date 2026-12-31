@@ -23,7 +23,7 @@ impl<T> Slice<T> {
 }
 
 // std has functions named `count` as well; this one only views the vector.
-i64 count(Slice<i32> items) { return items; }
+i64 count(Slice<i32> items) { return i64(items); }
 
 bool measures<T>(Wrap<T> w, i64 size) {
     return w.of_local() == size && w.in_let() == size && w.of_parameter(w.v) == size

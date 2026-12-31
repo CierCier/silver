@@ -392,9 +392,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.imported_function_links.get(&name).cloned().unwrap_or(name)
     }
 
-    /// Converts `value` to parameter type `parameter`, preferring a user-defined
-    /// cast method (a struct argument that `cast i32`s into an i32 parameter),
-    /// then coerces it to the ABI of `callee`, whose parameter `index` it is.
+    /// Converts `value` to parameter type `parameter`, then coerces it to the ABI of
+    /// `callee`, whose parameter `index` it is.
     pub(super) fn convert_argument(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -402,30 +401,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         parameter: &ast::Type,
         callee: Option<(&FunctionSig, usize)>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let value = if self.is_cast_to_parameter(argument, parameter) {
-            self.apply_user_cast(value, argument, parameter, &argument.span)?
-        } else {
-            self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?
-        };
+        let value = self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?;
         let value = self.sanitize_escaping_value(value, parameter, argument.span)?;
         let Some((signature, index)) = callee else { return Ok(value) };
         let Some(linkage) = &signature.linkage else { return Ok(value) };
         let slots =
             self.argument_slots(Some(linkage), &signature.params, signature.return_type.as_ref())?;
         self.coerce_value_to_abi(value, parameter, linkage, slots[index])
-    }
-
-    /// Whether a user-defined cast converts `argument` to type `parameter`. A
-    /// cast of a type to itself runs only where it is written.
-    pub(super) fn is_cast_to_parameter(
-        &mut self,
-        argument: &ast::Expression,
-        parameter: &ast::Type,
-    ) -> bool {
-        self.user_cast(argument, parameter).is_some()
-            && self
-                .resolve_argument_type(argument)
-                .is_none_or(|ty| Self::cast_method_name(&ty) != Self::cast_method_name(parameter))
     }
 
     /// Keeps a temporary `argument` that a user-defined cast only borrows until
@@ -660,8 +642,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Whether a by-value `argument` for parameter `param` passes ownership
     /// to the callee, which drops it. A `Slice` parameter only views a `Vec`
-    /// or array argument, which keeps its owner, and so does an argument that a
-    /// user-defined cast borrows to make the parameter's value.
+    /// or array argument, which keeps its owner.
     fn argument_moves_to_callee(
         &mut self,
         argument: &ast::Expression,
@@ -671,8 +652,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Slice(_) => true,
             ast::TypeKind::Named(named) => named.path.last().is_some_and(|seg| seg.name == "Slice"),
             _ => false,
-        }) || param.is_some_and(|param| self.is_cast_to_parameter(argument, param))
-        {
+        }) {
             return false;
         }
         match self.resolve_argument_type(argument) {
@@ -844,7 +824,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     } else {
                         &found
                     },
-                ) && self.user_cast_between(&found, &param).is_none()
+                )
             }
             _ => false,
         }

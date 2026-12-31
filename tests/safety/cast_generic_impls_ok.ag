@@ -28,15 +28,15 @@ impl<T{Named}> Plain<T> { i64 label(&self) { return self.value.name(); } }
 
 i32 main() {
     Box<u8> bytes = { .value = 1, .size = 5 };
-    i64 size = bytes;
-    u8 value = bytes;
+    i64 size = i64(bytes);
+    u8 value = u8(bytes);
     if (size != 5 || value != 1) { return 1; }
     Box<Person> person = { .value = { .id = 9 }, .size = 6 };
-    i32 total = person;
-    i64 width = person;
+    i32 total = i32(person);
+    i64 width = i64(person);
     if (total != 27 || width != 6 || person.label() != 9) { return 2; }
     Two<i32, bool> two = { .first = 3, .second = true };
-    i32 first = two;
+    i32 first = i32(two);
     Plain<i32> plain = { .value = 4 };
     return first == 3 && plain.value == 4 ? 0 : 3;
 }

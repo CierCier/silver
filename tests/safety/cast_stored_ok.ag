@@ -1,6 +1,6 @@
 // safety: run-pass
-// A user-defined cast converts a value wherever it is stored, and only borrows
-// it: the owner can go on using it and drops it once.
+// The result of a user-defined cast can be stored anywhere. The cast only borrows
+// its operand: the owner can go on using it and drops it once.
 import std.string;
 
 i64 drops = 0;
@@ -19,28 +19,28 @@ struct Pair { i64 first; i64 second; }
 struct Box<T> { T value; i64 id; }
 
 impl<T> Box<T> {
-    Box<T> of(T value, &Tag tag) { Box<T> made = { .value = value, .id = *tag }; return made; }
+    Box<T> of(T value, &Tag tag) { Box<T> made = { .value = value, .id = i64(*tag) }; return made; }
 }
 
 Tag tag(i64 id) { Tag made = { .id = id, .name = String.from_str("tag") }; return made; }
 
-i64 returned(&Tag view) { return view; }
+i64 returned(&Tag view) { return i64(view); }
 
 i64 run() {
     Tag own = tag(3);
-    i64 id = own;
+    i64 id = i64(own);
     id += 1;
     i64 total = id;
-    id = own;
+    id = i64(own);
     total += id;
-    Pair pair = { .first = own, .second = tag(10) };
-    [i64, i32] mixed = [own, 2];
-    i64 cells[2] = { own, own };
-    String name = own;
-    let add = (i64 more) => { i64 inner = own; return inner + more; };
+    Pair pair = { .first = i64(own), .second = i64(tag(10)) };
+    [i64, i32] mixed = [i64(own), 2];
+    i64 cells[2] = { i64(own), i64(own) };
+    String name = String(own);
+    let add = (i64 more) => { i64 inner = i64(own); return inner + more; };
     // A lambda that converts a captured value reads it and can run again.
-    let both = (i64 more) => { [i64, i32] made = [own, 0]; return made[0] + more; };
-    let last = (i64 more) => { if (more > 5) { return more; } return own; };
+    let both = (i64 more) => { [i64, i32] made = [i64(own), 0]; return made[0] + more; };
+    let last = (i64 more) => { if (more > 5) { return more; } return i64(own); };
     total += both(0) + both(1) + last(6) + last(0);
     total += pair.first + pair.second + mixed[0] + cells[0] + cells[1] + add(1) + returned(&own);
     total += Box<i32>.of(1, &own).id;

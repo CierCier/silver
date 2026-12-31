@@ -1465,6 +1465,8 @@ struct Step { i64 n; }
 impl Step {
     cast Step(Step self) { return { .n = self.n + 1 }; }
     cast [i64, i64](Step self) { return [self.n, 1]; }
+    cast Result<Step, i64>(str text) { return i64(text).is_ok() ? Ok({ .n = 1 }) : Err(text.len); }
+    cast Result<Self, i64>(i64 number) { return number > 9 ? Err(number) : Ok({ .n = number }); }
     cast [u8, u8](Step self) { return [u8(2), u8(2)]; }
 }
 i64 two<T>(T _value) { return 2; }
@@ -1481,6 +1483,10 @@ impl<T{Named}> Wrap<T> {
     cast [i64, i64](Wrap<T> self) { return [self.label(), self.n]; }
     i64 label(&self) { return self.value.name() * 10; }
 }
+struct Bare<T> { T value; }
+impl<T> Wrap<T> {
+    cast Result<Wrap<T>, bool>(Bare<T> bare) { i64 size = two(bare.value); return Ok({ .value = bare.value, .n = size }); }
+}
 T recast<T>(T value) { return T(value); }
 i64 nested<T>(T value) { Wrap<T> inner = { .value = value, .n = 3 }; return i64(recast(inner)); }
 Owner owner(i64 id) { return { .id = id }; }
@@ -1490,27 +1496,33 @@ i64 log() { return dropped; }
     project.write(
         "main.ag",
         r#"import helper;
+type Wide = [i64, i64];
+type Narrow = [u8, u8];
 i64 number(i64 n) { return n; }
 i64 wide([i64, i64] pair) { return pair[0] + pair[1]; }
 i64 narrow([u8, u8] pair) { return pair[0] + pair[1]; }
-i64 viewed(&Owner view) { return number(*view) + i64(view); }
+i64 viewed(&Owner view) { return number(i64(*view)) + i64(view); }
 i32 main() {
     {
         Owner first = owner(1);
         if (viewed(&first) != 200 || i64(first) != 100) { return 1; }
-        if (i64(owner(2)) != 200 || number(owner(3)) != 300) { return 2; }
+        if (i64(owner(2)) != 200 || number(i64(owner(3))) != 300) { return 2; }
         if (log() != 0) { return 3; }
     }
     if (log() != 321) { return 4; }
     Step step = { .n = 5 };
     Step next = Step(step);
-    if (next.n != 6 || wide(step) != 6 || narrow(step) != 4) { return 5; }
+    if (next.n != 6 || wide(Wide(step)) != 6 || narrow(Narrow(step)) != 4) { return 5; }
     Wrap<f64> wrap = { .value = 1.5, .n = 4 };
-    if (i64(wrap) != 8 || number(wrap) != 8 || f64(wrap) != 1.5) { return 6; }
+    if (i64(wrap) != 8 || number(i64(wrap)) != 8 || f64(wrap) != 1.5) { return 6; }
     Wrap<Step> named = { .value = step, .n = 2 };
-    [i64, i64] parts = named;
+    [i64, i64] parts = Wide(named);
     if (!bool(wrap) || parts[0] != 50 || parts[1] != 2 || named.label() != 50) { return 8; }
     if (recast(wrap).n != 4 || nested(u16(1)) != 6) { return 7; }
+    if (Step(8).unwrap().n != 8 || Step(10).unwrap_err() != 10) { return 9; }
+    if (Step("5").unwrap().n != 1 || Step("five").unwrap_err() != 4) { return 10; }
+    Bare<f64> bare = { .value = 2.5 };
+    if (Wrap<f64>(bare).unwrap().n != 2 || Wrap<f64>(bare).unwrap().value != 2.5) { return 11; }
     return 0;
 }
 "#,
@@ -1934,8 +1946,8 @@ impl Meters { cast i64(Meters self) { return self.n; } }
 struct Trip<T> { T id; Meters length; }
 impl<T> Trip<T> {
     i64 far(&self) {
-        i64 n = self.length;
-        [i64, i64] pair = [self.length, 5];
+        i64 n = i64(self.length);
+        [i64, i64] pair = [i64(self.length), 5];
         return n * 10 + pair[0];
     }
 }

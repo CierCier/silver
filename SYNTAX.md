@@ -1230,8 +1230,23 @@ f64 magnitude = f64(point);         // calls the `cast f64` block of its type
 `Node*(expression)` is **not** a cast: it parses as multiplication. The older
 `(T)value` was removed, and the compiler names what replaces it.
 
-A `cast` block takes one operand of its impl's type by value and only borrows
-it: the operand's owner still drops it, so the block can neither move out of it
+A `cast` block converts from its impl's type, or to it. One that can fail gives a
+`Result<T, E>`, and `T(value)` runs it as well:
+
+```silver
+struct Port { i64 number; }
+impl Port {
+    cast i64(Port self) { return self.number; }
+    cast Result<Port, str>(i64 number) {
+        if (number < 0 || number > 65535) { return Err("no such port"); }
+        return Ok({ .number = number });
+    }
+}
+Port port = Port(8080) ? Port(80).unwrap();
+i64 number = i64(port);
+```
+
+The block takes one operand by value and only borrows it: the operand's owner still drops it, so the block can neither move out of it
 nor change it. A temporary operand is dropped with the scope. `Type(view)` converts the value a
 reference refers to, while a raw pointer converts as an address. Casts of a
 generic type may use its parameters, and importing a module brings its casts.
@@ -1289,8 +1304,8 @@ there is none (`i32 + u32`, `i64 * f64`, `i32 < u32`) the expression is an
 error until one operand is cast, so `-1 < 1u` never becomes an unsigned
 comparison. A shift has its left operand's type and signedness, whatever the
 amount's type: `i8 x >> u16 n` is an arithmetic `i8` shift.
-A user `cast` block also converts implicitly, in one step: conversions never
-chain. A cast of a type to itself runs only where it is written, as in `Step(step)`.
+A type's own `cast` block never runs implicitly: write `i64(port)`, `str(text)` or
+`Step(step)`.
 
 ### Compile-Time (`comptime`) Expressions
 
@@ -1701,7 +1716,7 @@ blocks or via standard traits from `std/ops.ag`.
 | `a >> b` | `__shr(Self, Shift) -> Self` | — |
 | `c[i]` (read) | `__index_get(Self*, i64) -> Item` | `IndexedAccess<Container>` |
 | `c[i] = v` (write) | `__index_set(Self*, i64, Item)` | `IndexedAccess<Container>` |
-| `(Target) val` | `cast Target(Self) -> Target` | Custom `cast` block |
+| `Target(a)` | `cast Target(Self)`, `cast Result<Target, E>(Self)` | Custom `cast` block |
 
 A method outside of these traits can return another type than `Self`, which is
 then the type of the expression. In a generic body, `x + x` on a `T` is a `T`, so
@@ -1960,7 +1975,7 @@ a resource cannot be passed by value, stored, returned or matched with a `move`
 binding: the owner would drop it again. Through `&mut`, `move *view` takes the
 value, and every path has to assign `*view` again before the function returns.
 To take a value for good, use a by-value parameter. Through `&`, clone it or pass the
-reference on. A user-defined cast of an argument only reads the value. Raw
+reference on. A user-defined cast only reads its operand. Raw
 pointers are not checked.
 
 Borrow origins interact with places: `&x` vs `move x` conflicts; `&x.a` vs `move x.b` is allowed (disjoint fields); `&mut x.a` vs `move x.a` conflicts.
@@ -2373,9 +2388,8 @@ invalid Unicode scalars with U+FFFD. `BufWriter.write_u8` writes a raw byte.
 
 ### Checked conversions and hardware DMA
 
-`std.convert.TryFrom<i128>` provides explicit checked integer narrowing and
-Unicode scalar conversion through `Result`, alongside built-in checked `T(value)`
-conversions. Implicit conversions never narrow (see "Implicit conversions").
+`T(value)` gives a `Result<T, CastError>` where the value may not fit. Implicit
+conversions never narrow (see "Implicit conversions").
 
 On Linux, `std.dma.DmaBuffer` owns a DMA-BUF descriptor, supports explicit
 DMA-heap allocation and fd import, and brackets scoped CPU access with kernel

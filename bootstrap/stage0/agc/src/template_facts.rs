@@ -79,11 +79,6 @@ enum TemplateFact {
         variant: String,
         generics: Vec<String>,
     },
-    /// A user-defined cast that converts a stored value on its own.
-    Cast {
-        from: String,
-        to: String,
-    },
     NumericCast(ast::NumericCast),
     CheckedMath(ast::CheckedMathOp),
 }
@@ -205,7 +200,7 @@ fn decisions_at(
     expr: &ast::Expression,
     checker: &TypeChecker,
     rewrites: &Rewrites,
-) -> [Option<TemplateFact>; 4] {
+) -> [Option<TemplateFact>; 3] {
     let site = site_key(expr.span);
     let is_call = matches!(expr.kind.as_ref(), ast::ExpressionKind::Call { .. });
     let call =
@@ -228,11 +223,7 @@ fn decisions_at(
         let (enum_name, variant) = (constructor.enum_name.clone(), constructor.variant.clone());
         Some(TemplateFact::Constructor { enum_name, variant, generics: keys(&generics)? })
     });
-    let cast = rewrites
-        .casts
-        .get(&site)
-        .and_then(|(from, to)| Some(TemplateFact::Cast { from: key(from)?, to: key(to)? }));
-    [call, iteration, constructor, cast]
+    [call, iteration, constructor]
 }
 
 /// The declared signature of the function that each call means.
@@ -317,7 +308,6 @@ pub fn apply(
         });
         LetTypes.item(item);
         WriteTypeArguments(&decisions.type_arguments).item(item);
-        decisions.rewrites.write_casts(item);
         decisions.rewrites.write_loops_and_constructors(item);
     }
     decisions.calls
@@ -431,9 +421,6 @@ impl Decisions {
                 self.rewrites
                     .constructors
                     .insert(site, BareConstructorRewrite { enum_name, variant, generics });
-            }
-            TemplateFact::Cast { from, to } => {
-                self.rewrites.casts.insert(site, (ty(from)?, ty(to)?));
             }
         }
         Some(())

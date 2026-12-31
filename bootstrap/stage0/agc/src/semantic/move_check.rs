@@ -411,8 +411,6 @@ pub(super) struct Facts {
     globals: FxHashMap<String, ast::Type>,
     /// The names of the `const` globals.
     constants: FxHashSet<String>,
-    /// The source type and method name of each user-defined cast.
-    casts: FxHashSet<(String, String)>,
     /// For each type with a `clone` method, the positions of the type
     /// arguments that must have one too, for each impl that declares it.
     clones: FxHashMap<String, Vec<Vec<usize>>>,
@@ -533,9 +531,6 @@ impl Facts {
                         .push(cloned_arguments(imp));
                 }
                 for member in &imp.items {
-                    if let ast::ImplItemKind::Cast(cast) = member {
-                        self.casts.insert(Self::cast_key(&imp.self_type, &cast.target_type));
-                    }
                     if let ast::ImplItemKind::Function(func) = member {
                         if func.method_kind == ast::MethodKind::InstanceValue {
                             // A typed rest parameter takes zero or more
@@ -662,10 +657,8 @@ impl Facts {
                         continue;
                     };
                     if let Some((owner, method)) = method
-                        && crate::mangling::is_cast_method(method)
+                        && !crate::mangling::is_cast_method(method)
                     {
-                        self.casts.insert((owner.to_string(), method.to_string()));
-                    } else if let Some((owner, method)) = method {
                         let owner = base_name(owner);
                         if method == "clone" {
                             self.clones.entry(owner.clone()).or_default().push(Vec::new());
@@ -751,18 +744,6 @@ impl Facts {
                 })
             })
         })
-    }
-
-    /// Whether a `source` becomes a `target` of another type through a
-    /// user-defined cast.
-    fn casts(&self, source: &ast::Type, target: &ast::Type) -> bool {
-        let [from, to] = [source, target].map(crate::types::Type::from_ast);
-        from != to && self.casts.contains(&Self::cast_key(source, target))
-    }
-
-    fn cast_key(source: &ast::Type, target: &ast::Type) -> (String, String) {
-        let [source, target] = [source, target].map(crate::types::Type::from_ast);
-        (source.canonical_key(), crate::mangling::cast_method(&target))
     }
 
     /// Whether zero bytes are a value of `ty`. No reference is null, and an enum
@@ -1355,26 +1336,19 @@ impl MoveChecker {
         function_name.is_some_and(|name| self.facts.value_args.contains(&(name.to_string(), index)))
     }
 
-    /// Whether storing `value` in a `target` converts it, as in `str s = text`.
+    /// Whether storing `value` in a `target` converts it, as in
+    /// `Slice<i64> view = items`.
     /// A conversion reads its operand, which keeps its owner.
     fn is_converted(&self, value: &ast::Expression, target: Option<&ast::Type>) -> bool {
         let (Some(source), Some(target)) = (value.ty.get(), target) else {
             return false;
         };
         self.facts.is_tracked(&source) && !self.facts.is_tracked(target)
-            || self.facts.casts(&source, target)
     }
 
     /// Whether `call`, to `name`, builds that variant of an enum and so takes
-    /// `arg`, its payload `index`, by value. A user-defined cast to the payload's
-    /// type only reads `arg`.
-    fn takes_payload(
-        &self,
-        call: &ast::Expression,
-        name: &str,
-        index: usize,
-        arg: &ast::Expression,
-    ) -> bool {
+    /// its payload `index` by value.
+    fn takes_payload(&self, call: &ast::Expression, name: &str, index: usize) -> bool {
         let span = call.span;
         // A constructor resolves to no callable, unlike a function or method.
         if self.facts.resolved_callables.contains_key(&(
@@ -1385,10 +1359,9 @@ impl MoveChecker {
         )) {
             return false;
         }
-        let payload =
-            call.ty.get().and_then(|ty| self.payload_types(&ty, name)?.into_iter().nth(index));
-        payload
-            .is_some_and(|payload| !arg.ty.get().is_some_and(|ty| self.facts.casts(&ty, &payload)))
+        call.ty.get().is_some_and(|ty| {
+            self.payload_types(&ty, name).is_some_and(|payloads| index < payloads.len())
+        })
     }
 
     /// The payload types of `variant`, a tuple variant of the enum type `ty`.
@@ -3317,7 +3290,7 @@ impl MoveChecker {
                     let by_value = target.as_ref().map_or_else(
                         || self.method_has_value_argument(receiver, &method.name, i, var_types),
                         |target| !Facts::is_view_type(target),
-                    ) || self.takes_payload(expr, &method.name, i, arg);
+                    ) || self.takes_payload(expr, &method.name, i);
                     self.check_argument(arg, target.as_ref(), by_value, state, scopes, var_types);
                 }
                 // A borrowed receiver place must outlive the arguments too.
@@ -3360,7 +3333,7 @@ impl MoveChecker {
                         || self.is_value_call_argument(function, fn_name.as_deref(), i, var_types),
                         |target| !Facts::is_view_type(target),
                     ) || fn_name.as_deref().is_some_and(|name| {
-                        !var_types.contains_key(name) && self.takes_payload(expr, name, i, arg)
+                        !var_types.contains_key(name) && self.takes_payload(expr, name, i)
                     });
                     self.check_argument(arg, target.as_ref(), by_value, state, scopes, var_types);
                 }

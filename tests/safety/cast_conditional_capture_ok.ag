@@ -10,9 +10,9 @@ i64 number(i64 n) { return n; }
 
 i64 run(bool flag) {
     Owner a = { .id = 1 }; Owner b = { .id = 2 };
-    let in_tuple = () => { [i64, i32] pair = [flag ? a : b, 0]; return pair[0]; };
+    let in_tuple = () => { [i64, i32] pair = [i64(flag ? a : b), 0]; return pair[0]; };
     Owner c = { .id = 10 }; Owner d = { .id = 20 };
-    let argument = () => { return number(flag ? c : d); };
+    let argument = () => { return number(i64(flag ? c : d)); };
     Owner e = { .id = 100 }; Owner f = { .id = 200 };
     let written = () => { return i64(flag ? e : f); };
     Owner g = { .id = 1000 }; Owner h = { .id = 2000 };

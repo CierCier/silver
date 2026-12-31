@@ -15,7 +15,7 @@ i64 number(i64 n) { return n; }
 void take(Owner owner) { }
 
 i64 converted(bool flag, Owner first, Owner second) {
-    i64 n = number(flag ? move first : move second);
+    i64 n = number(i64(flag ? move first : move second));
     take(move first);
     return n;
 }

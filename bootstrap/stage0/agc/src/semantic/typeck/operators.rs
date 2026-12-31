@@ -418,7 +418,7 @@ impl TypeChecker {
         // annotation: `items[0] = { .id = 1 }` (#179).
         let target = (left_ty != Type::Unknown).then_some(&left_ty);
         let right_ty = self.check_expr(right, target);
-        self.record_implicit_cast(right, &right_ty, &left_ty);
+        self.reject_stored_pointer(right, &left_ty);
         if !self.lambdas.frames.is_empty() && !self.type_is_copy(&right_ty) {
             self.consume_capture(right);
         }
@@ -432,7 +432,7 @@ impl TypeChecker {
         } else if left_ty != right_ty && !self.is_implicitly_castable(&right_ty, &left_ty) {
             self.error(
                 msg::assignment_type_mismatch(&left_ty, &right_ty)
-                    + &self.lossy_conversion_note(&right_ty, &left_ty),
+                    + &self.conversion_note(&right_ty, &left_ty),
                 expr.span,
             );
         }
@@ -497,7 +497,7 @@ impl TypeChecker {
             if left_ty != right_ty && !self.is_implicitly_castable(&right_ty, &left_ty) {
                 self.error(
                     msg::assignment_type_mismatch(&left_ty, &right_ty)
-                        + &self.lossy_conversion_note(&right_ty, &left_ty),
+                        + &self.conversion_note(&right_ty, &left_ty),
                     expr.span,
                 );
             }

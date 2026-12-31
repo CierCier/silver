@@ -859,7 +859,27 @@ pub const NOTE_TASK_HANDLE_CONSUMED: &str = "task handle consumed by wait";
 pub const NOTE_VALUE_MOVED_HERE: &str = "value moved here";
 
 pub fn cast_operand_mismatch(owner: &impl Display) -> String {
-    format!("a cast takes one operand of its impl's type, by value: write `({owner} self)`")
+    format!(
+        "a cast converts from or to its impl's type and takes one operand by value: write \
+         `cast Target({owner} self)`, or `cast {owner}(Source value)` with a number, `str` or \
+         named type that uses every type parameter"
+    )
+}
+
+pub fn duplicate_cast(from: &impl Display, to: &impl Display) -> String {
+    format!("`{from}` has another cast to `{to}`: `{to}(value)` would not say which one to run")
+}
+
+/// Added to a mismatch that a cast to `to` solves, which gives a `Result` if it
+/// `fails`. `callee` spells `to` in a cast, if it can be spelled there.
+pub fn user_cast_note(to: &impl Display, callee: Option<&str>, fails: bool) -> String {
+    let result = if fails { ", which gives a `Result`" } else { "" };
+    match callee {
+        Some(callee) => format!("; write `{callee}(value)` to convert it{result}"),
+        None => format!(
+            "; name the type with `type Name = {to};` and write `Name(value)` to convert it{result}"
+        ),
+    }
 }
 
 pub fn cannot_write_cast_operand(name: &str) -> String {

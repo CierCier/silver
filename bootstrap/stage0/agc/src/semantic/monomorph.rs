@@ -15,7 +15,8 @@ use crate::parser::visit::{
     Visit, VisitMut, walk_expression, walk_expression_mut, walk_function, walk_function_mut,
     walk_item, walk_item_mut, walk_type, walk_type_mut,
 };
-use crate::semantic::typeck::{CallableIdentity, TypeChecker};
+use crate::semantic::typeck::user_cast::cast_target;
+use crate::semantic::typeck::{CallableIdentity, TypeChecker, move_to_operands};
 use crate::template_facts::ChosenCalls;
 use crate::types::Type;
 
@@ -403,6 +404,7 @@ pub fn imported_templates(imported_modules: &[ModuleArtifact]) -> ImportedTempla
         );
         TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, imported_modules);
         spell_out_defaults(&mut templates, imported_modules);
+        move_to_operands(&mut templates);
         for item in &templates.items {
             if item.span.file != 0 {
                 imported.file_modules.insert(item.span.file, index);
@@ -1780,7 +1782,7 @@ pub(crate) fn check_instance_calls(
         /// The types of the methods in the program, by symbol, which also tells
         /// the instances of two declarations apart.
         methods: HashMap<String, String>,
-        /// The casts from one type to another.
+        /// The casts from one type to another, which `cast_target` names.
         casts: HashMap<(String, String), Vec<&'a ast::ImplCast>>,
         templates: &'a MethodTemplates,
         generic: HashSet<&'a str>,
@@ -1791,7 +1793,7 @@ pub(crate) fn check_instance_calls(
             let Some(from) = operand.ty.get() else { return };
             let from_ty = Type::from_ast(&from);
             let to_ty = Type::from_ast(target);
-            let key = (from_ty.strip_refs().canonical_key(), to_ty.canonical_key());
+            let key = (from_ty.strip_refs().canonical_key(), cast_target(&to_ty).canonical_key());
             if let Some(casts) = self.casts.get(&key).filter(|casts| casts.len() > 1) {
                 let candidates: Vec<String> =
                     casts.iter().map(|cast| self.templates.cast_text(cast)).collect();
@@ -1882,11 +1884,10 @@ pub(crate) fn check_instance_calls(
             if let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() {
                 self.cast(expression, target_type, expr.span);
             }
-            if let ast::ExpressionKind::Call { arguments, .. } = expr.kind.as_ref()
-                && let Some(ast::NumericCast::User) = expr.ty.numeric_cast.borrow().as_deref()
+            if let Some(operand) = expr.user_cast_operand()
                 && let Some(target) = expr.ty.get()
             {
-                self.cast(&arguments[0], &target, expr.span);
+                self.cast(operand, &target, expr.span);
             }
             walk_expression(self, expr);
         }
@@ -1923,7 +1924,7 @@ pub(crate) fn check_instance_calls(
             if let ast::ImplItemKind::Cast(cast) = member {
                 let from = Type::from_ast(&impl_item.self_type).canonical_key();
                 let found = casts
-                    .entry((from, Type::from_ast(&cast.target_type).canonical_key()))
+                    .entry((from, cast_target(&Type::from_ast(&cast.target_type)).canonical_key()))
                     .or_default();
                 if found.iter().all(|known| known.span != cast.span) {
                     found.push(cast);
