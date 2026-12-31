@@ -21,7 +21,12 @@ impl TypeChecker {
             },
             _ => None,
         };
+        // `T(value)` in the instance of a const-generic function, which has the
+        // type that stands for `T` in its place.
+        let instance = matches!(function.kind.as_ref(), E::TypeName(_))
+            && matches!(expr.ty.numeric_cast.borrow().as_deref(), Some(Cast::Identity));
         let to = match function.kind.as_ref() {
+            E::TypeName(ty) if instance => Type::from_ast(ty),
             _ if let Some(name) = name.filter(|_| bits.is_none()) => {
                 if let Some(p) = crate::types::parse_primitive_name(name) {
                     Type::Primitive(p)
@@ -82,6 +87,9 @@ impl TypeChecker {
         }
         let kind = if generic && (integer || float) && bits.is_none() {
             Ok(Cast::GenericLiteral)
+        } else if instance && from == to {
+            // As in any generic body, whatever casts the type defines.
+            Ok(Cast::Identity)
         } else if let Some(kind) = Self::classify_character(arg, &to).filter(|_| bits.is_none()) {
             Ok(kind)
         } else {
