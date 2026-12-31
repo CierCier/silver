@@ -16,9 +16,9 @@ fn program(source: &str) -> ast::Program {
 fn comparisons_and_shifts_do_not_end_an_initializer() {
     for source in [
         "i32 n = f(x > y, 7);",
-        "i32 n = f(x < y, 7), m = f(1, x >> 2);",
-        "i32 n = a << (b), m = a < b, k = a > b;",
-        "i32 n = g<i32, Vec<Vec<i64>>>(a >> 1, b), m = match (x) { 1 : a >> 1, _ : b };",
+        "i32 n = f(x < y, 7); i32 m = f(1, x >> 2);",
+        "i32 n = a << (b); i32 m = a < b; i32 k = a > b;",
+        "i32 n = g<i32, Vec<Vec<i64>>>(a >> 1, b); i32 m = match (x) { 1 : a >> 1, _ : b };",
     ] {
         let source = format!("i32 main() {{ {source} }}");
         assert!(parse(&source).is_ok(), "{source}: {:?}", parse(&source).err());
@@ -655,6 +655,14 @@ fn retired_forms_name_their_replacement() {
         ),
         ("#[export]\ni32 shim() { return 0; }", retired::keep_attribute("export"), "export"),
         ("#[volatile]\ni32 shim() { return 0; }", retired::keep_attribute("volatile"), "volatile"),
+        ("void f() { i32 a = 1, b; }", retired::declarator_list("i32"), ","),
+        ("struct P { Vec<i64> x, y; }", retired::declarator_list("Vec<i64>"), ","),
+        (
+            "void f() { for (i64 i = 0, j = 0; i < 1; i += 1) {} }",
+            retired::declarator_list("i64"),
+            ",",
+        ),
+        ("void f() { let a, b = g(); }", retired::let_list("a, b"), "a"),
         ("static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
         ("const static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
         ("static i64 f() { return 0; }", retired::STATIC_ITEM.to_string(), "static"),

@@ -67,7 +67,15 @@ Tests: `extern_call_result`, `cast_c_*`
 **`decl.var`** `T name = value;` declares a variable, and `let name = value;` takes
 the type from the value. Variables can change. There is no `mut` on a variable.
 `let _ = value;` keeps the value until the block ends but gives it no name, so one
-block can have several.
+block can have several. A declaration, a field or a `let` names one variable, or
+destructures with `let [a, b] = value;`. `T a = 1, b;` and `let a, b = value;` are
+errors that show the separate declarations or the brackets to write.
+
+```silver error="a declaration names one variable"
+i32 low = 1, high = 2;
+```
+
+Tests: `retired_declarator_list`, `retired_let_list`
 
 **`decl.const`** A `const` variable cannot change after it is initialized, directly
 or through a `&mut` borrow. On a pointer, `const` applies to the value pointed

@@ -32,6 +32,20 @@ pub mod retired {
         )
     }
 
+    /// `T a = 1, b;` with `ty` as written.
+    pub fn declarator_list(ty: &str) -> String {
+        format!(
+            "a declaration names one variable: write `{ty} a = 1; {ty} b;`, not `{ty} a = 1, b;`"
+        )
+    }
+
+    /// `let a, b = ...`, with `names` as written.
+    pub fn let_list(names: &str) -> String {
+        format!(
+            "`let` destructures with brackets: write `let [{names}] = ...`, not `let {names} = ...`"
+        )
+    }
+
     /// `#[cfg(a, b)]`, with `keys` as written.
     pub fn cfg_attribute(keys: &[String]) -> String {
         let keys = if keys.is_empty() { vec!["key".to_string()] } else { keys.to_vec() };

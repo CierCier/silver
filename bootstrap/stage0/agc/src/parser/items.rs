@@ -18,7 +18,7 @@ pub(super) struct Qualifiers {
     pub is_const: bool,
 }
 
-/// One name of `T a = 1, *b;`.
+/// The name of `T a = 1;`.
 pub(super) struct Declarator {
     pub name: ast::Identifier,
     pub ty: ast::Type,
@@ -541,15 +541,14 @@ impl<'t> Parser<'t> {
                 let Some(semicolon) = semicolon else {
                     return p.error("expected ';' after struct field");
                 };
-                for field in p.within(semicolon, |p| p.declarators(false, true))? {
-                    fields.push(ast::Field {
-                        name: field.name,
-                        field_type: field.ty,
-                        visibility: visibility.clone(),
-                        tags: field.tags,
-                        span: field.span,
-                    });
-                }
+                let field = p.within(semicolon, |p| p.declarator(false, true))?;
+                fields.push(ast::Field {
+                    name: field.name,
+                    field_type: field.ty,
+                    visibility,
+                    tags: field.tags,
+                    span: field.span,
+                });
                 p.pos = semicolon + 1;
             }
             Ok(())
@@ -579,52 +578,44 @@ impl<'t> Parser<'t> {
         Ok(tags)
     }
 
-    /// `T a = 1, b[2], c`, reading to the current bound.
-    pub(super) fn declarators(
+    /// `T a = 1` or `T b[2]`, filling the current bound.
+    pub(super) fn declarator(
         &mut self,
         allow_initializers: bool,
         allow_tags: bool,
-    ) -> Result<Vec<Declarator>, ParseError> {
+    ) -> Result<Declarator, ParseError> {
         if self.at(&Token::Mut) {
             return self.error(MUT_QUALIFIER);
         }
+        let type_start = self.pos;
         let base = self.require_ty("expected declaration type")?;
         let height = self.type_height;
-        let mut declarators = Vec::new();
-        loop {
-            let name = self.ident("expected declaration name")?;
-            let ty = self.declared_array(base.clone(), height)?;
-            let tags = if allow_tags { self.tags()? } else { Default::default() };
-            let mut end = self.prev().end;
-            let mut initializer = None;
-            if self.at(&Token::Assign) {
-                if !allow_initializers {
-                    return self.error("initializer is not allowed in this declaration");
-                }
-                let assign = self.here();
-                self.pos += 1;
-                if self.eof() || self.at(&Token::Comma) {
-                    return self.error_at(assign, "expected initializer expression");
-                }
-                let value = self.expression()?;
-                end = value.span.end;
-                initializer = Some(value);
+        let type_end = self.pos;
+        let name = self.ident("expected declaration name")?;
+        let ty = self.declared_array(base.clone(), height)?;
+        let tags = if allow_tags { self.tags()? } else { Default::default() };
+        let mut end = self.prev().end;
+        let mut initializer = None;
+        if self.at(&Token::Assign) {
+            if !allow_initializers {
+                return self.error("initializer is not allowed in this declaration");
             }
-            declarators.push(Declarator {
-                name,
-                ty,
-                initializer,
-                tags,
-                span: base.span.with_end(end),
-            });
-            if self.eof() {
-                return Ok(declarators);
+            let assign = self.here();
+            self.pos += 1;
+            if self.eof() || self.at(&Token::Comma) {
+                return self.error_at(assign, "expected initializer expression");
             }
-            self.expect(&Token::Comma, "expected ',' or end of declaration")?;
-            if self.eof() {
-                return self.error_at(self.prev(), "expected declaration name after ','");
-            }
+            let value = self.expression()?;
+            end = value.span.end;
+            initializer = Some(value);
         }
+        if self.at(&Token::Comma) {
+            return self.retired_declarator_list(type_start..type_end);
+        }
+        if !self.eof() {
+            return self.error("expected ';' after declaration");
+        }
+        Ok(Declarator { name, ty, initializer, tags, span: base.span.with_end(end) })
     }
 
     fn global(&mut self) -> Result<ast::GlobalVariableItem, ParseError> {

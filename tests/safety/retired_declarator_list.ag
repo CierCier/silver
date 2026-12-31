@@ -1,0 +1,9 @@
+// safety: compile-fail
+// syntax-error
+// error: a declaration names one variable: write `i32 a = 1; i32 b;`, not `i32 a = 1, b;`
+//
+// One declaration names one variable (`decl.var`).
+i32 main() {
+    i32 low = 1, high = 2;
+    return high - low - 1;
+}

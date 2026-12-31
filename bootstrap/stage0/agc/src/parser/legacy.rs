@@ -50,6 +50,23 @@ impl Parser<'_> {
         }
     }
 
+    /// `T a = 1, b;`, at the comma: one declaration names one variable.
+    pub(super) fn retired_declarator_list<T>(
+        &self,
+        type_tokens: std::ops::Range<usize>,
+    ) -> Result<T, ParseError> {
+        let ty = spelled(&self.tokens[type_tokens]);
+        Err(ParseError { message: retired::declarator_list(&ty), span: self.here() })
+    }
+
+    /// `let a, b = ...`, which destructures as `let [a, b] = ...`.
+    pub(super) fn retired_let_list<T>(&self) -> Result<T, ParseError> {
+        let names =
+            self.tokens[self.pos..self.end].iter().take_while(|token| token.kind != Token::Assign);
+        let names = spelled(&names.cloned().collect::<Vec<_>>());
+        Err(ParseError { message: retired::let_list(names.trim_end()), span: self.here() })
+    }
+
     /// The attribute named `name`, at the cursor, when only a retired form
     /// spells it.
     pub(super) fn retired_attribute(&self, name: &str) -> Result<(), ParseError> {

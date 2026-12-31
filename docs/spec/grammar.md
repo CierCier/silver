@@ -25,7 +25,7 @@ alias       = "type" NAME "=" type ";" .
 extern      = "extern" [ STRING ] ( prototype | "{" { prototype } "}" ) .
 prototype   = type NAME [ "(" [ type [ NAME ] { "," ... } ] [ "..." ] ")" ] ";" .
 
-struct      = "struct" NAME [ generics ] [ where ] "{" { [ "private" ] declarators ";" } "}" .
+struct      = "struct" NAME [ generics ] [ where ] "{" { [ "private" ] declarator ";" } "}" .
 enum        = "enum" NAME [ generics ] [ where ] "{" { variant } "}" .
 variant     = NAME [ "(" type { "," type } ")" | "{" { type NAME ";" } "}" ] [ "=" [ "-" ] INT ] [ STRING ] ";" .
 trait       = "trait" NAME [ generics ] [ "=" bound { "+" bound } ] [ where ] ( ";" | "{" { member } "}" ) .
@@ -59,7 +59,7 @@ generic_args = ( type | expr | "_" ) { "," ( type | expr | "_" ) } .
 ```text
 block       = "{" { statement } "}" .
 statement   = declaration ";" | expr ";" | ";" | block
-            | "let" ( NAME | tuple_pattern | NAME { "," NAME } ) "=" expr ";"
+            | "let" ( NAME | tuple_pattern ) "=" expr ";"
             | "if" "(" expr ")" block [ "else" ( if | block ) ]
             | "if" "let" pattern "=" expr block [ "else" ( if | block ) ]
             | "while" "(" expr ")" block
@@ -69,8 +69,8 @@ statement   = declaration ";" | expr ";" | ";" | block
             | "lock" place [ "as" NAME ] block
             | "defer" ( statement | block )
             | "return" [ expr ] ";" | "break" ";" | "continue" ";" .
-declaration = [ "static" ] [ "volatile" ] [ "const" | "shared" ] declarators .
-declarators = type NAME { "[" expr "]" } [ "=" expr ] { "," NAME { "[" expr "]" } [ "=" expr ] } .
+declaration = [ "static" ] [ "volatile" ] [ "const" | "shared" ] declarator .
+declarator  = type NAME { "[" expr "]" } [ "=" expr ] .
 ```
 
 A statement that starts with `Type name` is a declaration. In `a * b;`, where
