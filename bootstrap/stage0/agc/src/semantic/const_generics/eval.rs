@@ -810,11 +810,16 @@ impl Engine {
                         return fail(arg.span, crate::diagnostics::messages::FLOAT_LITERAL_RANGE);
                     }
                     let value = sub(arg, None)?;
-                    let kind = TypeChecker::new()
-                        .classify_numeric_cast(
-                            &Resolved::from_ast(&value.ty),
-                            &Resolved::from_ast(&target),
-                            None,
+                    let kind = TypeChecker::classify_character(arg, &Resolved::from_ast(&target))
+                        .map_or_else(
+                            || {
+                                TypeChecker::new().classify_numeric_cast(
+                                    &Resolved::from_ast(&value.ty),
+                                    &Resolved::from_ast(&target),
+                                    None,
+                                )
+                            },
+                            Ok,
                         )
                         .map_err(|message| error(s, message))?;
                     if !matches!(kind, NumericCast::Direct) {

@@ -971,6 +971,9 @@ pub fn implicit_method_guard_missing(
         args.join(", ")
     )
 }
+pub fn function_without_address(function: &impl Display) -> String {
+    format!("a `{function}` has no single address, because it takes or returns a reference")
+}
 pub fn invalid_cast(from: &impl Display, to: &impl Display) -> String {
     format!("invalid cast: {from} -> {to}")
 }

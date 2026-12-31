@@ -338,6 +338,9 @@ the result, even for a variable whose value is known.
 | `u8*` or `i8*` to `str` | The same address as `str` |
 | Raw pointer, function, `i64` or `u64` to a function type, which needs an alias (`type.alias`) | The same address as `T`. Unsafe, see `safe.ops` |
 
+A function that takes or returns a reference has no single address, so these casts
+reject it.
+
 ```silver prints="6"
 type Twice = i64(i64);
 i64 twice(i64 x) { return x * 2; }
@@ -362,7 +365,8 @@ Tests: `numeric_cast_ok`, `numeric_cast_widths_ok`, `numeric_cast_float_ok`,
 `numeric_cast_literal`, `numeric_cast_negative`, `numeric_cast_float_literal`,
 `numeric_cast_arity`, `numeric_cast_const_ok`, `numeric_cast_checked`, `numeric_cast_ignored`,
 `numeric_cast_bool`, `numeric_cast_payload`, `numeric_cast_address_ok`,
-`numeric_cast_address_width`
+`numeric_cast_address_width`, `numeric_cast_function_reference`,
+`numeric_cast_targets_ok`
 
 **`conv.bits`** For integer types, `T.low_bits(x)` keeps the low bits of a
 wider integer. `T.same_bits(x)` reads an equal-width integer as `T`. Both
@@ -390,7 +394,8 @@ Tests: `numeric_cast_generic_*`, `numeric_cast_import_ok`, `numeric_cast_ok`
 **`conv.user`** A `cast Target(Self self)` block in an `impl` defines a
 conversion. It also applies on its own, but only one step: the compiler never
 chains two conversions. It can also be
-called with the name of its target, as in `i64(port)` and `Label(port)`.
+called with the name of its target, as in `i64(port)`, `Label(port)` and
+`Tagged<u64>(port)`. A function with the name comes first.
 
 Tests: `numeric_cast_user_ok`
 

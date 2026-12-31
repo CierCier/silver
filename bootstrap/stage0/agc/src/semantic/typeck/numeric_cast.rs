@@ -16,8 +16,12 @@ impl TypeChecker {
                 } else if self.current_type_params.contains(&id.name)
                     || self.enum_defs.contains_key(&id.name)
                     || id.name == "String"
-                    || self.is_cast_target(&id.name)
                 {
+                    Type::Named { path: vec![id.name.clone()], generics: vec![] }
+                } else if self.functions.contains_key(&id.name) {
+                    // An imported type can share its name with a function here.
+                    return None;
+                } else if self.is_cast_target(&id.name) {
                     Type::Named { path: vec![id.name.clone()], generics: vec![] }
                 } else {
                     let aliased = Type::from_ast(self.type_aliases.get(&id.name)?);
@@ -26,7 +30,9 @@ impl TypeChecker {
             }
             E::TypeName(ty)
                 if matches!(*ty.kind, ast::TypeKind::Primitive(_))
-                    || (bits.is_none() && expr.ty.numeric_cast.borrow().is_some()) =>
+                    || (bits.is_none()
+                        && (expr.ty.numeric_cast.borrow().is_some()
+                            || self.is_generic_cast_target(ty))) =>
             {
                 Type::from_ast(ty)
             }
@@ -58,17 +64,10 @@ impl TypeChecker {
         let wide = Type::Primitive(P::U128);
         let expected = if context { Some(&to) } else { Self::needs_u128(arg).then_some(&wide) };
         let from = self.check_expr(arg, expected);
-        let character = match arg.kind.as_ref() {
-            E::Literal(ast::Literal::Char(value)) => Some(i128::from(u32::from(*value))),
-            _ => None,
-        };
         let kind = if generic && (integer || float) && bits.is_none() {
             Ok(Cast::GenericLiteral)
-        } else if let (Some(value), Type::Primitive(p), None) = (character, &to, bits)
-            && Self::integer_layout(p).is_some()
-            && Self::integer_value_fits(value, p)
-        {
-            Ok(Cast::Direct)
+        } else if let Some(kind) = Self::classify_character(arg, &to).filter(|_| bits.is_none()) {
+            Ok(kind)
         } else {
             self.classify_numeric_cast(&from, &to, bits)
         };
@@ -103,9 +102,30 @@ impl TypeChecker {
         })
     }
 
+    /// How a character literal whose code fits the integer type `to` converts.
+    pub(crate) fn classify_character(arg: &ast::Expression, to: &Type) -> Option<Cast> {
+        let E::Literal(ast::Literal::Char(value)) = arg.kind.as_ref() else { return None };
+        let Type::Primitive(p) = to else { return None };
+        let fits = Self::integer_layout(p).is_some()
+            && Self::integer_value_fits(i128::from(u32::from(*value)), p);
+        fits.then_some(Cast::Direct)
+    }
+
     /// Whether a `cast` block converts something to the struct `name`.
     fn is_cast_target(&self, name: &str) -> bool {
         self.casts.iter().any(|cast| cast.to.bare_name() == Some(name))
+    }
+
+    /// Whether a `cast` block converts something to an instance of the generic
+    /// type that `ty` names.
+    fn is_generic_cast_target(&self, ty: &ast::Type) -> bool {
+        let ast::TypeKind::Named(named) = ty.kind.as_ref() else { return false };
+        let [name] = named.path.as_slice() else { return false };
+        !self.functions.contains_key(&name.name)
+            && self.casts.iter().any(|cast| {
+                matches!(&cast.to, Type::Named { path, generics }
+                    if !generics.is_empty() && path.len() == 1 && path[0] == name.name)
+            })
     }
 
     /// Instances inherit recorded expression types without a second body
@@ -180,6 +200,9 @@ impl TypeChecker {
             _ => false,
         };
         if address {
+            if let Some(function) = [from, to].into_iter().find(|ty| takes_references(ty)) {
+                return Err(msg::function_without_address(function));
+            }
             return Ok(Cast::Address);
         }
         if *to == Type::Primitive(P::Str) {
@@ -256,4 +279,14 @@ impl TypeChecker {
         }
         Err(msg::invalid_cast(from, to))
     }
+}
+
+/// Whether a function of type `ty` takes or returns a reference. Its value is a
+/// pair of pointers, one for each calling convention.
+fn takes_references(ty: &Type) -> bool {
+    let Type::Function { params, return_type } = ty else { return false };
+    params
+        .iter()
+        .chain([return_type.as_ref()])
+        .any(|ty| matches!(ty, Type::Reference { .. }) || takes_references(ty))
 }
