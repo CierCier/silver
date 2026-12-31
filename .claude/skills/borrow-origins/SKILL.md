@@ -25,6 +25,7 @@ checked at `4fe4933`, so check it again before relying on it.
 | loop | `walk_loop`, repeated until nothing changes |
 | assignment kills old loans | `forget_tree`, `revive_tree` |
 | garbage collection of loans (NLL) | none: `access` marks a loan stale, and `check_fresh` reports it at the next use |
+| `*x` for a `&mut x` | the pointee slot of a parameter, or the `REFERENT` slot of a local or a field |
 | abstract region of a parameter | the `CALLER` marker |
 
 Oxide puts regions in types. Silver puts roots on variables, so a type says only
@@ -115,19 +116,10 @@ a = 5;
 @println("{}", *r);
 ```
 
-## Known gaps
+Rules 3 and 4, for a `&mut` that is passed on, used by a method, or reborrowed
+(`borrow.reborrow`):
 
-Each block below compiles today and should be an error. They break
-`borrow.exclusive` or `borrow.result`, with no unsafe warning. `check_spec.py` fails
-once one is fixed: turn the block into an `error` block then.
-
-### A `&mut` reference that is passed on or reborrowed
-
-This is rules 3 and 4. An identifier argument is recorded as `Access::Read`, and
-`named_storage` finds the place behind a reference only for a parameter
-(`pointees`). So neither a call nor a reborrow conflicts with a live view.
-
-```silver accepted
+```silver error="cannot borrow 'v' as mutable because it is already borrowed as shared"
 import std.mem.vec;
 import std.slice;
 void grow(&mut Vec<i64> v) { v.push(2); }
@@ -144,7 +136,7 @@ i32 main() {
 }
 ```
 
-```silver accepted
+```silver error="cannot borrow 'x' as mutable because it is already borrowed as shared"
 import std.mem.vec;
 Vec<i64> v;
 v.push(1);
@@ -154,7 +146,7 @@ x.push(2);
 i64 _used = *first;
 ```
 
-```silver accepted
+```silver error="cannot borrow 'x' as mutable because it is already borrowed as shared"
 import std.mem.vec;
 Vec<i64> v;
 v.push(1);
@@ -165,7 +157,7 @@ x.push(2);
 i64 _used = *first;
 ```
 
-```silver accepted
+```silver error="cannot assign to 'x' because it is borrowed"
 i32 a = 1;
 &mut i32 x = &mut a;
 &mut i32 y = &mut *x;
@@ -173,7 +165,7 @@ i32 a = 1;
 *y = 3;
 ```
 
-```silver accepted
+```silver error="cannot assign to 'x' because it is borrowed"
 i32 a = 1;
 &mut i32 x = &mut a;
 &mut i32 y = x;
@@ -181,21 +173,9 @@ i32 a = 1;
 *y = 3;
 ```
 
-With enough pushes to move the buffer, AddressSanitizer reports a
-heap-use-after-free for the first three.
-[#222](https://github.com/CierCier/silver/issues/222) describes the first one for
-the archived compiler. The explicit forms are right: `grow(&mut *v)` on a parameter
-and `grow(&mut v)` on a local are both rejected.
+Rule 7, in a literal:
 
-Fix them together: treat every use of a `&mut` value as a reborrow, and let a local
-reference find its place through its roots, as a parameter does. A special case for
-call arguments leaves the others open.
-
-### Struct and tuple literals
-
-This is rule 7. `eval_fields` does not `hold` each field as `arguments` does.
-
-```silver accepted
+```silver error="cannot borrow 'x' as mutable more than once at a time"
 struct T { &mut i32 a; &mut i32 b; }
 void two(&mut i32 a, &mut i32 b) { *a = 1; *b = 2; }
 i32 main() {
@@ -205,6 +185,12 @@ i32 main() {
     return 0;
 }
 ```
+
+## Known gaps
+
+The block below compiles today and should be an error. It breaks `borrow.result`, with
+no unsafe warning. `check_spec.py` fails once it is fixed: turn it into an `error` block
+then.
 
 ### The result of a call depends on the callee's body
 
@@ -240,8 +226,8 @@ that is the maintainer's choice.
 
 ## Before a pull request
 
-Try the change in each of these shapes. The gaps above are cases where one shape
-worked and the next did not.
+Try the change in each of these shapes. In past bugs one shape worked and the next did
+not.
 
 - the reference is a local, a parameter, a field, an element
 - it is used by a call, a method, a reborrow, a plain copy
@@ -255,7 +241,7 @@ accepted, build it with `--sanitize=address` before calling it a memory error.
 
 ## What waits on Q9
 
-`Q9` in the [open questions](../../../docs/spec/open-questions.md) is not decided. The
+`Q9` ([#137](https://github.com/CierCier/silver/issues/137), how Silver becomes memory safe) is not decided. The
 rules above are needed by every path that keeps references and moves:
 
 - **Path A** (lifetimes) also needs origins in types: a region per reference

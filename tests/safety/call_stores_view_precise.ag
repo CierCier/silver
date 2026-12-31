@@ -7,7 +7,7 @@
 // error: cannot borrow 'self.own' as mutable more than once at a time
 // error: cannot assign to 'self.last' because it is borrowed
 // error: cannot assign to 'self.count' because it is borrowed
-// error: cannot use 'self.pool' because it was mutably borrowed
+// error: cannot borrow 'self.pool' as mutable more than once at a time
 // error: this lambda keeps a view that it is lent only for one call: store a copy of the value instead
 //
 // The unsound twins of `call_stores_view_precise_ok`.

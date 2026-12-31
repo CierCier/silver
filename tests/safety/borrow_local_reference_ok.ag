@@ -1,0 +1,97 @@
+// safety: run-pass
+// stdout: 7 8 1 3 9
+//
+// The sound twins of `borrow_local_reference`.
+import std.io;
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+struct Owner { &mut Vec<i64> v; i64 n; }
+struct Two { &mut i64 a; &mut i64 b; }
+struct Pair { i64 a; i64 b; Vec<i64> v; }
+struct Node { i64 v; Vec<Node> kids; }
+
+void grow(&mut Vec<i64> v) { v.push(2); }
+i64 look(&Vec<i64> v) { return v.len(); }
+void two(&mut i64 a, &mut i64 b) { *a = 1; *b = 2; }
+Vec<i64> seven() { Vec<i64> v = Vec.new(); v.push(7); return v; }
+
+// Shared views allow reads, and a view that is not used again is no conflict.
+i64 views() {
+    Vec<i64> v = seven();
+    &mut Vec<i64> m = &mut v;
+    &i64 x = m.get_ref(0);
+    i64 seen = *x + m.len() + look(m) - 2;
+    &Vec<i64> one = &*m;
+    &Vec<i64> other = &*m;
+    seen += one.len() - other.len();
+    m.push(m.len());
+    grow(m);
+    grow(m);
+    return seen;
+}
+
+// Different fields do not conflict, nor does a part that was stored elsewhere.
+i64 fields() {
+    Pair p = { .a = 1, .b = 2, .v = Vec.new() };
+    &mut Pair m = &mut p;
+    &mut i64 x = &mut m.a;
+    &mut i64 y = &mut m.b;
+    m.v.push(1);
+    *x = 3;
+    *y = 4;
+    Vec<i64> v = seven();
+    Owner o = { .v = &mut v, .n = 0 };
+    &i64 first = o.v.get_ref(0);
+    o.n = *first - 6;
+    grow(o.v);
+    return m.a + m.b + o.n;
+}
+
+// A reference that is pointed elsewhere leaves the views of the old place alone.
+i64 repointed() {
+    i64 a = 1;
+    i64 b = 2;
+    &mut i64 m = &mut a;
+    &i64 r = &*m;
+    m = &mut b;
+    *m = 5;
+    i64 z = 2;
+    Holder h = { .r = r };
+    &mut Holder held = &mut h;
+    &i64 copied = held.r;
+    held.r = &z;
+    return *copied;
+}
+
+i64 literals() {
+    i64 a = 0;
+    i64 b = 0;
+    for i in 0..3 {
+        Two t = { .a = &mut a, .b = &mut b };
+        two(t.a, t.b);
+    }
+    return a + b;
+}
+
+// Walking down a tree, and stepping a reference to itself.
+i64 walk() {
+    Node root = { .v = 1, .kids = Vec.new() };
+    Node kid = { .v = 2, .kids = Vec.new() };
+    root.kids.push(move kid);
+    &mut Node at = &mut root;
+    while (at.kids.len() > 0) {
+        at.v += 1;
+        at = at.kids.get_mut(0);
+    }
+    for i in 0..7 {
+        at = &mut *at;
+        at.v += 1;
+    }
+    return at.v;
+}
+
+i32 main() {
+    @println("{} {} {} {} {}", views(), fields(), repointed(), literals(), walk());
+    return 0;
+}

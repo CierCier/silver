@@ -78,7 +78,7 @@ If a line is hard to write, that is the finding.
 | --- | --- |
 | `Rc<T>` | Owned holds. `get` returns `T*`, so nothing ties the pointer to a handle, and two handles can both write. Not Send, by name in `send_check.rs` |
 | `Mutex<T>` | Holds through `lock` blocks, except that a view can leave the block. `Guard.get_ptr` returns `T*` |
-| `#[safe]` structs | Trusted, as `safe.marker` says. `std/` has one in `kernel.ag` and two in `net/http.ag` |
+| `#[safe]` structs | Trusted, as `safe.marker` says. `std/` has two in `std.kernel` and two in `net/http.ag` |
 | `&T` on two threads | `send_check.rs` asks if `T` is Send and takes that for Sync. Its reason: nothing safe changes through `&T` without a lock |
 
 The last row is true today and is the one to watch. **A safe `Cell` or `RefCell`
@@ -146,7 +146,7 @@ that dereferences a raw pointer parameter does not make its caller unsafe.
 
 ## What waits on Q9
 
-`Q9` in the [open questions](../../../docs/spec/open-questions.md) is not decided. The five
+`Q9` ([#137](https://github.com/CierCier/silver/issues/137), how Silver becomes memory safe) is not decided. The five
 questions hold on every path. What changes is how question 5 is answered:
 
 - **Path A**: the returned reference has a lifetime that the compiler checks.

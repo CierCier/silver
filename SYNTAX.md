@@ -1973,6 +1973,10 @@ pointers are not checked.
 
 Borrow origins interact with places: `&x` vs `move x` conflicts; `&x.a` vs `move x.b` is allowed (disjoint fields); `&mut x.a` vs `move x.a` conflicts.
 
+Using a `&mut` is a use of what it refers to, so `x.push(2)` through `&mut Vec<i64> x`
+conflicts with a view such as `x.get_ref(0)` that is used later. `y = x` and `f(x)` borrow
+`*x` again: `x` can be used once `y`, or what `f` returned, is no longer in use.
+
 Direct assignment to a local owned place drops its initialized old value before
 storing the replacement, then updates the containing value's initialization
 state. An empty field has no old value to drop. Reinitializing a moved field

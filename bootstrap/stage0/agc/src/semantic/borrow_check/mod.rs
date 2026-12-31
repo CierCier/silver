@@ -55,8 +55,8 @@ use index::{
     Callable, Field, Imported, Index, Kept, Source, closure_name, holds_task, owns_storage,
 };
 use state::{
-    CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, Root, Roots, SlotId, State,
-    add_root, add_roots, is_marker,
+    CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, REFERENT, Root, Roots, SlotId,
+    State, add_root, add_roots, is_marker, is_referent,
 };
 
 /// A use of a borrow, or of what it borrows, that the borrow rules forbid.
@@ -169,6 +169,8 @@ struct Slot {
     temporary: bool,
     /// What a reference parameter points at: it outlives the body.
     lent: bool,
+    /// See `REFERENT`.
+    is_referent: bool,
 }
 
 impl Slot {
@@ -182,6 +184,7 @@ impl Slot {
             parent: None,
             temporary: false,
             lent: false,
+            is_referent: false,
         }
     }
 }
@@ -301,6 +304,8 @@ struct Walker<'a> {
     types: FxHashMap<NodeId, Rc<Type>>,
     /// What each reference parameter points at.
     pointees: FxHashMap<SlotId, SlotId>,
+    /// The `REFERENT` slot of each local or field that is a `&mut`.
+    referents: FxHashMap<SlotId, SlotId>,
     pins: FxHashMap<SlotId, Pin>,
     conflicts: Vec<Conflict>,
     /// The first is a placeholder for markers.
@@ -446,6 +451,7 @@ impl<'a> Walker<'a> {
             tombstones: FxHashMap::default(),
             types: FxHashMap::default(),
             pointees: FxHashMap::default(),
+            referents: FxHashMap::default(),
             conflicts: Vec::new(),
             pins: FxHashMap::default(),
             loans: vec![Loan { span: Span::default(), is_mutable: false, is_partial: false }],
@@ -598,12 +604,13 @@ impl<'a> Walker<'a> {
     }
 
     fn slot(&self, slot: SlotId) -> &Slot {
-        &self.slots[slot as usize]
+        &self.slots[(slot & !REFERENT) as usize]
     }
 
     fn new_slot(&mut self, slot: Slot) -> SlotId {
+        let flag = if slot.is_referent { REFERENT } else { 0 };
         self.slots.push(slot);
-        (self.slots.len() - 1) as SlotId
+        (self.slots.len() - 1) as SlotId | flag
     }
 
     fn declare(&mut self, state: &mut State, key: NodeId, name: &'a str, ty: Rc<Type>) -> SlotId {
@@ -641,17 +648,23 @@ impl<'a> Walker<'a> {
         slot
     }
 
+    /// The slots of the fields of `slot`. What a reference refers to is none.
     fn children(&self, slot: SlotId) -> Vec<SlotId> {
+        let flag = slot & REFERENT;
         (0..self.slots.len() as SlotId)
-            .filter(
-                |child| matches!(&self.slot(*child).parent, Some((parent, _)) if *parent == slot),
-            )
+            .map(|child| child | flag)
+            .filter(|child| {
+                let child = self.slot(*child);
+                child.is_referent == (flag != 0)
+                    && matches!(&child.parent, Some((parent, _)) if *parent == slot)
+            })
             .collect()
     }
 
-    /// `slot` and the slots it is a field of, innermost first.
+    /// `slot` and the slots it is a field of, innermost first. What a
+    /// reference refers to comes before the reference.
     fn enclosing(&self, slot: SlotId) -> impl Iterator<Item = SlotId> + '_ {
-        std::iter::successors(Some(slot).filter(|slot| !is_marker(*slot)), |slot| {
+        std::iter::successors(Some(slot).filter(|slot| *slot < CONST_GLOBAL), |slot| {
             self.slot(*slot).parent.as_ref().map(|(parent, _)| *parent)
         })
     }
@@ -670,6 +683,7 @@ impl<'a> Walker<'a> {
             let field = Slot {
                 parent: Some((parent, field.to_string())),
                 lent: parent_slot.lent,
+                is_referent: parent_slot.is_referent,
                 ..Slot::local(&parent_slot.name, ty)
             };
             self.new_slot(field)
@@ -719,6 +733,9 @@ impl<'a> Walker<'a> {
     /// The error for a write to root `slot`, if that is, or is part of, a
     /// `const`, which `message` gets the name of, or the operand of a cast.
     fn unwritable(&self, slot: SlotId, message: impl Fn(&str) -> String) -> Option<String> {
+        if is_referent(slot) {
+            return None;
+        }
         if is_marker(slot) {
             let position = (slot - CONST_GLOBAL) as usize;
             return self.index.const_globals.get(position).map(|name| message(name));
@@ -733,12 +750,28 @@ impl<'a> Walker<'a> {
 
     // ---- Storage ----------------------------------------------------------
 
-    /// Forgets every root of `holder` and its fields.
+    /// Forgets every root of `holder` and its fields. What was taken through a
+    /// reference there goes on without it.
     fn forget_tree(&self, state: &mut State, holder: SlotId) {
         state.forget(holder);
+        if let Some(referent) = self.referents.get(&holder) {
+            state
+                .edges
+                .retain(|(_, root)| !self.enclosing(root.slot).any(|slot| slot == *referent));
+        }
         for child in self.children(holder) {
             self.forget_tree(state, child);
         }
+    }
+
+    /// Records that `holder` holds `roots`. One that was taken through a
+    /// reference in `holder` replaces that reference (`r = &mut r.next`).
+    fn add_views(&self, state: &mut State, holder: SlotId, roots: &[Root]) {
+        let is_replaced = |root: &Root| {
+            is_referent(root.slot) && self.enclosing(root.slot).any(|slot| slot == holder)
+        };
+        let roots: Roots = roots.iter().filter(|root| !is_replaced(root)).copied().collect();
+        state.add(holder, &roots);
     }
 
     /// Marks `slot` and its fields live again: storage written whole. Views
@@ -864,15 +897,17 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// The slot `expr` names without passing through a view: a local, what a
-    /// reference parameter or a lambda's capture points at, or a field path
-    /// of either.
+    /// The storage that `expr` names: a local, a field path of one, or what a
+    /// reference there refers to.
     fn named_storage(&mut self, state: &State, expr: &ast::Expression) -> Option<SlotId> {
+        let slot = self.named_place(state, expr)?;
+        Some(self.referent(state, slot))
+    }
+
+    /// Like `named_storage`, but the reference itself where `expr` is one.
+    fn named_place(&mut self, state: &State, expr: &ast::Expression) -> Option<SlotId> {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Identifier(name) => {
-                let slot = self.lookup(&name.name)?;
-                self.referent(state, slot)
-            }
+            ast::ExpressionKind::Identifier(name) => self.lookup(&name.name),
             ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand }
                 if matches!(*self.ty(operand), Type::Reference { .. }) =>
             {
@@ -881,32 +916,74 @@ impl<'a> Walker<'a> {
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let parent = self.named_storage(state, object)?;
                 let ty = self.ty(expr);
-                let field = self.field_slot(parent, &field.name, ty);
-                if self.pointees.contains_key(&field) {
-                    self.referent(state, field)
-                } else {
-                    Some(field)
-                }
+                Some(self.field_slot(parent, &field.name, ty))
             }
             _ => None,
         }
     }
 
-    /// `slot`, or what it points at if it is a reference that still points
-    /// where the caller made it.
-    fn referent(&self, state: &State, slot: SlotId) -> Option<SlotId> {
-        if !matches!(*self.slot(slot).ty, Type::Reference { .. }) {
-            return Some(slot);
+    /// `slot`, or what it refers to if it is a `&mut`, or a parameter that still
+    /// points where the caller made it. Nothing changes what a `&` refers to
+    /// while it is in use, so a use of one is only a use of itself.
+    fn referent(&mut self, state: &State, slot: SlotId) -> SlotId {
+        let ty = self.slot(slot).ty.clone();
+        let Type::Reference { inner, is_mutable } = ty.as_ref() else { return slot };
+        if let Some(pointee) = self.pointees.get(&slot)
+            && state.roots_of(slot).any(|root| root.slot == *pointee)
+        {
+            return *pointee;
         }
-        let pointee = *self.pointees.get(&slot)?;
-        state.roots_of(slot).any(|root| root.slot == pointee).then_some(pointee)
+        if !is_mutable {
+            return slot;
+        }
+        if let Some(referent) = self.referents.get(&slot) {
+            return *referent;
+        }
+        let referent = self.new_slot(Slot {
+            parent: Some((slot, "*".to_string())),
+            is_referent: true,
+            ..Slot::local(&self.slot(slot).name, Rc::new((**inner).clone()))
+        });
+        self.referents.insert(slot, referent);
+        referent
+    }
+
+    /// Whether `expr` is a place that holds a `&mut`, so that using its value
+    /// lends what the reference refers to.
+    fn is_mutable_reference(&mut self, expr: &ast::Expression) -> bool {
+        is_place(expr) && matches!(*self.ty(expr), Type::Reference { is_mutable: true, .. })
+    }
+
+    /// Appends what taking the value of `expr`, a `&mut` that lives in a local,
+    /// borrows on top of what the reference views.
+    fn reborrow(
+        &mut self,
+        state: &State,
+        expr: &ast::Expression,
+        is_mutable: bool,
+        out: &mut Roots,
+    ) {
+        if self.is_mutable_reference(expr)
+            && let Some(slot) = self.named_storage(state, expr).filter(|slot| is_referent(*slot))
+        {
+            let loan = self.loan(Loan { span: expr.span, is_mutable, is_partial: false });
+            add_root(out, Root { slot, loan });
+        }
     }
 
     /// Records an access at `span` to what `expr` names. The views it does
     /// not agree with turn stale, and conflict once they are used again; a
     /// task's or a lock guard's conflict now.
     fn access(&mut self, state: &mut State, expr: &ast::Expression, span: Span, access: Access) {
-        let Some(storage) = self.named_storage(state, expr) else {
+        // Assigning a reference leaves what it referred to alone.
+        let is_repointed =
+            access == Access::Assign && matches!(*self.ty(expr), Type::Reference { .. });
+        let named = if is_repointed {
+            self.named_place(state, expr)
+        } else {
+            self.named_storage(state, expr)
+        };
+        let Some(storage) = named else {
             return;
         };
         let shares = matches!(access, Access::Read | Access::Share);
@@ -917,8 +994,9 @@ impl<'a> Walker<'a> {
             .iter()
             .copied()
             .filter(|(holder, root)| {
-                !root.is_marker()
+                root.is_borrow()
                     && (!shares || self.loans[root.loan as usize].is_mutable)
+                    && !(access == Access::Assign && self.is_behind_reference(root.slot, storage))
                     && !(is_plain
                         && root.slot != storage
                         && self.loans[root.loan as usize].is_partial)
@@ -946,7 +1024,12 @@ impl<'a> Walker<'a> {
                     // Reported here: the holder's later use is the same mistake.
                     state.edges.remove(&(holder, root));
                 }
-            } else if !matches!(access, Access::Move | Access::Drop | Access::AssignElement) {
+            } else if match access {
+                // The new owner can use the reference that the view came through.
+                Access::Move => self.is_behind_reference(root.slot, storage),
+                Access::Drop | Access::AssignElement => false,
+                _ => true,
+            } {
                 let known = self
                     .conflicts
                     .iter()
@@ -958,6 +1041,19 @@ impl<'a> Walker<'a> {
                 state.stale.insert((holder, root, conflict));
             }
         }
+    }
+
+    /// Whether `slot` is reached through a reference that is stored in `storage`.
+    fn is_behind_reference(&self, slot: SlotId, storage: SlotId) -> bool {
+        let mut is_behind = false;
+        for slot in self.enclosing(slot) {
+            if slot == storage {
+                return is_behind;
+            }
+            is_behind |= is_referent(slot)
+                && matches!(&self.slot(slot).parent, Some((parent, _)) if self.referents.get(parent) == Some(&slot));
+        }
+        false
     }
 
     /// The source name of `slot`: `x` or `self.items`.
@@ -1252,7 +1348,7 @@ impl<'a> Walker<'a> {
                 }
             }
         }
-        place.external |= place.roots.is_empty();
+        place.external |= place.roots.iter().all(|root| is_referent(*root));
         place
     }
 
@@ -1261,7 +1357,7 @@ impl<'a> Walker<'a> {
     fn field_of_root(&mut self, root: SlotId, base: &Type, expr: &ast::Expression) -> SlotId {
         match expr.kind.as_ref() {
             ast::ExpressionKind::FieldAccess { field, .. }
-                if !is_marker(root) && self.slot(root).ty.as_ref() == base =>
+                if root < CONST_GLOBAL && self.slot(root).ty.as_ref() == base =>
             {
                 let ty = self.ty(expr);
                 self.field_slot(root, &field.name, ty)
@@ -1296,6 +1392,12 @@ impl<'a> Walker<'a> {
     /// The roots of `expr`'s value without its effects, for an expression
     /// that was already evaluated.
     fn value_roots(&mut self, state: &mut State, expr: &'a ast::Expression, out: &mut Roots) {
+        self.held_roots(state, expr, out);
+        self.reborrow(state, expr, true, out);
+    }
+
+    /// `value_roots` without what using a `&mut` borrows of its referent.
+    fn held_roots(&mut self, state: &mut State, expr: &'a ast::Expression, out: &mut Roots) {
         if let ast::ExpressionKind::Reference { expression, is_mutable } = expr.kind.as_ref() {
             return self.view_of_place(state, expression, !is_mutable, *is_mutable, out);
         }
@@ -1313,19 +1415,19 @@ impl<'a> Walker<'a> {
             }
             ast::ExpressionKind::FieldAccess { object, .. } => match self.holder(expr) {
                 Some(slot) => self.read_roots(state, slot, out),
-                None => self.value_roots(state, object, out),
+                None => self.held_roots(state, object, out),
             },
             ast::ExpressionKind::Index { object: inner, .. }
             | ast::ExpressionKind::Move(inner)
             | ast::ExpressionKind::Cast { expression: inner, .. } => {
-                self.value_roots(state, inner, out)
+                self.held_roots(state, inner, out)
             }
             ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
                 // `*s` for `&Slice<T> s` is a view behind a shared reference.
                 if matches!(*self.ty(operand), Type::Reference { is_mutable: false, .. }) {
                     add_root(out, Root::marker(READONLY));
                 }
-                self.value_roots(state, operand, out);
+                self.held_roots(state, operand, out);
             }
             ast::ExpressionKind::Slice { object, .. } => self.slice_roots(state, object, out),
             ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. } => {
@@ -1412,7 +1514,8 @@ impl<'a> Walker<'a> {
         if matches!(*ty, Type::Reference { is_mutable: false, .. }) {
             add_root(out, Root::marker(READONLY));
         }
-        self.value_roots(state, object, out);
+        self.held_roots(state, object, out);
+        self.reborrow(state, object, false, out);
     }
 
     // ---- Expressions ------------------------------------------------------
@@ -1461,6 +1564,16 @@ impl<'a> Walker<'a> {
                 return;
             }
         }
+        if self.is_mutable_reference(expr) {
+            let access = match target {
+                Some(Type::Reference { is_mutable: false, .. } | Type::Slice { .. }) => {
+                    Access::Share
+                }
+                Some(Type::Pointer { .. } | Type::Primitive(_)) => Access::Read,
+                _ => Access::Borrow,
+            };
+            return self.eval_reference(state, expr, access, out);
+        }
         self.eval(state, expr, out);
         let borrows = matches!(
             target,
@@ -1473,6 +1586,32 @@ impl<'a> Walker<'a> {
         );
         if !borrows && is_place(expr) {
             self.end_storage(state, expr, Access::Move);
+        }
+    }
+
+    /// Evaluates `expr`, a place that holds a `&mut`. `access` says what its value
+    /// is used for: to read what it refers to, or to borrow that.
+    fn eval_reference(
+        &mut self,
+        state: &mut State,
+        expr: &'a ast::Expression,
+        access: Access,
+        out: &mut Roots,
+    ) {
+        self.access(state, expr, expr.span, access);
+        self.subscripts(state, expr);
+        self.held_roots(state, expr, out);
+        if access != Access::Read {
+            self.reborrow(state, expr, access == Access::Borrow, out);
+        }
+    }
+
+    /// Evaluates `expr` to read the value, also if it is a `&mut` to one.
+    fn inspect(&mut self, state: &mut State, expr: &'a ast::Expression, out: &mut Roots) {
+        if self.is_mutable_reference(expr) {
+            self.eval_reference(state, expr, Access::Read, out);
+        } else {
+            self.eval(state, expr, out);
         }
     }
 
@@ -1506,6 +1645,9 @@ impl<'a> Walker<'a> {
         use ast::ExpressionKind as E;
         if !state.reachable {
             return;
+        }
+        if self.is_mutable_reference(expr) {
+            return self.eval_reference(state, expr, Access::Borrow, out);
         }
         match expr.kind.as_ref() {
             E::Literal(_) | E::TypeName(_) | E::Lambda { .. } => {}
@@ -1643,34 +1785,30 @@ impl<'a> Walker<'a> {
             }
             E::Block(block) => self.block(state, block, out),
             E::Match { expression, arms } => self.match_arms(state, expression, arms, out),
-            E::Cast { expression, .. } => self.eval(state, expression, out),
+            E::Cast { expression, .. } => self.inspect(state, expression, out),
             E::Array(items) | E::Tuple(items) | E::EnumVariant { fields: items, .. } => {
-                for item in items {
-                    self.eval_into(state, item, None, out);
-                }
+                self.eval_parts(state, items, out);
             }
             E::StructLiteral { fields, .. } => {
-                for field in fields {
-                    self.eval_into(state, &field.value, None, out);
-                }
+                self.eval_parts(state, fields.iter().map(|field| &field.value), out);
                 self.capture(state, expr);
             }
             E::Initializer { items } => {
-                for item in items {
-                    let (ast::InitializerItem::Positional(value)
+                let values = items.iter().map(|item| match item {
+                    ast::InitializerItem::Positional(value)
                     | ast::InitializerItem::Field { value, .. }
-                    | ast::InitializerItem::Index { value, .. }) = item;
-                    self.eval_into(state, value, None, out);
-                }
+                    | ast::InitializerItem::Index { value, .. } => value,
+                });
+                self.eval_parts(state, values, out);
             }
             E::Binary { left, operator, right } if operator.is_assignment() => {
                 let compound = *operator != ast::BinaryOperator::Assign;
                 self.assign(state, left, right, compound);
             }
             E::Binary { left, right, .. } => {
-                self.effects(state, left);
+                self.inspect(state, left, &mut Roots::new());
                 let mut other = state.clone();
-                self.effects(&mut other, right);
+                self.inspect(&mut other, right, &mut Roots::new());
                 state.join(&other);
             }
             E::While { condition, body } => {
@@ -1719,7 +1857,7 @@ impl<'a> Walker<'a> {
                 }
                 for argument in args {
                     if let ast::MacroArg::Expression(argument) = argument {
-                        self.effects(state, argument);
+                        self.inspect(state, argument, &mut Roots::new());
                     }
                 }
             }
@@ -1763,6 +1901,26 @@ impl<'a> Walker<'a> {
         state.forget(slot);
     }
 
+    /// Evaluates the parts of a literal. Each keeps what it borrows while the
+    /// ones after it are evaluated.
+    fn eval_parts(
+        &mut self,
+        state: &mut State,
+        parts: impl IntoIterator<Item = &'a ast::Expression>,
+        out: &mut Roots,
+    ) {
+        let mut held = Vec::new();
+        for part in parts {
+            let mut roots = Roots::new();
+            self.eval_into(state, part, None, &mut roots);
+            held.push(self.hold(state, part, &roots));
+            add_roots(out, &roots);
+        }
+        for slot in held {
+            self.release(state, slot);
+        }
+    }
+
     /// Evaluates `base`, part of which is `expr`'s value.
     fn eval_part(
         &mut self,
@@ -1772,7 +1930,7 @@ impl<'a> Walker<'a> {
         out: &mut Roots,
     ) {
         let mut roots = Roots::new();
-        self.eval(state, base, &mut roots);
+        self.inspect(state, base, &mut roots);
         if self.carries(expr) {
             add_roots(out, &self.copied_roots(state, expr).unwrap_or(roots));
         }
@@ -1795,7 +1953,11 @@ impl<'a> Walker<'a> {
                 self.effects(state, index);
             }
             ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
-                self.effects(state, operand);
+                if self.is_mutable_reference(operand) {
+                    self.subscripts(state, operand);
+                } else {
+                    self.effects(state, operand);
+                }
             }
             _ => self.effects(state, expr),
         }
@@ -1808,7 +1970,7 @@ impl<'a> Walker<'a> {
     fn record_call(&mut self, expr: &ast::Expression, mut result: Roots, out: &mut Roots) {
         let ty = self.ty(expr);
         let holds_mutable = self.index.holds_mutable(&ty);
-        for root in result.iter_mut().filter(|root| !root.is_marker()) {
+        for root in result.iter_mut().filter(|root| root.is_borrow()) {
             let loan = self.loans[root.loan as usize];
             let is_mutable = loan.is_mutable && holds_mutable;
             root.loan = self.loan(Loan { is_mutable, is_partial: true, ..loan });
@@ -1943,6 +2105,12 @@ impl<'a> Walker<'a> {
                 }
             }
             if returns(0) {
+                // `it.next()` gives what `*it` holds, not a part of `*it`.
+                let own = Some(receiver)
+                    .filter(|receiver| !views_receiver && self.is_mutable_reference(receiver))
+                    .and_then(|receiver| self.named_storage(state, receiver))
+                    .filter(|slot| is_referent(*slot));
+                receiver_roots.retain(|root| Some(root.slot) != own);
                 add_roots(out, &receiver_roots);
             }
             for (_, roots) in roots.iter().enumerate().filter(|(position, _)| returns(position + 1))
@@ -2053,7 +2221,9 @@ impl<'a> Walker<'a> {
                     let pointee: Vec<SlotId> = pointee
                         .iter()
                         .map(|root| root.slot)
-                        .filter(|slot| !matches!(*slot, CALLER | GLOBAL | READONLY))
+                        .filter(|slot| {
+                            !matches!(*slot, CALLER | GLOBAL | READONLY) && !is_referent(*slot)
+                        })
                         .collect();
                     Place {
                         external: external || pointee.is_empty(),
@@ -2097,7 +2267,7 @@ impl<'a> Walker<'a> {
         // `s = G[:]` must still mark `s` as viewing the const `G`.
         for target in place.roots.iter().copied().filter(|target| !is_marker(*target)) {
             if !self.slot(target).is_static {
-                state.add(target, roots);
+                self.add_views(state, target, roots);
             } else if let Some(escaping) = escaping {
                 return self.report_escape(span, escaping);
             }
@@ -2715,7 +2885,7 @@ impl<'a> Walker<'a> {
             let carries = self.index.carries(&ty);
             let slot = self.declare(state, node(pattern), &name.name, Rc::new(ty));
             if carries {
-                state.add(slot, roots);
+                self.add_views(state, slot, roots);
             }
         }
     }
@@ -2793,7 +2963,7 @@ impl<'a> Walker<'a> {
             walker.push_scope();
             let bound = walker.declare(state, node(binding), &binding.name, item.clone());
             if walker.index.carries(&item) {
-                state.add(bound, &roots);
+                walker.add_views(state, bound, &roots);
             }
             walker.block(state, body, &mut Roots::new());
             walker.pop_scope(state);
@@ -2959,7 +3129,7 @@ impl<'a> Walker<'a> {
                 let place = Place { external: true, global: true, ..Place::default() };
                 self.store(state, &place, true, &roots, &ty, span);
             } else {
-                state.add(slot, &roots);
+                self.add_views(state, slot, &roots);
             }
         }
     }
@@ -2977,9 +3147,13 @@ impl<'a> Walker<'a> {
         let Some(fields) = named_fields(value) else {
             return false;
         };
+        let mut held = Vec::new();
         for (name, value) in fields {
             let mut nested = Vec::new();
             if self.eval_fields(state, value, &mut nested) {
+                let roots: Vec<Root> =
+                    nested.iter().flat_map(|(_, _, roots)| roots.iter().copied()).collect();
+                held.push(self.hold(state, value, &roots));
                 out.extend(nested.into_iter().map(|(mut path, ty, roots)| {
                     path.insert(0, name);
                     (path, ty, roots)
@@ -2987,8 +3161,12 @@ impl<'a> Walker<'a> {
             } else {
                 let mut roots = Roots::new();
                 self.eval_into(state, value, None, &mut roots);
+                held.push(self.hold(state, value, &roots));
                 out.push((vec![name], self.ty(value), roots));
             }
+        }
+        for slot in held {
+            self.release(state, slot);
         }
         self.capture(state, value);
         true

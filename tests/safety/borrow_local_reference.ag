@@ -1,0 +1,120 @@
+// safety: compile-fail
+// error: cannot borrow 'by_method' as mutable because it is already borrowed as shared
+// error: cannot borrow 'by_call' as mutable because it is already borrowed as shared
+// error: cannot borrow 'by_reborrow' as mutable more than once at a time
+// error: cannot assign to 'by_copy' because it is borrowed
+// error: cannot assign to 'by_field.a' because it is borrowed
+// error: cannot assign to 'by_holder' because it is borrowed
+// error: cannot borrow 'stored.v' as mutable because it is already borrowed as shared
+// error: cannot move out of 'moved' because it is borrowed
+// error: cannot assign to 'in_loop' because it is borrowed
+// error: cannot borrow 'in_lambda' as mutable
+// error: cannot borrow 'passed_twice' as mutable more than once at a time
+// error: cannot borrow 'in_literal' as mutable more than once at a time
+// error: cannot borrow 'in_tuple' as mutable more than once at a time
+//
+// A use of a local `&mut` is a use of what it refers to, so it conflicts with the
+// views that were taken through it. `borrow_local_reference_ok` has the sound twins.
+import std.io;
+import std.mem.vec;
+
+struct Holder { &i64 r; }
+struct Owner { &mut Vec<i64> v; i64 n; }
+struct Two { &mut i64 a; &mut i64 b; }
+struct Pair { i64 a; i64 b; Vec<i64> v; }
+
+void grow(&mut Vec<i64> v) { v.push(2); }
+void eat(Owner o) { o.v.push(1); }
+void two(&mut i64 a, &mut i64 b) { *a = 1; *b = 2; }
+void show(i64 n) { @println("{}", n); }
+Vec<i64> seven() { Vec<i64> v = Vec.new(); v.push(7); return v; }
+
+void test_by_method() {
+    Vec<i64> v = seven();
+    &mut Vec<i64> by_method = &mut v;
+    &i64 x = by_method.get_ref(0);
+    by_method.push(9);
+    show(*x);
+}
+void test_by_call() {
+    Vec<i64> v = seven();
+    &mut Vec<i64> by_call = &mut v;
+    &i64 x = by_call.get_ref(0);
+    grow(by_call);
+    show(*x);
+}
+void test_by_reborrow() {
+    Vec<i64> v = seven();
+    &mut Vec<i64> by_reborrow = &mut v;
+    &mut Vec<i64> y = &mut *by_reborrow;
+    by_reborrow.push(2);
+    y.push(3);
+}
+void test_by_copy() {
+    i64 n = 1;
+    &mut i64 by_copy = &mut n;
+    &mut i64 y = by_copy;
+    *by_copy = 2;
+    *y = 3;
+}
+void test_by_field() {
+    Pair p = { .a = 1, .b = 2, .v = Vec.new() };
+    &mut Pair by_field = &mut p;
+    &i64 x = &by_field.a;
+    by_field.a = 5;
+    show(*x);
+}
+void test_by_holder() {
+    i64 n = 1;
+    &mut i64 by_holder = &mut n;
+    Holder h = { .r = &*by_holder };
+    *by_holder = 5;
+    show(*h.r);
+}
+void test_stored() {
+    Vec<i64> v = seven();
+    Owner stored = { .v = &mut v, .n = 0 };
+    &i64 x = stored.v.get_ref(0);
+    grow(stored.v);
+    show(*x);
+}
+void test_moved() {
+    Vec<i64> v = seven();
+    Owner moved = { .v = &mut v, .n = 0 };
+    &i64 x = moved.v.get_ref(0);
+    eat(move moved);
+    show(*x);
+}
+void test_in_loop() {
+    i64 n = 1; i64 other = 2;
+    &mut i64 in_loop = &mut n; &i64 r = &other;
+    for i in 0..3 {
+        show(*r);
+        r = &*in_loop;
+        *in_loop = 5;
+    }
+}
+void test_in_lambda() {
+    Vec<i64> v = seven();
+    &mut Vec<i64> in_lambda = &mut v;
+    let f = () => in_lambda.len();
+    in_lambda.push(2);
+    show(f());
+}
+void test_passed_twice() {
+    i64 n = 1;
+    &mut i64 passed_twice = &mut n;
+    two(passed_twice, passed_twice);
+}
+void test_in_literal() {
+    i64 in_literal = 1;
+    Two t = { .a = &mut in_literal, .b = &mut in_literal };
+    two(t.a, t.b);
+}
+void test_in_tuple() {
+    i64 in_tuple = 1;
+    [&mut i64, &mut i64] t = [&mut in_tuple, &mut in_tuple];
+    two(t[0], t[1]);
+}
+
+i32 main() { return 0; }

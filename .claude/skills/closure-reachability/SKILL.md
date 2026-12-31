@@ -251,7 +251,7 @@ Then run `python3 tests/run_safety_tests.py closure_ view_closure callable_`, an
 
 ## What waits on Q9
 
-`Q9` in the [open questions](../../../docs/spec/open-questions.md) is not decided.
+`Q9` ([#137](https://github.com/CierCier/silver/issues/137), how Silver becomes memory safe) is not decided.
 
 - **Path A** needs rule 5 in types: a region for each borrowed capture, as part of the
   closure's type.
