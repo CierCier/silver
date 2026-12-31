@@ -2887,7 +2887,7 @@ impl<'a> Walker<'a> {
                 self.exit_scopes(state, 0);
                 state.reachable = false;
             }
-            ast::StatementKind::Break(_) | ast::StatementKind::Continue => {
+            ast::StatementKind::Break | ast::StatementKind::Continue => {
                 if let Some(depth) = self.loops.last().map(|frame| frame.depth) {
                     self.exit_scopes(state, depth);
                     if let Some(frame) = self.loops.last_mut() {

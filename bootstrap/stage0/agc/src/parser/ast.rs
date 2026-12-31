@@ -693,7 +693,7 @@ pub enum StatementKind {
     Expression(Expression),
     Let(LetStatement),
     Return(Option<Expression>),
-    Break(Option<Expression>),
+    Break,
     Continue,
     Defer(Box<Statement>),
 }
@@ -970,13 +970,6 @@ impl PartialEq for MethodSlot {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IterAccessMode {
-    ByValue,
-    ByPtr,
-    ByConstPtr,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExpressionKind {
     Lambda {
@@ -1046,7 +1039,6 @@ pub enum ExpressionKind {
         iterable: Box<Expression>,
         body: Block,
         item_type: Option<Box<Type>>,
-        mode: IterAccessMode,
         iterator_type: Option<Box<Type>>,
     },
     For {

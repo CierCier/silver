@@ -839,7 +839,7 @@ impl<'a> Visit<'a> for Exits {
     fn statement(&mut self, statement: &'a Statement) {
         match &statement.kind {
             StatementKind::Return(_) => self.returns = self.returns.or(Some(statement.span)),
-            StatementKind::Break(_) | StatementKind::Continue => {
+            StatementKind::Break | StatementKind::Continue => {
                 self.leaves_loop = self.leaves_loop.or(Some(statement.span));
             }
             _ => {}

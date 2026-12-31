@@ -317,10 +317,7 @@ impl<'a> Checker<'a> {
                 self.leave(0, 0, statement.span);
                 self.live = false;
             }
-            S::Break(value) => {
-                value.iter().for_each(|value| self.consume(value));
-                self.jump(statement.span, true);
-            }
+            S::Break => self.jump(statement.span, true),
             S::Continue => self.jump(statement.span, false),
             S::Defer(inner) => self.defers.push((inner, self.locals.len())),
         }

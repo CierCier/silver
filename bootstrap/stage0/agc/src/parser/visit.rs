@@ -139,11 +139,11 @@ macro_rules! visitor {
             match & $($mut)? statement.kind {
                 StatementKind::Block(block) => v.block(block),
                 StatementKind::Let(local) => v.local(local),
-                StatementKind::Expression(value)
-                | StatementKind::Return(Some(value))
-                | StatementKind::Break(Some(value)) => v.expression(value),
+                StatementKind::Expression(value) | StatementKind::Return(Some(value)) => {
+                    v.expression(value)
+                }
                 StatementKind::Defer(inner) => v.statement(inner),
-                StatementKind::Return(None) | StatementKind::Break(None) | StatementKind::Continue => {}
+                StatementKind::Return(None) | StatementKind::Break | StatementKind::Continue => {}
             }
         }
 

@@ -953,10 +953,10 @@ impl Walker<'_> {
             StatementKind::Block(block) => self.block(block),
             StatementKind::Expression(expression) => self.expression(expression),
             StatementKind::Let(binding) => self.binding(binding, statement.span.end),
-            StatementKind::Return(value) | StatementKind::Break(value) => {
+            StatementKind::Return(value) => {
                 value.iter().for_each(|value| self.expression(value));
             }
-            StatementKind::Continue => {}
+            StatementKind::Break | StatementKind::Continue => {}
             StatementKind::Defer(inner) => self.statement(inner),
         }
     }

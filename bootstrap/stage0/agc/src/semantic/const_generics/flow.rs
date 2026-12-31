@@ -291,13 +291,13 @@ impl Engine {
             S::Expression(x) => {
                 self.expression(x, env)?;
             }
-            S::Return(x) | S::Break(x) => {
+            S::Return(x) => {
                 if let Some(e) = x {
                     self.expression(e, env)?;
                 }
                 env.diverges = true;
             }
-            S::Continue => env.diverges = true,
+            S::Break | S::Continue => env.diverges = true,
             S::Defer(st) => {
                 let mut later = env.clone();
                 later.values.retain(|n, _| later.constants.contains(n));

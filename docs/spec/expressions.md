@@ -457,7 +457,10 @@ Tests: `if_let_*`
 
 **`stmt.loop`** `while (condition) { ... }`, and `for (T i = a; condition; step) { ... }`,
 whose first part must declare a variable. `break;` leaves the innermost loop and
-`continue;` starts its next turn. Loops have no labels.
+`continue;` starts its next turn. Loops have no labels and yield no value, so
+`break value;` is an error.
+
+Tests: `retired_break_value`
 
 **`stmt.for-in`** `for x in e { ... }` calls `into_iter` on `e`, then `next` until it
 gives `None`. `a..b` counts over an integer type or `char` from `a` up to but
@@ -470,7 +473,8 @@ bounds with `a > b` run zero times. Outside a direct `for` header, `a..b` and
 `std.range` (imported automatically) with `.reverse()`, `.contains(v)`,
 `.is_empty()`, and `Iterator` methods. An array, or a tuple with elements of
 one type, gives its elements. `for [a, b] in e` takes each element apart.
-`for const x in e` makes `x` constant.
+`for const x in e` makes `x` constant. `for x in &e` borrows the items;
+`for *x in e` and `for const *x in e` are errors that say so.
 
 ```silver prints="0 1 2 0 1 2 3 3 2 1 a1 b2"
 for i in 0..3 { @print("{} ", i); }
@@ -487,7 +491,7 @@ i32 main() {
 }
 ```
 
-Tests: `iterate_*`, `range_for_*`, `range_user_type`
+Tests: `iterate_*`, `range_for_*`, `range_user_type`, `retired_pointer_binding`
 
 **`stmt.defer`** `defer s;` or `defer { ... }` runs when the enclosing block is left, by
 any route. Several run in reverse order. `return e;` evaluates `e` first. A

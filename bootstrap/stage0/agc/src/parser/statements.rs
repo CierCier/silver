@@ -163,16 +163,12 @@ impl<'t> Parser<'t> {
             Some(Token::For) if self.nth(1) == Some(&Token::LeftParen) => self.for_statement()?,
             Some(Token::For) => self.for_in_statement()?,
             Some(Token::Break) => {
-                self.through_semicolon("missing ';' after break", |p| {
-                    p.pos += 1;
-                    let value = if p.eof() { None } else { Some(p.whole_expression()?) };
-                    statements.push(statement(
-                        StatementKind::Break(value),
-                        p.tokens[start].span.extend_to(&p.here()),
-                    ));
-                    Ok(())
-                })?;
-                return Ok(());
+                self.pos += 1;
+                if !self.at(&Token::Semicolon) && self.terminator().is_some() {
+                    return self.retired_break_value();
+                }
+                self.expect(&Token::Semicolon, "missing ';' after break")?;
+                statement(StatementKind::Break, self.span_from(start))
             }
             Some(Token::Continue) => {
                 self.pos += 1;
@@ -488,13 +484,11 @@ impl<'t> Parser<'t> {
         Ok(expression_statement(kind, self.span_from(start)))
     }
 
-    /// `for x in e {..}`, `for const x`, `for * x`, `for const * x` or
-    /// `for [a, b]`.
+    /// `for x in e {..}`, `for const x` or `for [a, b]`.
     fn for_in_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         let keyword = self.tokens[start].span;
         self.pos += 1;
-        let mut mode = ast::IterAccessMode::ByValue;
         let mut is_mutable = true;
         // `for [a, b]` binds each item to a hidden name and moves it apart at
         // the top of the body, so its elements are not dropped twice.
@@ -504,13 +498,11 @@ impl<'t> Parser<'t> {
             let close = self.prev();
             ident(format!("__silver_for_item_{}_{}", close.file, close.start), close)
         } else {
-            if self.eat(&Token::Star) {
-                mode = ast::IterAccessMode::ByPtr;
-            } else if self.eat(&Token::Const) {
+            if self.eat(&Token::Const) {
                 is_mutable = false;
-                if self.eat(&Token::Star) {
-                    mode = ast::IterAccessMode::ByConstPtr;
-                }
+            }
+            if self.at(&Token::Star) {
+                return self.retired_pointer_binding();
             }
             let name = match self.peek() {
                 Some(Token::Identifier(name)) => name.as_str(),
@@ -548,7 +540,6 @@ impl<'t> Parser<'t> {
             iterable,
             body,
             item_type: None,
-            mode,
             iterator_type: None,
         };
         Ok(expression_statement(kind, self.span_from(start)))

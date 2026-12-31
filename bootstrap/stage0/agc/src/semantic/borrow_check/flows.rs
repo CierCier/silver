@@ -749,7 +749,7 @@ impl<'a> Analysis<'a, '_> {
             }
             ast::StatementKind::Expression(expr) => return self.eval(expr),
             ast::StatementKind::Let(binding) => self.let_statement(binding),
-            ast::StatementKind::Return(Some(value)) | ast::StatementKind::Break(Some(value)) => {
+            ast::StatementKind::Return(Some(value)) => {
                 self.eval(value);
             }
             ast::StatementKind::Defer(deferred) => {

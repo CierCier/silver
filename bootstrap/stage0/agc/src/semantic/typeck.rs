@@ -1563,7 +1563,7 @@ impl TypeChecker {
     fn stmt_diverges(stmt: &ast::Statement) -> bool {
         match &stmt.kind {
             ast::StatementKind::Return(_)
-            | ast::StatementKind::Break(_)
+            | ast::StatementKind::Break
             | ast::StatementKind::Continue => true,
             ast::StatementKind::Block(block) => Self::block_diverges(block),
             ast::StatementKind::Expression(expr) => match expr.kind.as_ref() {
@@ -1654,7 +1654,7 @@ impl TypeChecker {
             }
             // Diverging statements — control flow never reaches the merge point.
             ast::StatementKind::Return(_)
-            | ast::StatementKind::Break(_)
+            | ast::StatementKind::Break
             | ast::StatementKind::Continue => {
                 self.check_statement(last);
                 Type::Never
@@ -1861,16 +1861,8 @@ impl TypeChecker {
                     }
                 }
             }
-            ast::StatementKind::Break(value) => {
+            ast::StatementKind::Break => {
                 self.check_loop_control("break", stmt.span);
-                if let Some(expr) = value {
-                    self.check_expr(expr, None);
-                    self.error(
-                        "break cannot take a value; loops in Silver do not produce values"
-                            .to_string(),
-                        expr.span,
-                    );
-                }
             }
             ast::StatementKind::Continue => {
                 self.check_loop_control("continue", stmt.span);
@@ -2332,7 +2324,7 @@ impl TypeChecker {
                     }
                 }
             }
-            ast::ExpressionKind::ForIn { binding, is_mutable, iterable, body, mode, .. } => {
+            ast::ExpressionKind::ForIn { binding, is_mutable, iterable, body, .. } => {
                 self.push_scope();
                 let item_ty = match iterable.kind.as_ref() {
                     ast::ExpressionKind::Binary { left, operator, right }
@@ -2345,11 +2337,7 @@ impl TypeChecker {
                         element
                     }
                     _ => {
-                        let method_name = match mode {
-                            ast::IterAccessMode::ByValue => "into_iter",
-                            ast::IterAccessMode::ByPtr => "into_iter_ptr",
-                            ast::IterAccessMode::ByConstPtr => "into_iter_const_ptr",
-                        };
+                        let method_name = "into_iter";
                         let iterable_ty = self.check_expr(iterable, None);
                         let sequence_problem = if self.is_unaligned_sequence(iterable, &iterable_ty)
                         {

@@ -1,0 +1,10 @@
+// safety: compile-fail
+// syntax-error
+// error: a `for` loop binds its items by name: write `for x in &v` to borrow them, not `for *x in v`
+//
+// A loop borrows its items with `for x in &v` (`stmt.for-in`).
+i32 main() {
+    i32 cells[3] = { 1, 2, 3 };
+    for const *cell in cells { }
+    return 0;
+}

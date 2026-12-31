@@ -890,7 +890,7 @@ fn never_returns(expr: &ast::Expression, locals: &FxHashMap<String, ast::Type>) 
 fn statement_terminates(stmt: &ast::Statement, locals: &FxHashMap<String, ast::Type>) -> bool {
     match &stmt.kind {
         ast::StatementKind::Return(_)
-        | ast::StatementKind::Break(_)
+        | ast::StatementKind::Break
         | ast::StatementKind::Continue => true,
         ast::StatementKind::Block(block) => block_terminates(block, locals),
         ast::StatementKind::Expression(expr) => expression_terminates(expr, locals),
@@ -3005,10 +3005,7 @@ impl MoveChecker {
                 self.check_exit_defers(0, state, scopes, var_types);
                 self.require_refilled(0, state, scopes, var_types);
             }
-            ast::StatementKind::Break(value) => {
-                if let Some(value) = value {
-                    self.check_expr(value, state, scopes, var_types);
-                }
+            ast::StatementKind::Break => {
                 self.leave_loop(true, state, scopes, var_types);
             }
             ast::StatementKind::Continue => {

@@ -243,7 +243,7 @@ fn names_const_argument(expr: &ast::Expression) -> bool {
 /// Whether control never goes past `statement`, whatever its conditions are.
 fn leaves(statement: &ast::Statement) -> bool {
     match &statement.kind {
-        StatementKind::Return(_) | StatementKind::Break(_) | StatementKind::Continue => true,
+        StatementKind::Return(_) | StatementKind::Break | StatementKind::Continue => true,
         StatementKind::Block(block) => block_leaves(block),
         StatementKind::Expression(value) => expression_leaves(value),
         _ => false,

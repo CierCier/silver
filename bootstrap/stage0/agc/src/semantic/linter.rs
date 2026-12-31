@@ -288,7 +288,7 @@ impl<'ast> Visit<'ast> for Linter<'_> {
 fn statement_terminates(stmt: &ast::Statement) -> bool {
     match &stmt.kind {
         ast::StatementKind::Return(_)
-        | ast::StatementKind::Break(_)
+        | ast::StatementKind::Break
         | ast::StatementKind::Continue => true,
         ast::StatementKind::Expression(expr) => match expr.kind.as_ref() {
             ast::ExpressionKind::Call { function, .. } => {

@@ -1644,7 +1644,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     iterable,
                     body,
                     item_type,
-                    mode,
                     iterator_type,
                 } => self.emit_for_in_statement(
                     binding,
@@ -1653,7 +1652,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     body,
                     item_type.as_deref(),
                     iterator_type.as_deref(),
-                    *mode,
                     &expr.methods,
                     &statement.span,
                 ),
@@ -1711,11 +1709,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .build_return(saved_value.as_ref().map(|value| value as &dyn BasicValue))?;
                 Ok(())
             }
-            ast::StatementKind::Break(_) | ast::StatementKind::Continue => {
+            ast::StatementKind::Break | ast::StatementKind::Continue => {
                 let loop_base = self.loop_defers_base.last().copied().unwrap_or(0);
                 let levels = self.defers.len().saturating_sub(loop_base);
                 self.emit_defers(levels)?;
-                let breaks = matches!(statement.kind, ast::StatementKind::Break(_));
+                let breaks = matches!(statement.kind, ast::StatementKind::Break);
                 let Some((break_block, continue_block)) = self.loop_stack.last().copied() else {
                     let keyword = if breaks { "break" } else { "continue" };
                     return Err(CodegenError::with_span(

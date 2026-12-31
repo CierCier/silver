@@ -417,7 +417,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         body: &ast::Block,
         item_type: Option<&ast::Type>,
         iterator_type: Option<&ast::Type>,
-        mode: ast::IterAccessMode,
         methods: &ast::MethodSlot,
         span: &Span,
     ) -> CodegenResult<()> {
@@ -516,13 +515,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let iter_name = "__forin_iter";
                 let next_name = "__forin_next";
 
-                let method_name = match mode {
-                    ast::IterAccessMode::ByValue => "into_iter",
-                    ast::IterAccessMode::ByPtr => "into_iter_ptr",
-                    ast::IterAccessMode::ByConstPtr => "into_iter_const_ptr",
-                };
                 let into_iter_ident =
-                    ast::Identifier { name: method_name.to_string(), span: dummy_span };
+                    ast::Identifier { name: "into_iter".to_string(), span: dummy_span };
                 let iterable_ast_ty = self.require_expr_type(iterable)?;
                 let lends_view = Type::from_ast(&iterable_ast_ty).sequence_element().is_some();
                 let iterator_val = if lends_view {
@@ -540,7 +534,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.emit_consuming_into_iter(
                         iterable,
                         iterable_ast_ty,
-                        mode,
                         &into_iter_ident,
                         methods,
                         span,
@@ -666,16 +659,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         iterable: &ast::Expression,
         iterable_ast_ty: ast::Type,
-        mode: ast::IterAccessMode,
         into_iter_ident: &ast::Identifier,
         methods: &ast::MethodSlot,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
         let function = self.active_function("for-in statement")?;
         let iterable_name = "__forin_iterable";
-        let by_value = matches!(mode, ast::IterAccessMode::ByValue);
         let iterable_val = self.emit_expression_value(iterable)?;
-        if by_value && let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
+        if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
             self.clear_binding_flags(&ident.name)?;
         }
         let iterable_llvm_ty = iterable_val.get_type();
@@ -708,8 +699,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Consuming containers become empty after transferring their
         // storage. A pointer receiver copies a borrow, and a value that owns
         // nothing, such as a `Range`, is itself copied: both remain usable.
-        if by_value
-            && !iterable_is_indirect
+        if !iterable_is_indirect
             && owns
             && let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref()
             && let Some(orig_ptr) = self.lookup_variable(&ident.name).map(|v| v.ptr)

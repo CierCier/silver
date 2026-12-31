@@ -349,22 +349,6 @@ trait Iterator {
     }
 }
 
-/// IntoIteratorPtr: yields mutable pointers to elements.
-trait IntoIteratorPtr {
-    type Item;
-    type IntoIter;
-    /// Consumes `self` and returns an iterator of mutable element pointers.
-    IntoIter into_iter_ptr(self);
-}
-
-/// IntoIteratorConstPtr: yields const pointers to elements.
-trait IntoIteratorConstPtr {
-    type Item;
-    type IntoIter;
-    /// Consumes `self` and returns an iterator of const element pointers.
-    IntoIter into_iter_const_ptr(self);
-}
-
 /// Yields copies of a slice's elements from last to first. Does not own the
 /// buffer, which must outlive the iterator.
 struct RevIter<T> {
