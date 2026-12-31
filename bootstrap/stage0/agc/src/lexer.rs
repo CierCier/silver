@@ -575,16 +575,14 @@ impl Lexer {
                 continue;
             }
             if self.is_at_end() {
-                return Err(self.string_error(start, "Unterminated string literal"));
+                return Err(self.string_error(start, msg::unterminated_string()));
             }
             let escaped = self.advance();
             match escaped {
                 'x' => {
                     let (hi, lo) = (self.advance(), self.advance());
                     let (Some(high), Some(low)) = (hi.to_digit(16), lo.to_digit(16)) else {
-                        return Err(
-                            self.string_error(start, format!("Invalid hex escape: \\x{hi}{lo}"))
-                        );
+                        return Err(self.string_error(start, msg::invalid_hex_escape(hi, lo)));
                     };
                     bytes.push((high * 16 + low) as u8);
                 }
@@ -592,24 +590,19 @@ impl Lexer {
                 _ => match Self::simple_escape(escaped) {
                     Some(ch) => push(&mut bytes, ch),
                     None => {
-                        return Err(self
-                            .string_error(start, format!("Invalid escape sequence: \\{escaped}")));
+                        return Err(self.string_error(start, msg::invalid_escape(escaped)));
                     }
                 },
             }
         }
 
         if self.is_at_end() {
-            return Err(self.string_error(start, "Unterminated string literal"));
+            return Err(self.string_error(start, msg::unterminated_string()));
         }
 
         self.advance(); // consume closing quote
         let Ok(value) = String::from_utf8(bytes) else {
-            return Err(self.string_error(
-                start,
-                "string literal contains bytes that are not valid UTF-8; \
-                    use \\u{} escapes or literal characters for text",
-            ));
+            return Err(self.string_error(start, msg::invalid_string_bytes()));
         };
         Ok(Token::StringLiteral(value))
     }
@@ -617,26 +610,25 @@ impl Lexer {
     /// The `{...}` part of a `\u{...}` escape.
     fn unicode_escape(&mut self, start: usize) -> Result<char, LexError> {
         if !self.match_char('{') {
-            return Err(self.string_error(start, "Expected `{` after \\u"));
+            return Err(self.string_error(start, msg::unicode_open_brace()));
         }
         let mut codepoint: u32 = 0;
         let mut digits = 0u8;
         while !self.is_at_end() && self.peek() != '}' && digits < 6 {
             let Some(digit) = self.advance().to_digit(16) else {
-                return Err(self.string_error(start, "Invalid hex digit in \\u escape"));
+                return Err(self.string_error(start, msg::unicode_hex_digit()));
             };
             codepoint = codepoint * 16 + digit;
             digits += 1;
         }
         if digits == 0 {
-            return Err(self.string_error(start, "Empty \\u{} escape"));
+            return Err(self.string_error(start, msg::empty_unicode_escape()));
         }
         if !self.match_char('}') {
-            return Err(self.string_error(start, "Unclosed \\u{ escape"));
+            return Err(self.string_error(start, msg::unclosed_unicode_escape()));
         }
-        char::from_u32(codepoint).ok_or_else(|| {
-            self.string_error(start, format!("Invalid Unicode scalar: \\u{{{codepoint:X}}}"))
-        })
+        char::from_u32(codepoint)
+            .ok_or_else(|| self.string_error(start, msg::invalid_unicode_scalar(codepoint)))
     }
 
     fn char_literal(&mut self) -> Result<Token, LexError> {
@@ -645,8 +637,7 @@ impl Lexer {
             span: (start_pos, lexer.position),
             message,
         };
-        let unterminated =
-            |lexer: &Self| error(lexer, "Unterminated character literal".to_string());
+        let unterminated = |lexer: &Self| error(lexer, msg::unterminated_character().to_string());
 
         if self.is_at_end() {
             return Err(unterminated(self));
@@ -669,8 +660,7 @@ impl Lexer {
                 return Err(unterminated(self));
             }
             let escaped = self.advance();
-            Self::simple_escape(escaped)
-                .ok_or_else(|| error(self, format!("Invalid escape sequence: \\{escaped}")))?
+            Self::simple_escape(escaped).ok_or_else(|| error(self, msg::invalid_escape(escaped)))?
         } else {
             ch
         };
@@ -712,12 +702,11 @@ impl Lexer {
                 let mut digits = String::new();
                 self.digits(radix, &mut digits);
                 if digits.is_empty() {
-                    let message =
-                        format!("Invalid {name} literal: expected {name} digits after 0{prefix}");
+                    let message = msg::missing_radix_digits(name, prefix);
                     return Err(error(self, message));
                 }
                 let value = u128::from_str_radix(&digits, radix)
-                    .map_err(|_| error(self, format!("Invalid {name} number")))?;
+                    .map_err(|_| error(self, msg::invalid_number(name)))?;
                 return Ok(Token::IntLiteral(value as i128));
             }
         }
@@ -731,8 +720,7 @@ impl Lexer {
             number.push(self.advance()); // consume '.'
             self.digits(10, &mut number);
         }
-        let kind = if float { "floating point" } else { "integer" };
-        let invalid = |lexer: &Self| error(lexer, format!("Invalid {kind} number"));
+        let invalid = |lexer: &Self| error(lexer, msg::invalid_decimal_number(float));
 
         // Complex number suffix 'i'
         if self.match_char('i') {
@@ -1005,19 +993,17 @@ impl fmt::Display for LexError {
                 f.write_str(&msg::non_ascii_character(*found))
             }
             LexError::UnexpectedChar { found, .. } => {
-                write!(f, "unexpected character '{}'", found)
+                f.write_str(&msg::unexpected_character(*found))
             }
-            LexError::UnexpectedEof { .. } => {
-                write!(f, "unexpected end of file")
-            }
+            LexError::UnexpectedEof { .. } => f.write_str(msg::unexpected_eof()),
             LexError::InvalidNumber { message, .. } => {
-                write!(f, "invalid number literal: {message}")
+                f.write_str(&msg::invalid_number_literal(message))
             }
             LexError::InvalidString { message, .. } => {
-                write!(f, "invalid string literal: {message}")
+                f.write_str(&msg::invalid_string_literal(message))
             }
             LexError::InvalidChar { message, .. } => {
-                write!(f, "invalid character literal: {message}")
+                f.write_str(&msg::invalid_character_literal(message))
             }
             LexError::InvalidSyntax { message, .. } => write!(f, "{message}"),
         }

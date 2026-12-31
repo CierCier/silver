@@ -5,7 +5,7 @@ use super::ast::{
     self, BinaryOperator as Op, Block, Expression, ExpressionKind as E, Statement, StatementKind,
 };
 use super::cursor::{Parser, expr, ident};
-use super::patterns::{MOVE_TUPLE, attach_tuple_binds, is_tuple_bind};
+use super::patterns::{attach_tuple_binds, is_tuple_bind};
 use super::types::Grammar;
 use crate::diagnostics::messages as msg;
 use crate::lexer::Token;
@@ -35,7 +35,7 @@ impl<'t> Parser<'t> {
     pub(super) fn whole_expression(&mut self) -> Result<Expression, ParseError> {
         let value = self.expression()?;
         if !self.eof() {
-            return self.error("unsupported expression form in bootstrap parser");
+            return self.error(msg::unsupported_expression_form());
         }
         Ok(value)
     }
@@ -135,7 +135,7 @@ impl<'t> Parser<'t> {
 
     fn prefixed(&mut self) -> Result<Expression, ParseError> {
         let Some(token) = self.peek() else {
-            return self.error("expected expression");
+            return self.error(msg::expected_expression());
         };
         let start = self.tokens[self.pos].span;
         if *token == Token::LeftParen {
@@ -204,8 +204,8 @@ impl<'t> Parser<'t> {
                     self.pos += 1;
                     let arguments = self.arguments(
                         start.with_end(start.start),
-                        "expected ',' or ')' in call arguments",
-                        "unterminated call expression",
+                        msg::expected_call_argument_separator(),
+                        msg::unterminated_call_expression(),
                     )?;
                     let span = start.extend_to(&self.prev());
                     if let E::TypeName(target_type) = value.kind.as_ref()
@@ -225,15 +225,15 @@ impl<'t> Parser<'t> {
                 Some(Token::Dot) => {
                     self.pos += 1;
                     if self.eof() {
-                        return self.error_at(token, "expected identifier after '.'");
+                        return self.error_at(token, msg::expected_identifier_after_dot());
                     }
-                    let name = self.ident("expected identifier after '.'")?;
+                    let name = self.ident(msg::expected_identifier_after_dot())?;
                     let object = Box::new(value);
                     let kind = if self.eat(&Token::LeftParen) {
                         let arguments = self.arguments(
                             name.span,
-                            "expected ',' or ')' in method arguments",
-                            "unterminated method call expression",
+                            msg::expected_method_argument_separator(),
+                            msg::unterminated_method_call_expression(),
                         )?;
                         E::MethodCall { receiver: object, method: name, arguments }
                     } else {
@@ -289,7 +289,7 @@ impl<'t> Parser<'t> {
         let object = Box::new(object);
         let first = if self.at(&Token::Colon) { None } else { Some(Box::new(self.expression()?)) };
         if !self.eat(&Token::Colon) {
-            let message = "expected ']' in index expression";
+            let message = msg::expected_close_bracket_in_index_expression();
             let (Some(index), true) = (first, self.eat(&Token::RightBracket)) else {
                 return if self.eof() { self.error_at(open, message) } else { self.error(message) };
             };
@@ -304,7 +304,7 @@ impl<'t> Parser<'t> {
             step = Some(Box::new(self.expression()?));
         }
         if !self.eat(&Token::RightBracket) {
-            let message = "expected ']' in slice expression";
+            let message = msg::expected_close_bracket_in_slice_expression();
             return if self.eof() { self.error_at(open, message) } else { self.error(message) };
         }
         Ok(expr(E::Slice { object, start: first, end, step }, span.extend_to(&self.prev())))
@@ -312,7 +312,7 @@ impl<'t> Parser<'t> {
 
     fn primary(&mut self) -> Result<Expression, ParseError> {
         let Some(token) = self.peek() else {
-            return self.error("expected expression");
+            return self.error(msg::expected_expression());
         };
         let start = self.pos;
         let span = self.tokens[start].span;
@@ -328,20 +328,23 @@ impl<'t> Parser<'t> {
             Token::LeftParen => {
                 self.pos += 1;
                 let inner = self.expression()?;
-                self.expect(&Token::RightParen, "expected ')'")?;
+                self.expect(&Token::RightParen, msg::expected_close_paren())?;
                 Ok(expr(*inner.kind, closed(self)))
             }
             Token::Asm => self.asm(),
             Token::LeftBrace => {
                 self.pos += 1;
                 let items = self.list(&Token::RightBrace, Self::initializer_item)?;
-                self.expect(&Token::RightBrace, "expected '}' after initializer")?;
+                self.expect(&Token::RightBrace, msg::expected_close_brace_after_initializer())?;
                 Ok(expr(E::Initializer { items }, closed(self)))
             }
             Token::LeftBracket => {
                 self.pos += 1;
                 let elements = self.list(&Token::RightBracket, Self::expression)?;
-                self.expect(&Token::RightBracket, "expected ']' after array/tuple literal")?;
+                self.expect(
+                    &Token::RightBracket,
+                    msg::expected_close_bracket_after_array_tuple_literal(),
+                )?;
                 Ok(expr(E::Tuple(elements), closed(self)))
             }
             Token::At => self.macro_call(),
@@ -362,13 +365,12 @@ impl<'t> Parser<'t> {
                 let name = match token {
                     Token::Identifier(name) => name.as_str(),
                     Token::Static | Token::Volatile => {
-                        return self.error("unsupported primary expression in bootstrap parser");
+                        return self.error(msg::unsupported_primary_expression());
                     }
                     _ => match token.keyword_name() {
                         Some(name) => name,
                         None => {
-                            return self
-                                .error("unsupported primary expression in bootstrap parser");
+                            return self.error(msg::unsupported_primary_expression());
                         }
                     },
                 };
@@ -384,8 +386,8 @@ impl<'t> Parser<'t> {
     /// `.field = v`, `[i] = v` or a positional value in `{...}`.
     fn initializer_item(&mut self) -> Result<ast::InitializerItem, ParseError> {
         if self.eat(&Token::Dot) {
-            let name = self.ident("expected field name in initializer")?;
-            self.expect(&Token::Assign, "expected '=' in initializer field")?;
+            let name = self.ident(msg::expected_field_name_in_initializer())?;
+            self.expect(&Token::Assign, msg::expected_equals_in_initializer_field())?;
             return Ok(ast::InitializerItem::Field { name, value: self.expression()? });
         }
         // `[i] = v` is designated; `[a, b]` is a tuple value.
@@ -398,8 +400,8 @@ impl<'t> Parser<'t> {
         }
         self.pos += 1;
         let index = self.expression()?;
-        self.expect(&Token::RightBracket, "expected ']' in initializer index")?;
-        self.expect(&Token::Assign, "expected '=' in initializer index")?;
+        self.expect(&Token::RightBracket, msg::expected_close_bracket_in_initializer_index())?;
+        self.expect(&Token::Assign, msg::expected_equals_in_initializer_index())?;
         Ok(ast::InitializerItem::Index { index, value: self.expression()? })
     }
 
@@ -407,7 +409,7 @@ impl<'t> Parser<'t> {
     fn asm(&mut self) -> Result<Expression, ParseError> {
         let start = self.tokens[self.pos].span;
         self.pos += 1;
-        self.expect(&Token::LeftParen, "expected '(' after asm")?;
+        self.expect(&Token::LeftParen, msg::expected_open_paren_after_asm())?;
         let open = self.prev();
         let mut code: Option<String> = None;
         while let Some(Token::StringLiteral(line)) = self.peek() {
@@ -423,27 +425,27 @@ impl<'t> Parser<'t> {
             }
         }
         let Some(code) = code else {
-            return self.error_at(open, "asm expects a string literal");
+            return self.error_at(open, msg::asm_expects_a_string_literal());
         };
         let mut inputs = Vec::new();
         if self.eat(&Token::Comma) {
-            self.expect(&Token::LeftBracket, "expected '[' after ',' in asm inputs")?;
+            self.expect(&Token::LeftBracket, msg::expected_asm_inputs_open())?;
             inputs = self.list(&Token::RightBracket, Self::expression)?;
-            self.expect(&Token::RightBracket, "expected ']' after asm inputs")?;
+            self.expect(&Token::RightBracket, msg::expected_close_bracket_after_asm_inputs())?;
         }
         let mut clobbers = Vec::new();
         if self.eat(&Token::Comma) {
-            self.expect(&Token::LeftBracket, "expected '[' after ',' in asm clobbers")?;
+            self.expect(&Token::LeftBracket, msg::expected_asm_clobbers_open())?;
             clobbers = self.list(&Token::RightBracket, |p| {
                 let Some(Token::StringLiteral(name)) = p.peek() else {
-                    return p.error("asm clobbers must be string literals");
+                    return p.error(msg::asm_clobbers_must_be_string_literals());
                 };
                 p.pos += 1;
                 Ok(name.clone())
             })?;
-            self.expect(&Token::RightBracket, "expected ']' after asm clobbers")?;
+            self.expect(&Token::RightBracket, msg::expected_close_bracket_after_asm_clobbers())?;
         }
-        self.expect(&Token::RightParen, "expected ')' after asm string")?;
+        self.expect(&Token::RightParen, msg::expected_close_paren_after_asm_string())?;
         Ok(expr(E::Asm { code, inputs, clobbers }, start.with_end(self.prev().end)))
     }
 
@@ -451,14 +453,14 @@ impl<'t> Parser<'t> {
     fn macro_call(&mut self) -> Result<Expression, ParseError> {
         let start = self.tokens[self.pos].span;
         self.pos += 1;
-        let name = self.ident("expected identifier as macro name")?;
+        let name = self.ident(msg::expected_identifier_as_macro_name())?;
         let mut args = Vec::new();
         if self.at(&Token::Less) {
             let types = self.speculate(|p| {
                 p.pos += 1;
                 let types = p.list(&Token::Greater, |p| match p.ty(Grammar::Expression) {
                     Some(ty) => Ok(ast::MacroArg::Type(ty)),
-                    None => p.error("expected a type"),
+                    None => p.error(msg::expected_type()),
                 });
                 types.ok().filter(|types| !types.is_empty() && p.eat(&Token::Greater))
             });
@@ -468,7 +470,7 @@ impl<'t> Parser<'t> {
             args.extend(
                 self.list(&Token::RightParen, |p| p.expression().map(ast::MacroArg::Expression))?,
             );
-            self.expect(&Token::RightParen, "expected ')' after macro arguments")?;
+            self.expect(&Token::RightParen, msg::expected_close_paren_after_macro_arguments())?;
         }
         Ok(expr(E::MacroCall { name, args }, start.with_end(self.prev().end)))
     }
@@ -478,13 +480,13 @@ impl<'t> Parser<'t> {
         let start = self.tokens[self.pos].span;
         self.pos += 1;
         let scrutinee = self.expression()?;
-        self.expect(&Token::LeftBrace, "expected '{' after match expression")?;
+        self.expect(&Token::LeftBrace, msg::expected_open_brace_after_match_expression())?;
         let mut arms = Vec::new();
         while !self.eof() && !self.at(&Token::RightBrace) {
             arms.push(self.match_arm()?);
             self.eat(&Token::Comma);
         }
-        self.expect(&Token::RightBrace, "unterminated match expression")?;
+        self.expect(&Token::RightBrace, msg::unterminated_match_expression())?;
         let span = start.with_end(self.prev().end);
         Ok(expr(E::Match { expression: Box::new(scrutinee), arms }, span))
     }
@@ -493,22 +495,19 @@ impl<'t> Parser<'t> {
         let mut binds = Vec::new();
         let pattern = self.pattern(&mut binds)?;
         if is_tuple_bind(&pattern) {
-            return self.error_at(pattern.span, MOVE_TUPLE);
+            return self.error_at(pattern.span, msg::move_tuple());
         }
         let mut guard = None;
         if self.at(&Token::Comma) {
             if !binds.is_empty() {
-                return self.error(
-                    "a match arm with a tuple pattern cannot have a guard: the guard runs before the tuple's bindings \
-                     exist; destructure with `let [a, b] = ...;` in the arm body instead",
-                );
+                return self.error(msg::tuple_arm_guard());
             }
             self.pos += 1;
             guard = Some(self.expression()?);
         }
-        self.expect(&Token::Colon, "expected ':' after match pattern")?;
+        self.expect(&Token::Colon, msg::expected_colon_after_match_pattern())?;
         let body = if self.at(&Token::LeftBrace) {
-            let block = self.braces("unterminated match arm block", true)?;
+            let block = self.braces(msg::unterminated_match_arm_block(), true)?;
             let span = block.span;
             expr(E::Block(block), span)
         } else {
@@ -523,7 +522,7 @@ impl<'t> Parser<'t> {
     fn lambda(&mut self) -> Result<Expression, ParseError> {
         let open = self.tokens[self.pos].span;
         let Some(close) = self.close_of(self.pos) else {
-            return self.error("expected ')'");
+            return self.error(msg::expected_close_paren());
         };
         self.pos += 1;
         let parameters =

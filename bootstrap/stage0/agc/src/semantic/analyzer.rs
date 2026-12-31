@@ -13,7 +13,7 @@ pub struct SemanticError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SymbolKind {
+pub(crate) enum SymbolKind {
     Struct,
     Enum,
     Trait,
@@ -91,7 +91,7 @@ impl Analyzer {
         for attr in attributes {
             if !crate::attributes::is_known_attribute(&attr.name.name) {
                 self.errors.push(SemanticError {
-                    message: format!("unknown attribute '#[{}]'", attr.name.name),
+                    message: msg::unknown_attribute(&attr.name.name),
                     span: attr.span,
                 });
             }
@@ -177,17 +177,8 @@ impl Analyzer {
             if matches!(existing, SymbolKind::Function) && matches!(kind, SymbolKind::Function) {
                 return;
             }
-            let kind = match existing {
-                SymbolKind::Struct => "struct",
-                SymbolKind::Enum => "enum",
-                SymbolKind::Trait => "trait",
-                SymbolKind::Function => "function",
-                SymbolKind::GlobalVariable => "global variable",
-                SymbolKind::ExternVariable => "extern variable",
-                SymbolKind::TypeAlias => "type alias",
-            };
             self.errors.push(SemanticError {
-                message: format!("duplicate {kind} '{}'", ident.name),
+                message: msg::duplicate_declaration(*existing, &ident.name),
                 span: ident.span,
             });
             return;
@@ -550,10 +541,7 @@ impl<'ast> Visit<'ast> for Analyzer {
                 for field in &struct_item.fields {
                     if !seen.insert(field.name.name.as_str()) {
                         self.errors.push(SemanticError {
-                            message: format!(
-                                "duplicate field '{}' in struct '{}'",
-                                field.name.name, struct_item.name.name
-                            ),
+                            message: msg::duplicate_field(&field.name.name, &struct_item.name.name),
                             span: field.name.span,
                         });
                     }
@@ -568,9 +556,9 @@ impl<'ast> Visit<'ast> for Analyzer {
                 for variant in &enum_item.variants {
                     if !seen.insert(variant.name.name.as_str()) {
                         self.errors.push(SemanticError {
-                            message: format!(
-                                "duplicate variant '{}' in enum '{}'",
-                                variant.name.name, enum_item.name.name
+                            message: msg::duplicate_variant(
+                                &variant.name.name,
+                                &enum_item.name.name,
                             ),
                             span: variant.name.span,
                         });
