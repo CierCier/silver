@@ -321,7 +321,6 @@ pub struct LambdaParameter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LambdaParameterMode {
     Value,
-    Move,
     Shared,
     Mutable,
 }

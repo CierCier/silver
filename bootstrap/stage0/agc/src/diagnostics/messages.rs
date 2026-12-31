@@ -20,6 +20,7 @@ pub mod retired {
         format!("a radix prefix is lowercase: write `0{lower}`, not `0{prefix}`")
     }
 
+    pub const MOVE_PARAMETER: &str = "a lambda parameter takes its argument by value as written: `(T x) =>`, not `(move T x) =>`; the caller writes `move`";
     pub const SLICE_STEP: &str = "a slice takes a start and an end, `a[start:end]`, and no step: use `.iter().step_by(n)` to skip elements";
     pub const BREAK_VALUE: &str = "a loop yields no value, so `break` takes none: assign the value to a variable declared before the loop, then `break;`";
     pub const INCREMENT: &str = "`++` was removed: write `x += 1`";

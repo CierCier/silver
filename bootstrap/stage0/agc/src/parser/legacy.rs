@@ -67,6 +67,12 @@ impl Parser<'_> {
         Err(ParseError { message: retired::let_list(names.trim_end()), span: self.here() })
     }
 
+    /// `(move T x) => ...`, at the `move`: a parameter takes its argument by
+    /// value without it.
+    pub(super) fn retired_move_parameter<T>(&self) -> Result<T, ParseError> {
+        Err(ParseError { message: retired::MOVE_PARAMETER.to_string(), span: self.here() })
+    }
+
     /// `a[start:end:step]`, at the second `:`.
     pub(super) fn retired_slice_step<T>(&self) -> Result<T, ParseError> {
         Err(ParseError { message: retired::SLICE_STEP.to_string(), span: self.here() })

@@ -38,7 +38,7 @@ i32 main() {
 	bump(&mut count);
 	@println("borrowed length={}, bumped count={}", borrowed_length(&text), count);
 
-	let consume =(move String value) => value.len();
+	let consume =(String value) => value.len();
 	String argument = String.from_str("owned");
 	@println("consumed length={}", consume(move argument));
 

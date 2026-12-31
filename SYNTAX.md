@@ -1360,14 +1360,15 @@ let answer = () => 42;
 ```
 
 Parameters use type-before-name order. `&T` and `&mut T` parameters borrow;
-`move T name` explicitly declares a by-value parameter with Silver's usual
-copy or move behavior. An expected function type can supply omitted parameter
-types, including an unambiguous non-generic named callback parameter:
+`T name` takes its argument by value with Silver's usual copy or move behavior,
+and the caller writes `move` for an owned argument. `(move T name) =>` is an
+error that names `(T name) =>`. An expected function type can supply omitted
+parameter types, including an unambiguous non-generic named callback parameter:
 
 ```silver
 i32(i32, i32) multiply = (a, b) => a * b;
 let length = (&String value) => value.len();
-let consume = (move String value) => value.len();
+let consume = (String value) => value.len();
 ```
 
 A lambda passed to a method takes its untyped parameters from that method's

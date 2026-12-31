@@ -706,7 +706,7 @@ i32 main() {
         right.val = 6;
         void(&mut DropSpy) bump = (&mut value) => { value.val += 1; };
         i64(&DropSpy) read = (&value) => value.val;
-        i64(DropSpy, DropSpy) sum = (move a, move b) => a.val + b.val;
+        i64(DropSpy, DropSpy) sum = (a, b) => a.val + b.val;
         bump(&mut left);
         assert_eq_i64(4, read(&left), "borrowed parameter preserves outside ownership");
         assert_eq_i64(10, sum(move left, move right), "context infers both moved parameters");

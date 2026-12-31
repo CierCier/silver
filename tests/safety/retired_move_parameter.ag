@@ -1,0 +1,11 @@
+// safety: compile-fail
+// syntax-error
+// error: a lambda parameter takes its argument by value as written: `(T x) =>`, not `(move T x) =>`
+//
+// A by-value lambda parameter needs no modifier; the caller writes `move`.
+import std.string;
+
+i32 main() {
+    let consume = (move String value) => value.len();
+    return (i32)consume(String.from_str(""));
+}

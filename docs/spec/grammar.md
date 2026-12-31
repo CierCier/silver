@@ -90,7 +90,7 @@ postfix     = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "[" [ exp
             | "." NAME [ "(" ... ")" ] } .
 ptr_cast    = "Ptr" "<" [ "const" | "volatile" ] type ">" "(" expr ")" .
 lambda      = "(" [ lambda_param { "," lambda_param } ] ")" "=>" ( expr | block ) .
-lambda_param = [ "move" | "&" [ "mut" ] ] [ type ] NAME .
+lambda_param = [ "&" [ "mut" ] ] [ type ] NAME .
 macro_call  = "@" NAME [ "<" type { "," type } ">" ] [ "(" [ expr { "," expr } ] ")" ] .
 asm         = "asm" "(" STRING { STRING } [ "," "[" [ expr { "," expr } ] "]" [ "," "[" STRING { "," STRING } "]" ] ] ")" .
 

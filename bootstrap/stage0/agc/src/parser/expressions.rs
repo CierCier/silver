@@ -498,7 +498,7 @@ impl<'t> Parser<'t> {
         Ok(ast::MatchArm { pattern, guard, body, span })
     }
 
-    /// `(T x, move y, &mut z) => body`.
+    /// `(T x, y, &mut z) => body`.
     fn lambda(&mut self) -> Result<Expression, ParseError> {
         let open = self.tokens[self.pos].span;
         let Some(close) = self.close_of(self.pos) else {
@@ -524,9 +524,10 @@ impl<'t> Parser<'t> {
     fn lambda_parameter(&mut self) -> Result<ast::LambdaParameter, ParseError> {
         use ast::LambdaParameterMode as Mode;
         let start = self.tokens[self.pos].span;
-        let mode = if self.eat(&Token::Move) {
-            Mode::Move
-        } else if self.eat(&Token::BitwiseAnd) {
+        if self.at(&Token::Move) {
+            return self.retired_move_parameter();
+        }
+        let mode = if self.eat(&Token::BitwiseAnd) {
             if self.eat(&Token::Mut) { Mode::Mutable } else { Mode::Shared }
         } else {
             Mode::Value
