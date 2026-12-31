@@ -410,7 +410,7 @@ impl Snapshot {
 /// snapshot's files.
 pub struct Imports<'a> {
     snapshot: &'a Snapshot,
-    vfs: Arc<dyn Vfs>,
+    pub vfs: Arc<dyn Vfs>,
     loaders: FxHashMap<PathBuf, ModuleLoader>,
 }
 

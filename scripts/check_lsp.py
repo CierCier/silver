@@ -818,7 +818,7 @@ class NativeLsp(unittest.TestCase):
             "position": position(text, at)}), before)
 
     def test_inferred_unsafe_scope_warns_and_shows_inlay_hint(self):
-        # Silver has no unsafe keyword (#117): stage1 infers unsafe operations,
+        # Silver has no unsafe keyword (#117): the compiler infers unsafe operations,
         # warns at each, and the server draws `unsafe` before the `{` of the
         # innermost block holding one: a function body, a loop body or a bare
         # block, never the enclosing `if` around that bare block.
@@ -2709,6 +2709,22 @@ class NativeLsp(unittest.TestCase):
         restored = self.session.completions(uri, closed_text, closed_text.index("disk;") + 4)
         self.assertIn("disk_only", {item["label"] for item in restored})
         self.assertNotIn("overlay_only", {item["label"] for item in restored})
+
+    def test_completion_offers_open_modules_of_a_source_folder_not_yet_on_disk(self):
+        package = self.root / "pkg"
+        (package / "app").mkdir(parents=True)
+        (package / "silver.toml").write_text('name = "pkg"\nversion = "1"\n[bin."pkg"]\nentry = "app/main.ag"\n')
+        self.open("i32 unsaved_value() { return 2; }\n", "pkg/src/unsaved.ag")
+        text = "import uns;"
+        uri = self.open(text, "pkg/app/path.ag")
+        items = self.session.completions(uri, text, text.index(";"))
+        self.assertIn("unsaved", {item["label"] for item in items}, items)
+        text = "i32 main() { return unsaved; }\n"
+        uri = self.open(text, "pkg/app/main.ag")
+        items = self.session.completions(uri, text, text.index("; }"))
+        candidate = next(item for item in items if item["label"] == "unsaved_value")
+        updated = apply_edits(text, [candidate["textEdit"], *candidate["additionalTextEdits"]])
+        self.assertIn("import unsaved;", updated)
 
     def test_startup_preloads_std_and_transitive_manifest_packages(self):
         external = tempfile.TemporaryDirectory(prefix="silver-lsp-packages-")
