@@ -426,7 +426,9 @@ impl ModuleLoader {
         for root in roots.package_roots {
             self.add_search_dir(root);
             for dir in [root.join("src"), root.join("lib").join("silver")] {
-                if dir.is_dir() {
+                // Through the loader's files, so an editor's unsaved package
+                // sources count.
+                if self.vfs.is_dir(&dir) {
                     self.add_search_dir(dir);
                 }
             }
@@ -605,5 +607,34 @@ fn export_kind_label(kind: ExportKind) -> &'static str {
         ExportKind::Constant => "constant",
         ExportKind::Global => "global",
         ExportKind::TypeAlias => "type alias",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vfs::OverlayFs;
+
+    #[test]
+    fn an_unsaved_package_source_is_searched_when_its_directory_is_gone() {
+        let root = std::env::temp_dir().join(format!("agc-overlay-pkg-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let helper = root.join("src").join("helper.ag");
+        let files = HashMap::from_iter([(helper.clone(), String::new())]);
+        let mut loader = ModuleLoader::new();
+        loader.vfs = Arc::new(OverlayFs::new(files, Arc::new(DiskFs)));
+        loader.add_import_roots(&ImportRoots {
+            dirs: &[],
+            package_roots: std::slice::from_ref(&root),
+            include_dirs: &[],
+            package_imports: &[],
+            sysroot: None,
+        });
+        let path = [ast::Identifier { name: "helper".into(), span: Default::default() }];
+        let found = loader.find_source_import(&path, None).map(|import| import.source_path);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(loader.search_dirs.contains(&root.join("src")), "{:?}", loader.search_dirs);
+        assert_eq!(found, Some(helper));
     }
 }

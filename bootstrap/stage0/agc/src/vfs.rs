@@ -15,6 +15,8 @@ use rustc_hash::FxHashMap;
 pub trait Vfs: Send + Sync {
     fn is_file(&self, path: &Path) -> bool;
 
+    fn is_dir(&self, path: &Path) -> bool;
+
     fn exists(&self, path: &Path) -> bool;
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
@@ -38,6 +40,10 @@ impl Vfs for DiskFs {
         path.is_file()
     }
 
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
     fn exists(&self, path: &Path) -> bool {
         path.exists()
     }
@@ -48,7 +54,8 @@ impl Vfs for DiskFs {
 }
 
 /// Text that replaces files of `base`, so an editor's unsaved text is what
-/// gets compiled. A path that does not exist in `base` is a file too.
+/// gets compiled. A path that does not exist in `base` is a file too, and the
+/// directories above it are directories.
 pub struct OverlayFs {
     /// By canonical path.
     files: FxHashMap<PathBuf, String>,
@@ -74,8 +81,13 @@ impl Vfs for OverlayFs {
         self.overlaid(path).is_some() || self.base.is_file(path)
     }
 
+    fn is_dir(&self, path: &Path) -> bool {
+        let holds = |file: &PathBuf| file != path && file.starts_with(path);
+        self.files.keys().any(holds) || self.base.is_dir(path)
+    }
+
     fn exists(&self, path: &Path) -> bool {
-        self.overlaid(path).is_some() || self.base.exists(path)
+        self.overlaid(path).is_some() || self.is_dir(path) || self.base.exists(path)
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
@@ -111,6 +123,12 @@ mod tests {
         assert!(overlay.is_file(&unsaved) && !DiskFs.is_file(&unsaved));
         assert_eq!(overlay.read_to_string(&unsaved).unwrap(), "new");
         assert!(!overlay.exists(&dir.join("absent.ag")));
+        // The directory of an unsaved file is one, even when the disk has none.
+        let unsaved_dir = dir.join("gone");
+        let files = FxHashMap::from_iter([(unsaved_dir.join("helper.ag"), String::new())]);
+        let overlay = OverlayFs::new(files, Arc::new(DiskFs));
+        assert!(overlay.is_dir(&unsaved_dir) && overlay.exists(&unsaved_dir));
+        assert!(!overlay.is_dir(&unsaved_dir.join("helper.ag")) && overlay.is_dir(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -154,6 +154,13 @@ impl Vfs for RecordingFs {
         self.observe(path) == InputFact::File
     }
 
+    fn is_dir(&self, path: &Path) -> bool {
+        if !self.recording() {
+            return path.is_dir();
+        }
+        self.observe(path) == InputFact::Directory
+    }
+
     fn exists(&self, path: &Path) -> bool {
         if !self.recording() {
             return path.exists();

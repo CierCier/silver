@@ -21,6 +21,12 @@ const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
     ("Error", &["Err"], &["std", "error"]),
 ];
 
+/// The std module that defines each function an expanded builtin calls.
+/// Configuration expands `@assert` before imports are found: a debug build
+/// calls its failure handler, and a release build drops the check.
+const EXPANDED_CALL_MODULES: [(&str, &[&str]); 1] =
+    [(crate::semantic::cfg_hook::ASSERT_FAILED, &["std", "mem", "memory"])];
+
 /// The types of `std.range`, which range values and these names import.
 const RANGE_TYPES: [&str; 4] = ["Range", "RangeInclusive", "RangeRev", "RangeInclusiveRev"];
 
@@ -31,7 +37,7 @@ const MACRO_MODULES: [(&[&str], &[&str]); 5] = [
         &["std", "io"],
     ),
     (&["hash"], &["std", "hash"]),
-    // `__silver_assert_failed`.
+    // A malformed `@assert`, which configuration leaves for the checker.
     (&["assert"], &["std", "mem", "memory"]),
     // Also wanted by `#[serialize]` / `#[serialise]`.
     (&["json", "from_json"], &["std", "json"]),
@@ -154,6 +160,11 @@ impl<'a> FileImportResolverHook<'a> {
         for (macros, module) in MACRO_MODULES {
             let serializes = module == ["std", "json"] && uses_json_or_serialize(&program.items);
             if serializes || uses_macro(&program.items, macros) {
+                auto_modules.push(module);
+            }
+        }
+        for (function, module) in EXPANDED_CALL_MODULES {
+            if calls_function(&program.items, function) && !auto_modules.contains(&module) {
                 auto_modules.push(module);
             }
         }
@@ -559,8 +570,9 @@ fn in_module(error: Diagnostic, module: &str, import: Option<lexer::Span>) -> Di
     }
 }
 
-/// The program of `path` and its syntax errors. With errors, the program holds
-/// what a recovering parse could read.
+/// The configured program of `path`, its syntax errors and its malformed cfg
+/// conditions. With errors, the program holds what a recovering parse could
+/// read and the cfg gate kept.
 fn parse_program_from_file(
     loader: &ModuleLoader,
     sources: &SourceMap,
@@ -591,10 +603,9 @@ fn parse_program_from_file(
     if verbose {
         crate::profiler::end_phase(&format!("parse {label}"));
     }
-    let cfg_errors = crate::cfg::configure_file(&mut program, cfg, sources);
-    if !cfg_errors.is_empty() {
-        return Err(cfg_diagnostics(cfg_errors));
-    }
+    // Reported with the syntax errors, so a recovering import keeps the file.
+    let mut errors = errors;
+    errors.extend(cfg_diagnostics(crate::cfg::configure_file(&mut program, cfg, sources)));
     Ok((program, errors))
 }
 
@@ -743,6 +754,14 @@ fn uses_range(items: &[ast::Item]) -> bool {
         true,
         |_, expression| matches!(expression, ast::ExpressionKind::Binary { operator, .. } if operator.is_range()),
     )
+}
+
+/// Whether `items` call the function `name` by its bare name.
+fn calls_function(items: &[ast::Item], name: &str) -> bool {
+    uses(items, &[name], false, |names, expression| {
+        matches!(expression, ast::ExpressionKind::Call { function, .. }
+            if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id) if names.contains(&id.name.as_str())))
+    })
 }
 
 fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
@@ -902,6 +921,21 @@ mod tests {
             items("struct vec { i64 n; }\ni64 f(vec v) { vec w = v; return @size(vec) + w.n; }");
         assert!(!uses_macro(&local, &["vec"]));
         assert!(uses_macro(&items("void f() { let v = @vec(1); }"), &["vec"]));
+    }
+
+    #[test]
+    fn a_configured_assertion_imports_its_failure_handler_only_when_it_stays() {
+        let configured = |flag: &str| {
+            let mut program =
+                crate::parser::parse_source("void f(i64 n) { @assert(n == 4); }", 1).unwrap();
+            let cfg = crate::cfg::CfgSet::parse(&[flag.to_string()]);
+            assert!(crate::cfg::configure_file(&mut program, &cfg, &SourceMap::new()).is_empty());
+            program.items
+        };
+        let failed = crate::semantic::cfg_hook::ASSERT_FAILED;
+        assert!(calls_function(&configured("debug"), failed));
+        assert!(!calls_function(&configured("release"), failed));
+        assert!(!uses_macro(&configured("debug"), &["assert"]));
     }
 
     #[test]

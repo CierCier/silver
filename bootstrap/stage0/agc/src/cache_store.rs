@@ -234,8 +234,11 @@ impl CacheFingerprint {
             test_harness,
         } = self;
         key.add_field("target", target.triple());
+        // A native build derives the host's `cpu.*` cfg keys, which a build
+        // for the host's triple named with `--target` does not.
+        key.add_bool("native", target.is_native());
         key.add_field("opt_level", opt_level.as_deref().unwrap_or("0"));
-        key.add_flags(cfg_flags);
+        key.add_list("cfg_flags", cfg_flags);
         key.add_field("emit", emit);
         key.add_bool("tree_shake", *tree_shake);
         key.add_bool("test_harness", *test_harness);
@@ -255,8 +258,13 @@ impl CacheKeyBuilder {
     }
 
     pub fn add_str(&mut self, text: &str) -> &mut Self {
-        self.hasher.update(&(text.len() as u64).to_be_bytes());
-        self.hasher.update(text.as_bytes());
+        self.add_bytes(text.as_bytes())
+    }
+
+    /// Adds `bytes` with their length, so adjacent inputs cannot trade bytes.
+    pub fn add_bytes(&mut self, bytes: &[u8]) -> &mut Self {
+        self.hasher.update(&(bytes.len() as u64).to_be_bytes());
+        self.hasher.update(bytes);
         self
     }
 
@@ -279,10 +287,22 @@ impl CacheKeyBuilder {
         self.add_str(name).add_str(value)
     }
 
-    pub fn add_flags(&mut self, flags: &[String]) -> &mut Self {
-        self.add_str("flags");
-        for flag in flags {
-            self.add_str(flag);
+    /// A named list, with its length, so that two lists cannot trade
+    /// entries and an empty one still counts.
+    pub fn add_list(&mut self, name: &str, items: &[String]) -> &mut Self {
+        self.add_field(name, &items.len().to_string());
+        for item in items {
+            self.add_str(item);
+        }
+        self
+    }
+
+    /// A named list of paths, hashed as the bytes the OS stores, so that two
+    /// paths that are not UTF-8 stay apart.
+    pub fn add_paths(&mut self, name: &str, paths: &[PathBuf]) -> &mut Self {
+        self.add_field(name, &paths.len().to_string());
+        for path in paths {
+            self.add_bytes(path.as_os_str().as_encoded_bytes());
         }
         self
     }

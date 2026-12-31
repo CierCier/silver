@@ -32,7 +32,8 @@ struct Fold<'a> {
 
 impl Fold<'_> {
     /// Expands the builtin macros that depend on the cfg set or on where
-    /// they are written. Other calls are left as they are.
+    /// they are written. Other calls keep their name, and their arguments
+    /// fold, since a user macro may pass one on to where nothing folds it.
     fn builtin(&mut self, expression: &mut ast::Expression) {
         let ast::ExpressionKind::MacroCall { name, args } = expression.kind.as_ref() else {
             return;
@@ -54,13 +55,16 @@ impl Fold<'_> {
             "column" if args.is_empty() => {
                 (Some(literal(ast::Literal::Integer(span.start_col as i128), span)), false)
             }
-            _ => return,
+            _ => (None, false),
         };
-        if let Some(folded) = folded {
-            *expression = folded;
-            if again {
-                self.expression(expression);
+        match folded {
+            Some(folded) => {
+                *expression = folded;
+                if again {
+                    self.expression(expression);
+                }
             }
+            None => walk_expression_mut(self, expression),
         }
     }
 }
@@ -199,6 +203,9 @@ fn when(condition: ast::Expression, body: ast::Expression, span: Span) -> ast::E
 /// The cfg fold then keeps the check in debug builds and prunes it in
 /// release builds (the report call is never referenced there). Returns None
 /// for malformed calls, which then fail in typeck as an unknown macro.
+/// The function a failed `@assert` calls, which `std.mem.memory` defines.
+pub(crate) const ASSERT_FAILED: &str = "__silver_assert_failed";
+
 fn expand_assert(
     sources: &SourceMap,
     args: &[ast::MacroArg],
@@ -218,7 +225,7 @@ fn expand_assert(
         literal(ast::Literal::Integer(span.start_line as i128), span),
         message,
     ];
-    let function = Box::new(variable("__silver_assert_failed", span));
+    let function = Box::new(variable(ASSERT_FAILED, span));
     let report = expr(ast::ExpressionKind::Call { function, arguments }, span);
     let failed = ast::ExpressionKind::Unary {
         operator: ast::UnaryOperator::Not,

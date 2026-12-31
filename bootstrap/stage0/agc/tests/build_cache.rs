@@ -640,6 +640,69 @@ fn an_unknown_import_alias_warns_at_the_alias_and_on_reuse() {
 }
 
 #[test]
+fn a_native_build_and_one_for_the_host_triple_keep_their_own_cache() {
+    // A native build derives the host's `cpu.*` cfg keys and a build that
+    // names the host's triple does not, so they compile differently.
+    let project = Project::new("native-target");
+    project.warm(&[]);
+    let host = agc::target::host_triple();
+    project.assert_rebuilt_like_fresh(&["--target", &host]);
+    let again = project.cached(&[]);
+    assert!(again.reused(), "the native build lost its manifest:\n{}", again.stderr);
+}
+
+#[test]
+fn a_dependency_module_can_assert_in_debug_and_release() {
+    // Configuration expands `@assert` before imports are found, so the
+    // import of its failure handler follows the expansion: a debug build
+    // calls it, and a release build has nothing left to import.
+    let project = Project::new("assert-module");
+    project.write(
+        "helper.ag",
+        "i32 helper_value() {\n    i32 n = 4;\n    @assert(n == 4, \"four\");\n    return n;\n}\n",
+    );
+    for opt in [&[][..], &["-O2"][..]] {
+        for cache in [&["--cache-dir", "cache"][..], &["--no-cache"][..]] {
+            let case = format!("{opt:?} {cache:?}");
+            let (build, program) =
+                project.link(&[&["--no-progress"], opt, cache].concat(), "program");
+            assert_success(&build, &case);
+            assert_exit(&program, 4, &case);
+        }
+    }
+}
+
+#[test]
+fn a_cfg_gated_impl_with_copied_defaults_is_dropped_by_the_importer() {
+    // The module is built with `feature`, so its gated impl takes the trait's
+    // default method. An importer without `feature` drops the impl as it
+    // parses the template, and with it the recorded copy.
+    let p = Project::new("cfg-copied-default");
+    p.write(
+        "tell.ag",
+        "trait Tell { i64 tell(&self); i64 twice(&self) { return self.tell() * 2; } }\n\
+         struct Q<T> { T a; }\n\
+         #[cfg(feature)]\nimpl<T> Tell for Q<T> { i64 tell(&self) { return 1; } }\n\
+         i64 plain() { return 3; }\n",
+    );
+    let emit =
+        ["build", "tell.ag", "--emit=module", "--no-cache", "--cfg", "feature", "-o", "tell.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("tell.ag")).unwrap();
+    let interface = text(&std::fs::read(p.path("tell.agm")).unwrap()).into_owned();
+    assert!(interface.contains("#[cfg(feature)]"), "the gated impl is not published");
+    p.write("main.ag", "import tell;\ni32 main() { return (i32)plain(); }\n");
+    for cfg in [&[][..], &["--cfg", "feature"][..]] {
+        let output = agc(&p, &[&["check", "main.ag", "--no-cache"], cfg].concat())
+            .arg("-I")
+            .arg(checkout())
+            .output()
+            .unwrap();
+        assert_success(&output, &format!("{cfg:?}"));
+    }
+}
+
+#[test]
 fn imported_file_edit_invalidates() {
     let project = Project::new("import-edit");
     project.warm(&[]);

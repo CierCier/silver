@@ -217,8 +217,8 @@ impl CompilePlan {
         self.add_root_fields(&mut key);
         // Import resolution searches the working directory and the search
         // dirs, which also reflect SILVER_SYSROOT, XDG_DATA_HOME and HOME.
-        add_paths(&mut key, "cwd", loader.cwd.as_slice());
-        add_paths(&mut key, "search_dirs", &loader.search_dirs);
+        key.add_paths("cwd", loader.cwd.as_slice());
+        key.add_paths("search_dirs", &loader.search_dirs);
         Some(key.finish())
     }
 
@@ -243,13 +243,14 @@ impl CompilePlan {
             warning_config,
             tree_shake: _,
         } = self;
-        add_paths(key, "inputs", inputs);
-        add_paths(key, "package_root", std::slice::from_ref(package_root));
-        add_paths(key, "package_roots", package_roots);
+        key.add_paths("inputs", inputs);
+        key.add_paths("package_root", std::slice::from_ref(package_root));
+        key.add_paths("package_roots", package_roots);
+        key.add_field("package_imports", &package_imports.len().to_string());
         for import in package_imports {
             let package::DependencyImport { name, owner_root, source } = import;
             key.add_field("package_import", name);
-            add_paths(key, "package_import_paths", &[owner_root.clone(), source.clone()]);
+            key.add_paths("package_import_paths", &[owner_root.clone(), source.clone()]);
         }
         if let Some((kind, name)) = package_target {
             key.add_field("package_target", &format!("{kind:?}:{name}"));
@@ -326,17 +327,14 @@ impl CompilePlan {
             test_mode: _,
             nocapture: _,
         } = cli;
-        add_paths(key, "include_dirs", include_dirs);
-        add_paths(key, "root", root.as_slice());
-        add_paths(key, "sysroot", sysroot.as_slice());
-        add_paths(key, "lib_dirs", lib_dirs);
-        for (name, values) in [("bin", bin.as_slice()), ("lib", lib.as_slice())] {
-            for value in values {
-                key.add_field(name, value);
-            }
-        }
-        key.add_flags(libs);
-        key.add_flags(defines);
+        key.add_paths("include_dirs", include_dirs);
+        key.add_paths("root", root.as_slice());
+        key.add_paths("sysroot", sysroot.as_slice());
+        key.add_paths("lib_dirs", lib_dirs);
+        key.add_list("bin", bin.as_slice());
+        key.add_list("lib", lib.as_slice());
+        key.add_list("libs", libs);
+        key.add_list("defines", defines);
         for (name, value) in [
             ("no_std", *no_std),
             ("static_runtime", *static_runtime),
@@ -345,15 +343,6 @@ impl CompilePlan {
         ] {
             key.add_bool(name, value);
         }
-    }
-}
-
-/// Hashes `paths` under `name`, with their count so that adjacent lists
-/// cannot trade entries.
-fn add_paths(key: &mut CacheKeyBuilder, name: &str, paths: &[PathBuf]) {
-    key.add_field(name, &paths.len().to_string());
-    for path in paths {
-        key.add_str(&path.to_string_lossy());
     }
 }
 
@@ -569,7 +558,28 @@ mod tests {
         for changed in ["-O2", "-l m", "-L /opt", "--cfg feature", "--static", "-c", "--shared"] {
             assert_ne!(key(changed), base, "{changed}");
         }
+        // Each list has its own label and length.
+        assert_ne!(key("-D flags"), key("-l flags"));
+        assert_ne!(key("-D a -D b"), key("-D a -l b"));
+        // A native build and one for the host's triple derive other cfg keys.
+        let host = crate::target::host_triple();
+        assert_ne!(key(&format!("--target {host}")), base);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Paths that are not UTF-8 are hashed as the bytes the OS stores, so two
+    /// that a lossy conversion spells alike keep their own keys.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_keep_distinct_keys() {
+        use std::os::unix::ffi::OsStrExt;
+        let key = |name: &[u8]| {
+            let mut key = CacheKeyBuilder::new("paths");
+            key.add_paths("inputs", &[PathBuf::from(std::ffi::OsStr::from_bytes(name))]);
+            key.finish().hash_hex
+        };
+        assert_ne!(key(b"main\x80.ag"), key("main\u{FFFD}.ag".as_bytes()));
+        assert_ne!(key(b"main\x80.ag"), key(b"main\x81.ag"));
     }
 
     #[test]

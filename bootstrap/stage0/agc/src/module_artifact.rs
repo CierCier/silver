@@ -195,8 +195,9 @@ impl TraitDefaults {
     }
 
     /// Adds the copies to the impls in `templates`, each parsed from its text
-    /// as the traits in `foreign` are. Gives the index of an impl whose copy the
-    /// trait does not have.
+    /// as the traits in `foreign` are. A template that the importer's cfg
+    /// removed takes no copy. Gives the index of an impl whose copy the trait
+    /// does not have, or of a template that does not exist.
     fn copy_into(
         &self,
         sources: &SourceMap,
@@ -206,6 +207,9 @@ impl TraitDefaults {
         for copy in &self.copies {
             let CopiedDefault { template, source, start } = *copy;
             let Some(target) = templates.get_mut(template) else { return Err(template) };
+            if target.items.is_empty() {
+                continue;
+            }
             let mut items = std::mem::take(&mut target.items);
             let declared =
                 templates.get(source).or_else(|| foreign.get(source.checked_sub(templates.len())?));

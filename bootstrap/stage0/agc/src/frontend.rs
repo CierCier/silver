@@ -899,4 +899,63 @@ mod tests {
         }
         assert!(first == second, "the second analysis of the unit differs from the first");
     }
+
+    #[test]
+    fn a_malformed_cfg_in_an_import_keeps_the_file_for_an_editor() {
+        let dir = std::env::temp_dir().join(format!("agc-import-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let imported = dir.join("bad.ag");
+        std::fs::write(
+            &imported,
+            "#[cfg()]\ni64 gated() { return 1; }\ni64 kept() { return 2; }\n",
+        )
+        .unwrap();
+        let input = dir.join("main.ag");
+        let program = "import bad;\ni64 run() { return kept(); }\n";
+        let analyzed = |tooling| {
+            let options = FrontendOptions {
+                entry_import: false,
+                module: false,
+                test_harness: false,
+                warnings: WarningConfig::default(),
+                tooling,
+            };
+            analyze(&input, program, &ModuleLoader::new(), &options)
+        };
+        let message = crate::diagnostics::messages::CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT;
+        for tooling in [None, Some(Tooling::Diagnostics)] {
+            let unit = analyzed(tooling);
+            assert!(unit.diagnostics.iter().any(|error| error.message == message), "{tooling:?}");
+        }
+        // An editor still learns which files the analysis read, so fixing the
+        // import analyzes the importer again.
+        let unit = analyzed(Some(Tooling::Diagnostics));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(unit.source_files.contains(&imported), "{:?}", unit.source_files);
+    }
+
+    #[test]
+    fn a_cfg_passed_to_a_user_macro_folds_where_it_is_written() {
+        let program = "macro id(v) { return v; }\n\
+             bool on() { return @id(@cfg(debug)); }\n\
+             i64 line() { return @id(@line()); }\n";
+        let dir = std::env::temp_dir().join(format!("agc-macro-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("main.ag");
+        let options = FrontendOptions {
+            entry_import: false,
+            module: false,
+            test_harness: false,
+            warnings: WarningConfig::default(),
+            tooling: None,
+        };
+        let unit = analyze(&input, program, &ModuleLoader::new(), &options);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let errors: Vec<_> =
+            unit.diagnostics.iter().map(|error| error.render(&unit.sources)).collect();
+        assert!(!unit.has_errors(), "{errors:?}");
+        let text = format!("{:?}", unit.program);
+        assert!(!text.contains("name: \"cfg\""), "an unfolded @cfg is left: {text}");
+    }
 }
