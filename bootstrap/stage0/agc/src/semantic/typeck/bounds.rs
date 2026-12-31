@@ -196,18 +196,13 @@ impl TypeChecker {
 
     /// Sets the bounds in scope for one body: `T{A, B}` parameters and
     /// `where X{A}` predicates of the impl and the function.
-    /// The other names in `type_params` have no bounds, unless one is a type
-    /// from another file that the impl names (`impl Reader<File>`).
+    /// The other names in `type_params` have no bounds.
     pub(super) fn set_current_bounds(
         &mut self,
         type_params: &HashSet<String>,
         generics: &[Option<&ast::Generics>],
     ) {
-        self.current_bounds = type_params
-            .iter()
-            .filter(|name| !self.known_types.contains(*name))
-            .map(|name| (name.clone(), Vec::new()))
-            .collect();
+        self.current_bounds = type_params.iter().map(|name| (name.clone(), Vec::new())).collect();
         for generics in generics.iter().flatten() {
             for param in &generics.params {
                 if let ast::GenericParam::Type(param) = param {
@@ -271,7 +266,7 @@ impl TypeChecker {
     /// Every bound of `param`, with supertraits expanded. Entries naming
     /// the same trait are merged before any is expanded, so a supertrait
     /// edge sees every argument and binding written for its child
-    /// (`T{Iterator}` with `where T{Iterator<Item = i64>}`), in any order.
+    /// (`T{Iterator, Iterator<Item = i64>}`), in any order.
     fn expanded_bounds(&self, param: &str) -> Vec<DeclaredBound> {
         let mut out: Vec<DeclaredBound> = Vec::new();
         for bound in self.current_bounds.get(param).cloned().unwrap_or_default() {

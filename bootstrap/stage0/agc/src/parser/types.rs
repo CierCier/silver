@@ -604,7 +604,10 @@ impl<'t> Parser<'t> {
         self.pos += 1;
         let mut predicates = Vec::new();
         while !self.eof() {
-            predicates.push(self.where_predicate()?);
+            let first = self.pos;
+            let predicate = self.where_predicate()?;
+            self.own_parameter_where(generics.as_ref(), &predicate, first)?;
+            predicates.push(predicate);
             if !self.eat(&Token::Comma) {
                 break;
             }

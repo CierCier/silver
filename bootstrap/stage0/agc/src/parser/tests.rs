@@ -570,7 +570,7 @@ fn valid_generic_headers_parse() {
         "trait A { i32 a(&self); }\n\
          struct Box<T> { T v; }\n\
          impl<T> Box<T> { T get(&self) { return self.v; } }\n\
-         impl<T> Box<T> where T{A} { i32 check(&self) { return 0; } }\n\
+         impl<T> Box<T> where Box<T>{A} { i32 check(&self) { return 0; } }\n\
          struct SameLetter<a> { &a v; }\n\
          struct Trailing<T,> { T v; }\n\
          struct TrailingBound<T{A,}> { T v; }\n\
@@ -618,9 +618,29 @@ fn an_item_named_where_keeps_the_next_item() {
 fn retired_forms_name_their_replacement() {
     use msg::retired;
     for (source, message, at) in [
-        ("&i32 same<'a>(&'a i32 x) { return x; }", retired::LIFETIME, "'a"),
-        ("struct View { &'a i32 value; }", retired::LIFETIME, "'a"),
-        ("i64 f<T>(&T a) where 'a: 'a, T{A} { return 0; }", retired::LIFETIME, "'a"),
+        ("&i32 same<'a>(&'a i32 x) { return x; }", retired::LIFETIME.to_string(), "'a"),
+        ("struct View { &'a i32 value; }", retired::LIFETIME.to_string(), "'a"),
+        ("i64 f<T>(&T a) where 'a: 'a, T{A} { return 0; }", retired::LIFETIME.to_string(), "'a"),
+        (
+            "i64 f<T>(T x) where T{A, B} { return 0; }",
+            retired::own_parameter_where("T", "T{A, B}"),
+            "T{A, B}",
+        ),
+        (
+            "trait A { i64 a(&self); }\nimpl<T> A for Box<T> where Box<T>{A}, T{A} { }",
+            retired::own_parameter_where("T", "T{A}"),
+            "T{A}",
+        ),
+        (
+            "struct S<K, V> where V{Hash<K>} { K k; }",
+            retired::own_parameter_where("V", "V{Hash<K>}"),
+            "V{Hash<K>}",
+        ),
+        (
+            "trait It { type Item; i64 f<U>(&self, U u) where Item{A}, U{A} { return 0; } }",
+            retired::own_parameter_where("U", "U{A}"),
+            "U{A}",
+        ),
     ] {
         let error = parse(source).expect_err(source);
         assert_eq!(error.message, message, "{source}");

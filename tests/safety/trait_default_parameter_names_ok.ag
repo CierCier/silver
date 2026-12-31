@@ -7,7 +7,7 @@ impl Named for i64 { i64 name(&self) { return 64; } }
 
 trait Tell<X> {
     i64 own<U{Named}>(&self, X _x, U u) { return @size(X) * 1000 + @size(U) * 100 + u.name(); }
-    i64 when<U>(&self, U u) where U{Named} { return u.name() + 1; }
+    i64 when<U{Named}>(&self, U u) { return u.name() + 1; }
 }
 struct Box<T> { T value; }
 impl<U> Tell<U> for Box<U> { }

@@ -1,0 +1,11 @@
+// safety: compile-fail
+// syntax-error
+// error: `T` is a parameter of this list, so its bound goes there: write `<T{Named}>`, not `where T{Named}`
+//
+// A parameter takes its bound in the list that declares it (`generic.bounds`).
+// `where` bounds the other names, such as associated types.
+trait Named { i64 id(&self); }
+
+i64 via_where<T>(T t) where T{Named} { return t.id(); }
+
+i32 main() { return 0; }

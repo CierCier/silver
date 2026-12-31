@@ -19,10 +19,9 @@ i64 needs_source<T{Source<i64>}>(&T x) { return x.get(); }
 i64 bounded<U{Named}>(&U u) { return needs_named(u); }
 i64 through_super<U{Child}>(&U u) { return needs_named(u); }
 i64 through_alias<U{Person}>(&U u) { return needs_named(u); }
-i64 in_where<U>(&U u) where U{Named} { return needs_named(u); }
 i32 main() {
     Cat c = { .n = 2 };
     i64 total = needs_named(&c) + needs_person(&c) + needs_source(&c);
-    total += bounded(&c) + through_super(&c) + through_alias(&c) + in_where(&c);
-    return (i32)(total - 20);
+    total += bounded(&c) + through_super(&c) + through_alias(&c);
+    return (i32)(total - 18);
 }

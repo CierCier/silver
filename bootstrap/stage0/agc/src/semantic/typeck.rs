@@ -7988,7 +7988,7 @@ mod tests {
         assert!(shadowed.is_empty(), "{shadowed:?}");
         // A later bound's arguments reach the supertrait edge, whatever
         // the order the bounds are written in.
-        let merged = check("i64 f<T{Child}>(T t) where T{Child<i64>} { return t.give(5); }");
+        let merged = check("i64 f<T{Child, Child<i64>}>(T t) { return t.give(5); }");
         assert!(merged.is_empty(), "{merged:?}");
         // The child's argument can also arrive through another bound's
         // supertrait, in either order.

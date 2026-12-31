@@ -261,9 +261,19 @@ i32 main() { return 0; }
 
 Tests: `generic_hidden_parameter`, `trait_default_parameter_names_ok`
 
-**`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. `where T{A}` after
-the signature says the same. Each call checks that the type arguments implement
-the bounds.
+**`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. Each call checks
+that the type arguments implement the bounds. A parameter takes its bounds in the
+list that declares it. A `where` clause bounds the other names, such as a trait's
+associated types, and `where T{A}` for a `T` of the same list is an error that
+names `<T{A}>`.
+
+```silver error="is a parameter of this list, so its bound goes there"
+trait Named { i64 id(&self); }
+i64 show<T>(&T value) where T{Named} { return value.id(); }
+i32 main() { return 0; }
+```
+
+Tests: `retired_own_parameter_where`
 
 **`generic.checked-once`** A generic body is checked where it is written, not where
 it is used. It can call a method or use an operator on a `T` only if a bound of

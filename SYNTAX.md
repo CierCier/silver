@@ -578,8 +578,8 @@ and returns the program's exit status. Replace `void main() {}` with
 `i32 main() { return 0; }` for a successful exit.
 
 ```silver
-// Standard function with generics and where clause
-T max<T>(T a, T b) where T{Lt<T>} {
+// Standard function with a bounded generic parameter
+T max<T{Lt<T>}>(T a, T b) {
     if (a < b) { return b; }
     return a;
 }
@@ -596,8 +596,11 @@ private void log_message(str msg) {
 extern "C" i32 printf(const u8* fmt, ...);
 ```
 
-A bound set `T{A, B}` (or `where T{A}`) lists the traits a type argument must
-implement, and each call is checked against it. A concrete type argument
+A bound set `T{A, B}` lists the traits a type argument must implement, and
+each call is checked against it. A parameter takes its bounds in the list that
+declares it: `f<T>(T x) where T{A}` is an error that names `f<T{A}>`. `where`
+bounds the other names, such as a trait's associated types (`where Item{Numeric}`
+below). A concrete type argument
 needs an impl of each trait (for a trait alias, of each of the alias's
 traits). A caller's own type parameter needs a bound that is the trait or has
 it as a supertrait:

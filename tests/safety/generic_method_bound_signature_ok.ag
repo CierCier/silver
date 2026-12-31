@@ -2,7 +2,7 @@
 //
 // A bound method call is typed from the trait signature (#190): its generic
 // arguments, associated types and `Self` are substituted, including through
-// a supertrait and a `where` clause.
+// a supertrait.
 trait Source<X> { X get(&self, X fallback); }
 trait Child<Y> = Source<Y> { Y first(&self); }
 trait Echo { Self echo(&self); }
@@ -19,12 +19,12 @@ impl Sequence for S {
 }
 
 i64 through_child<T{Child<i64>}>(T t) { return t.get(1) + t.first(); }
-i64 through_where<T>(T t) where T{Source<i64>} { return t.get(2); }
+i64 through_source<T{Source<i64>}>(T t) { return t.get(2); }
 i64 associated<T{Sequence<Item = i64>}>(T t) { i64 value = t.next(); return value; }
 T copy<T{Echo}>(T t) { T other = t.echo(); return other; }
 
 i32 main() {
     S s = { .n = 3 };
     S c = copy(s);
-    return (i32)(through_child(s) + through_where(c) + associated(s) - 15);
+    return (i32)(through_child(s) + through_source(c) + associated(s) - 15);
 }

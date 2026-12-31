@@ -11,6 +11,13 @@ use std::fmt::Display;
 /// docs/spec/changing-silver.md).
 pub mod retired {
     pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; a returned reference borrows from every reference argument (`borrow.result`)";
+
+    /// `f<T>(T x) where T{A}`: `bound` is the predicate as written.
+    pub fn own_parameter_where(name: &str, bound: &str) -> String {
+        format!(
+            "`{name}` is a parameter of this list, so its bound goes there: write `<{bound}>`, not `where {bound}`; `where` bounds other names, such as associated types"
+        )
+    }
 }
 
 pub mod const_generics {

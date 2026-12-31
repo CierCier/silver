@@ -22,7 +22,7 @@ trait Gate<T> { i64 gate(&self, &T other); }
 struct U { i64 z; }
 struct K { i64 v; }
 impl Gate<K> for K { i64 gate(&self, &K other) { return self.v * 10 + other.v; } }
-trait Show<W> { i64 show<U>(&self, &U a) where U{Gate<U>} { return a.gate(a); } }
+trait Show<W> { i64 show<U{Gate<U>}>(&self, &U a) { return a.gate(a); } }
 impl Show<U> for K { }
 
 i32 main() {

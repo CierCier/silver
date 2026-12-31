@@ -5,6 +5,8 @@
 //! before any of them can reach a later pass.
 
 use super::ParseError;
+use super::ast;
+use super::cursor::Parser;
 use crate::diagnostics::messages::retired;
 use crate::lexer::{LexToken, Token};
 
@@ -18,4 +20,43 @@ pub(super) fn retired_tokens(tokens: &[LexToken]) -> Result<(), ParseError> {
         return Err(ParseError { message: message.to_string(), span: token.span });
     }
     Ok(())
+}
+
+/// The source of `tokens`, with a space after each comma.
+fn spelled(tokens: &[LexToken]) -> String {
+    tokens.iter().map(|token| token.text.as_str()).fold(String::new(), |mut text, part| {
+        text.push_str(part);
+        if part == "," {
+            text.push(' ');
+        }
+        text
+    })
+}
+
+impl Parser<'_> {
+    /// `where T{A}` for a `T` of the same parameter list, which takes the bound
+    /// itself: `<T{A}>`. A `where` clause bounds other names, such as an
+    /// associated type.
+    pub(super) fn own_parameter_where(
+        &self,
+        generics: Option<&ast::Generics>,
+        predicate: &ast::WherePredicate,
+        first: usize,
+    ) -> Result<(), ParseError> {
+        let ast::TypeKind::Named(named) = predicate.bounded_type.kind.as_ref() else {
+            return Ok(());
+        };
+        let ([name], None) = (named.path.as_slice(), &named.generics) else {
+            return Ok(());
+        };
+        let declared = generics.iter().flat_map(|generics| &generics.params).any(
+            |param| matches!(param, ast::GenericParam::Type(param) if param.name.name == name.name),
+        );
+        if !declared {
+            return Ok(());
+        }
+        let written = spelled(&self.tokens[first..self.pos]);
+        let message = retired::own_parameter_where(&name.name, &written);
+        Err(ParseError { message, span: self.span_from(first) })
+    }
 }
