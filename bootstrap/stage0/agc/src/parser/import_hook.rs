@@ -6,7 +6,8 @@ use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::module_loader::{
-    ModuleLoader, ResolvedSourceImportKind, import_path_to_string, validate_import_conflicts,
+    ModuleLoader, ResolvedSourceImportKind, canonical_or_self, import_path_to_string,
+    validate_import_conflicts,
 };
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
@@ -447,7 +448,10 @@ impl<'a> FileImportResolverHook<'a> {
                     // Check on-disk module cache (templates, concurrency intrinsics, and mutual-import tests are source-inlined)
                     let is_inlined_module =
                         crate::build_graph::is_inlined_source_module(&resolved.source_path);
+                    // The module being compiled is never read from the cache, where a
+                    // compiler that runs at the same time may have put it.
                     if !is_inlined_module
+                        && !self.has_seen(&resolved.source_path)
                         && let Some(cached) = self.loader.get_cached_module(&resolved.source_path)
                         && let Ok(artifact) =
                             ModuleArtifact::from_path(&cached.agm_path, self.loader.vfs.as_ref())
@@ -519,8 +523,11 @@ impl<'a> FileImportResolverHook<'a> {
     }
 
     fn mark_file_seen(&mut self, path: &Path) -> bool {
-        let stable = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.seen_files.insert(stable)
+        self.seen_files.insert(canonical_or_self(path))
+    }
+
+    fn has_seen(&self, path: &Path) -> bool {
+        self.seen_files.contains(&canonical_or_self(path))
     }
 }
 

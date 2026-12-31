@@ -144,7 +144,6 @@ fn frontend_reads_go_through_build_record() {
             "module_loader.rs find_agsm_binary .is_file",
             "module_loader.rs add_sysroot_candidates .is_dir",
             "module_loader.rs add_sysroot_candidates .is_dir",
-            "parser/import_hook.rs mark_file_seen std::fs::canonicalize",
         ],
     );
     let mut bad_imports = Vec::new();
