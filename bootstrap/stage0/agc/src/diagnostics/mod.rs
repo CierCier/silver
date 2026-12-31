@@ -111,24 +111,10 @@ pub fn render(span: Span, message: &str, severity: Severity) -> String {
     let message = readable(message);
     let (path, line_text, line, col) = match source_file(span.file) {
         Some(file) if span.start_line > 0 => {
-            let line_text = file
-                .text
-                .lines()
-                .nth(span.start_line as usize - 1)
-                .unwrap_or("");
-            (
-                file.path,
-                line_text.to_string(),
-                span.start_line,
-                span.start_col,
-            )
+            let line_text = file.text.lines().nth(span.start_line as usize - 1).unwrap_or("");
+            (file.path, line_text.to_string(), span.start_line, span.start_col)
         }
-        _ => (
-            String::from("memory"),
-            String::new(),
-            span.start_line,
-            span.start_col,
-        ),
+        _ => (String::from("memory"), String::new(), span.start_line, span.start_col),
     };
 
     let (label, message) = match severity {
@@ -236,9 +222,7 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
         curr_row[0] = i + 1;
         for (j, &cb) in b_chars.iter().enumerate() {
             let cost = if ca == cb { 0 } else { 1 };
-            curr_row[j + 1] = (prev_row[j + 1] + 1)
-                .min(curr_row[j] + 1)
-                .min(prev_row[j] + cost);
+            curr_row[j + 1] = (prev_row[j + 1] + 1).min(curr_row[j] + 1).min(prev_row[j] + cost);
         }
         prev_row.copy_from_slice(&curr_row);
     }
@@ -274,11 +258,7 @@ where
             continue;
         }
         let cand_lower = cand_str.to_lowercase();
-        let dist = if name_lower == cand_lower {
-            0
-        } else {
-            levenshtein(&name_lower, &cand_lower)
-        };
+        let dist = if name_lower == cand_lower { 0 } else { levenshtein(&name_lower, &cand_lower) };
 
         if dist <= max_dist && dist < best_dist {
             best_dist = dist;

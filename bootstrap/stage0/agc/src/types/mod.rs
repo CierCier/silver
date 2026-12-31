@@ -66,7 +66,9 @@ impl Type {
     /// type parameter is.
     pub fn bare_name(&self) -> Option<&str> {
         match self {
-            Type::Named { path, generics } if generics.is_empty() && path.len() == 1 => Some(&path[0]),
+            Type::Named { path, generics } if generics.is_empty() && path.len() == 1 => {
+                Some(&path[0])
+            }
             _ => None,
         }
     }
@@ -75,7 +77,9 @@ impl Type {
     /// including nested positions (`Vec<f80>`, `f80*`, `f80` return types).
     /// Used by the WebAssembly target gate: wasm has no 80-bit float type.
     pub fn contains_extended_float(&self) -> bool {
-        self.any(&|ty| matches!(ty, Type::Primitive(ast::PrimitiveType::F80 | ast::PrimitiveType::C80)))
+        self.any(&|ty| {
+            matches!(ty, Type::Primitive(ast::PrimitiveType::F80 | ast::PrimitiveType::C80))
+        })
     }
 
     /// True when `null` may adopt this type (raw pointer, function pointer, or `str`).
@@ -120,16 +124,10 @@ pub struct TypeLayout {
 }
 
 impl TypeLayout {
-    const UNKNOWN: Self = Self {
-        size: None,
-        align: None,
-    };
+    const UNKNOWN: Self = Self { size: None, align: None };
 
     pub fn known(size: usize, align: usize) -> Self {
-        Self {
-            size: Some(size),
-            align: Some(align),
-        }
+        Self { size: Some(size), align: Some(align) }
     }
 }
 
@@ -167,11 +165,7 @@ impl Default for TypeContext {
 
 impl TypeContext {
     pub fn new(pointer_size: usize) -> Self {
-        Self {
-            pointer_size,
-            pointer_align: pointer_size,
-            named_layouts: HashMap::default(),
-        }
+        Self { pointer_size, pointer_align: pointer_size, named_layouts: HashMap::default() }
     }
 
     pub fn register_named(&mut self, path: &[String], layout: TypeLayout) {
@@ -182,14 +176,10 @@ impl TypeContext {
         match ty {
             Type::Unit | Type::Never => TypeLayout::known(0, 1),
             Type::Primitive(p) => primitive_layout(p, self.pointer_size),
-            Type::Named { path, .. } => self
-                .named_layouts
-                .get(&path.join("::"))
-                .copied()
-                .unwrap_or(TypeLayout::UNKNOWN),
-            Type::Reference { .. } => {
-                TypeLayout::known(2 * self.pointer_size, self.pointer_align)
+            Type::Named { path, .. } => {
+                self.named_layouts.get(&path.join("::")).copied().unwrap_or(TypeLayout::UNKNOWN)
             }
+            Type::Reference { .. } => TypeLayout::known(2 * self.pointer_size, self.pointer_align),
             Type::Function { .. } if ty.uses_reference_abi() => {
                 TypeLayout::known(2 * self.pointer_size, self.pointer_align)
             }
@@ -201,10 +191,8 @@ impl TypeContext {
                 // Optional<T> = { bool present; T thing; }
                 // Size = align_to(bool_size, inner.align) + inner.size, then aligned to max(bool_align, inner.align)
                 let bool_layout = TypeLayout::known(1, 1);
-                let offset = align_to(
-                    bool_layout.size.unwrap_or(0),
-                    inner_layout.align.unwrap_or(1),
-                );
+                let offset =
+                    align_to(bool_layout.size.unwrap_or(0), inner_layout.align.unwrap_or(1));
                 let total_size = offset + inner_layout.size.unwrap_or(0);
                 let overall_align = inner_layout.align.unwrap_or(1).max(1);
                 TypeLayout::known(total_size, overall_align)
@@ -216,10 +204,7 @@ impl TypeContext {
                 if let (Some(size_val), Some(align)) = (elem_layout.size, elem_layout.align) {
                     TypeLayout::known(size_val * *size, align)
                 } else {
-                    TypeLayout {
-                        size: None,
-                        align: elem_layout.align,
-                    }
+                    TypeLayout { size: None, align: elem_layout.align }
                 }
             }
             Type::Tuple(items) => struct_layout(self, items, &StructAttributes::default()),
@@ -234,12 +219,8 @@ pub fn parse_struct_attributes(
     let mut out = StructAttributes::default();
 
     for attr in attributes {
-        let fail = |message: &str| {
-            Err(StructAttrError {
-                message: message.to_string(),
-                span: attr.span,
-            })
-        };
+        let fail =
+            |message: &str| Err(StructAttrError { message: message.to_string(), span: attr.span });
         match attr.name.name.as_str() {
             "safe" if !attr.args.is_empty() => return fail("safe takes no arguments"),
             "safe" => out.safe = true,
@@ -297,7 +278,11 @@ pub fn parse_struct_attributes(
 }
 
 /// The byte offset of each field, when every size before it is known.
-pub fn field_offsets(ctx: &TypeContext, fields: &[Type], attrs: &StructAttributes) -> Option<Vec<usize>> {
+pub fn field_offsets(
+    ctx: &TypeContext,
+    fields: &[Type],
+    attrs: &StructAttributes,
+) -> Option<Vec<usize>> {
     let mut end = 0;
     fields
         .iter()
@@ -316,10 +301,7 @@ pub fn struct_layout(ctx: &TypeContext, fields: &[Type], attrs: &StructAttribute
         for field in fields {
             let layout = ctx.layout_of(field);
             let Some(size) = layout.size else {
-                return TypeLayout {
-                    size: None,
-                    align: Some(1),
-                };
+                return TypeLayout { size: None, align: Some(1) };
             };
             total = total.saturating_add(size);
         }
@@ -334,10 +316,7 @@ pub fn struct_layout(ctx: &TypeContext, fields: &[Type], attrs: &StructAttribute
             return TypeLayout::UNKNOWN;
         };
         let Some(size) = layout.size else {
-            return TypeLayout {
-                size: None,
-                align: Some(align),
-            };
+            return TypeLayout { size: None, align: Some(align) };
         };
         max_align = max_align.max(align);
         offset = align_to(offset, align);
@@ -388,9 +367,7 @@ impl Type {
                     .map(|gs| gs.iter().map(Type::from_ast).collect())
                     .unwrap_or_default();
                 if path.len() == 1 && path[0] == "Slice" && generics.len() == 1 {
-                    return Type::Slice {
-                        element: Box::new(generics.into_iter().next().unwrap()),
-                    };
+                    return Type::Slice { element: Box::new(generics.into_iter().next().unwrap()) };
                 }
                 if path.len() == 1 && path[0] == "Task" && generics.len() == 1 {
                     return Type::Task(Box::new(generics.into_iter().next().unwrap()));
@@ -410,12 +387,12 @@ impl Type {
                 is_volatile: pointer.is_volatile,
                 inner: Box::new(Type::from_ast(&pointer.inner)),
             },
-            ast::TypeKind::Slice(slice) => Type::Slice {
-                element: Box::new(Type::from_ast(&slice.element_type)),
-            },
-            ast::TypeKind::Optional(inner) => Type::Optional {
-                inner: Box::new(Type::from_ast(inner)),
-            },
+            ast::TypeKind::Slice(slice) => {
+                Type::Slice { element: Box::new(Type::from_ast(&slice.element_type)) }
+            }
+            ast::TypeKind::Optional(inner) => {
+                Type::Optional { inner: Box::new(Type::from_ast(inner)) }
+            }
             ast::TypeKind::Array(array) => Type::Array {
                 element: Box::new(Type::from_ast(&array.element_type)),
                 size: array.size as usize,
@@ -440,10 +417,7 @@ impl Type {
 
     pub fn to_ast(&self) -> ast::Type {
         fn ident(name: &str) -> ast::Identifier {
-            ast::Identifier {
-                name: name.to_string(),
-                span: Span::default(),
-            }
+            ast::Identifier { name: name.to_string(), span: Span::default() }
         }
 
         fn lower(ty: &Type) -> ast::TypeKind {
@@ -465,15 +439,13 @@ impl Type {
                         inner: Box::new(inner.to_ast()),
                     })
                 }
-                Type::Pointer {
-                    is_mutable,
-                    is_volatile,
-                    inner,
-                } => ast::TypeKind::Pointer(ast::PointerType {
-                    is_mutable: *is_mutable,
-                    is_volatile: *is_volatile,
-                    inner: Box::new(inner.to_ast()),
-                }),
+                Type::Pointer { is_mutable, is_volatile, inner } => {
+                    ast::TypeKind::Pointer(ast::PointerType {
+                        is_mutable: *is_mutable,
+                        is_volatile: *is_volatile,
+                        inner: Box::new(inner.to_ast()),
+                    })
+                }
                 Type::Slice { element } => ast::TypeKind::Named(ast::NamedType {
                     path: vec![ident("Slice")],
                     generics: Some(vec![element.to_ast()]),
@@ -491,13 +463,12 @@ impl Type {
                 Type::Tuple(items) => {
                     ast::TypeKind::Tuple(items.iter().map(Type::to_ast).collect())
                 }
-                Type::Function {
-                    params,
-                    return_type,
-                } => ast::TypeKind::Function(ast::FunctionType {
-                    parameters: params.iter().map(Type::to_ast).collect(),
-                    return_type: Box::new(return_type.to_ast()),
-                }),
+                Type::Function { params, return_type } => {
+                    ast::TypeKind::Function(ast::FunctionType {
+                        parameters: params.iter().map(Type::to_ast).collect(),
+                        return_type: Box::new(return_type.to_ast()),
+                    })
+                }
                 Type::Null | Type::Unknown => ast::TypeKind::Named(ast::NamedType {
                     path: vec![ident("unknown")],
                     generics: None,
@@ -505,10 +476,7 @@ impl Type {
             }
         }
 
-        ast::Type {
-            kind: Box::new(lower(self)),
-            span: Span::default(),
-        }
+        ast::Type { kind: Box::new(lower(self)), span: Span::default() }
     }
 
     pub fn substitute(&self, mapping: &HashMap<String, Type>) -> Type {
@@ -530,32 +498,26 @@ impl Type {
                 path: path.clone(),
                 generics: generics.iter().map(|inner| *boxed(inner)).collect(),
             },
-            Type::Reference { is_mutable, inner } => Type::Reference {
-                is_mutable: *is_mutable,
-                inner: boxed(inner),
-            },
-            Type::Pointer {
-                is_mutable,
-                is_volatile,
-                inner,
-            } => Type::Pointer {
+            Type::Reference { is_mutable, inner } => {
+                Type::Reference { is_mutable: *is_mutable, inner: boxed(inner) }
+            }
+            Type::Pointer { is_mutable, is_volatile, inner } => Type::Pointer {
                 is_mutable: *is_mutable,
                 is_volatile: *is_volatile,
                 inner: boxed(inner),
             },
             Type::Slice { element } => Type::Slice { element: boxed(element) },
             Type::Task(inner) => Type::Task(boxed(inner)),
-            Type::Array { element, size } => Type::Array {
-                element: boxed(element),
-                size: *size,
-            },
+            Type::Array { element, size } => Type::Array { element: boxed(element), size: *size },
             Type::Optional { inner } => Type::Optional { inner: boxed(inner) },
             Type::Tuple(items) => Type::Tuple(items.iter().map(|inner| *boxed(inner)).collect()),
             Type::Function { params, return_type } => Type::Function {
                 params: params.iter().map(|inner| *boxed(inner)).collect(),
                 return_type: boxed(return_type),
             },
-            Type::Primitive(_) | Type::Unit | Type::Never | Type::Null | Type::Unknown => self.clone(),
+            Type::Primitive(_) | Type::Unit | Type::Never | Type::Null | Type::Unknown => {
+                self.clone()
+            }
         }
     }
 
@@ -575,7 +537,8 @@ impl Type {
     }
 
     pub fn canonical_key(&self) -> String {
-        let list = |items: &[Type]| items.iter().map(Type::canonical_key).collect::<Vec<_>>().join(",");
+        let list =
+            |items: &[Type]| items.iter().map(Type::canonical_key).collect::<Vec<_>>().join(",");
         match self {
             Type::Pointer { is_mutable, is_volatile, inner } => {
                 let mutability = match (is_mutable, is_volatile) {
@@ -595,7 +558,9 @@ impl Type {
             Type::Primitive(p) => format!("{:?}", p).to_lowercase(),
             Type::Named { path, generics } if generics.is_empty() => path.join("::"),
             Type::Named { path, generics } => format!("{}<{}>", path.join("::"), list(generics)),
-            Type::Array { element, size } => format!("Array<{}, {}>", element.canonical_key(), size),
+            Type::Array { element, size } => {
+                format!("Array<{}, {}>", element.canonical_key(), size)
+            }
             Type::Slice { element } => format!("Slice<{}>", element.canonical_key()),
             Type::Task(inner) => format!("Task<{}>", inner.canonical_key()),
             Type::Optional { inner } => format!("optional<{}>", inner.canonical_key()),
@@ -607,21 +572,25 @@ impl Type {
             Type::Unknown => "!unknown".to_string(),
         }
     }
-
 }
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let list = |items: &[Type]| items.iter().map(Type::to_string).collect::<Vec<_>>().join(", ");
+        let list =
+            |items: &[Type]| items.iter().map(Type::to_string).collect::<Vec<_>>().join(", ");
         match self {
             Type::Unit => write!(f, "void"),
             Type::Never => write!(f, "!"),
             Type::Primitive(p) => write!(f, "{}", format!("{:?}", p).to_lowercase()),
-            Type::Named { path, generics } if generics.is_empty() => write!(f, "{}", path.join("::")),
+            Type::Named { path, generics } if generics.is_empty() => {
+                write!(f, "{}", path.join("::"))
+            }
             Type::Named { path, generics } => write!(f, "{}<{}>", path.join("::"), list(generics)),
             Type::Reference { is_mutable: true, inner } => write!(f, "&mut {inner}"),
             Type::Reference { is_mutable: false, inner } => write!(f, "&{inner}"),
-            Type::Pointer { inner, .. } if matches!(inner.as_ref(), Type::Unit) => write!(f, "void*"),
+            Type::Pointer { inner, .. } if matches!(inner.as_ref(), Type::Unit) => {
+                write!(f, "void*")
+            }
             Type::Pointer { is_mutable, is_volatile, inner } => {
                 let constness = if *is_mutable { "" } else { "const " };
                 let volatility = if *is_volatile { "volatile " } else { "" };
@@ -632,7 +601,9 @@ impl fmt::Display for Type {
             Type::Array { element, size } => write!(f, "Array<{}, {}>", element, size),
             Type::Optional { inner } => write!(f, "Optional<{}>", inner),
             Type::Tuple(items) => write!(f, "[{}]", list(items)),
-            Type::Function { params, return_type } => write!(f, "{}({})", return_type, list(params)),
+            Type::Function { params, return_type } => {
+                write!(f, "{}({})", return_type, list(params))
+            }
             Type::Null => write!(f, "null"),
             Type::Unknown => write!(f, "unknown"),
         }
@@ -644,16 +615,10 @@ pub fn parse_canonical_function_signature(text: &str) -> Result<(Vec<Type>, Type
     let ty = parser.parse_type()?;
     parser.skip_ws();
     if !parser.is_eof() {
-        return Err(format!(
-            "unexpected trailing input in signature: '{}'",
-            text
-        ));
+        return Err(format!("unexpected trailing input in signature: '{}'", text));
     }
     match ty {
-        Type::Function {
-            params,
-            return_type,
-        } => Ok((params, *return_type)),
+        Type::Function { params, return_type } => Ok((params, *return_type)),
         _ => Err(format!("expected function signature, found '{text}'")),
     }
 }
@@ -666,11 +631,7 @@ struct TypeParser<'a> {
 
 impl<'a> TypeParser<'a> {
     fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            bytes: text.as_bytes(),
-            pos: 0,
-        }
+        Self { text, bytes: text.as_bytes(), pos: 0 }
     }
 
     fn is_eof(&self) -> bool {
@@ -711,10 +672,7 @@ impl<'a> TypeParser<'a> {
         if self.consume_byte(byte) {
             Ok(())
         } else {
-            Err(format!(
-                "expected '{}' in type '{}'",
-                byte as char, self.text
-            ))
+            Err(format!("expected '{}' in type '{}'", byte as char, self.text))
         }
     }
 
@@ -801,44 +759,30 @@ impl<'a> TypeParser<'a> {
             };
             let is_volatile = self.consume_str("volatile ");
             let inner = self.parse_type()?;
-            return Ok(Type::Pointer {
-                is_mutable,
-                is_volatile,
-                inner: Box::new(inner),
-            });
+            return Ok(Type::Pointer { is_mutable, is_volatile, inner: Box::new(inner) });
         }
         if self.consume_byte(b'&') {
             let is_mutable = self.consume_str("mut ");
             let inner = self.parse_type()?;
-            return Ok(Type::Reference {
-                is_mutable,
-                inner: Box::new(inner),
-            });
+            return Ok(Type::Reference { is_mutable, inner: Box::new(inner) });
         }
         if self.consume_byte(b'[') {
             let element = self.parse_type()?;
             self.skip_ws();
             self.expect_byte(b']')?;
-            return Ok(Type::Slice {
-                element: Box::new(element),
-            });
+            return Ok(Type::Slice { element: Box::new(element) });
         }
         if self.consume_str("optional<") {
             let inner = self.parse_type()?;
             self.expect_byte(b'>')?;
-            return Ok(Type::Optional {
-                inner: Box::new(inner),
-            });
+            return Ok(Type::Optional { inner: Box::new(inner) });
         }
         if self.consume_str("fn(") {
             let params = self.parse_type_list(b')')?;
             self.skip_ws();
             self.expect_str("->")?;
             let return_type = self.parse_type()?;
-            return Ok(Type::Function {
-                params,
-                return_type: Box::new(return_type),
-            });
+            return Ok(Type::Function { params, return_type: Box::new(return_type) });
         }
         if self.consume_str("Array<") {
             let element = self.parse_type()?;
@@ -847,10 +791,7 @@ impl<'a> TypeParser<'a> {
             let size = self.parse_usize()?;
             self.skip_ws();
             self.expect_byte(b'>')?;
-            return Ok(Type::Array {
-                element: Box::new(element),
-                size,
-            });
+            return Ok(Type::Array { element: Box::new(element), size });
         }
         // Types without a name of their own: `!` keeps them apart from a
         // struct called `unit`.
@@ -879,9 +820,7 @@ impl<'a> TypeParser<'a> {
         }
 
         if path.len() == 1 && path[0] == "Slice" && generics.len() == 1 {
-            return Ok(Type::Slice {
-                element: Box::new(generics.into_iter().next().unwrap()),
-            });
+            return Ok(Type::Slice { element: Box::new(generics.into_iter().next().unwrap()) });
         }
         if path.len() == 1 && path[0] == "Task" && generics.len() == 1 {
             return Ok(Type::Task(Box::new(generics.into_iter().next().unwrap())));
@@ -920,7 +859,10 @@ mod tests {
             named("unknown"),
             named("unit_test"),
             named("structure"),
-            Type::Named { path: vec!["net".into(), "Map".into()], generics: vec![slice(), named("K")] },
+            Type::Named {
+                path: vec!["net".into(), "Map".into()],
+                generics: vec![slice(), named("K")],
+            },
             Type::Array { element: Box::new(slice()), size: 4 },
             Type::Task(Box::new(i32_type())),
             Type::Optional { inner: Box::new(slice()) },
@@ -932,7 +874,11 @@ mod tests {
             for is_mutable in [false, true] {
                 types.push(Type::Reference { is_mutable, inner: Box::new(inner.clone()) });
                 for is_volatile in [false, true] {
-                    types.push(Type::Pointer { is_mutable, is_volatile, inner: Box::new(inner.clone()) });
+                    types.push(Type::Pointer {
+                        is_mutable,
+                        is_volatile,
+                        inner: Box::new(inner.clone()),
+                    });
                 }
             }
         }
@@ -970,7 +916,8 @@ pub(crate) fn parse_primitive_name(name: &str) -> Option<ast::PrimitiveType> {
 
 pub fn is_numeric(ty: &Type) -> bool {
     use ast::PrimitiveType as P;
-    matches!(ty, Type::Primitive(P::F32 | P::F64 | P::F80 | P::C32 | P::C64 | P::C80)) || is_integer(ty)
+    matches!(ty, Type::Primitive(P::F32 | P::F64 | P::F80 | P::C32 | P::C64 | P::C80))
+        || is_integer(ty)
 }
 
 pub fn is_integer(ty: &Type) -> bool {
@@ -978,7 +925,17 @@ pub fn is_integer(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Primitive(
-            P::I8 | P::I16 | P::I32 | P::I64 | P::I128 | P::U8 | P::U16 | P::U32 | P::U64 | P::U128 | P::Char
+            P::I8
+                | P::I16
+                | P::I32
+                | P::I64
+                | P::I128
+                | P::U8
+                | P::U16
+                | P::U32
+                | P::U64
+                | P::U128
+                | P::Char
         )
     )
 }
@@ -1044,7 +1001,6 @@ fn primitive_layout(primitive: &ast::PrimitiveType, pointer_size: usize) -> Type
     }
 }
 
-
 #[cfg(test)]
 mod reference_layout_tests {
     use super::*;
@@ -1052,14 +1008,16 @@ mod reference_layout_tests {
     #[test]
     fn carrier_layouts_follow_target_pointer_size() {
         let reference = Type::Reference {
-            is_mutable: true, inner: Box::new(Type::Primitive(ast::PrimitiveType::I64)),
+            is_mutable: true,
+            inner: Box::new(Type::Primitive(ast::PrimitiveType::I64)),
         };
-        let callback = Type::Function {
-            params: vec![reference.clone()], return_type: Box::new(Type::Unit),
-        };
+        let callback =
+            Type::Function { params: vec![reference.clone()], return_type: Box::new(Type::Unit) };
         let plain = Type::Function { params: Vec::new(), return_type: Box::new(Type::Unit) };
         let pointer = Type::Pointer {
-            is_mutable: true, is_volatile: false, inner: Box::new(callback.clone()),
+            is_mutable: true,
+            is_volatile: false,
+            inner: Box::new(callback.clone()),
         };
         for size in [4, 8] {
             let context = TypeContext::new(size);
@@ -1067,9 +1025,16 @@ mod reference_layout_tests {
             assert_eq!(context.layout_of(&callback), TypeLayout::known(2 * size, size));
             assert_eq!(context.layout_of(&plain), TypeLayout::known(size, size));
             assert_eq!(context.layout_of(&pointer), TypeLayout::known(size, size));
-            let record = struct_layout(&context,
-                &[Type::Primitive(ast::PrimitiveType::U8), reference.clone(), callback.clone(), pointer.clone()],
-                &StructAttributes::default());
+            let record = struct_layout(
+                &context,
+                &[
+                    Type::Primitive(ast::PrimitiveType::U8),
+                    reference.clone(),
+                    callback.clone(),
+                    pointer.clone(),
+                ],
+                &StructAttributes::default(),
+            );
             assert_eq!(record, TypeLayout::known(6 * size, size));
         }
     }
@@ -1080,9 +1045,5 @@ fn align_to(value: usize, align: usize) -> usize {
         return value;
     }
     let rem = value % align;
-    if rem == 0 {
-        value
-    } else {
-        value + (align - rem)
-    }
+    if rem == 0 { value } else { value + (align - rem) }
 }

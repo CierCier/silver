@@ -1,8 +1,8 @@
 //! The files the server can see, and an immutable view of them per request.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use agc::frontend::Tooling;
@@ -205,7 +205,8 @@ impl Snapshot {
         {
             return Some(cached.file.clone());
         }
-        let content = std::fs::read_to_string(path).ok().filter(|content| !content.contains('\0'))?;
+        let content =
+            std::fs::read_to_string(path).ok().filter(|content| !content.contains('\0'))?;
         if let Ok(target) = std::fs::canonicalize(path)
             && target != path
         {
@@ -241,7 +242,8 @@ impl Snapshot {
     fn overlay(&self) -> FxHashMap<PathBuf, String> {
         let disk = self.caches.disk.lock();
         let vanished = disk.iter().filter(|(path, _)| !path.exists());
-        let vanished = vanished.map(|(path, cached)| (path.clone(), cached.file.text.content.clone()));
+        let vanished =
+            vanished.map(|(path, cached)| (path.clone(), cached.file.text.content.clone()));
         let open = self
             .documents
             .iter()
@@ -328,11 +330,8 @@ impl Snapshot {
 
     /// Manifests below the workspace folders and above the open files.
     pub fn manifests(&self) -> Vec<PathBuf> {
-        let mut manifests: Vec<PathBuf> = self
-            .roots
-            .iter()
-            .flat_map(|root| files(root, |name| name == MANIFEST_FILE))
-            .collect();
+        let mut manifests: Vec<PathBuf> =
+            self.roots.iter().flat_map(|root| files(root, |name| name == MANIFEST_FILE)).collect();
         for path in self.documents.keys() {
             let above = path.ancestors().skip(1).map(|directory| directory.join(MANIFEST_FILE));
             manifests.extend(above.filter(|manifest| manifest.is_file()));

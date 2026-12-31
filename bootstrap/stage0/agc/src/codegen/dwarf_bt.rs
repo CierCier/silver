@@ -237,15 +237,7 @@ fn elf_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
         let info = sr.u32()?;
         let _addralign = sr.u64()?;
         let entsize = sr.u64()?;
-        headers.push(Header {
-            name_off,
-            ty,
-            offset,
-            size,
-            link,
-            info,
-            entsize,
-        });
+        headers.push(Header { name_off, ty, offset, size, link, info, entsize });
     }
     let shstr_off = headers.get(e_shstrndx)?.offset;
     let mut sections = Vec::with_capacity(headers.len());
@@ -262,11 +254,7 @@ fn elf_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
             continue;
         }
         let strtab = headers.get(sec.link as usize)?;
-        let entsize = if sec.entsize == 0 {
-            24
-        } else {
-            sec.entsize as usize
-        };
+        let entsize = if sec.entsize == 0 { 24 } else { sec.entsize as usize };
         for i in 0..sec.size / entsize {
             let mut sr = Reader::new(data.get(sec.offset + i * entsize..)?);
             let st_name = sr.u32()? as usize;
@@ -313,13 +301,7 @@ fn elf_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
             }
         }
     }
-    Some(ObjectFile {
-        data,
-        machine: e_machine,
-        sections,
-        symbols,
-        relocations,
-    })
+    Some(ObjectFile { data, machine: e_machine, sections, symbols, relocations })
 }
 
 // ---------------------------------------------------------------------------
@@ -387,19 +369,9 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
             (String::new(), Some(off))
         } else {
             let end = name_bytes.iter().position(|&c| c == 0).unwrap_or(8);
-            (
-                String::from_utf8_lossy(&name_bytes[..end]).into_owned(),
-                None,
-            )
+            (String::from_utf8_lossy(&name_bytes[..end]).into_owned(), None)
         };
-        secs.push(Sec {
-            name,
-            raw_ptr,
-            raw_size,
-            reloc_ptr,
-            reloc_count,
-            long_name_off,
-        });
+        secs.push(Sec { name, raw_ptr, raw_size, reloc_ptr, reloc_count, long_name_off });
     }
 
     // String table sits immediately after the symbol table; its first four
@@ -435,10 +407,7 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
         let name = if name_bytes[0] == b'/' {
             let digits = &name_bytes[1..];
             let end = digits.iter().position(|&c| c == 0).unwrap_or(digits.len());
-            match std::str::from_utf8(&digits[..end])
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-            {
+            match std::str::from_utf8(&digits[..end]).ok().and_then(|s| s.parse::<usize>().ok()) {
                 Some(off) => string_at(strtab.get(off..)?, 0),
                 None => String::new(),
             }
@@ -496,9 +465,7 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
             }
         }
         for (sec_no, mut idxs) in per_section {
-            let Some(sec) = (sec_no as usize)
-                .checked_sub(1)
-                .and_then(|index| secs.get(index))
+            let Some(sec) = (sec_no as usize).checked_sub(1).and_then(|index| secs.get(index))
             else {
                 continue;
             };
@@ -543,11 +510,7 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
         machine: EM_X86_64,
         sections: secs
             .into_iter()
-            .map(|s| ElfSection {
-                name: s.name,
-                offset: s.raw_ptr,
-                size: s.raw_size,
-            })
+            .map(|s| ElfSection { name: s.name, offset: s.raw_ptr, size: s.raw_size })
             .collect(),
         symbols,
         relocations,
@@ -570,9 +533,7 @@ impl<'a> ObjectFile<'a> {
 
     /// Defined function symbols that have code.
     fn functions(&self) -> impl Iterator<Item = &ElfSym> {
-        self.symbols
-            .iter()
-            .filter(|s| s.is_func && s.defined && s.size > 0)
+        self.symbols.iter().filter(|s| s.is_func && s.defined && s.size > 0)
     }
 }
 
@@ -595,10 +556,8 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
     let Some((line_data, line_sec_off)) = elf.section_data(".debug_line") else {
         return Vec::new();
     };
-    let funcs: Vec<(String, u64, u64)> = elf
-        .functions()
-        .map(|s| (s.name.clone(), s.value, s.size))
-        .collect();
+    let funcs: Vec<(String, u64, u64)> =
+        elf.functions().map(|s| (s.name.clone(), s.value, s.size)).collect();
     if funcs.is_empty() {
         return Vec::new();
     }
@@ -607,9 +566,8 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
             .filter_map(|s| {
                 let section = elf.sections.get(usize::from(s.section as u16))?;
                 let start = section.offset.checked_add(usize::try_from(s.value).ok()?)?;
-                let code = elf
-                    .data
-                    .get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
+                let code =
+                    elf.data.get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
                 Some((s.name.clone(), aarch64_fp_above_sp(code)?))
             })
             .collect()
@@ -644,10 +602,8 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
         let line_base = hr.u8().unwrap_or(0xfb) as i8 as i64;
         let line_range = hr.u8().unwrap_or(14) as u64;
         let opcode_base = hr.u8().unwrap_or(13);
-        let std_op_len: Vec<u8> = hr
-            .bytes(opcode_base.saturating_sub(1) as usize)
-            .unwrap_or(&[])
-            .to_vec();
+        let std_op_len: Vec<u8> =
+            hr.bytes(opcode_base.saturating_sub(1) as usize).unwrap_or(&[]).to_vec();
 
         // Directories. Peek the terminator instead of consuming the first
         // name byte.
@@ -813,10 +769,8 @@ fn aarch64_fp_above_sp(code: &[u8]) -> Option<i64> {
     let words: Vec<u32> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
     let add_imm =
         |word: u32| i64::from((word >> 10) & 0xfff) << if word & (1 << 22) != 0 { 12 } else { 0 };
-    let fp_setup = words
-        .iter()
-        .take(MAX_BEFORE_FP)
-        .position(|&w| w & 0xff80_03ff == 0x9100_03fd)?; // add x29, sp, #imm
+    let fp_setup =
+        words.iter().take(MAX_BEFORE_FP).position(|&w| w & 0xff80_03ff == 0x9100_03fd)?; // add x29, sp, #imm
     let mut above = add_imm(words[fp_setup]);
     let mut rest = words[fp_setup + 1..].iter().copied().peekable();
     while let Some(word) = rest.next_if(|&w| w & 0xff80_03ff == 0xd100_03ff) {
@@ -1163,21 +1117,12 @@ mod tests {
         let combined = code(&[0xd100_83ff, 0xa901_7bfd, 0x9100_43fd, 0xf900_03e0]);
         assert_eq!(aarch64_fp_above_sp(&combined), Some(0x10));
         // stp x29, x30, [sp, #-0x10]!; mov x29, sp; sub sp, sp, #0x1, lsl #12; sub sp, sp, #0x30
-        let separate = code(&[
-            0xa9bf_7bfd,
-            0x9100_03fd,
-            0xd140_07ff,
-            0xd100_c3ff,
-            0xf900_03e0,
-        ]);
+        let separate = code(&[0xa9bf_7bfd, 0x9100_03fd, 0xd140_07ff, 0xd100_c3ff, 0xf900_03e0]);
         assert_eq!(aarch64_fp_above_sp(&separate), Some(0x1030));
         // stp x29, x30, [sp, #-0x10]!; mov x29, sp; sub x9, sp, #0x40; and sp, x9, #~0x1f
         let realigned = code(&[0xa9bf_7bfd, 0x9100_03fd, 0xd101_03e9, 0x927b_e93f]);
         assert_eq!(aarch64_fp_above_sp(&realigned), None);
         // No frame pointer setup.
-        assert_eq!(
-            aarch64_fp_above_sp(&code(&[0xd100_83ff, 0xd65f_03c0])),
-            None
-        );
+        assert_eq!(aarch64_fp_above_sp(&code(&[0xd100_83ff, 0xd65f_03c0])), None);
     }
 }

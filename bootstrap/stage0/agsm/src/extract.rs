@@ -85,7 +85,8 @@ pub fn build_artifact(
     arguments.extend(config_flags(config, base_dir));
     arguments.extend(target.map(|target| format!("--target={target}")));
     let mut system_dirs = include_dirs(&std::env::var("NIX_CFLAGS_COMPILE").unwrap_or_default());
-    for paths in ["C_INCLUDE_PATH", "CPATH"].into_iter().filter_map(|name| std::env::var(name).ok()) {
+    for paths in ["C_INCLUDE_PATH", "CPATH"].into_iter().filter_map(|name| std::env::var(name).ok())
+    {
         system_dirs.extend(std::env::split_paths(&paths));
     }
     system_dirs.extend(query_compiler_include_paths());
@@ -97,21 +98,14 @@ pub fn build_artifact(
         .unsaved(&[unsaved])
         .detailed_preprocessing_record(true)
         .skip_function_bodies(true);
-    let translation_unit = parser
-        .parse()
-        .map_err(|error| ExtractError::Parse(error.to_string()))?;
+    let translation_unit =
+        parser.parse().map_err(|error| ExtractError::Parse(error.to_string()))?;
 
     let errors = translation_unit
         .get_diagnostics()
         .into_iter()
         .filter(|diagnostic| diagnostic.get_severity() >= clang::diagnostic::Severity::Error)
-        .map(|diagnostic| {
-            diagnostic
-                .formatter()
-                .source_location(true)
-                .column(true)
-                .format()
-        })
+        .map(|diagnostic| diagnostic.formatter().source_location(true).column(true).format())
         .collect::<Vec<_>>();
     if !errors.is_empty() {
         return Err(ExtractError::Diagnostic(errors.join("\n")));
@@ -175,7 +169,8 @@ pub fn build_artifact(
         let mut c_source = includes;
         for stub in &stubs {
             let list = |items: Vec<String>| items.join(", ");
-            let params = list(stub.params.iter().map(|(ty, name)| format!("{ty} {name}")).collect());
+            let params =
+                list(stub.params.iter().map(|(ty, name)| format!("{ty} {name}")).collect());
             let args = list(stub.params.iter().map(|(_, name)| name.clone()).collect());
             // `(name)(...)` calls the function even when a function-like macro shares its name.
             c_source.push_str(&format!(
@@ -192,8 +187,7 @@ pub fn build_artifact(
             Some(target) => stub_target_flag(&compiler, target)?,
             None => None,
         };
-        std::fs::write(&stub_c_path, &c_source)
-            .map_err(|e| ExtractError::Io(e.to_string()))?;
+        std::fs::write(&stub_c_path, &c_source).map_err(|e| ExtractError::Io(e.to_string()))?;
         let obj_path = base_dir.join(format!("{}.o", config.name));
 
         let compiler_name = compiler.to_string_lossy().into_owned();
@@ -234,10 +228,7 @@ pub fn build_artifact(
         source_hash_fnv1a64: source_hash,
         compiler_version: "foreign".to_string(),
         target_triple: target.unwrap_or("unknown").to_string(),
-        code_artifacts: ModuleCodeArtifacts {
-            has_static_library,
-            has_shared_library: false,
-        },
+        code_artifacts: ModuleCodeArtifacts { has_static_library, has_shared_library: false },
         module_deps: Vec::new(),
         transitive_deps: Vec::new(),
         exports,
@@ -325,7 +316,8 @@ fn export_typedef(
         let sized = decl.get_type().and_then(|t| t.get_sizeof().ok()).is_some();
         match decl.get_kind() {
             kind @ (EntityKind::StructDecl | EntityKind::UnionDecl) if sized => {
-                return export_record(&decl, name, kind == EntityKind::UnionDecl, extra_exports).map(Some);
+                return export_record(&decl, name, kind == EntityKind::UnionDecl, extra_exports)
+                    .map(Some);
             }
             EntityKind::EnumDecl => return export_enum(&decl, name).map(Some),
             _ => {}
@@ -353,11 +345,7 @@ fn export_var(entity: &Entity<'_>, name: &str) -> Result<Option<ModuleExport>, E
     };
     let type_key = canonical_type(var_type)?;
     let is_const = var_type.is_const_qualified();
-    let kind = if is_const {
-        ExportKind::Constant
-    } else {
-        ExportKind::Global
-    };
+    let kind = if is_const { ExportKind::Constant } else { ExportKind::Global };
     Ok(Some(ModuleExport {
         link_name: Some(name.to_string()),
         abi: Some(ModuleAbi::C),
@@ -376,7 +364,8 @@ fn export_macro(entity: &Entity<'_>, name: &str) -> Result<Option<ModuleExport>,
     };
     let tokens = range.tokenize();
     // The first token is the macro's name.
-    let Some((inferred_type, const_val)) = tokens.get(1..).and_then(parse_macro_constant_tokens) else {
+    let Some((inferred_type, const_val)) = tokens.get(1..).and_then(parse_macro_constant_tokens)
+    else {
         return Ok(None);
     };
 
@@ -412,9 +401,8 @@ fn export_function(
         return Ok(None);
     }
 
-    let function_type = entity
-        .get_type()
-        .ok_or_else(|| unsupported(format!("function `{name}` has no type")))?;
+    let function_type =
+        entity.get_type().ok_or_else(|| unsupported(format!("function `{name}` has no type")))?;
     let arguments = entity.get_arguments().unwrap_or_default();
     let parameters = arguments
         .iter()
@@ -433,12 +421,15 @@ fn export_function(
     let link_name = if is_inline_or_static {
         let stub_name = format!("__silver_stub_{name}");
         let result_type = function_type.get_result_type();
-        let spelled = |ty: Option<Type<'_>>, missing: &str| ty.map_or_else(|| missing.to_string(), |t| t.get_display_name());
+        let spelled = |ty: Option<Type<'_>>, missing: &str| {
+            ty.map_or_else(|| missing.to_string(), |t| t.get_display_name())
+        };
         *stub = Some(CStub {
             name: name.to_string(),
             stub_name: stub_name.clone(),
             return_type_c: spelled(result_type, "void"),
-            returns_void: result_type.is_none_or(|t| t.get_canonical_type().get_kind() == TypeKind::Void),
+            returns_void: result_type
+                .is_none_or(|t| t.get_canonical_type().get_kind() == TypeKind::Void),
             params: arguments
                 .iter()
                 .enumerate()
@@ -486,12 +477,7 @@ fn is_record(decl: &Entity<'_>) -> bool {
 }
 
 fn module_field(name: String, type_key: String) -> ModuleField {
-    ModuleField {
-        name,
-        type_key,
-        tags: Default::default(),
-        is_private: false,
-    }
+    ModuleField { name, type_key, tags: Default::default(), is_private: false }
 }
 
 fn collect_record_fields(
@@ -517,7 +503,8 @@ fn collect_record_fields(
                     continue;
                 }
 
-                let field_name = child.get_name().unwrap_or_else(|| format!("_anon_{}", fields.len()));
+                let field_name =
+                    child.get_name().unwrap_or_else(|| format!("_anon_{}", fields.len()));
                 let type_key = if let Some(decl) = decl.filter(|d| is_record(d) && is_unnamed(d)) {
                     let record_name = format!("{parent_name}_{field_name}");
                     let is_union = decl.get_kind() == EntityKind::UnionDecl;
@@ -562,9 +549,9 @@ fn export_record(
         .get_type()
         .ok_or_else(|| ExtractError::Unsupported(format!("record `{name}` has no type")))?;
     let fields = collect_record_fields(entity, name, extra_exports)?;
-    let align = record_type
-        .get_alignof()
-        .map_err(|error| ExtractError::Unsupported(format!("record `{name}` alignment: {error}")))?;
+    let align = record_type.get_alignof().map_err(|error| {
+        ExtractError::Unsupported(format!("record `{name}` alignment: {error}"))
+    })?;
     let field_align = record_type
         .get_fields()
         .into_iter()
@@ -572,18 +559,20 @@ fn export_record(
         .filter_map(|field| field.get_type()?.get_alignof().ok())
         .max()
         .unwrap_or(1);
-    let layout = ModuleTypeLayout {
-        size: Some(record_type.get_sizeof().map_err(|error| {
-            ExtractError::Unsupported(format!("record `{name}` size: {error}"))
-        })? as u64),
-        align: Some(align as u64),
-        // More than its fields need comes from an attribute, as in Silver.
-        declared_align: (align > field_align).then_some(align as u64),
-        // C records carry no Silver packed attribute; size/align above
-        // already reflect the true ABI.
-        packed: false,
-    };
-    let shape: Vec<String> = fields.iter().map(|field| format!("{}:{}", field.name, field.type_key)).collect();
+    let layout =
+        ModuleTypeLayout {
+            size: Some(record_type.get_sizeof().map_err(|error| {
+                ExtractError::Unsupported(format!("record `{name}` size: {error}"))
+            })? as u64),
+            align: Some(align as u64),
+            // More than its fields need comes from an attribute, as in Silver.
+            declared_align: (align > field_align).then_some(align as u64),
+            // C records carry no Silver packed attribute; size/align above
+            // already reflect the true ABI.
+            packed: false,
+        };
+    let shape: Vec<String> =
+        fields.iter().map(|field| format!("{}:{}", field.name, field.type_key)).collect();
     let signature = format!("struct{{{}}}", shape.join(","));
     let trait_items = is_union
         .then(|| agc::module_artifact::ModuleTraitItem {
@@ -664,7 +653,9 @@ fn compound_type(type_: Type<'_>) -> Result<String, ExtractError> {
     };
     let element = |what: &str| type_.get_element_type().ok_or_else(|| missing(what));
     match type_.get_kind() {
-        TypeKind::Pointer => pointer_to(type_.get_pointee_type().ok_or_else(|| missing("pointer without pointee"))?),
+        TypeKind::Pointer => {
+            pointer_to(type_.get_pointee_type().ok_or_else(|| missing("pointer without pointee"))?)
+        }
         TypeKind::Record | TypeKind::Enum => type_
             .get_declaration()
             .and_then(|declaration| declaration.get_name())
@@ -682,7 +673,8 @@ fn compound_type(type_: Type<'_>) -> Result<String, ExtractError> {
                 .into_iter()
                 .map(canonical_type)
                 .collect::<Result<Vec<_>, _>>()?;
-            let result = type_.get_result_type().ok_or_else(|| missing("function type without result"))?;
+            let result =
+                type_.get_result_type().ok_or_else(|| missing("function type without result"))?;
             Ok(format!("fn({}) -> {}", args.join(","), canonical_type(result)?))
         }
         TypeKind::Typedef => canonical_type(
@@ -805,10 +797,7 @@ fn resolve_header(config: &ResolvedConfig, base_dir: &Path, header: &Path) -> Pa
 }
 
 fn include_literal(path: &Path) -> String {
-    path.display()
-        .to_string()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
+    path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 fn hash_inputs(config: &ResolvedConfig, base_dir: &Path) -> u64 {
@@ -851,11 +840,7 @@ fn parse_macro_constant_tokens(tokens: &[clang::token::Token<'_>]) -> Option<(St
         return parse_single_constant_literal(&spelling);
     }
 
-    let text = tokens
-        .iter()
-        .map(|t| t.get_spelling())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = tokens.iter().map(|t| t.get_spelling()).collect::<Vec<_>>().join(" ");
 
     let trimmed = text.trim();
     if trimmed.starts_with('(') && trimmed.ends_with(')') {
@@ -866,11 +851,7 @@ fn parse_macro_constant_tokens(tokens: &[clang::token::Token<'_>]) -> Option<(St
     }
 
     if let Some(val) = eval_simple_c_int_expr(trimmed) {
-        let ty = if val > (i32::MAX as i128) || val < (i32::MIN as i128) {
-            "i64"
-        } else {
-            "i32"
-        };
+        let ty = if val > (i32::MAX as i128) || val < (i32::MIN as i128) { "i64" } else { "i32" };
         return Some((ty.to_string(), val.to_string()));
     }
 
@@ -961,7 +942,8 @@ enum ExprTok {
 }
 
 /// Binary operators, loosest binding first.
-const PRECEDENCE: [&[&str]; 6] = [&["|"], &["^"], &["&"], &["<<", ">>"], &["+", "-"], &["*", "/", "%"]];
+const PRECEDENCE: [&[&str]; 6] =
+    [&["|"], &["^"], &["&"], &["<<", ">>"], &["+", "-"], &["*", "/", "%"]];
 
 fn tokenize_simple_expr(s: &str) -> Option<Vec<ExprTok>> {
     let mut tokens = Vec::new();
@@ -977,7 +959,8 @@ fn tokenize_simple_expr(s: &str) -> Option<Vec<ExprTok>> {
             tokens.push(if c == '(' { ExprTok::LParen } else { ExprTok::RParen });
             1
         } else if c.is_ascii_digit() {
-            let len = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
+            let len =
+                rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
             tokens.push(ExprTok::Num(parse_int_digits(&parse_int_suffixes(&rest[..len]).0)?));
             len
         } else {
@@ -1043,9 +1026,13 @@ fn c_compiler() -> std::ffi::OsString {
 /// other compiler has one target of its own, so it has to be the right one.
 fn stub_target_flag(compiler: &OsStr, target: &str) -> Result<Option<String>, ExtractError> {
     let ask = |question: &str| {
-        let output = std::process::Command::new(compiler).arg(question).output().map_err(|err| {
-            ExtractError::Unsupported(format!("failed to run {} for stubs: {err}", compiler.to_string_lossy()))
-        })?;
+        let output =
+            std::process::Command::new(compiler).arg(question).output().map_err(|err| {
+                ExtractError::Unsupported(format!(
+                    "failed to run {} for stubs: {err}",
+                    compiler.to_string_lossy()
+                ))
+            })?;
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     };
     if ask("--version")?.contains("clang") {
@@ -1069,11 +1056,14 @@ fn same_platform(left: &str, right: &str) -> bool {
     let platform = |triple: &str| {
         // From the right, since a vendor may be spelled like a system.
         let system = triple.rsplit('-').find_map(|part| {
-            ["linux", "darwin", "windows", "mingw"].into_iter().find(|system| part.starts_with(system))
+            ["linux", "darwin", "windows", "mingw"]
+                .into_iter()
+                .find(|system| part.starts_with(system))
         });
         let last = triple.rsplit('-').next().unwrap_or_default();
         // The system comes last when the triple leaves out the environment.
-        let environment = if system.is_some_and(|system| last.starts_with(system)) { "gnu" } else { last };
+        let environment =
+            if system.is_some_and(|system| last.starts_with(system)) { "gnu" } else { last };
         (
             triple.split('-').next().map(str::to_string),
             system.map(|system| if system == "mingw" { "windows" } else { system }),
@@ -1120,16 +1110,20 @@ mod tests {
         }
         assert!(same_platform("x86_64-w64-mingw32", "x86_64-pc-windows-gnu"));
         assert!(!same_platform("x86_64-linux-gnu", "x86_64-linux-windows-gnu"));
-        for own in ["aarch64-linux-gnu", "x86_64-linux-gnux32", "x86_64-linux-musl", "x86_64-w64-mingw32", ""] {
+        for own in [
+            "aarch64-linux-gnu",
+            "x86_64-linux-gnux32",
+            "x86_64-linux-musl",
+            "x86_64-w64-mingw32",
+            "",
+        ] {
             assert!(!same_platform(own, host), "{own}");
         }
     }
 
     fn build_header(name: &str, header: &str, extra_config: &str) -> ModuleArtifact {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("agsm-{name}-{}-{nanos}", std::process::id()));
         // `create_dir` fails on an existing path, so a pre-planted directory is never reused.
         std::fs::create_dir(&dir).unwrap();
@@ -1137,11 +1131,7 @@ mod tests {
         let source = format!(
             "name = \"{name}\"\nincludes = [\"{name}.h\"]\ninclude_paths = [\".\"]\n{extra_config}"
         );
-        let config = SourcemapConfig::parse(&source)
-            .unwrap()
-            .resolve_target(None)
-            .unwrap()
-            .config;
+        let config = SourcemapConfig::parse(&source).unwrap().resolve_target(None).unwrap().config;
         let artifact = build_artifact(&config, &dir, None);
         let _ = std::fs::remove_dir_all(&dir);
         artifact.unwrap_or_else(|error| panic!("{error}"))
@@ -1212,7 +1202,8 @@ struct Holder { char tag; struct Raised inner; };
 
     #[test]
     fn include_flags_keep_their_order() {
-        let dirs = include_dirs("-I /first -O2 -I/second -isystem /third -frandom-seed=1 -I/fourth");
+        let dirs =
+            include_dirs("-I /first -O2 -I/second -isystem /third -frandom-seed=1 -I/fourth");
         assert_eq!(dirs, ["/first", "/second", "/third", "/fourth"].map(PathBuf::from));
     }
 

@@ -8,8 +8,7 @@ use crate::attributes;
 use crate::diagnostics::messages as msg;
 use crate::lexer::{LexToken, Span, Token};
 
-const MUT_QUALIFIER: &str =
-    "`mut` is not a declaration qualifier; variables are mutable by default, use `const` for immutable values";
+const MUT_QUALIFIER: &str = "`mut` is not a declaration qualifier; variables are mutable by default, use `const` for immutable values";
 
 /// Declaration qualifiers. Like `const`, they qualify the declaration, not the type.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -70,10 +69,14 @@ impl Names {
         for (index, token) in tokens.iter().enumerate() {
             match token.kind {
                 Token::LeftParen | Token::LeftBracket | Token::LeftBrace => depth += 1,
-                Token::RightParen | Token::RightBracket | Token::RightBrace => depth = depth.saturating_sub(1),
+                Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                    depth = depth.saturating_sub(1)
+                }
                 // A conditional block holds items as well.
                 Token::Struct | Token::Enum | Token::Trait => {
-                    if let Some(Token::Identifier(name)) = tokens.get(index + 1).map(|next| &next.kind) {
+                    if let Some(Token::Identifier(name)) =
+                        tokens.get(index + 1).map(|next| &next.kind)
+                    {
                         self.declare(name);
                     }
                 }
@@ -110,8 +113,13 @@ impl Names {
 impl<'t> Parser<'t> {
     /// Runs `parse` with `params` as type names, which they are in the bodies of
     /// their declaration and nowhere else.
-    fn with_type_params<T>(&mut self, params: Vec<String>, parse: impl FnOnce(&mut Self) -> T) -> T {
-        let added: Vec<String> = params.into_iter().filter(|name| self.names.types.insert(name.clone())).collect();
+    fn with_type_params<T>(
+        &mut self,
+        params: Vec<String>,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let added: Vec<String> =
+            params.into_iter().filter(|name| self.names.types.insert(name.clone())).collect();
         let parsed = parse(self);
         for name in &added {
             self.names.types.remove(name);
@@ -131,7 +139,8 @@ impl<'t> Parser<'t> {
             if let Some(error) = self.too_deep.take() {
                 return Err(error);
             }
-            let Some((item, program_attributes)) = item.map_err(|error| self.type_error.take().unwrap_or(error))?
+            let Some((item, program_attributes)) =
+                item.map_err(|error| self.type_error.take().unwrap_or(error))?
             else {
                 break;
             };
@@ -150,12 +159,7 @@ impl<'t> Parser<'t> {
             (Some(first), Some(last)) => Span::new(first.span.start, last.span.end),
             _ => self.tokens.last().map(|token| token.span).unwrap_or_default(),
         };
-        Ok(ast::Program {
-            attributes,
-            items,
-            comments: Vec::new(),
-            span,
-        })
+        Ok(ast::Program { attributes, items, comments: Vec::new(), span })
     }
 
     /// The item at the cursor and the program attributes written on it, or
@@ -181,12 +185,7 @@ impl<'t> Parser<'t> {
             _ => self.declaration_item()?,
         };
         let (program_attributes, attributes) = attributes::filter_program_attributes(attributes);
-        let item = ast::Item {
-            kind,
-            span: self.span_from(start),
-            visibility,
-            attributes,
-        };
+        let item = ast::Item { kind, span: self.span_from(start), visibility, attributes };
         Ok(Some((item, program_attributes)))
     }
 
@@ -221,9 +220,9 @@ impl<'t> Parser<'t> {
         let found = self.ty(Grammar::Declaration).is_some()
             && matches!(self.peek(), Some(Token::Identifier(_)))
             && match self.nth(1) {
-                Some(Token::Less) => self
-                    .angle_close(self.pos + 1)
-                    .is_some_and(|close| self.tokens.get(close + 1).is_some_and(|t| t.kind == Token::LeftParen)),
+                Some(Token::Less) => self.angle_close(self.pos + 1).is_some_and(|close| {
+                    self.tokens.get(close + 1).is_some_and(|t| t.kind == Token::LeftParen)
+                }),
                 next => next == Some(&Token::LeftParen),
             };
         self.pos = start;
@@ -248,11 +247,7 @@ impl<'t> Parser<'t> {
     }
 
     fn visibility(&mut self) -> ast::Visibility {
-        if self.eat(&Token::Private) {
-            ast::Visibility::Private
-        } else {
-            ast::Visibility::Public
-        }
+        if self.eat(&Token::Private) { ast::Visibility::Private } else { ast::Visibility::Public }
     }
 
     fn attributes(&mut self) -> Result<Vec<ast::Attribute>, ParseError> {
@@ -275,7 +270,8 @@ impl<'t> Parser<'t> {
                     p.pos += 1;
                     let mut args = Vec::new();
                     if p.at(&Token::LeftParen) {
-                        let close = p.bracket(&Token::LeftParen, "unterminated attribute arguments")?;
+                        let close =
+                            p.bracket(&Token::LeftParen, "unterminated attribute arguments")?;
                         args = p.inside(close, Self::attribute_args)?;
                     }
                     let end = p.prev().end;
@@ -308,7 +304,11 @@ impl<'t> Parser<'t> {
                     }
                 }
                 _ => match Self::literal(token) {
-                    Some(literal @ (ast::Literal::Integer(_) | ast::Literal::String(_) | ast::Literal::Bool(_))) => {
+                    Some(
+                        literal @ (ast::Literal::Integer(_)
+                        | ast::Literal::String(_)
+                        | ast::Literal::Bool(_)),
+                    ) => {
                         self.pos += 1;
                         ast::AttributeArg::Literal(literal)
                     }
@@ -351,12 +351,7 @@ impl<'t> Parser<'t> {
                 return self.error("expected '{' or 'if' after 'else'");
             }
         }
-        Ok(ast::CfgIfItem {
-            condition,
-            then_items,
-            else_items,
-            span: self.span_from(start),
-        })
+        Ok(ast::CfgIfItem { condition, then_items, else_items, span: self.span_from(start) })
     }
 
     fn cfg_block(&mut self, unterminated: &str) -> Result<Vec<ast::Item>, ParseError> {
@@ -391,18 +386,18 @@ impl<'t> Parser<'t> {
             self.expect(&Token::Semicolon, "expected ';' after import path")?;
             return Ok(ast::ImportItem { path, selection: None });
         }
-        let close = self.bracket(&Token::LeftBrace, "expected '}' to close the selective import list")?;
+        let close =
+            self.bracket(&Token::LeftBrace, "expected '}' to close the selective import list")?;
         let selection = self.inside(close, Self::import_selection)?;
         self.expect(&Token::Semicolon, "unexpected tokens after the selective import list")?;
-        Ok(ast::ImportItem {
-            path,
-            selection: Some(selection),
-        })
+        Ok(ast::ImportItem { path, selection: Some(selection) })
     }
 
     fn import_selection(&mut self) -> Result<Vec<ast::ImportedName>, ParseError> {
         if self.eof() {
-            return self.error("selective import list cannot be empty; use `import <module>;` for all items");
+            return self.error(
+                "selective import list cannot be empty; use `import <module>;` for all items",
+            );
         }
         let names = self.list(&Token::RightBrace, |p| {
             let name = p.ident("expected an item name in the selective import list")?;
@@ -452,11 +447,8 @@ impl<'t> Parser<'t> {
             return self.extern_member(linkage, Vec::new());
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated extern block")?;
-        let mut block = ast::ExternBlockItem {
-            linkage,
-            functions: Vec::new(),
-            variables: Vec::new(),
-        };
+        let mut block =
+            ast::ExternBlockItem { linkage, functions: Vec::new(), variables: Vec::new() };
         self.inside(close, |p| {
             while !p.eof() {
                 let attributes = p.attributes()?;
@@ -523,11 +515,7 @@ impl<'t> Parser<'t> {
         self.expect(&Token::Semicolon, "expected ';' after extern declaration")?;
         Ok(ast::ItemKind::ExternFunction(ast::ExternFunctionItem {
             name,
-            signature: ast::FunctionSignature {
-                parameters,
-                return_type: Some(ty),
-                is_variadic,
-            },
+            signature: ast::FunctionSignature { parameters, return_type: Some(ty), is_variadic },
             linkage,
             attributes,
         }))
@@ -556,7 +544,8 @@ impl<'t> Parser<'t> {
         self.inside(close, |p| {
             while !p.eof() {
                 let visibility = p.visibility();
-                let semicolon = (p.pos..p.end).find(|&index| p.tokens[index].kind == Token::Semicolon);
+                let semicolon =
+                    (p.pos..p.end).find(|&index| p.tokens[index].kind == Token::Semicolon);
                 let Some(semicolon) = semicolon else {
                     return p.error("expected ';' after struct field");
                 };
@@ -667,11 +656,8 @@ impl<'t> Parser<'t> {
                     dimension = &mut array.element_type;
                 }
             }
-            let initializer = if p.eat(&Token::Assign) {
-                Some(p.whole_expression()?)
-            } else {
-                None
-            };
+            let initializer =
+                if p.eat(&Token::Assign) { Some(p.whole_expression()?) } else { None };
             if !p.eof() {
                 return p.error("unsupported global variable declaration syntax");
             }
@@ -722,11 +708,7 @@ impl<'t> Parser<'t> {
             if params.is_empty() {
                 return self.error_at(span, msg::EMPTY_GENERIC_PARAM_LIST);
             }
-            generics = Some(ast::Generics {
-                params,
-                where_clause: None,
-                span,
-            });
+            generics = Some(ast::Generics { params, where_clause: None, span });
         }
         // `macro i32 add(...)` names a return type, `macro add(...)` does not.
         let saved_type_error = self.type_error.take();
@@ -755,7 +737,10 @@ impl<'t> Parser<'t> {
             is_variadic |= parameter.is_variadic;
             self.eat(&Token::Comma);
             if parameter.is_variadic && !self.at(&Token::RightParen) {
-                return self.error_at(parameter.name.span, "variadic parameter must be the last parameter");
+                return self.error_at(
+                    parameter.name.span,
+                    "variadic parameter must be the last parameter",
+                );
             }
             parameters.push(parameter);
         }
@@ -763,15 +748,10 @@ impl<'t> Parser<'t> {
         if !self.at(&Token::LeftBrace) {
             return self.error("expected '{' for macro body");
         }
-        let body = self.with_type_params(type_params(generics.as_ref()), |p| p.block("unterminated macro body"))?;
-        Ok(ast::MacroDef {
-            name,
-            generics,
-            is_variadic,
-            parameters,
-            return_type,
-            body,
-        })
+        let body = self.with_type_params(type_params(generics.as_ref()), |p| {
+            p.block("unterminated macro body")
+        })?;
+        Ok(ast::MacroDef { name, generics, is_variadic, parameters, return_type, body })
     }
 
     /// `name`, `...name`, `T name` or `T... name`. Untyped ones are `void`.
@@ -793,13 +773,7 @@ impl<'t> Parser<'t> {
         let (param_type, variadic) = typed.unwrap_or_else(untyped);
         is_variadic = variadic;
         let span = param_type.span.extend_to(&name.span);
-        Ok(ast::Parameter {
-            name,
-            param_type,
-            is_mutable: false,
-            is_variadic,
-            span,
-        })
+        Ok(ast::Parameter { name, param_type, is_mutable: false, is_variadic, span })
     }
 
     fn enum_item(&mut self) -> Result<ast::EnumItem, ParseError> {
@@ -811,11 +785,7 @@ impl<'t> Parser<'t> {
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated enum body")?;
         let variants = self.members(close, Self::variant)?;
-        Ok(ast::EnumItem {
-            name,
-            generics,
-            variants,
-        })
+        Ok(ast::EnumItem { name, generics, variants })
     }
 
     fn variant(&mut self) -> Result<ast::EnumVariant, ParseError> {
@@ -853,21 +823,11 @@ impl<'t> Parser<'t> {
         } else {
             ast::EnumVariantData::Unit
         };
-        let discriminant = if self.eat(&Token::Assign) {
-            Some(self.discriminant()?)
-        } else {
-            None
-        };
+        let discriminant = if self.eat(&Token::Assign) { Some(self.discriminant()?) } else { None };
         let display = self.display_tag()?;
         let semicolon = self.expect(&Token::Semicolon, "expected ';' after enum variant")?;
         let span = name.span.with_end(semicolon.end);
-        Ok(ast::EnumVariant {
-            name,
-            data,
-            discriminant,
-            display,
-            span,
-        })
+        Ok(ast::EnumVariant { name, data, discriminant, display, span })
     }
 
     /// `"display:some text"` after a variant. The text runs to the closing quote.
@@ -947,7 +907,9 @@ impl<'t> Parser<'t> {
         // supertraits implements it.
         if self.at(&Token::Semicolon) {
             if super_traits.is_empty() {
-                return self.error("a trait without a body is an alias and needs its traits: `trait X = A + B;`");
+                return self.error(
+                    "a trait without a body is an alias and needs its traits: `trait X = A + B;`",
+                );
             }
             self.pos += 1;
             return Ok(ast::TraitItem {
@@ -962,14 +924,10 @@ impl<'t> Parser<'t> {
             return self.error("expected trait body");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated trait body")?;
-        let items = self.with_type_params(type_params(generics.as_ref()), |p| p.members(close, Self::trait_member))?;
-        Ok(ast::TraitItem {
-            name,
-            generics,
-            super_traits,
-            items,
-            is_alias: false,
-        })
+        let items = self.with_type_params(type_params(generics.as_ref()), |p| {
+            p.members(close, Self::trait_member)
+        })?;
+        Ok(ast::TraitItem { name, generics, super_traits, items, is_alias: false })
     }
 
     /// `type Name [: A + B] [= T];`, `name: Fn;` or a method.
@@ -1006,13 +964,10 @@ impl<'t> Parser<'t> {
             let ty = self.require_ty("invalid associated function value type")?;
             self.expect(&Token::Semicolon, "expected ';' after associated function value")?;
             let ast::TypeKind::Function(fn_type) = *ty.kind else {
-                return self.error_at(ty.span, "associated function value must have a function type");
+                return self
+                    .error_at(ty.span, "associated function value must have a function type");
             };
-            let value = ast::AssociatedFunctionValue {
-                name,
-                fn_type,
-                span: self.span_from(start),
-            };
+            let value = ast::AssociatedFunctionValue { name, fn_type, span: self.span_from(start) };
             return Ok(ast::TraitItemKind::AssociatedFunctionValue(value));
         }
         let return_type = self.speculate(|p| {
@@ -1131,18 +1086,9 @@ impl<'t> Parser<'t> {
             } else {
                 *self_type.kind
             };
-            let param_type = ast::Type {
-                kind: Box::new(kind),
-                span,
-            };
+            let param_type = ast::Type { kind: Box::new(kind), span };
             let is_mutable = !reference || is_mutable;
-            Some(ast::Parameter {
-                name,
-                param_type,
-                is_mutable,
-                is_variadic: false,
-                span,
-            })
+            Some(ast::Parameter { name, param_type, is_mutable, is_variadic: false, span })
         })
     }
 
@@ -1160,7 +1106,9 @@ impl<'t> Parser<'t> {
         if !self.at(&Token::LeftBrace) {
             return self.error("expected function block");
         }
-        let body = self.with_type_params(type_params(generics.as_ref()), |p| p.block("unterminated function block"))?;
+        let body = self.with_type_params(type_params(generics.as_ref()), |p| {
+            p.block("unterminated function block")
+        })?;
         Ok(ast::FunctionItem {
             name,
             generics,
@@ -1176,10 +1124,14 @@ impl<'t> Parser<'t> {
         self.pos += 1;
         let generics = self.generics()?;
         // A type can have the name `where`, but no type follows it then.
-        if self.at_where() && !matches!(self.nth(1), Some(Token::Less | Token::For | Token::LeftBrace)) {
+        if self.at_where()
+            && !matches!(self.nth(1), Some(Token::Less | Token::For | Token::LeftBrace))
+        {
             return self.error(msg::WHERE_BEFORE_IMPL_TYPE);
         }
-        let Some(body) = (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace) else {
+        let Some(body) =
+            (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace)
+        else {
             return self.error_at(keyword, "expected impl body");
         };
         let mut trait_ref = None;
@@ -1206,15 +1158,13 @@ impl<'t> Parser<'t> {
         if generics.as_ref().is_none_or(|g| g.params.is_empty()) {
             implicit_params(&self_type, &self.names, &mut implicit_type_params);
         }
-        let params = type_params(generics.as_ref()).into_iter().chain(implicit_type_params.clone()).collect();
-        let items = self.with_type_params(params, |p| p.members(close, |p| p.impl_member(&self_type)))?;
-        Ok(ast::ImplItem {
-            generics,
-            trait_ref,
-            self_type,
-            items,
-            implicit_type_params,
-        })
+        let params = type_params(generics.as_ref())
+            .into_iter()
+            .chain(implicit_type_params.clone())
+            .collect();
+        let items =
+            self.with_type_params(params, |p| p.members(close, |p| p.impl_member(&self_type)))?;
+        Ok(ast::ImplItem { generics, trait_ref, self_type, items, implicit_type_params })
     }
 
     fn impl_member(&mut self, self_type: &ast::Type) -> Result<ast::ImplItemKind, ParseError> {
@@ -1322,12 +1272,7 @@ impl<'t> Parser<'t> {
         }
         let body = self.block("unterminated cast body")?;
         let span = self.tokens[start].span.with_end(self.prev().end);
-        Ok(ast::ImplCast {
-            target_type,
-            parameters,
-            body,
-            span,
-        })
+        Ok(ast::ImplCast { target_type, parameters, body, span })
     }
 }
 
@@ -1364,7 +1309,9 @@ fn implicit_params(ty: &ast::Type, names: &Names, params: &mut Vec<String>) {
         ast::TypeKind::Slice(slice) => vec![&slice.element_type],
         ast::TypeKind::Array(array) => vec![&array.element_type],
         ast::TypeKind::Optional(inner) => vec![inner],
-        ast::TypeKind::Function(function) => function.parameters.iter().chain([&*function.return_type]).collect(),
+        ast::TypeKind::Function(function) => {
+            function.parameters.iter().chain([&*function.return_type]).collect()
+        }
         _ => return,
     };
     for ty in inner {
@@ -1373,7 +1320,10 @@ fn implicit_params(ty: &ast::Type, names: &Names, params: &mut Vec<String>) {
 }
 
 /// How a method receives `self`, judged by its first parameter.
-pub(crate) fn classify_impl_method(parameters: &[ast::Parameter], self_type: &ast::Type) -> ast::MethodKind {
+pub(crate) fn classify_impl_method(
+    parameters: &[ast::Parameter],
+    self_type: &ast::Type,
+) -> ast::MethodKind {
     let Some(first) = parameters.first().filter(|first| first.name.name == "self") else {
         return ast::MethodKind::Static;
     };
@@ -1382,12 +1332,12 @@ pub(crate) fn classify_impl_method(parameters: &[ast::Parameter], self_type: &as
         return ast::MethodKind::InstanceValue;
     }
     match first.param_type.kind.as_ref() {
-        ast::TypeKind::Pointer(pointer) if is_self(&pointer.inner) => ast::MethodKind::InstancePointer {
-            is_mutable: pointer.is_mutable,
-        },
-        ast::TypeKind::Reference(reference) if is_self(&reference.inner) => ast::MethodKind::InstancePointer {
-            is_mutable: reference.is_mutable,
-        },
+        ast::TypeKind::Pointer(pointer) if is_self(&pointer.inner) => {
+            ast::MethodKind::InstancePointer { is_mutable: pointer.is_mutable }
+        }
+        ast::TypeKind::Reference(reference) if is_self(&reference.inner) => {
+            ast::MethodKind::InstancePointer { is_mutable: reference.is_mutable }
+        }
         _ => ast::MethodKind::Static,
     }
 }
@@ -1395,7 +1345,9 @@ pub(crate) fn classify_impl_method(parameters: &[ast::Parameter], self_type: &as
 /// Type equality that ignores spans.
 fn same_shape(left: &ast::Type, right: &ast::Type) -> bool {
     use ast::TypeKind as T;
-    let all = |a: &[ast::Type], b: &[ast::Type]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_shape(a, b));
+    let all = |a: &[ast::Type], b: &[ast::Type]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_shape(a, b))
+    };
     match (left.kind.as_ref(), right.kind.as_ref()) {
         (T::Primitive(a), T::Primitive(b)) => a == b,
         (T::Generic(a), T::Generic(b)) => a.name.name == b.name.name && all(&a.args, &b.args),
@@ -1410,8 +1362,12 @@ fn same_shape(left: &ast::Type, right: &ast::Type) -> bool {
                     _ => false,
                 }
         }
-        (T::Reference(a), T::Reference(b)) => a.is_mutable == b.is_mutable && same_shape(&a.inner, &b.inner),
-        (T::Pointer(a), T::Pointer(b)) => a.is_mutable == b.is_mutable && same_shape(&a.inner, &b.inner),
+        (T::Reference(a), T::Reference(b)) => {
+            a.is_mutable == b.is_mutable && same_shape(&a.inner, &b.inner)
+        }
+        (T::Pointer(a), T::Pointer(b)) => {
+            a.is_mutable == b.is_mutable && same_shape(&a.inner, &b.inner)
+        }
         (T::Optional(a), T::Optional(b)) => same_shape(a, b),
         (T::Tuple(a), T::Tuple(b)) => all(a, b),
         (T::Function(a), T::Function(b)) => {

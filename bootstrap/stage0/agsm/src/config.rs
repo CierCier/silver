@@ -176,10 +176,7 @@ pub fn query_pkg_config(packages: &[String]) -> Result<PkgConfigResolution, Conf
     if packages.is_empty() {
         return Ok(PkgConfigResolution::default());
     }
-    let failed = |message: String| ConfigError::PkgConfig {
-        packages: packages.to_vec(),
-        message,
-    };
+    let failed = |message: String| ConfigError::PkgConfig { packages: packages.to_vec(), message };
     let run = |mode: &str| {
         let output = std::process::Command::new("pkg-config")
             .arg(mode)
@@ -255,7 +252,10 @@ pub fn query_llvm_config(
             let include_dir = run_llvm_config(command, &["--includedir"])?;
             extend_unique(&mut resolution.include_paths, path(include_dir));
             let prefix = run_llvm_config(command, &["--prefix"])?;
-            extend_unique(&mut resolution.include_paths, clang_resource_include(Path::new(&prefix), major));
+            extend_unique(
+                &mut resolution.include_paths,
+                clang_resource_include(Path::new(&prefix), major),
+            );
             let lib_dir = run_llvm_config(command, &["--libdir"])?;
             extend_unique(&mut resolution.lib_paths, path(lib_dir));
             parse_llvm_cflags(&run_llvm_config(command, &["--cflags"])?, &mut resolution);
@@ -302,11 +302,7 @@ fn parse_llvm_major(version: &str) -> Option<u32> {
 }
 
 fn clang_resource_include(prefix: &Path, major: Option<u32>) -> Option<PathBuf> {
-    let path = prefix
-        .join("lib")
-        .join("clang")
-        .join(major?.to_string())
-        .join("include");
+    let path = prefix.join("lib").join("clang").join(major?.to_string()).join("include");
     path.is_dir().then_some(path)
 }
 
@@ -368,42 +364,24 @@ fn parse_library_path(token: &str) -> Option<(PathBuf, String)> {
     if library.is_empty() {
         return None;
     }
-    Some((
-        path.parent()?.to_path_buf(),
-        path.to_string_lossy().into_owned(),
-    ))
+    Some((path.parent()?.to_path_buf(), path.to_string_lossy().into_owned()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    Io {
-        path: PathBuf,
-        message: String,
-    },
+    Io { path: PathBuf, message: String },
     Parse(String),
     MissingField(&'static str),
-    InvalidField {
-        field: &'static str,
-        message: String,
-    },
-    PkgConfig {
-        packages: Vec<String>,
-        message: String,
-    },
-    LlvmConfig {
-        commands: Vec<String>,
-        expected_major: Option<u32>,
-        message: String,
-    },
+    InvalidField { field: &'static str, message: String },
+    PkgConfig { packages: Vec<String>, message: String },
+    LlvmConfig { commands: Vec<String>, expected_major: Option<u32>, message: String },
 }
 
 impl SourcemapConfig {
     pub fn load(path: impl AsRef<Path>) -> Result<LoadedConfig, ConfigError> {
         let path = path.as_ref().to_path_buf();
-        let source = fs::read_to_string(&path).map_err(|error| ConfigError::Io {
-            path: path.clone(),
-            message: error.to_string(),
-        })?;
+        let source = fs::read_to_string(&path)
+            .map_err(|error| ConfigError::Io { path: path.clone(), message: error.to_string() })?;
         let config = Self::parse(&source)?;
         Ok(LoadedConfig { path, config })
     }
@@ -421,7 +399,8 @@ impl SourcemapConfig {
             });
         }
         let standard = CStandard::parse(raw.standard.as_deref().unwrap_or("c11"))?;
-        let list = |list: Option<PkgConfigList>| list.map(PkgConfigList::into_vec).unwrap_or_default();
+        let list =
+            |list: Option<PkgConfigList>| list.map(PkgConfigList::into_vec).unwrap_or_default();
         Ok(Self {
             name,
             standard,
@@ -449,7 +428,8 @@ impl SourcemapConfig {
         let overrides = match target.map(|name| (name, self.targets.get(name))) {
             Some((_, Some(overrides))) => overrides,
             Some((name, None)) => {
-                warnings.push(format!("target `{name}` has no configuration; using top-level values"));
+                warnings
+                    .push(format!("target `{name}` has no configuration; using top-level values"));
                 &defaults
             }
             None => &defaults,
@@ -467,7 +447,10 @@ impl SourcemapConfig {
             name: self.name.clone(),
             standard: overrides.standard.unwrap_or(self.standard),
             includes: overrides.includes.clone().unwrap_or_else(|| self.includes.clone()),
-            include_paths: overrides.include_paths.clone().unwrap_or_else(|| self.include_paths.clone()),
+            include_paths: overrides
+                .include_paths
+                .clone()
+                .unwrap_or_else(|| self.include_paths.clone()),
             lib_paths: overrides.lib_paths.clone().unwrap_or_else(|| self.lib_paths.clone()),
             defines: overrides.defines.clone().unwrap_or_else(|| self.defines.clone()),
             libs: overrides.libs.clone().unwrap_or_else(|| self.libs.clone()),
@@ -502,11 +485,7 @@ impl ResolvedConfig {
     }
 
     pub fn resolve_path(&self, base_dir: &Path, path: &Path) -> PathBuf {
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            base_dir.join(path)
-        }
+        if path.is_absolute() { path.to_path_buf() } else { base_dir.join(path) }
     }
 }
 
@@ -532,17 +511,9 @@ impl fmt::Display for ConfigError {
                 write!(formatter, "invalid `{field}`: {message}")
             }
             Self::PkgConfig { packages, message } => {
-                write!(
-                    formatter,
-                    "pkg-config failed for `{}`: {message}",
-                    packages.join(", ")
-                )
+                write!(formatter, "pkg-config failed for `{}`: {message}", packages.join(", "))
             }
-            Self::LlvmConfig {
-                commands,
-                expected_major,
-                message,
-            } => {
+            Self::LlvmConfig { commands, expected_major, message } => {
                 let expected = expected_major
                     .map(|major| format!(" (expected LLVM major {major})"))
                     .unwrap_or_default();

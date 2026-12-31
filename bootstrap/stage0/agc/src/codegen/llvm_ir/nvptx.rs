@@ -108,16 +108,8 @@ pub(super) struct DeviceTrap {
 }
 
 pub(super) const DEVICE_TRAPS: &[DeviceTrap] = &[
-    DeviceTrap {
-        symbol: "abort",
-        source: "std/mem/memory.ag",
-        params: (0, 0),
-    },
-    DeviceTrap {
-        symbol: "silver_abort",
-        source: "std/mem/memory.ag",
-        params: (0, 0),
-    },
+    DeviceTrap { symbol: "abort", source: "std/mem/memory.ag", params: (0, 0) },
+    DeviceTrap { symbol: "silver_abort", source: "std/mem/memory.ag", params: (0, 0) },
     DeviceTrap {
         symbol: super::operators::DIVISION_FAILED,
         source: "std/mem/memory.ag",
@@ -128,11 +120,7 @@ pub(super) const DEVICE_TRAPS: &[DeviceTrap] = &[
         source: "std/mem/memory.ag",
         params: (1, 4),
     },
-    DeviceTrap {
-        symbol: "kernel_out_of_bounds",
-        source: "std/kernel.ag",
-        params: (2, 1),
-    },
+    DeviceTrap { symbol: "kernel_out_of_bounds", source: "std/kernel.ag", params: (2, 1) },
 ];
 
 /// Host-only string function attributes that must not survive into the NVPTX module.
@@ -155,9 +143,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             existing
         } else {
             let empty = self.context.const_string(b"", true);
-            let global = self
-                .module
-                .add_global(empty.get_type(), None, PTX_PLACEHOLDER_NAME);
+            let global = self.module.add_global(empty.get_type(), None, PTX_PLACEHOLDER_NAME);
             global.set_initializer(&empty);
             global.set_constant(true);
             global.set_linkage(Linkage::Private);
@@ -192,10 +178,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Verify every `@kernel_entry` symbol resolved to a real defined
         // function in this module (rejects `extern` declarations with no body).
         for meta in &self.kernel_entries {
-            let defined = self
-                .module
-                .get_function(&meta.symbol)
-                .is_some_and(|f| f.count_basic_blocks() > 0);
+            let defined =
+                self.module.get_function(&meta.symbol).is_some_and(|f| f.count_basic_blocks() > 0);
             if !defined {
                 return Err(CodegenError::new(format!(
                     "@kernel_entry symbol '{}' has no emitted function definition",
@@ -204,12 +188,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
 
-        let kernel_metas: Vec<_> = self
-            .kernel_entries
-            .iter()
-            .filter(|m| m.args_struct_name.is_some())
-            .cloned()
-            .collect();
+        let kernel_metas: Vec<_> =
+            self.kernel_entries.iter().filter(|m| m.args_struct_name.is_some()).cloned().collect();
 
         if kernel_metas.is_empty() {
             self.finalize_ptx_placeholder(b"");
@@ -219,13 +199,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // NVPTX is 64-bit, so a host of another pointer width lays out the
         // view structs and argument packs differently and gets no device code.
         // Its kernels still pass every device check.
-        let host_td = TargetData::create(
-            self.module
-                .get_data_layout()
-                .as_str()
-                .to_str()
-                .unwrap_or(""),
-        );
+        let host_td =
+            TargetData::create(self.module.get_data_layout().as_str().to_str().unwrap_or(""));
         let shares_layout = host_td.get_pointer_byte_size(None) == 8;
         let ptx_bytes = self.build_nvptx_ptx(
             &kernel_metas,
@@ -244,9 +219,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return;
         }
         let ptx_const = self.context.const_string(ptx_bytes, true);
-        let ptx_global = self
-            .module
-            .add_global(ptx_const.get_type(), None, PTX_GLOBAL_NAME);
+        let ptx_global = self.module.add_global(ptx_const.get_type(), None, PTX_GLOBAL_NAME);
         ptx_global.set_initializer(&ptx_const);
         ptx_global.set_constant(true);
         ptx_global.set_linkage(Linkage::Private);
@@ -314,14 +287,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .as_deref()
                 .ok_or_else(|| CodegenError::new("missing kernel args struct name"))?;
             let host_st = self.module.get_struct_type(struct_name).ok_or_else(|| {
-                CodegenError::new(format!(
-                    "host kernel argument struct '{struct_name}' not found"
-                ))
+                CodegenError::new(format!("host kernel argument struct '{struct_name}' not found"))
             })?;
             let nv_st = nv_mod.get_struct_type(struct_name).ok_or_else(|| {
-                CodegenError::new(format!(
-                    "NVPTX kernel argument struct '{struct_name}' not found"
-                ))
+                CodegenError::new(format!("NVPTX kernel argument struct '{struct_name}' not found"))
             })?;
 
             if let Some(host_td) = host_td {
@@ -358,14 +327,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )));
             }
 
-            wrap_ptx_kernel(
-                &nv_ctx,
-                &nv_mod,
-                &meta.symbol,
-                nv_st,
-                args_size,
-                args_align.max(1),
-            )?;
+            wrap_ptx_kernel(&nv_ctx, &nv_mod, &meta.symbol, nv_st, args_size, args_align.max(1))?;
             wrapper_names.insert(meta.symbol.clone());
         }
 
@@ -551,10 +513,8 @@ fn link_imported_device_bitcode<'nv>(
                 function.remove_enum_attribute(AttributeLoc::Function, always_inline);
             }
             for trap in DEVICE_TRAPS {
-                let is_std_def = module
-                    .device_trap_symbols
-                    .iter()
-                    .any(|symbol| symbol == trap.symbol);
+                let is_std_def =
+                    module.device_trap_symbols.iter().any(|symbol| symbol == trap.symbol);
                 rewrite_to_trap(nv_ctx, &dep_mod, trap, is_std_def)?;
             }
 
@@ -563,18 +523,12 @@ fn link_imported_device_bitcode<'nv>(
             // before linking to avoid symbol collisions and keep linking fast.
             let mut keep_external = HashSet::default();
             for name in &unresolved_fns {
-                if dep_mod
-                    .get_function(name)
-                    .is_some_and(|f| f.count_basic_blocks() > 0)
-                {
+                if dep_mod.get_function(name).is_some_and(|f| f.count_basic_blocks() > 0) {
                     keep_external.insert(name.clone());
                 }
             }
             for name in &unresolved_globals {
-                if dep_mod
-                    .get_global(name)
-                    .is_some_and(|g| g.get_initializer().is_some())
-                {
+                if dep_mod.get_global(name).is_some_and(|g| g.get_initializer().is_some()) {
                     keep_external.insert(name.clone());
                 }
             }
@@ -609,12 +563,7 @@ fn link_imported_device_bitcode<'nv>(
 }
 
 fn delete_host_root_globals(nv_mod: &Module<'_>) {
-    for name in [
-        "llvm.used",
-        "llvm.compiler.used",
-        "llvm.global_ctors",
-        "llvm.global_dtors",
-    ] {
+    for name in ["llvm.used", "llvm.compiler.used", "llvm.global_ctors", "llvm.global_dtors"] {
         if let Some(gv) = nv_mod.get_global(name) {
             unsafe {
                 gv.delete();
@@ -637,9 +586,7 @@ fn verify_type_layout_compat(
         let host_kind = LLVMGetTypeKind(host_ty);
         let nv_kind = LLVMGetTypeKind(nv_ty);
         if host_kind != nv_kind {
-            return Err(CodegenError::new(format!(
-                "host/NVPTX type kind mismatch for '{label}'"
-            )));
+            return Err(CodegenError::new(format!("host/NVPTX type kind mismatch for '{label}'")));
         }
         let host_size = LLVMStoreSizeOfType(host_td.as_mut_ptr(), host_ty);
         let nv_size = LLVMStoreSizeOfType(nv_td.as_mut_ptr(), nv_ty);
@@ -739,18 +686,14 @@ fn wrap_ptx_kernel<'nv>(
     orig_fn.set_linkage(Linkage::Internal);
     let alwaysinline_kind = Attribute::get_named_enum_kind_id("alwaysinline");
     if alwaysinline_kind != 0 {
-        orig_fn.add_attribute(
-            AttributeLoc::Function,
-            ctx.create_enum_attribute(alwaysinline_kind, 0),
-        );
+        orig_fn
+            .add_attribute(AttributeLoc::Function, ctx.create_enum_attribute(alwaysinline_kind, 0));
     }
 
     // Create public `ptx_kernel` entry wrapper with the original symbol name.
     let ptr_ty = ctx.ptr_type(AddressSpace::default());
     let i64_ty = ctx.i64_type();
-    let wrapper_ty = ctx
-        .void_type()
-        .fn_type(&[ptr_ty.into(), i64_ty.into()], false);
+    let wrapper_ty = ctx.void_type().fn_type(&[ptr_ty.into(), i64_ty.into()], false);
     let wrapper = nv_mod.add_function(entry_name, wrapper_ty, Some(Linkage::External));
     wrapper.set_call_conventions(PTX_KERNEL_CC);
 
@@ -821,12 +764,8 @@ fn wrap_ptx_kernel<'nv>(
         .basic()
         .ok_or_else(|| CodegenError::new("uadd.with.overflow returned void"))?
         .into_struct_value();
-    let next_idx = builder
-        .build_extract_value(step_res, 0, "gid.next")?
-        .into_int_value();
-    let did_ov = builder
-        .build_extract_value(step_res, 1, "gid.ov")?
-        .into_int_value();
+    let next_idx = builder.build_extract_value(step_res, 0, "gid.next")?.into_int_value();
+    let did_ov = builder.build_extract_value(step_res, 1, "gid.ov")?.into_int_value();
     let no_ov = builder.build_not(did_ov, "gid.no_ov")?;
     let next_in = builder.build_int_compare(IntPredicate::ULT, next_idx, count_param, "next.in")?;
     let cont = builder.build_and(no_ov, next_in, "cont")?;
@@ -892,11 +831,7 @@ fn rewrite_to_trap<'nv>(
     params.resize(pointers + integers, ctx.i64_type().into());
     let expected_ty = ctx.void_type().fn_type(&params, false);
     let is_decl = host_fn.count_basic_blocks() == 0;
-    let replaceable = if is_decl {
-        host_fn.get_linkage() == Linkage::External
-    } else {
-        is_std_def
-    };
+    let replaceable = if is_decl { host_fn.get_linkage() == Linkage::External } else { is_std_def };
     if host_fn.get_type() != expected_ty || !replaceable {
         return Ok(());
     }
@@ -1324,9 +1259,7 @@ fn verify_llvm_module(nv_mod_ref: LLVMModuleRef, stage: &str) -> CodegenResult<(
                 s
             }
         };
-        return Err(CodegenError::new(format!(
-            "{stage} IR verification failed: {msg}"
-        )));
+        return Err(CodegenError::new(format!("{stage} IR verification failed: {msg}")));
     }
     if !err_ptr.is_null() {
         unsafe {

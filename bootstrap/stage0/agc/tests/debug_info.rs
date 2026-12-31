@@ -38,7 +38,9 @@ fn struct_fields_have_their_offsets() {
     for (field, byte) in [("in_header", 1), ("id", 2), ("in_plain", 24), ("end", 25)] {
         let member = ir
             .lines()
-            .find(|line| line.contains("DW_TAG_member") && line.contains(&format!("name: \"{field}\"")))
+            .find(|line| {
+                line.contains("DW_TAG_member") && line.contains(&format!("name: \"{field}\""))
+            })
             .unwrap_or_else(|| panic!("no debug info for `{field}`"));
         let offset = member.split("offset: ").nth(1).and_then(|rest| rest.split([',', ')']).next());
         assert_eq!(offset, Some((byte * 8).to_string().as_str()), "{member}");

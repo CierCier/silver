@@ -35,11 +35,7 @@ thread_local! {
 /// Turns profiling of this thread on or off, discarding earlier phases.
 /// `verbose` asks for per-file detail.
 pub fn install(enabled: bool, verbose: bool) {
-    CURRENT.set(Profiler {
-        enabled,
-        verbose,
-        ..Profiler::default()
-    });
+    CURRENT.set(Profiler { enabled, verbose, ..Profiler::default() });
 }
 
 /// True when verbose profiling is active (`--profile --verbose`).
@@ -79,7 +75,11 @@ pub fn begin_phase(name: &str) {
 pub fn end_phase(name: &str) {
     CURRENT.with_borrow_mut(|p| {
         // A mismatched name closes the innermost phase.
-        let at = p.running.iter().rposition(|&i| p.phases[i].name == name).or(p.running.len().checked_sub(1));
+        let at = p
+            .running
+            .iter()
+            .rposition(|&i| p.phases[i].name == name)
+            .or(p.running.len().checked_sub(1));
         if let Some(at) = at {
             let phase = &mut p.phases[p.running.remove(at)];
             phase.end = Some((phase.start.elapsed().as_secs_f64() * 1000.0, resident_memory_kb()));

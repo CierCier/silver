@@ -73,7 +73,9 @@ impl<'a> AssignedValues<'a> {
     fn tail(&mut self, block: &ast::Block, is_used: bool) {
         for (position, statement) in block.statements.iter().enumerate() {
             match &statement.kind {
-                StatementKind::Expression(value) if position + 1 == block.statements.len() => self.value(value, is_used),
+                StatementKind::Expression(value) if position + 1 == block.statements.len() => {
+                    self.value(value, is_used)
+                }
                 _ => self.statement(statement),
             }
         }

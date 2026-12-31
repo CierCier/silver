@@ -33,10 +33,7 @@ impl KernelProject {
         let root = std::env::temp_dir().join(format!("agc-kernel-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        Self {
-            root,
-            compiler: PathBuf::from(env!("CARGO_BIN_EXE_agc")),
-        }
+        Self { root, compiler: PathBuf::from(env!("CARGO_BIN_EXE_agc")) }
     }
 
     fn write(&self, relative: &str, text: &str) {
@@ -608,18 +605,9 @@ i32 main() {
 fn std_kernel_rejects_non_copy_and_shared_output_writes() {
     let project = KernelProject::new("compile-fail");
     for (body, expected) in [
-        (
-            "Tensor<String, 1> t = Tensor<String, 1>.new({ 2 }); return (i32)t.len();",
-            "is not Copy",
-        ),
-        (
-            "Input<String, 1> inp; return (i32)inp.len();",
-            "is not Copy",
-        ),
-        (
-            "Output<String, 1> out; return (i32)out.len();",
-            "is not Copy",
-        ),
+        ("Tensor<String, 1> t = Tensor<String, 1>.new({ 2 }); return (i32)t.len();", "is not Copy"),
+        ("Input<String, 1> inp; return (i32)inp.len();", "is not Copy"),
+        ("Output<String, 1> out; return (i32)out.len();", "is not Copy"),
         (
             "void bad(&Output<f32, 1> o, Kernel<1> k) { o.set(k, (f32)1.0); }\n\
              Tensor<f32, 1> t = Tensor<f32, 1>.new({ 2 });\n\
@@ -1583,7 +1571,8 @@ i32 main() {
     );
     // Build with module cache enabled so `klib` is compiled as a separate unit
     // and `main` imports `mod_scale` from its `.agm` template.
-    let build = project.agc(&["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o", "app"]);
+    let build =
+        project.agc(&["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o", "app"]);
     assert_success(&build, "cached module build failed");
     let run = project.run(&[]);
     assert_success(&run, "imported module kernel failed");
@@ -1625,10 +1614,12 @@ i32 main() {
 }
 "#,
     );
-    let priv_build = priv_proj.agc(&["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o", "app"]);
+    let priv_build =
+        priv_proj.agc(&["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o", "app"]);
     let priv_stderr = text(&priv_build.stderr);
     assert!(
-        !priv_build.status.success() && priv_stderr.matches("uses private template 'secret_rank'").count() == 2,
+        !priv_build.status.success()
+            && priv_stderr.matches("uses private template 'secret_rank'").count() == 2,
         "expected private dependency rejection for public generic #[kernel], got status={:?}\n{priv_stderr}",
         priv_build.status
     );
@@ -1642,22 +1633,13 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "#[kernel(1)]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, 1.0); }",
             "takes no arguments",
         ),
-        (
-            "#[kernel]\nstruct Bad { i64 x; }",
-            "only be applied to top-level functions",
-        ),
+        ("#[kernel]\nstruct Bad { i64 x; }", "only be applied to top-level functions"),
         (
             "#[kernel]\ni32 bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, 1.0); return 0; }",
             "either returns its element or writes to Output<T, D> parameters",
         ),
-        (
-            "#[kernel]\nvoid bad(Output<f32, 1> o) { }",
-            "first parameter must be Kernel<D>",
-        ),
-        (
-            "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x) { }",
-            "must return its element",
-        ),
+        ("#[kernel]\nvoid bad(Output<f32, 1> o) { }", "first parameter must be Kernel<D>"),
+        ("#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x) { }", "must return its element"),
         (
             "#[kernel]\nf32 bad(Kernel<2> k, Input<f32, 1> x) { return x.get({ 0 }); }",
             "takes its grid from an Input<T, D> of rank D",
@@ -1767,10 +1749,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "void dummy(i64 x) {}\nstr bad_entry() { return @kernel_entry(dummy(1)); }",
             "compiler-internal",
         ),
-        (
-            "str bad_mod() { return @kernel_module(); }",
-            "compiler-internal",
-        ),
+        ("str bad_mod() { return @kernel_module(); }", "compiler-internal"),
         // Re-check blocker 1: slice escape and projection method calls on protected roots.
         (
             "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Slice<i64> pos = k.position[:]; pos.data[0] = 0; o.set(k, 1.0); }",
@@ -1795,10 +1774,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "unsupported method '.redirect' on invocation parameter 'k'",
         ),
         // Device is move-only (implements Drop) and cannot be used after move.
-        (
-            "void bad() { Device a = Device.cpu(); Device b = move a; Device c = move a; }",
-            "moved",
-        ),
+        ("void bad() { Device a = Device.cpu(); Device b = move a; Device c = move a; }", "moved"),
         // Index sugar safety checks: read-only Input, non-k Output write, address-of element, postfix++.
         (
             "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { x[k] = 1.0; o[k] = 1.0; }",
@@ -1820,10 +1796,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { f32* p = &x[k]; o[k] = *p; }",
             "cannot take address of or borrow parameter 'x'",
         ),
-        (
-            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k]++; }",
-            "cannot be modified",
-        ),
+        ("#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k]++; }", "cannot be modified"),
         (
             "#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { if (x[k] > 0.0) { return 1.0; } }",
             "function `bad` may exit without returning a value",
@@ -1884,7 +1857,8 @@ fn nvptx_codegen_emits_valid_ptx_and_rejects_host_ops() {
     // 1. Positive PTX check: 1D/2D/3D kernels, pure libm math, nested 16-byte
     //    aligned i128 uniform, and no unresolved `.extern .func`.
     let project = KernelProject::new("nvptx-ptx");
-    let source = format!(r#"
+    let source = format!(
+        r#"
 import std.kernel;
 import std.math;
 import std.io;
@@ -1940,19 +1914,14 @@ i32 main() {{
     if (try_math_k(&pdev, &s, &mut d, u).is_err()) {{ return 5; }}
     return 0;
 }}
-"#);
+"#
+    );
     let run = project.build_and_run(&source, &["-g"], &[]);
     assert_success(&run, "nvptx ptx build/run failed");
     let ptx = text(&run.stdout);
     assert!(ptx.contains(".version "), "missing .version in PTX:\n{ptx}");
-    assert!(
-        ptx.contains(".target sm_75"),
-        "missing .target sm_75 in PTX:\n{ptx}"
-    );
-    assert!(
-        ptx.contains(".address_size 64"),
-        "missing .address_size 64 in PTX:\n{ptx}"
-    );
+    assert!(ptx.contains(".target sm_75"), "missing .target sm_75 in PTX:\n{ptx}");
+    assert!(ptx.contains(".address_size 64"), "missing .address_size 64 in PTX:\n{ptx}");
     assert!(
         ptx.contains(".visible .entry __kernel_entry_math_k"),
         "missing .visible .entry for math_k in PTX:\n{ptx}"
@@ -1961,10 +1930,7 @@ i32 main() {{
         ptx.contains(".param .align 16 .b8 "),
         "expected 16-byte aligned byval parameter for i128 uniform in PTX:\n{ptx}"
     );
-    assert!(
-        !ptx.contains(".extern .func"),
-        "unexpected .extern .func in PTX:\n{ptx}"
-    );
+    assert!(!ptx.contains(".extern .func"), "unexpected .extern .func in PTX:\n{ptx}");
 
     // 2. Compile-fail checks: NVPTX rejects mutable globals, unsupported extern
     //    calls, inline host asm, and oversized (>4096B) parameter packs.
@@ -1997,7 +1963,8 @@ i32 main() {{
 
     // 3. User-defined `sqrtf` must NOT be hijacked into `llvm.sqrt.f32`.
     let user_sym_proj = KernelProject::new("nvptx-user-sym");
-    let user_sym_src = format!(r#"
+    let user_sym_src = format!(
+        r#"
 import std.kernel;
 import std.io;
 import std.result;
@@ -2023,7 +1990,8 @@ i32 main() {{
     if (try_custom_sqrt(&pdev, &s, &mut d).is_err()) {{ return 3; }}
     return 0;
 }}
-"#);
+"#
+    );
     let user_run = user_sym_proj.build_and_run(&user_sym_src, &[], &[]);
     assert_success(&user_run, "user-defined sqrtf build/run failed");
     let user_ptx = text(&user_run.stdout);
@@ -2452,7 +2420,8 @@ i32 main() {
 }
 "#,
     );
-    let args = ["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o", "app"];
+    let args =
+        ["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o", "app"];
     let mod_build = mod_proj.agc(&args);
     assert_success(&mod_build, "cuda cached module build failed");
     let mod_run = mod_proj.run(&[]);
@@ -2769,10 +2738,7 @@ i32 main() {
             "{level}: {stderr}"
         );
         let worker = stderr.lines().find(|line| line.contains("__silver_lambda_"));
-        assert!(
-            worker.is_some_and(|frame| frame.contains(" at main.ag:")),
-            "{level}: {stderr}"
-        );
+        assert!(worker.is_some_and(|frame| frame.contains(" at main.ag:")), "{level}: {stderr}");
     }
 }
 
@@ -2936,7 +2902,8 @@ fn nvptx_device_math_ptx_boundaries_and_user_symbols() {
     // 1. Core f32 device math lowers to pure FP32 IEEE-754 PTX (no `.f64`, no
     //    `.extern .func`, no low-precision `.approx.`).
     let project = KernelProject::new("nvptx-math-ptx");
-    let source = format!(r#"
+    let source = format!(
+        r#"
 import std.kernel;
 import std.math;
 import std.io;
@@ -2959,14 +2926,12 @@ i32 main() {{
     if (try_core_f32(&pdev, &x, &y).is_err()) {{ return 2; }}
     return 0;
 }}
-"#);
+"#
+    );
     let run = project.build_and_run(&source, &[], &[]);
     assert_success(&run, "nvptx math ptx build/run failed");
     let ptx = text(&run.stdout);
-    assert!(
-        !ptx.contains(".extern .func"),
-        "unexpected .extern .func in device math PTX:\n{ptx}"
-    );
+    assert!(!ptx.contains(".extern .func"), "unexpected .extern .func in device math PTX:\n{ptx}");
     assert!(
         !ptx.contains(".approx."),
         "unexpected low-precision .approx. instruction in device math PTX:\n{ptx}"
@@ -2982,7 +2947,8 @@ i32 main() {{
 
     // 2. User-defined `expf` must NOT be hijacked into device math.
     let user_proj = KernelProject::new("nvptx-math-user-expf");
-    let user_src = format!(r#"
+    let user_src = format!(
+        r#"
 import std.kernel;
 import std.io;
 import std.result;
@@ -3005,7 +2971,8 @@ i32 main() {{
     if (try_custom_exp(&pdev, &s).is_err()) {{ return 2; }}
     return 0;
 }}
-"#);
+"#
+    );
     let user_run = user_proj.build_and_run(&user_src, &[], &[]);
     assert_success(&user_run, "user-defined expf failed");
     let user_ptx = text(&user_run.stdout);
@@ -3017,7 +2984,8 @@ i32 main() {{
     // 3. Double-precision trig (`sin`, `cos`, `tan`) lowers to self-contained
     //    IEEE-754 FP64 PTX (no `.extern .func`, no `.approx.`, uses `fma.rn.f64`).
     let trig64_proj = KernelProject::new("nvptx-math-trig64-ptx");
-    let trig64_src = format!(r#"
+    let trig64_src = format!(
+        r#"
 import std.kernel;
 import std.math;
 import std.io;
@@ -3039,7 +3007,8 @@ i32 main() {{
     if (try_trig_f64(&pdev, &x).is_err()) {{ return 2; }}
     return 0;
 }}
-"#);
+"#
+    );
     let trig64_run = trig64_proj.build_and_run(&trig64_src, &[], &[]);
     assert_success(&trig64_run, "nvptx f64 trig ptx build/run failed");
     let trig64_ptx = text(&trig64_run.stdout);
@@ -3548,10 +3517,7 @@ i32 main() {
         } else {
             project.build(&[]).0
         };
-        assert!(
-            !build.status.success(),
-            "Tensor<i32*, 1> must not be Send (cached={cached})"
-        );
+        assert!(!build.status.success(), "Tensor<i32*, 1> must not be Send (cached={cached})");
         let err = String::from_utf8_lossy(&build.stderr);
         assert!(
             err.contains("is not Send"),
@@ -3736,10 +3702,7 @@ i32 main() {
     );
     let (build, bin) = concurrent.build(&["--leak-check"]);
     assert_success(&build, "build concurrent backends test");
-    assert_success(
-        &Command::new(bin).output().unwrap(),
-        "run concurrent backends test",
-    );
+    assert_success(&Command::new(bin).output().unwrap(), "run concurrent backends test");
 }
 
 #[test]
@@ -3864,15 +3827,9 @@ i32 main() {
 "#,
     );
     let build = bad_global.agc(&["build", "main.ag", "--no-progress", "-o", "app"]);
-    assert!(
-        !build.status.success(),
-        "cached helper accessing mutable global must be rejected"
-    );
+    assert!(!build.status.success(), "cached helper accessing mutable global must be rejected");
     let err = text(&build.stderr);
-    assert!(
-        err.contains("mutable global"),
-        "expected mutable global diagnostic, got: {err}"
-    );
+    assert!(err.contains("mutable global"), "expected mutable global diagnostic, got: {err}");
 
     // 3. Imported non-generic helper calling a host-only extern must still fail
     //    device validation in cached builds.
@@ -3905,10 +3862,7 @@ i32 main() {
 "#,
     );
     let build = bad_extern.agc(&["build", "main.ag", "--no-progress", "-o", "app"]);
-    assert!(
-        !build.status.success(),
-        "cached helper calling host extern must be rejected"
-    );
+    assert!(!build.status.success(), "cached helper calling host extern must be rejected");
     let err = text(&build.stderr);
     assert!(
         err.contains("unsupported host or external function"),
@@ -4201,7 +4155,9 @@ i32 main() {
     // Every update except a floating-point `min` or `max` is one instruction.
     let app = std::fs::read(project.root.join("app")).unwrap();
     let app = String::from_utf8_lossy(&app);
-    for instruction in ["atom.global.add.u64", "atom.global.add.f32", "atom.global.min.s32", "atom.global.max.u64"] {
+    for instruction in
+        ["atom.global.add.u64", "atom.global.add.f32", "atom.global.min.s32", "atom.global.max.u64"]
+    {
         assert!(app.contains(instruction), "PTX lacks {instruction}");
     }
 }

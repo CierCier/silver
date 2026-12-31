@@ -97,7 +97,12 @@ impl<'a> Finder<'a> {
         leaves(statement)
     }
 
-    fn check_division(&mut self, left: &'a ast::Expression, right: &'a ast::Expression, ty: &ast::Type) {
+    fn check_division(
+        &mut self,
+        left: &'a ast::Expression,
+        right: &'a ast::Expression,
+        ty: &ast::Type,
+    ) {
         let Some(shape) = ConstIntShape::primitive(ty) else {
             return;
         };
@@ -107,8 +112,10 @@ impl<'a> Finder<'a> {
                 let lowest = -1i128 << (shape.bits - 1);
                 if self.value(left, shape) == Some(lowest) {
                     let ty = crate::types::Type::from_ast(ty);
-                    self.errors
-                        .push(Diagnostic::error(left.span.extend_to(&right.span), msg::quotient_overflows(lowest, ty)));
+                    self.errors.push(Diagnostic::error(
+                        left.span.extend_to(&right.span),
+                        msg::quotient_overflows(lowest, ty),
+                    ));
                 }
             }
             _ => {}
@@ -174,13 +181,8 @@ impl<'a> Finder<'a> {
         let is_char = matches!(
             scrutinee_ty.kind.as_ref(),
             ast::TypeKind::Primitive(ast::PrimitiveType::Char)
-        ) || (matches!(
-            start.kind.as_ref(),
-            E::Literal(ast::Literal::Char(_))
-        ) && matches!(
-            end.kind.as_ref(),
-            E::Literal(ast::Literal::Char(_))
-        ));
+        ) || (matches!(start.kind.as_ref(), E::Literal(ast::Literal::Char(_)))
+            && matches!(end.kind.as_ref(), E::Literal(ast::Literal::Char(_))));
         let format_bound = |value: i128| {
             if is_char
                 && let Ok(code) = u32::try_from((value as u128) & shape.mask())
@@ -196,10 +198,8 @@ impl<'a> Finder<'a> {
         };
         let lo_text = format_bound(lo);
         let hi_text = format_bound(hi);
-        self.errors.push(Diagnostic::error(
-            span,
-            msg::empty_range_pattern(&lo_text, &hi_text, inclusive),
-        ));
+        self.errors
+            .push(Diagnostic::error(span, msg::empty_range_pattern(&lo_text, &hi_text, inclusive)));
     }
 
     /// Reports `for i in 5..1`. Equal bounds are fine: `0..COUNT` may be empty.
@@ -221,8 +221,11 @@ impl<'a> Finder<'a> {
             let source = |bound: &ast::Expression, value: i128| {
                 crate::lexer::slice_span(bound.span).unwrap_or_else(|| value.to_string())
             };
-            let message =
-                msg::reversed_range(&source(left, start), TypeChecker::binary_operator_symbol(operator), &source(right, end));
+            let message = msg::reversed_range(
+                &source(left, start),
+                TypeChecker::binary_operator_symbol(operator),
+                &source(right, end),
+            );
             self.errors.push(Diagnostic::error(iterable.span, message));
         }
     }
@@ -250,7 +253,9 @@ fn leaves(statement: &ast::Statement) -> bool {
 fn expression_leaves(value: &ast::Expression) -> bool {
     match value.kind.as_ref() {
         E::Block(block) => block_leaves(block),
-        E::If { then_branch, else_branch: Some(other), .. } => block_leaves(then_branch) && block_leaves(other),
+        E::If { then_branch, else_branch: Some(other), .. } => {
+            block_leaves(then_branch) && block_leaves(other)
+        }
         E::Match { arms, .. } => arms.iter().all(|arm| expression_leaves(&arm.body)),
         _ => super::move_check::is_noreturn_call(value),
     }
@@ -296,8 +301,10 @@ impl<'a> Visit<'a> for Finder<'a> {
             return self.declare_pattern(&local.pattern);
         };
         let constant = match (&local.type_annotation, &local.initializer) {
-            (Some(ty), Some(value)) if !local.is_mutable && !local.is_volatile => ConstIntShape::primitive(ty)
-                .and_then(|shape| Some(ConstOperand::typed(self.value(value, shape)?, shape))),
+            (Some(ty), Some(value)) if !local.is_mutable && !local.is_volatile => {
+                ConstIntShape::primitive(ty)
+                    .and_then(|shape| Some(ConstOperand::typed(self.value(value, shape)?, shape)))
+            }
             _ => None,
         };
         self.declare(&name.name, constant);
@@ -374,7 +381,9 @@ impl<'a> Visit<'a> for Finder<'a> {
                     self.check_division(left, right, &ty);
                 }
             }
-            E::Binary { left, operator: Op::DivideAssign | Op::ModuloAssign, right } if self.reachable => {
+            E::Binary { left, operator: Op::DivideAssign | Op::ModuloAssign, right }
+                if self.reachable =>
+            {
                 walk_expression(self, expression);
                 if let Some(ty) = left.ty.get() {
                     self.check_division(left, right, &ty);
@@ -386,7 +395,9 @@ impl<'a> Visit<'a> for Finder<'a> {
                     self.check_shift(right, &ty);
                 }
             }
-            E::Binary { left, operator: Op::LeftShiftAssign | Op::RightShiftAssign, right } if self.reachable => {
+            E::Binary { left, operator: Op::LeftShiftAssign | Op::RightShiftAssign, right }
+                if self.reachable =>
+            {
                 walk_expression(self, expression);
                 if let Some(ty) = left.ty.get() {
                     self.check_shift(right, &ty);

@@ -21,7 +21,9 @@ pub fn synthesize(program: &mut ast::Program) -> Vec<Diagnostic> {
     let mut impls = Vec::new();
     for item in program.items.iter().filter(|item| has_display_tag(item)) {
         let ast::ItemKind::Enum(e) = &item.kind else { continue };
-        if let Some(written) = program.items.iter().find(|other| implements_display(other, &e.name.name)) {
+        if let Some(written) =
+            program.items.iter().find(|other| implements_display(other, &e.name.name))
+        {
             errors.push(Diagnostic::error(written.span, msg::display_tags_and_impl(&e.name.name)));
             continue;
         }
@@ -29,10 +31,12 @@ pub fn synthesize(program: &mut ast::Program) -> Vec<Diagnostic> {
         for variant in &e.variants {
             if let Some(text) = &variant.display {
                 let segments = parse_format(text);
-                let placeholders = segments.iter().filter(|s| **s == FormatSegment::Placeholder).count();
+                let placeholders =
+                    segments.iter().filter(|s| **s == FormatSegment::Placeholder).count();
                 let payloads = payload_count(variant);
                 if placeholders != payloads {
-                    let message = msg::display_tag_placeholders(&variant.name.name, placeholders, payloads);
+                    let message =
+                        msg::display_tag_placeholders(&variant.name.name, placeholders, payloads);
                     errors.push(Diagnostic::error(variant.span, message));
                 }
             }
@@ -94,8 +98,10 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
         "impl{generic_params} Display for {name}{args}{where_clause} {{\n    void fmt(*self, BufWriter* out) {{\n        match *self {{\n"
     );
     for variant in &e.variants {
-        let values: Vec<String> = (0..payload_count(variant)).map(|i| format!("value{i}")).collect();
-        let pattern = if values.is_empty() { String::new() } else { format!("({})", values.join(", ")) };
+        let values: Vec<String> =
+            (0..payload_count(variant)).map(|i| format!("value{i}")).collect();
+        let pattern =
+            if values.is_empty() { String::new() } else { format!("({})", values.join(", ")) };
         let text = match &variant.display {
             Some(tag) => escape(tag),
             None if values.is_empty() => variant.name.name.clone(),
@@ -110,7 +116,11 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
     }
     source.push_str("        };\n    }\n}\n");
 
-    let file = lexer::register_derived_source(enum_item.span.file, &format!("<display tags of {name}>"), &source);
+    let file = lexer::register_derived_source(
+        enum_item.span.file,
+        &format!("<display tags of {name}>"),
+        &source,
+    );
     let tokens = lexer::lex_with_source(&source, file).expect("the generated impl lexes");
     let program = crate::parser::parse_tokens(tokens).expect("the generated impl parses");
     let mut item = program.items.into_iter().next().expect("the generated source has one item");

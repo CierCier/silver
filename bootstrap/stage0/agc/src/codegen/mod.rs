@@ -18,17 +18,11 @@ pub struct CodegenError {
 
 impl CodegenError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            span: None,
-        }
+        Self { message: message.into(), span: None }
     }
 
     pub fn with_span(message: impl Into<String>, span: Span) -> Self {
-        Self {
-            message: message.into(),
-            span: Some(span),
-        }
+        Self { message: message.into(), span: Some(span) }
     }
 }
 

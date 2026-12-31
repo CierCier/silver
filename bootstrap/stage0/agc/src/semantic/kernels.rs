@@ -13,7 +13,8 @@ use crate::attributes;
 use crate::lexer::Span;
 use crate::parser::ast::*;
 use crate::parser::visit::{
-    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_local, walk_local_mut, walk_statement,
+    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_local,
+    walk_local_mut, walk_statement,
 };
 use crate::semantic::const_generics::flow::{assignment, pattern_names};
 use crate::semantic::typeck::TypeError;
@@ -30,11 +31,24 @@ const RESULT_NAME: &str = "__agk_result";
 
 #[derive(Clone)]
 enum KernelParamKind {
-    Input { elem: Type, rank: Type },
-    Output { elem: Type, rank: Type, full_overwrite: bool },
+    Input {
+        elem: Type,
+        rank: Type,
+    },
+    Output {
+        elem: Type,
+        rank: Type,
+        full_overwrite: bool,
+    },
     /// `op` is the position in `ACCUM_UPDATES` of the one update it takes.
-    Accum { elem: Type, rank: Type, op: usize },
-    Uniform { ty: Type },
+    Accum {
+        elem: Type,
+        rank: Type,
+        op: usize,
+    },
+    Uniform {
+        ty: Type,
+    },
 }
 
 #[derive(Clone)]
@@ -129,10 +143,7 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
             return Err(err(attr.span, "#[kernel] takes no arguments"));
         }
         let ItemKind::Function(func) = item.kind else {
-            return Err(err(
-                attr.span,
-                "#[kernel] can only be applied to top-level functions",
-            ));
+            return Err(err(attr.span, "#[kernel] can only be applied to top-level functions"));
         };
         let file = func.name.span.file;
         let name = &func.name;
@@ -140,7 +151,10 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
         if !kernel_names.insert((file, name.name.clone())) {
             return Err(err(
                 name.span,
-                format!("#[kernel] '{0}' is already defined; kernels cannot be overloaded", name.name),
+                format!(
+                    "#[kernel] '{0}' is already defined; kernels cannot be overloaded",
+                    name.name
+                ),
             ));
         }
         if let Some(owner) = generated_try_names.get(&(file, name.name.clone())) {
@@ -199,10 +213,7 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
 }
 
 fn err(span: Span, message: impl Into<String>) -> TypeError {
-    TypeError {
-        message: message.into(),
-        span,
-    }
+    TypeError { message: message.into(), span }
 }
 
 /// Fresh synthetic span with unique `(start, end)` and `file = 0` so stage0's
@@ -236,17 +247,11 @@ fn validate_kernel(
         .take()
         .filter(|ret| !matches!(ret.kind.as_ref(), TypeKind::Primitive(PrimitiveType::Void)));
     if func.parameters.is_empty() {
-        return Err(err(
-            func.name.span,
-            "#[kernel] first parameter must be Kernel<D>",
-        ));
+        return Err(err(func.name.span, "#[kernel] first parameter must be Kernel<D>"));
     }
     let first = &func.parameters[0];
     let Some(rank) = match_named_generics(&first.param_type, "Kernel", 1) else {
-        return Err(err(
-            first.param_type.span,
-            "#[kernel] first parameter must be Kernel<D>",
-        ));
+        return Err(err(first.param_type.span, "#[kernel] first parameter must be Kernel<D>"));
     };
     let rank = rank[0].clone();
     let rank_key = type_structural_key(&rank);
@@ -296,11 +301,7 @@ fn validate_kernel(
             params.push(KernelParam {
                 name: param.name,
                 orig_type: param.param_type,
-                kind: KernelParamKind::Output {
-                    elem,
-                    rank,
-                    full_overwrite: false,
-                },
+                kind: KernelParamKind::Output { elem, rank, full_overwrite: false },
                 span: param.span,
             });
         } else if let Some(args) = match_named_generics(&param.param_type, "Accum", 2) {
@@ -316,7 +317,10 @@ fn validate_kernel(
                 _ => false,
             };
             if !supported {
-                return Err(err(elem.span, "#[kernel] Accum elements must be i32, i64, u32, u64, f32 or f64"));
+                return Err(err(
+                    elem.span,
+                    "#[kernel] Accum elements must be i32, i64, u32, u64, f32 or f64",
+                ));
             }
             accum_names.insert(param.name.name.clone());
             params.push(KernelParam {
@@ -336,9 +340,7 @@ fn validate_kernel(
             params.push(KernelParam {
                 name: param.name,
                 orig_type: param.param_type.clone(),
-                kind: KernelParamKind::Uniform {
-                    ty: param.param_type,
-                },
+                kind: KernelParamKind::Uniform { ty: param.param_type },
                 span: param.span,
             });
         }
@@ -430,13 +432,13 @@ fn validate_kernel(
     rewrite_index_sugar(&mut func.body, views, true)?;
     let outputs = params
         .iter()
-        .filter(|p| matches!(p.kind, KernelParamKind::Output { .. } | KernelParamKind::Accum { .. }))
+        .filter(|p| {
+            matches!(p.kind, KernelParamKind::Output { .. } | KernelParamKind::Accum { .. })
+        })
         .map(|p| (&p.name.name, &p.orig_type));
     let copies: Vec<Statement> = std::iter::once((&grid_param.name, &first_type))
         .chain(outputs)
-        .map(|(name, ty)| {
-            let_stmt(&owned_name(name), ty.clone(), Some(id_expr(name, span)), span)
-        })
+        .map(|(name, ty)| let_stmt(&owned_name(name), ty.clone(), Some(id_expr(name, span)), span))
         .collect();
     if copies.len() > 1 {
         func.body.statements.splice(0..0, copies);
@@ -497,19 +499,10 @@ fn type_structural_key(ty: &Type) -> String {
     match ty.kind.as_ref() {
         TypeKind::Primitive(p) => format!("P:{p:?}"),
         TypeKind::Named(n) => {
-            let path = n
-                .path
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
+            let path = n.path.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("::");
             match &n.generics {
                 Some(args) => {
-                    let inner = args
-                        .iter()
-                        .map(type_structural_key)
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let inner = args.iter().map(type_structural_key).collect::<Vec<_>>().join(",");
                     format!("N:{path}<{inner}>")
                 }
                 None => format!("N:{path}"),
@@ -524,16 +517,9 @@ fn expr_structural_key(expr: &Expression) -> String {
     match expr.kind.as_ref() {
         ExpressionKind::Literal(lit) => format!("L:{lit:?}"),
         ExpressionKind::Identifier(id) => format!("N:{}", id.name),
-        ExpressionKind::Binary {
-            left,
-            operator,
-            right,
-        } => format!(
-            "B:({}{:?}{})",
-            expr_structural_key(left),
-            operator,
-            expr_structural_key(right)
-        ),
+        ExpressionKind::Binary { left, operator, right } => {
+            format!("B:({}{:?}{})", expr_structural_key(left), operator, expr_structural_key(right))
+        }
         ExpressionKind::Unary { operator, operand } => {
             format!("U:({:?}{})", operator, expr_structural_key(operand))
         }
@@ -581,7 +567,8 @@ impl IndexSugar<'_> {
     fn view_name<'e>(&self, object: &'e Expression) -> Option<&'e Identifier> {
         match object.kind.as_ref() {
             ExpressionKind::Identifier(id)
-                if (self.views.inputs.contains(&id.name) || self.views.outputs.contains(&id.name))
+                if (self.views.inputs.contains(&id.name)
+                    || self.views.outputs.contains(&id.name))
                     && !self.locals.contains(&id.name) =>
             {
                 Some(id)
@@ -615,7 +602,8 @@ impl IndexSugar<'_> {
 
     fn reject_input_write(&mut self, place: &Expression) {
         if let Some(id) = self.input_element(place) {
-            let message = format!("#[kernel] cannot write to read-only Input parameter '{}'", id.name);
+            let message =
+                format!("#[kernel] cannot write to read-only Input parameter '{}'", id.name);
             self.error.get_or_insert(err(place.span, message));
         }
     }
@@ -643,12 +631,7 @@ impl IndexSugar<'_> {
 
     fn assignment(&mut self, expr: &mut Expression) {
         let span = expr.span;
-        let ExpressionKind::Binary {
-            left,
-            operator,
-            right,
-        } = expr.kind.as_mut()
-        else {
+        let ExpressionKind::Binary { left, operator, right } = expr.kind.as_mut() else {
             return;
         };
         self.reject_input_write(left);
@@ -709,7 +692,9 @@ impl VisitMut for IndexSugar<'_> {
     fn expression(&mut self, expr: &mut Expression) {
         let span = expr.span;
         match expr.kind.as_mut() {
-            ExpressionKind::Binary { operator, .. } if assignment(operator).is_some() => self.assignment(expr),
+            ExpressionKind::Binary { operator, .. } if assignment(operator).is_some() => {
+                self.assignment(expr)
+            }
             ExpressionKind::Index { object, index } => {
                 self.expression(index);
                 if self.view_name(object).is_none() {
@@ -721,7 +706,10 @@ impl VisitMut for IndexSugar<'_> {
                 }
                 *expr = accessor_call(view, "get", vec![index], span);
             }
-            ExpressionKind::Unary { operator: UnaryOperator::Increment | UnaryOperator::Decrement, operand }
+            ExpressionKind::Unary {
+                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
+                operand,
+            }
             | ExpressionKind::Postfix { operand, .. } => {
                 self.reject_input_write(operand);
                 self.place(operand);
@@ -742,7 +730,8 @@ impl VisitMut for IndexSugar<'_> {
                         view.name = owned_name(&view.name);
                     } else if self.views.outputs.contains(&view.name)
                         && matches!(name, "set" | "get")
-                        && let Some(ExpressionKind::Identifier(k)) = arguments.first_mut().map(|a| a.kind.as_mut())
+                        && let Some(ExpressionKind::Identifier(k)) =
+                            arguments.first_mut().map(|a| a.kind.as_mut())
                     {
                         view.name = owned_name(&view.name);
                         k.name = owned_name(&k.name);
@@ -795,10 +784,7 @@ fn rewrite_index_sugar(
 
 /// Moves `slot` out, leaving a placeholder in a node about to be replaced.
 fn take_expr(slot: &mut Expression) -> Expression {
-    std::mem::replace(
-        slot,
-        expr(ExpressionKind::Tuple(Vec::new()), Span::default()),
-    )
+    std::mem::replace(slot, expr(ExpressionKind::Tuple(Vec::new()), Span::default()))
 }
 
 /// A view accessor call that keeps the source span of the sugar it replaces.
@@ -862,8 +848,26 @@ fn accum_usage(name: &str) -> String {
 
 /// The methods of the invocation parameter.
 const INVOCATION_METHODS: [&str; 20] = [
-    "index", "count", "axis", "row", "col", "depth", "axis_f32", "axis_f64", "row_f32", "col_f32", "depth_f32",
-    "row_f64", "col_f64", "depth_f64", "norm_f32", "norm_f64", "u", "v", "u_f64", "v_f64",
+    "index",
+    "count",
+    "axis",
+    "row",
+    "col",
+    "depth",
+    "axis_f32",
+    "axis_f64",
+    "row_f32",
+    "col_f32",
+    "depth_f32",
+    "row_f64",
+    "col_f64",
+    "depth_f64",
+    "norm_f32",
+    "norm_f64",
+    "u",
+    "v",
+    "u_f64",
+    "v_f64",
 ];
 
 impl BodyCheck<'_> {
@@ -912,7 +916,9 @@ impl BodyCheck<'_> {
             // construct a borrowed slice backed by the original storage.
             return match self.protected_root(receiver) {
                 Some(root) => {
-                    let message = format!("#[kernel] cannot call method '.{name}' on projection of parameter '{root}'");
+                    let message = format!(
+                        "#[kernel] cannot call method '.{name}' on projection of parameter '{root}'"
+                    );
                     Err(err(method.span, message))
                 }
                 None => Ok(None),
@@ -933,7 +939,10 @@ impl BodyCheck<'_> {
         } else if self.views.accums.contains(&id.name) {
             if let Some(op) = ACCUM_UPDATES.iter().position(|update| *update == name) {
                 if arguments.len() != 2 {
-                    return Err(err(method.span, format!("Accum.{name} expects (position, value)")));
+                    return Err(err(
+                        method.span,
+                        format!("Accum.{name} expects (position, value)"),
+                    ));
                 }
                 // The result of mixed updates would depend on their order.
                 let first = *self.accum_ops.entry(id.name.clone()).or_insert(op);
@@ -984,8 +993,13 @@ impl BodyCheck<'_> {
 
     fn check_expr(&mut self, expr: &Expression) -> Result<(), TypeError> {
         let modified = match expr.kind.as_ref() {
-            ExpressionKind::Binary { left, operator, .. } if assignment(operator).is_some() => Some(left),
-            ExpressionKind::Unary { operator: UnaryOperator::Increment | UnaryOperator::Decrement, operand }
+            ExpressionKind::Binary { left, operator, .. } if assignment(operator).is_some() => {
+                Some(left)
+            }
+            ExpressionKind::Unary {
+                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
+                operand,
+            }
             | ExpressionKind::Postfix { operand, .. } => Some(operand),
             _ => None,
         };
@@ -995,7 +1009,10 @@ impl BodyCheck<'_> {
             if self.views.accums.contains(root) {
                 return Err(err(target.span, accum_usage(root)));
             }
-            return Err(err(target.span, format!("#[kernel] parameter '{root}' cannot be modified")));
+            return Err(err(
+                target.span,
+                format!("#[kernel] parameter '{root}' cannot be modified"),
+            ));
         }
         match expr.kind.as_ref() {
             ExpressionKind::Identifier(id) if self.views.accums.contains(&id.name) => {
@@ -1028,9 +1045,12 @@ impl BodyCheck<'_> {
                         if field.name == "shape" {
                             return Ok(());
                         }
-                        let access = if kind == "Input" && field.name == "data" { "raw " } else { "" };
-                        let message =
-                            format!("#[kernel] cannot access {access}'.{}' on {kind} '{}'", field.name, id.name);
+                        let access =
+                            if kind == "Input" && field.name == "data" { "raw " } else { "" };
+                        let message = format!(
+                            "#[kernel] cannot access {access}'.{}' on {kind} '{}'",
+                            field.name, id.name
+                        );
                         return Err(err(field.span, message));
                     }
                 }
@@ -1043,13 +1063,17 @@ impl BodyCheck<'_> {
             }
             ExpressionKind::Reference { expression, .. } => {
                 if let Some(root) = self.protected_root(expression) {
-                    let message = format!("#[kernel] cannot take address of or borrow parameter '{root}'");
+                    let message =
+                        format!("#[kernel] cannot take address of or borrow parameter '{root}'");
                     return Err(err(expression.span, message));
                 }
             }
             ExpressionKind::Slice { object, .. } => {
                 if let Some(root) = self.protected_root(object) {
-                    return Err(err(object.span, format!("#[kernel] cannot slice protected parameter '{root}'")));
+                    return Err(err(
+                        object.span,
+                        format!("#[kernel] cannot slice protected parameter '{root}'"),
+                    ));
                 }
             }
             ExpressionKind::ForIn { binding, .. } => self.check_shadow(binding)?,
@@ -1098,8 +1122,9 @@ fn root_identifier_name(mut expr: &Expression) -> Option<&str> {
     loop {
         match expr.kind.as_ref() {
             ExpressionKind::Identifier(id) => return Some(id.name.as_str()),
-            ExpressionKind::FieldAccess { object, .. }
-            | ExpressionKind::Index { object, .. } => expr = object,
+            ExpressionKind::FieldAccess { object, .. } | ExpressionKind::Index { object, .. } => {
+                expr = object
+            }
             _ => return None,
         }
     }
@@ -1156,30 +1181,18 @@ fn block_write_flow(block: &Block, grid_param: &str, output: &str, mut written: 
         let step = stmt_write_flow(stmt, grid_param, output, written);
         returned_unwritten |= step.returned_unwritten;
         if !step.falls_through {
-            return WriteFlow {
-                written: step.written,
-                falls_through: false,
-                returned_unwritten,
-            };
+            return WriteFlow { written: step.written, falls_through: false, returned_unwritten };
         }
         written = step.written;
     }
-    WriteFlow {
-        written,
-        falls_through: true,
-        returned_unwritten,
-    }
+    WriteFlow { written, falls_through: true, returned_unwritten }
 }
 
 fn stmt_write_flow(stmt: &Statement, grid_param: &str, output: &str, written: bool) -> WriteFlow {
     match &stmt.kind {
         StatementKind::Return(val) => {
             let _ = val;
-            WriteFlow {
-                written,
-                falls_through: false,
-                returned_unwritten: !written,
-            }
+            WriteFlow { written, falls_through: false, returned_unwritten: !written }
         }
         StatementKind::Expression(expr) => expr_write_flow(expr, grid_param, output, written),
         // Loops, declarations, defer, etc. are not assumed to write `output`,
@@ -1194,14 +1207,11 @@ fn stmt_write_flow(stmt: &Statement, grid_param: &str, output: &str, written: bo
 
 fn expr_write_flow(expr: &Expression, grid_param: &str, output: &str, written: bool) -> WriteFlow {
     match expr.kind.as_ref() {
-        ExpressionKind::MethodCall {
-            receiver,
-            method,
-            arguments,
-        } if method.name == "set"
-            && arguments.len() == 2
-            && matches!(receiver.kind.as_ref(), ExpressionKind::Identifier(id) if id.name == output)
-            && matches!(arguments[0].kind.as_ref(), ExpressionKind::Identifier(k) if k.name == grid_param) =>
+        ExpressionKind::MethodCall { receiver, method, arguments }
+            if method.name == "set"
+                && arguments.len() == 2
+                && matches!(receiver.kind.as_ref(), ExpressionKind::Identifier(id) if id.name == output)
+                && matches!(arguments[0].kind.as_ref(), ExpressionKind::Identifier(k) if k.name == grid_param) =>
         {
             WriteFlow {
                 written: true,
@@ -1210,20 +1220,12 @@ fn expr_write_flow(expr: &Expression, grid_param: &str, output: &str, written: b
             }
         }
         ExpressionKind::Block(block) => block_write_flow(block, grid_param, output, written),
-        ExpressionKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
+        ExpressionKind::If { condition, then_branch, else_branch } => {
             let cond_ret = !written && expr_may_return(condition);
             let then_flow = block_write_flow(then_branch, grid_param, output, written);
             let else_flow = match else_branch {
                 Some(b) => block_write_flow(b, grid_param, output, written),
-                None => WriteFlow {
-                    written,
-                    falls_through: true,
-                    returned_unwritten: false,
-                },
+                None => WriteFlow { written, falls_through: true, returned_unwritten: false },
             };
             let falls_through = then_flow.falls_through || else_flow.falls_through;
             let both_written = (!then_flow.falls_through || then_flow.written)
@@ -1242,7 +1244,8 @@ fn expr_write_flow(expr: &Expression, grid_param: &str, output: &str, written: b
             let mut all_written = true;
             for arm in arms {
                 if let PatternKind::Range { start, end, .. } = &arm.pattern.kind {
-                    returned_unwritten |= !written && (expr_may_return(start) || expr_may_return(end));
+                    returned_unwritten |=
+                        !written && (expr_may_return(start) || expr_may_return(end));
                 }
                 if let Some(guard) = &arm.guard {
                     returned_unwritten |= !written && expr_may_return(guard);
@@ -1254,11 +1257,7 @@ fn expr_write_flow(expr: &Expression, grid_param: &str, output: &str, written: b
                     all_written &= arm_flow.written;
                 }
             }
-            WriteFlow {
-                written: falls_through && all_written,
-                falls_through,
-                returned_unwritten,
-            }
+            WriteFlow { written: falls_through && all_written, falls_through, returned_unwritten }
         }
         _ => WriteFlow {
             written,
@@ -1283,7 +1282,9 @@ impl<'e> Visit<'e> for MayReturn {
 
     fn expression(&mut self, expr: &'e Expression) {
         match expr.kind.as_ref() {
-            ExpressionKind::MacroCall { .. } | ExpressionKind::Asm { .. } | ExpressionKind::Lambda { .. } => {
+            ExpressionKind::MacroCall { .. }
+            | ExpressionKind::Asm { .. }
+            | ExpressionKind::Lambda { .. } => {
                 self.0 = true;
             }
             _ => walk_expression(self, expr),
@@ -1306,19 +1307,11 @@ fn generic_arg_types(generics: &Option<Generics>, base: Span) -> Option<Vec<Type
 }
 
 fn ident(name: impl Into<String>, span: Span) -> Identifier {
-    Identifier {
-        name: name.into(),
-        span,
-    }
+    Identifier { name: name.into(), span }
 }
 
 fn expr(kind: ExpressionKind, span: Span) -> Expression {
-    Expression {
-        kind: Box::new(kind),
-        span,
-        ty: TypeSlot::default(),
-        methods: Default::default(),
-    }
+    Expression { kind: Box::new(kind), span, ty: TypeSlot::default(), methods: Default::default() }
 }
 
 fn id_expr(name: &str, base: Span) -> Expression {
@@ -1337,18 +1330,12 @@ fn bool_expr(val: bool, base: Span) -> Expression {
 }
 
 fn prim_type(p: PrimitiveType, span: Span) -> Type {
-    Type {
-        kind: Box::new(TypeKind::Primitive(p)),
-        span,
-    }
+    Type { kind: Box::new(TypeKind::Primitive(p)), span }
 }
 
 fn named_type(name: &str, generics: Option<Vec<Type>>, span: Span) -> Type {
     Type {
-        kind: Box::new(TypeKind::Named(NamedType {
-            path: vec![ident(name, span)],
-            generics,
-        })),
+        kind: Box::new(TypeKind::Named(NamedType { path: vec![ident(name, span)], generics })),
         span,
     }
 }
@@ -1386,7 +1373,12 @@ fn array_type(elem: Type, size: i64, span: Span) -> Type {
     }
 }
 
-fn method_call(receiver: Expression, method: &str, arguments: Vec<Expression>, base: Span) -> Expression {
+fn method_call(
+    receiver: Expression,
+    method: &str,
+    arguments: Vec<Expression>,
+    base: Span,
+) -> Expression {
     let s = syn_span(base);
     expr(
         ExpressionKind::MethodCall {
@@ -1400,24 +1392,12 @@ fn method_call(receiver: Expression, method: &str, arguments: Vec<Expression>, b
 
 fn field_access(object: Expression, field: &str, base: Span) -> Expression {
     let s = syn_span(base);
-    expr(
-        ExpressionKind::FieldAccess {
-            object: Box::new(object),
-            field: ident(field, s),
-        },
-        s,
-    )
+    expr(ExpressionKind::FieldAccess { object: Box::new(object), field: ident(field, s) }, s)
 }
 
 fn index_expr(object: Expression, index: Expression, base: Span) -> Expression {
     let s = syn_span(base);
-    expr(
-        ExpressionKind::Index {
-            object: Box::new(object),
-            index: Box::new(index),
-        },
-        s,
-    )
+    expr(ExpressionKind::Index { object: Box::new(object), index: Box::new(index) }, s)
 }
 
 fn cast_expr(expression: Expression, target_type: Type, base: Span) -> Expression {
@@ -1433,39 +1413,23 @@ fn cast_expr(expression: Expression, target_type: Type, base: Span) -> Expressio
 
 fn addr_of(expression: Expression, base: Span) -> Expression {
     let s = syn_span(base);
-    expr(
-        ExpressionKind::Reference {
-            is_mutable: false,
-            expression: Box::new(expression),
-        },
-        s,
-    )
+    expr(ExpressionKind::Reference { is_mutable: false, expression: Box::new(expression) }, s)
 }
 
 fn binary(left: Expression, operator: BinaryOperator, right: Expression, base: Span) -> Expression {
-    let kind = ExpressionKind::Binary {
-        left: Box::new(left),
-        operator,
-        right: Box::new(right),
-    };
+    let kind = ExpressionKind::Binary { left: Box::new(left), operator, right: Box::new(right) };
     expr(kind, syn_span(base))
 }
 
 fn assign_stmt(left: Expression, right: Expression, base: Span) -> Statement {
     let value = binary(left, BinaryOperator::Assign, right, base);
-    Statement {
-        span: value.span,
-        kind: StatementKind::Expression(value),
-    }
+    Statement { span: value.span, kind: StatementKind::Expression(value) }
 }
 
 fn let_binding(name: &str, ty: Type, initializer: Option<Expression>, base: Span) -> LetStatement {
     let s = syn_span(base);
     LetStatement {
-        pattern: Pattern {
-            kind: PatternKind::Identifier(ident(name, s)),
-            span: s,
-        },
+        pattern: Pattern { kind: PatternKind::Identifier(ident(name, s)), span: s },
         type_annotation: Some(ty),
         initializer,
         is_mutable: true,
@@ -1476,21 +1440,20 @@ fn let_binding(name: &str, ty: Type, initializer: Option<Expression>, base: Span
 
 fn let_stmt(name: &str, ty: Type, initializer: Option<Expression>, base: Span) -> Statement {
     let binding = let_binding(name, ty, initializer, base);
-    Statement {
-        span: binding.pattern.span,
-        kind: StatementKind::Let(binding),
-    }
+    Statement { span: binding.pattern.span, kind: StatementKind::Let(binding) }
 }
 
 fn return_stmt(value: Expression, base: Span) -> Statement {
     let s = syn_span(base);
-    Statement {
-        kind: StatementKind::Return(Some(value)),
-        span: s,
-    }
+    Statement { kind: StatementKind::Return(Some(value)), span: s }
 }
 
-fn fn_call(name: &str, generic_args: Option<Vec<Type>>, arguments: Vec<Expression>, base: Span) -> Expression {
+fn fn_call(
+    name: &str,
+    generic_args: Option<Vec<Type>>,
+    arguments: Vec<Expression>,
+    base: Span,
+) -> Expression {
     let s = syn_span(base);
     let callee = match generic_args {
         Some(args) => expr(
@@ -1499,27 +1462,15 @@ fn fn_call(name: &str, generic_args: Option<Vec<Type>>, arguments: Vec<Expressio
         ),
         None => id_expr(name, base),
     };
-    expr(
-        ExpressionKind::Call {
-            function: Box::new(callee),
-            arguments,
-        },
-        s,
-    )
+    expr(ExpressionKind::Call { function: Box::new(callee), arguments }, s)
 }
 
 fn block(statements: Vec<Statement>, base: Span) -> Block {
-    Block {
-        statements,
-        span: syn_span(base),
-    }
+    Block { statements, span: syn_span(base) }
 }
 
 fn expr_stmt(e: Expression, base: Span) -> Statement {
-    Statement {
-        kind: StatementKind::Expression(e),
-        span: syn_span(base),
-    }
+    Statement { kind: StatementKind::Expression(e), span: syn_span(base) }
 }
 
 fn if_stmt(condition: Expression, then: Vec<Statement>, base: Span) -> Statement {
@@ -1567,10 +1518,7 @@ fn shape_check(a: &str, b: &str, rank: &Type, result_ty: Type, base: Span) -> St
         ],
         base,
     );
-    let differ = ExpressionKind::Unary {
-        operator: UnaryOperator::Not,
-        operand: Box::new(equal),
-    };
+    let differ = ExpressionKind::Unary { operator: UnaryOperator::Not, operand: Box::new(equal) };
     let mismatch = field_access(id_expr("KernelError", base), "ShapeMismatch", base);
     let fail = return_stmt(result_value(result_ty, "Err", mismatch, base), base);
     if_stmt(expr(differ, syn_span(base)), vec![fail], base)
@@ -1606,12 +1554,7 @@ fn lower_returned_element(spec: &mut KernelSpec, elem: Type) -> Item {
         parameters.push(param(&p.name, p.orig_type.clone(), base));
         arguments.push(id_expr(&p.name.name, base));
     }
-    let value = fn_call(
-        &value_name,
-        generic_arg_types(&spec.generics, base),
-        arguments,
-        base,
-    );
+    let value = fn_call(&value_name, generic_arg_types(&spec.generics, base), arguments, base);
     let store = method_call(
         id_expr(RESULT_NAME, base),
         "set",
@@ -1693,7 +1636,8 @@ fn dispatch_params(spec: &KernelSpec) -> (Vec<Parameter>, Vec<Expression>) {
             KernelParamKind::Input { elem, rank } => {
                 ref_type(tensor_type(elem, rank, base), false, syn_span(base))
             }
-            KernelParamKind::Output { elem, rank, .. } | KernelParamKind::Accum { elem, rank, .. } => {
+            KernelParamKind::Output { elem, rank, .. }
+            | KernelParamKind::Accum { elem, rank, .. } => {
                 ref_type(tensor_type(elem, rank, base), true, syn_span(base))
             }
             KernelParamKind::Uniform { ty } => ty.clone(),
@@ -1750,21 +1694,13 @@ fn emit_value_dispatcher(
         expression: Box::new(id_expr(RESULT_NAME, base)),
     };
     arguments.push(expr(out_ref, syn_span(base)));
-    let run = fn_call(
-        &run_name.name,
-        generic_arg_types(&spec.generics, base),
-        arguments,
-        base,
-    );
+    let run = fn_call(&run_name.name, generic_arg_types(&spec.generics, base), arguments, base);
     let run_ty = result_type(prim_type(PrimitiveType::I64, syn_span(base)), base);
     stmts.push(let_stmt(LAUNCH_NAME, run_ty, Some(run), base));
     let launch = |method| method_call(id_expr(LAUNCH_NAME, base), method, vec![], base);
     let error = result_value(result_ty(), "Err", launch("unwrap_err"), base);
     stmts.push(if_stmt(launch("is_err"), vec![return_stmt(error, base)], base));
-    let moved = expr(
-        ExpressionKind::Move(Box::new(id_expr(RESULT_NAME, base))),
-        syn_span(base),
-    );
+    let moved = expr(ExpressionKind::Move(Box::new(id_expr(RESULT_NAME, base))), syn_span(base));
     stmts.push(return_stmt(result_value(result_ty(), "Ok", moved, base), base));
 
     let body = block(stmts, base);
@@ -1776,10 +1712,7 @@ fn emit_value_dispatcher(
 /// leaves `<name>` as the only item that publishes the `#[kernel]` source. A
 /// backtrace names the file for the CPU worker.
 fn source_span(base: Span) -> Span {
-    Span {
-        end: base.start,
-        ..base
-    }
+    Span { end: base.start, ..base }
 }
 
 /// `<name>`: calls `try_<name>`, and on failure prints the kernel, the error and
@@ -1791,14 +1724,10 @@ fn emit_loud_wrapper(spec: &KernelSpec, try_name: &Identifier, elem: Option<&Typ
         None => prim_type(PrimitiveType::I64, syn_span(base)),
     };
     let (parameters, arguments) = dispatch_params(spec);
-    let call = fn_call(
-        &try_name.name,
-        generic_arg_types(&spec.generics, base),
-        arguments,
-        base,
-    );
+    let call = fn_call(&try_name.name, generic_arg_types(&spec.generics, base), arguments, base);
     let launch = |method| method_call(id_expr(LAUNCH_NAME, base), method, vec![], base);
-    let text = |s: &str| expr(ExpressionKind::Literal(Literal::String(s.to_string())), syn_span(base));
+    let text =
+        |s: &str| expr(ExpressionKind::Literal(Literal::String(s.to_string())), syn_span(base));
 
     let mut report = vec![expr_stmt(
         fn_call(
@@ -1930,7 +1859,11 @@ fn emit_kernel_items(
     let entry_call = fn_call(&body_name, g_args.clone(), entry_call_args, base);
     let entry_params = vec![
         param(&ident("__agk_a", syn_span(base)), args_ty(), base),
-        param(&ident("__agk_i", syn_span(base)), prim_type(PrimitiveType::I64, syn_span(base)), base),
+        param(
+            &ident("__agk_i", syn_span(base)),
+            prim_type(PrimitiveType::I64, syn_span(base)),
+            base,
+        ),
     ];
     let entry_item = spec.function(
         ident(&entry_name, syn_span(base)),
@@ -2000,23 +1933,24 @@ fn emit_kernel_items(
     ));
 
     // One entry of the buffer table that the launch and the aliasing check read.
-    let fill_slot = |stmts: &mut Vec<Statement>, table: &str, index: usize, p: &KernelParam, slot| {
-        let (is_out, full_ov) = match &p.kind {
-            KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
-            KernelParamKind::Accum { .. } => (true, false),
-            _ => (false, false),
+    let fill_slot =
+        |stmts: &mut Vec<Statement>, table: &str, index: usize, p: &KernelParam, slot| {
+            let (is_out, full_ov) = match &p.kind {
+                KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
+                KernelParamKind::Accum { .. } => (true, false),
+                _ => (false, false),
+            };
+            let buffer = method_call(id_expr(&p.name.name, base), "kernel_buf", vec![], base);
+            for (field, value) in [
+                ("buf", buffer),
+                ("slot", slot),
+                ("output", bool_expr(is_out, base)),
+                ("full_overwrite", bool_expr(full_ov, base)),
+            ] {
+                let entry = index_expr(id_expr(table, base), int_expr(index as i128, base), base);
+                stmts.push(assign_stmt(field_access(entry, field, base), value, base));
+            }
         };
-        let buffer = method_call(id_expr(&p.name.name, base), "kernel_buf", vec![], base);
-        for (field, value) in [
-            ("buf", buffer),
-            ("slot", slot),
-            ("output", bool_expr(is_out, base)),
-            ("full_overwrite", bool_expr(full_ov, base)),
-        ] {
-            let entry = index_expr(id_expr(table, base), int_expr(index as i128, base), base);
-            stmts.push(assign_stmt(field_access(entry, field, base), value, base));
-        }
-    };
 
     // ---- CPU branch ----
     let mut cpu_stmts: Vec<Statement> = Vec::new();
@@ -2128,7 +2062,8 @@ fn emit_kernel_items(
         let local = format!("__agk_view_{idx}");
         let op = || int_expr(*op as i128, base);
         let bound = |name: &str| id_expr(name, base);
-        let invocations = binary(bound("__agk_end"), BinaryOperator::Subtract, bound("__agk_start"), base);
+        let invocations =
+            binary(bound("__agk_end"), BinaryOperator::Subtract, bound("__agk_start"), base);
         let grid = field_access(bound("__agk_a"), "__agk_grid", base);
         let count = method_call(grid, "count", vec![], base);
         let own = method_call(view(), "worker_view", vec![invocations, count, op()], base);
@@ -2165,29 +2100,35 @@ fn emit_kernel_items(
                 lambda_param("__agk_end", i64_ty()),
             ],
             body: Block {
-                statements: [vec![
-                    let_stmt(
-                        "__agk_a",
-                        ptr_type(args_ty(), syn_span(base)),
-                        Some(cast_expr(
-                            id_expr("__agk_raw", base),
+                statements: [
+                    vec![
+                        let_stmt(
+                            "__agk_a",
                             ptr_type(args_ty(), syn_span(base)),
+                            Some(cast_expr(
+                                id_expr("__agk_raw", base),
+                                ptr_type(args_ty(), syn_span(base)),
+                                base,
+                            )),
                             base,
-                        )),
-                        base,
-                    ),
-                    let_stmt(
-                        "__agk_k",
-                        kernel_ty(),
-                        Some(method_call(
-                            field_access(id_expr("__agk_a", base), "__agk_grid", base),
-                            "at",
-                            vec![id_expr("__agk_start", base)],
+                        ),
+                        let_stmt(
+                            "__agk_k",
+                            kernel_ty(),
+                            Some(method_call(
+                                field_access(id_expr("__agk_a", base), "__agk_grid", base),
+                                "at",
+                                vec![id_expr("__agk_start", base)],
+                                base,
+                            )),
                             base,
-                        )),
-                        base,
-                    ),
-                ], worker_views, vec![loop_stmt], merges].concat(),
+                        ),
+                    ],
+                    worker_views,
+                    vec![loop_stmt],
+                    merges,
+                ]
+                .concat(),
                 span: syn_span(base),
             },
         },
@@ -2245,7 +2186,8 @@ fn emit_kernel_items(
     ));
     for (buf_idx, (param_idx, p)) in buffer_params.iter().enumerate() {
         let fname = param_field_name(*param_idx, &p.kind);
-        let data = field_access(field_access(id_expr("__agk_args", base), &fname, base), "data", base);
+        let data =
+            field_access(field_access(id_expr("__agk_args", base), &fname, base), "data", base);
         let slot = cast_expr(addr_of(data, base), void_ptr_ptr_ty(), base);
         fill_slot(&mut gpu_stmts, "__agk_bufs", buf_idx, p, slot);
     }
@@ -2269,7 +2211,10 @@ fn emit_kernel_items(
         ("args", cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base)),
         ("args_bytes", builtin("size", vec![MacroArg::Expression(args_type)])),
         ("count", id_expr("__agk_count", base)),
-        ("buffers", addr_of(index_expr(id_expr("__agk_bufs", base), int_expr(0, base), base), base)),
+        (
+            "buffers",
+            addr_of(index_expr(id_expr("__agk_bufs", base), int_expr(0, base), base), base),
+        ),
         ("buffer_count", int_expr(buf_count as i128, base)),
     ];
     for (field, value) in job_fields {

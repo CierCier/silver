@@ -54,12 +54,14 @@ fn audit_block(block: &ast::Block, declared: &HashSet<String>, out: &mut Vec<Unt
     block.for_each_expression(&mut |expression| audit_expression(expression, declared, out));
 }
 
-fn audit_expression(expression: &ast::Expression, declared: &HashSet<String>, out: &mut Vec<Untyped>) {
+fn audit_expression(
+    expression: &ast::Expression,
+    declared: &HashSet<String>,
+    out: &mut Vec<Untyped>,
+) {
     match expression.ty.get() {
-        None => out.push(Untyped {
-            span: expression.span,
-            kind: kind_name(&expression.kind).to_string(),
-        }),
+        None => out
+            .push(Untyped { span: expression.span, kind: kind_name(&expression.kind).to_string() }),
         Some(ty) if mentions_type_parameter(&ty, declared) => out.push(Untyped {
             span: expression.span,
             kind: format!(

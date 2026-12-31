@@ -4,7 +4,7 @@
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Copy, Default)]
 pub enum InitState {
     #[default]
-    Initialized,          // live
+    Initialized, // live
     Uninitialized,        // moved / never init
     PartiallyInitialized, // descendant uninit, sibling live (e.g. `x` after `move x.a`)
 }

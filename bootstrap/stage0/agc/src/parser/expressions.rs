@@ -1,7 +1,9 @@
 //! Expressions, by precedence climbing.
 
 use super::ParseError;
-use super::ast::{self, BinaryOperator as Op, Block, Expression, ExpressionKind as E, Statement, StatementKind};
+use super::ast::{
+    self, BinaryOperator as Op, Block, Expression, ExpressionKind as E, Statement, StatementKind,
+};
 use super::cursor::{Parser, expr, ident};
 use super::patterns::{MOVE_TUPLE, attach_tuple_binds, is_tuple_bind};
 use super::types::Grammar;
@@ -60,23 +62,10 @@ impl<'t> Parser<'t> {
             let (kind, end) = if self.eat(&Token::Colon) {
                 let other = Box::new(self.expression()?);
                 let end = other.span;
-                (
-                    E::Ternary {
-                        condition: left,
-                        then_expr: value,
-                        else_expr: other,
-                    },
-                    end,
-                )
+                (E::Ternary { condition: left, then_expr: value, else_expr: other }, end)
             } else {
                 let end = value.span;
-                (
-                    E::UnwrapOr {
-                        value: left,
-                        fallback: value,
-                    },
-                    end,
-                )
+                (E::UnwrapOr { value: left, fallback: value }, end)
             };
             return Ok(expr(kind, start.extend_to(&end)));
         }
@@ -158,10 +147,7 @@ impl<'t> Parser<'t> {
                 let value = self.nested(Self::unary)?;
                 let span = start.with_end(value.span.end);
                 return Ok(expr(
-                    E::Cast {
-                        expression: Box::new(value),
-                        target_type: Box::new(target_type),
-                    },
+                    E::Cast { expression: Box::new(value), target_type: Box::new(target_type) },
                     span,
                 ));
             }
@@ -194,9 +180,7 @@ impl<'t> Parser<'t> {
     }
 
     fn is_arrow(&self, index: usize) -> bool {
-        self.tokens
-            .get(index)
-            .is_some_and(|token| token.kind == Token::FatArrow)
+        self.tokens.get(index).is_some_and(|token| token.kind == Token::FatArrow)
     }
 
     fn postfix(&mut self) -> Result<Expression, ParseError> {
@@ -234,10 +218,7 @@ impl<'t> Parser<'t> {
                         let target_type = Box::new(target_type.clone());
                         expr(E::Cast { expression, target_type }, span)
                     } else {
-                        let kind = E::Call {
-                            function: Box::new(value),
-                            arguments,
-                        };
+                        let kind = E::Call { function: Box::new(value), arguments };
                         expr(kind, span)
                     }
                 }
@@ -254,11 +235,7 @@ impl<'t> Parser<'t> {
                             "expected ',' or ')' in method arguments",
                             "unterminated method call expression",
                         )?;
-                        E::MethodCall {
-                            receiver: object,
-                            method: name,
-                            arguments,
-                        }
+                        E::MethodCall { receiver: object, method: name, arguments }
                     } else {
                         E::FieldAccess { object, field: name }
                     };
@@ -275,10 +252,7 @@ impl<'t> Parser<'t> {
                         _ => ast::UnaryOperator::Decrement,
                     };
                     expr(
-                        E::Postfix {
-                            operator,
-                            operand: Box::new(value),
-                        },
+                        E::Postfix { operator, operand: Box::new(value) },
                         start.with_end(token.end),
                     )
                 }
@@ -306,22 +280,18 @@ impl<'t> Parser<'t> {
     }
 
     /// `[i]` or `[start:end:step]`, after the `[` at `open`.
-    fn index(&mut self, object: Expression, open: crate::lexer::Span) -> Result<Expression, ParseError> {
+    fn index(
+        &mut self,
+        object: Expression,
+        open: crate::lexer::Span,
+    ) -> Result<Expression, ParseError> {
         let span = object.span;
         let object = Box::new(object);
-        let first = if self.at(&Token::Colon) {
-            None
-        } else {
-            Some(Box::new(self.expression()?))
-        };
+        let first = if self.at(&Token::Colon) { None } else { Some(Box::new(self.expression()?)) };
         if !self.eat(&Token::Colon) {
             let message = "expected ']' in index expression";
             let (Some(index), true) = (first, self.eat(&Token::RightBracket)) else {
-                return if self.eof() {
-                    self.error_at(open, message)
-                } else {
-                    self.error(message)
-                };
+                return if self.eof() { self.error_at(open, message) } else { self.error(message) };
             };
             return Ok(expr(E::Index { object, index }, span.extend_to(&self.prev())));
         }
@@ -335,21 +305,9 @@ impl<'t> Parser<'t> {
         }
         if !self.eat(&Token::RightBracket) {
             let message = "expected ']' in slice expression";
-            return if self.eof() {
-                self.error_at(open, message)
-            } else {
-                self.error(message)
-            };
+            return if self.eof() { self.error_at(open, message) } else { self.error(message) };
         }
-        Ok(expr(
-            E::Slice {
-                object,
-                start: first,
-                end,
-                step,
-            },
-            span.extend_to(&self.prev()),
-        ))
+        Ok(expr(E::Slice { object, start: first, end, step }, span.extend_to(&self.prev())))
     }
 
     fn primary(&mut self) -> Result<Expression, ParseError> {
@@ -361,7 +319,11 @@ impl<'t> Parser<'t> {
         // From the opening token to the closer just read.
         let closed = |p: &Self| span.with_end(p.prev().end);
         match token {
-            Token::LeftParen if self.close_of(start).is_some_and(|close| self.is_arrow(close + 1)) => self.lambda(),
+            Token::LeftParen
+                if self.close_of(start).is_some_and(|close| self.is_arrow(close + 1)) =>
+            {
+                self.lambda()
+            }
             Token::Match => self.match_expression(),
             Token::LeftParen => {
                 self.pos += 1;
@@ -404,7 +366,10 @@ impl<'t> Parser<'t> {
                     }
                     _ => match token.keyword_name() {
                         Some(name) => name,
-                        None => return self.error("unsupported primary expression in bootstrap parser"),
+                        None => {
+                            return self
+                                .error("unsupported primary expression in bootstrap parser");
+                        }
                     },
                 };
                 if let Some(value) = self.type_expression() {
@@ -421,16 +386,13 @@ impl<'t> Parser<'t> {
         if self.eat(&Token::Dot) {
             let name = self.ident("expected field name in initializer")?;
             self.expect(&Token::Assign, "expected '=' in initializer field")?;
-            return Ok(ast::InitializerItem::Field {
-                name,
-                value: self.expression()?,
-            });
+            return Ok(ast::InitializerItem::Field { name, value: self.expression()? });
         }
         // `[i] = v` is designated; `[a, b]` is a tuple value.
         let designated = self.at(&Token::LeftBracket)
-            && self
-                .close_of(self.pos)
-                .is_some_and(|close| close + 1 < self.end && self.tokens[close + 1].kind == Token::Assign);
+            && self.close_of(self.pos).is_some_and(|close| {
+                close + 1 < self.end && self.tokens[close + 1].kind == Token::Assign
+            });
         if !designated {
             return Ok(ast::InitializerItem::Positional(self.expression()?));
         }
@@ -438,10 +400,7 @@ impl<'t> Parser<'t> {
         let index = self.expression()?;
         self.expect(&Token::RightBracket, "expected ']' in initializer index")?;
         self.expect(&Token::Assign, "expected '=' in initializer index")?;
-        Ok(ast::InitializerItem::Index {
-            index,
-            value: self.expression()?,
-        })
+        Ok(ast::InitializerItem::Index { index, value: self.expression()? })
     }
 
     /// `asm("code" ..., [inputs], ["clobbers"])`.
@@ -506,7 +465,9 @@ impl<'t> Parser<'t> {
             args = types.unwrap_or_default();
         }
         if self.eat(&Token::LeftParen) {
-            args.extend(self.list(&Token::RightParen, |p| p.expression().map(ast::MacroArg::Expression))?);
+            args.extend(
+                self.list(&Token::RightParen, |p| p.expression().map(ast::MacroArg::Expression))?,
+            );
             self.expect(&Token::RightParen, "expected ')' after macro arguments")?;
         }
         Ok(expr(E::MacroCall { name, args }, start.with_end(self.prev().end)))
@@ -525,13 +486,7 @@ impl<'t> Parser<'t> {
         }
         self.expect(&Token::RightBrace, "unterminated match expression")?;
         let span = start.with_end(self.prev().end);
-        Ok(expr(
-            E::Match {
-                expression: Box::new(scrutinee),
-                arms,
-            },
-            span,
-        ))
+        Ok(expr(E::Match { expression: Box::new(scrutinee), arms }, span))
     }
 
     fn match_arm(&mut self) -> Result<ast::MatchArm, ParseError> {
@@ -561,12 +516,7 @@ impl<'t> Parser<'t> {
         };
         let body = attach_tuple_binds(binds, body);
         let span = pattern.span.extend_to(&body.span);
-        Ok(ast::MatchArm {
-            pattern,
-            guard,
-            body,
-            span,
-        })
+        Ok(ast::MatchArm { pattern, guard, body, span })
     }
 
     /// `(T x, move y, &mut z) => body`.
@@ -576,7 +526,8 @@ impl<'t> Parser<'t> {
             return self.error("expected ')'");
         };
         self.pos += 1;
-        let parameters = self.within(close, |p| p.list(&Token::RightParen, Self::lambda_parameter))?;
+        let parameters =
+            self.within(close, |p| p.list(&Token::RightParen, Self::lambda_parameter))?;
         // Past `)` and `=>`.
         self.pos = close + 2;
         let body = if self.at(&Token::LeftBrace) {
@@ -584,10 +535,7 @@ impl<'t> Parser<'t> {
         } else {
             let value = self.expression()?;
             let span = value.span;
-            let statements = vec![Statement {
-                kind: StatementKind::Return(Some(value)),
-                span,
-            }];
+            let statements = vec![Statement { kind: StatementKind::Return(Some(value)), span }];
             Block { statements, span }
         };
         let span = open.extend_to(&body.span);
@@ -600,11 +548,7 @@ impl<'t> Parser<'t> {
         let mode = if self.eat(&Token::Move) {
             Mode::Move
         } else if self.eat(&Token::BitwiseAnd) {
-            if self.eat(&Token::Mut) {
-                Mode::Mutable
-            } else {
-                Mode::Shared
-            }
+            if self.eat(&Token::Mut) { Mode::Mutable } else { Mode::Shared }
         } else {
             Mode::Value
         };
@@ -615,7 +559,9 @@ impl<'t> Parser<'t> {
             .find(|&index| {
                 match self.tokens[index].kind {
                     Token::LeftParen | Token::LeftBracket | Token::Less => depth += 1,
-                    Token::RightParen | Token::RightBracket | Token::Greater => depth = depth.saturating_sub(1),
+                    Token::RightParen | Token::RightBracket | Token::Greater => {
+                        depth = depth.saturating_sub(1)
+                    }
                     Token::Comma => return depth == 0,
                     _ => {}
                 }
@@ -642,12 +588,7 @@ impl<'t> Parser<'t> {
         };
         self.pos = end;
         let span = start.extend_to(&name.span);
-        Ok(ast::LambdaParameter {
-            name,
-            type_annotation,
-            mode,
-            span,
-        })
+        Ok(ast::LambdaParameter { name, type_annotation, mode, span })
     }
 }
 
@@ -657,12 +598,5 @@ fn prefix(operator: ast::UnaryOperator) -> Box<dyn FnOnce(Box<Expression>) -> E>
 
 fn binary(left: Expression, operator: Op, right: Expression) -> Expression {
     let span = left.span.extend_to(&right.span);
-    expr(
-        E::Binary {
-            left: Box::new(left),
-            operator,
-            right: Box::new(right),
-        },
-        span,
-    )
+    expr(E::Binary { left: Box::new(left), operator, right: Box::new(right) }, span)
 }

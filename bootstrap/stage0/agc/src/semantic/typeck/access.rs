@@ -12,7 +12,12 @@ impl TypeChecker {
         }
     }
 
-    pub(super) fn check_index(&mut self, expr: &ast::Expression, object: &ast::Expression, index: &ast::Expression) -> Type {
+    pub(super) fn check_index(
+        &mut self,
+        expr: &ast::Expression,
+        object: &ast::Expression,
+        index: &ast::Expression,
+    ) -> Type {
         let object_ty = self.check_expr(object, None);
         let index_ty = self.check_expr(index, None);
         // One reference is looked through, as is `&[T; N]` for its array.
@@ -77,7 +82,9 @@ impl TypeChecker {
                 ) {
                     self.record_indexed_element(expr.span, &object_ty, &element);
                     element
-                } else if let Some(element) = self.index_through_bound(&object_ty, index, MethodSite::of(expr, expr.span)) {
+                } else if let Some(element) =
+                    self.index_through_bound(&object_ty, index, MethodSite::of(expr, expr.span))
+                {
                     element
                 } else {
                     self.error(
@@ -100,7 +107,9 @@ impl TypeChecker {
         let object_ty = self.check_expr(object, None);
         // `__slice_get` takes a start and an end, then the step if written.
         let mut bounds = Vec::new();
-        for (bound, what) in [(start, "slice start index"), (end, "slice end index"), (step, "slice step")] {
+        for (bound, what) in
+            [(start, "slice start index"), (end, "slice end index"), (step, "slice step")]
+        {
             if let Some(bound) = bound {
                 let ty = self.check_expr(bound, Some(&I64));
                 self.require_integer(&ty, what, bound.span);
@@ -142,7 +151,11 @@ impl TypeChecker {
                 reject_builtin_step(self, step);
                 if matches!(
                     expected,
-                    Some(Type::Primitive(ast::PrimitiveType::Str) | Type::Pointer { .. } | Type::Reference { .. })
+                    Some(
+                        Type::Primitive(ast::PrimitiveType::Str)
+                            | Type::Pointer { .. }
+                            | Type::Reference { .. }
+                    )
                 ) {
                     Type::Primitive(ast::PrimitiveType::Str)
                 } else {
@@ -195,10 +208,7 @@ impl TypeChecker {
     fn type_param_has_numeric_bound(&self, param: &str) -> bool {
         self.current_bounds.get(param).is_some_and(|bounds| {
             bounds.iter().any(|bound| {
-                matches!(
-                    bound.trait_name.as_str(),
-                    "Numeric" | "Integer" | "SignedInteger"
-                )
+                matches!(bound.trait_name.as_str(), "Numeric" | "Integer" | "SignedInteger")
             })
         })
     }
@@ -217,15 +227,16 @@ impl TypeChecker {
                     if self.current_type_params.contains(&ident.name)
                         && !self.is_local_binding(&ident.name) =>
                 {
-                    let param_ty = Type::Named {
-                        path: vec![ident.name.clone()],
-                        generics: Vec::new(),
-                    };
+                    let param_ty =
+                        Type::Named { path: vec![ident.name.clone()], generics: Vec::new() };
                     set_expression_type(object, param_ty.clone());
                     if self.type_param_has_numeric_bound(&ident.name) {
                         return param_ty;
                     }
-                    self.error(msg::numeric_bound_needs_trait(&ident.name, &field.name), field.span);
+                    self.error(
+                        msg::numeric_bound_needs_trait(&ident.name, &field.name),
+                        field.span,
+                    );
                     return Type::Unknown;
                 }
                 ast::ExpressionKind::TypeName(ty) => {
@@ -258,7 +269,10 @@ impl TypeChecker {
         if matches!(field.name.as_str(), "min" | "max")
             && Self::is_numeric_bound_primitive(object_ty.strip_refs())
         {
-            self.error(msg::numeric_bound_on_value(&field.name, object_ty.strip_refs()), field.span);
+            self.error(
+                msg::numeric_bound_on_value(&field.name, object_ty.strip_refs()),
+                field.span,
+            );
             return Type::Unknown;
         }
         if !matches!(
@@ -281,7 +295,9 @@ impl TypeChecker {
             let named = match object.kind.as_ref() {
                 ast::ExpressionKind::Identifier(ident) => Some(&ident.name),
                 ast::ExpressionKind::TypeName(ty) => match ty.kind.as_ref() {
-                    ast::TypeKind::Named(named) if named.path.len() == 1 => Some(&named.path[0].name),
+                    ast::TypeKind::Named(named) if named.path.len() == 1 => {
+                        Some(&named.path[0].name)
+                    }
                     _ => None,
                 },
                 _ => None,

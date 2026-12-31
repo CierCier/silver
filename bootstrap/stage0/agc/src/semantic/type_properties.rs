@@ -41,10 +41,10 @@ impl TypePropertiesContext {
     /// whose field key does not parse stays unknown.
     pub fn insert_module_exports(&mut self, modules: &[crate::module_artifact::ModuleArtifact]) {
         use crate::module_artifact::ExportKind;
-        let parse = |key: &String| {
-            crate::types::Type::from_canonical_key(key).ok().map(|ty| ty.to_ast())
-        };
-        for export in modules.iter().flat_map(crate::module_artifact::ModuleArtifact::link_exports) {
+        let parse =
+            |key: &String| crate::types::Type::from_canonical_key(key).ok().map(|ty| ty.to_ast());
+        for export in modules.iter().flat_map(crate::module_artifact::ModuleArtifact::link_exports)
+        {
             match export.kind {
                 ExportKind::Struct => {
                     let fields: Option<Vec<_>> =
@@ -113,11 +113,7 @@ impl TypePropertiesContext {
         Some(
             fields
                 .iter()
-                .map(|field| {
-                    crate::types::Type::from_ast(field)
-                        .substitute(&mapping)
-                        .to_ast()
-                })
+                .map(|field| crate::types::Type::from_ast(field).substitute(&mapping).to_ast())
                 .collect(),
         )
     }
@@ -199,10 +195,7 @@ pub fn needs_drop(ty: &ast::Type) -> bool {
 
 /// Pair query without context.
 pub fn properties_for(ty: &ast::Type) -> TypeProperties {
-    TypeProperties {
-        is_copy: is_copy(ty),
-        needs_drop: needs_drop(ty),
-    }
+    TypeProperties { is_copy: is_copy(ty), needs_drop: needs_drop(ty) }
 }
 
 // Context-aware queries — recursion enabled when name in `ctx.struct_fields`.
@@ -218,10 +211,7 @@ pub fn needs_drop_with(ty: &ast::Type, ctx: &TypePropertiesContext) -> bool {
 }
 
 pub fn properties_for_with(ty: &ast::Type, ctx: &TypePropertiesContext) -> TypeProperties {
-    TypeProperties {
-        is_copy: is_copy_with(ty, ctx),
-        needs_drop: needs_drop_with(ty, ctx),
-    }
+    TypeProperties { is_copy: is_copy_with(ty, ctx), needs_drop: needs_drop_with(ty, ctx) }
 }
 
 fn is_copy_inner(

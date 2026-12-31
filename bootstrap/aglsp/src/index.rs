@@ -4,8 +4,8 @@
 //! a [`Role`] for `resolve` to bind with the checker's facts.
 
 use agc::lexer::Span;
-use agc::sync_sugar::locked_name;
 use agc::parser::ast::{self, ExpressionKind, ItemKind, PatternKind, StatementKind, TypeKind};
+use agc::sync_sugar::locked_name;
 use rustc_hash::FxHashMap;
 
 use crate::text::{Bytes, Text};
@@ -78,22 +78,38 @@ pub enum Role {
     /// A use of a local, parameter or type parameter of this file.
     Local(usize),
     /// A free name in an expression. `call` is the call it is the callee of.
-    Value { call: Option<Bytes> },
+    Value {
+        call: Option<Bytes>,
+    },
     Type,
     Macro,
     /// `receiver.name`. `call` is the whole method call.
-    Member { receiver: Bytes, call: Option<Bytes> },
+    Member {
+        receiver: Bytes,
+        call: Option<Bytes>,
+    },
     /// `Type.name` or `Type::name`.
     /// `arguments` are those written after the type.
-    StaticMember { owner: String, arguments: Vec<Bytes>, call: Option<Bytes> },
+    StaticMember {
+        owner: String,
+        arguments: Vec<Bytes>,
+        call: Option<Bytes>,
+    },
     /// `.name = value` in the literal at `literal`.
-    LiteralField { literal: Bytes, owner: Option<String> },
+    LiteralField {
+        literal: Bytes,
+        owner: Option<String>,
+    },
     /// A variant named without its enum, matched against `scrutinee`.
-    Variant { scrutinee: Bytes },
+    Variant {
+        scrutinee: Bytes,
+    },
     /// Segment of the import with this index.
     Module(usize),
     /// A name the import with this index selects. `alias` is its local name.
-    Imported { import: usize },
+    Imported {
+        import: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -212,7 +228,9 @@ impl FileIndex {
 /// whose methods are those of their slice view.
 fn container_name(ty: &ast::Type) -> String {
     match ty.kind.as_ref() {
-        TypeKind::Named(named) => named.path.last().map(|name| name.name.clone()).unwrap_or_default(),
+        TypeKind::Named(named) => {
+            named.path.last().map(|name| name.name.clone()).unwrap_or_default()
+        }
         TypeKind::Generic(generic) => generic.name.name.clone(),
         TypeKind::Reference(reference) => container_name(&reference.inner),
         TypeKind::Pointer(pointer) => container_name(&pointer.inner),
@@ -286,7 +304,13 @@ impl Walker<'_> {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    fn decl(&mut self, name: &ast::Identifier, kind: DeclKind, span: Bytes, signature: String) -> usize {
+    fn decl(
+        &mut self,
+        name: &ast::Identifier,
+        kind: DeclKind,
+        span: Bytes,
+        signature: String,
+    ) -> usize {
         let decl = self.index.decls.len();
         self.index.decls.push(Decl {
             name: name.name.clone(),
@@ -336,7 +360,13 @@ impl Walker<'_> {
     }
 
     /// Declares a local visible from `from` to the end of the current scope.
-    fn local(&mut self, name: &ast::Identifier, kind: DeclKind, from: usize, ty: Option<&ast::Type>) -> usize {
+    fn local(
+        &mut self,
+        name: &ast::Identifier,
+        kind: DeclKind,
+        from: usize,
+        ty: Option<&ast::Type>,
+    ) -> usize {
         let type_text = ty.map(|ty| self.written(ty.span));
         let signature = match (&type_text, kind) {
             (_, DeclKind::TypeParameter) => name.name.clone(),
@@ -415,8 +445,7 @@ impl Walker<'_> {
             ItemKind::GlobalVariable(variable) => {
                 let kind = if variable.is_mutable { DeclKind::Global } else { DeclKind::Constant };
                 let decl = self.decl(&variable.name, kind, span, self.signature(start, end));
-                self.index.decls[decl].type_text =
-                    Some(self.written(variable.var_type.span));
+                self.index.decls[decl].type_text = Some(self.written(variable.var_type.span));
                 self.ty(&variable.var_type);
                 if let Some(value) = &variable.initializer {
                     self.expression(value);
@@ -444,10 +473,8 @@ impl Walker<'_> {
                     match &variant.data {
                         ast::EnumVariantData::Unit => {}
                         ast::EnumVariantData::Tuple(types) => {
-                            self.index.decls[decl].parameters = types
-                                .iter()
-                                .map(|ty| self.written(ty.span))
-                                .collect();
+                            self.index.decls[decl].parameters =
+                                types.iter().map(|ty| self.written(ty.span)).collect();
                             types.iter().for_each(|ty| self.ty(ty));
                         }
                         ast::EnumVariantData::Struct(fields) => {
@@ -475,7 +502,8 @@ impl Walker<'_> {
                     let to = parameters
                         .last()
                         .map_or(function.name.span.end, |parameter| parameter.span.end);
-                    let to = self.text.slice((to, end)).find(')').map_or(to, |close| to + close + 1);
+                    let to =
+                        self.text.slice((to, end)).find(')').map_or(to, |close| to + close + 1);
                     self.extern_function(function, (from, to));
                 }
                 for variable in &block.variables {
@@ -494,7 +522,10 @@ impl Walker<'_> {
         }
         if first_decl < self.index.decls.len()
             && self.index.decls[first_decl].container.is_none()
-            && !matches!(item.kind, ItemKind::CfgIf(_) | ItemKind::Impl(_) | ItemKind::ExternBlock(_))
+            && !matches!(
+                item.kind,
+                ItemKind::CfgIf(_) | ItemKind::Impl(_) | ItemKind::ExternBlock(_)
+            )
         {
             let doc = self.doc(item.span.start);
             let is_private = item.visibility == ast::Visibility::Private;
@@ -522,10 +553,7 @@ impl Walker<'_> {
             let after_name = function.name.span.end;
             let header_end = function.body.span.start.max(after_name);
             let slice = self.text.slice((after_name, header_end));
-            slice
-                .find('(')
-                .map(|open| slice[..open].trim().to_string())
-                .unwrap_or_default()
+            slice.find('(').map(|open| slice[..open].trim().to_string()).unwrap_or_default()
         } else {
             String::new()
         };
@@ -535,37 +563,33 @@ impl Walker<'_> {
         host_params.push("&Device dev".to_string());
         host_param_names.push("dev".to_string());
         for parameter in function.parameters.iter().skip(1) {
-            let param_text = if let Some(args) = named_generic_args(&parameter.param_type, "Input", 2) {
-                format!(
-                    "&Tensor<{}, {}> {}",
-                    self.written(args[0].span),
-                    self.written(args[1].span),
-                    parameter.name.name
-                )
-            } else if let Some(args) = named_generic_args(&parameter.param_type, "Output", 2)
-                .or_else(|| named_generic_args(&parameter.param_type, "Accum", 2))
-            {
-                format!(
-                    "&mut Tensor<{}, {}> {}",
-                    self.written(args[0].span),
-                    self.written(args[1].span),
-                    parameter.name.name
-                )
-            } else {
-                format!(
-                    "{} {}",
-                    self.written(parameter.param_type.span),
-                    parameter.name.name
-                )
-            };
+            let param_text =
+                if let Some(args) = named_generic_args(&parameter.param_type, "Input", 2) {
+                    format!(
+                        "&Tensor<{}, {}> {}",
+                        self.written(args[0].span),
+                        self.written(args[1].span),
+                        parameter.name.name
+                    )
+                } else if let Some(args) = named_generic_args(&parameter.param_type, "Output", 2)
+                    .or_else(|| named_generic_args(&parameter.param_type, "Accum", 2))
+                {
+                    format!(
+                        "&mut Tensor<{}, {}> {}",
+                        self.written(args[0].span),
+                        self.written(args[1].span),
+                        parameter.name.name
+                    )
+                } else {
+                    format!("{} {}", self.written(parameter.param_type.span), parameter.name.name)
+                };
             host_params.push(param_text);
             host_param_names.push(parameter.name.name.clone());
         }
 
-        let returns_elem = function
-            .return_type
-            .as_ref()
-            .filter(|ret| !matches!(ret.kind.as_ref(), TypeKind::Primitive(ast::PrimitiveType::Void)));
+        let returns_elem = function.return_type.as_ref().filter(|ret| {
+            !matches!(ret.kind.as_ref(), TypeKind::Primitive(ast::PrimitiveType::Void))
+        });
         let (loud_ret, try_ret) = match returns_elem {
             Some(elem) => {
                 let tensor = format!("Tensor<{}, {rank_text}>", self.written(elem.span));
@@ -670,7 +694,13 @@ impl Walker<'_> {
     }
 
     /// An associated type, which the members after it can name.
-    fn associated_type(&mut self, name: &ast::Identifier, span: Span, container: &str, trait_name: Option<&str>) {
+    fn associated_type(
+        &mut self,
+        name: &ast::Identifier,
+        span: Span,
+        container: &str,
+        trait_name: Option<&str>,
+    ) {
         let decl = self.decl(name, DeclKind::TypeAlias, bytes(span), self.written(span));
         self.member(decl, container, trait_name, span.start);
         self.bind(&name.name, decl);
@@ -754,7 +784,9 @@ impl Walker<'_> {
         let arguments = match ty.kind.as_ref() {
             TypeKind::Named(named) => named.generics.as_deref().unwrap_or_default(),
             TypeKind::Generic(generic) => &generic.args,
-            TypeKind::Reference(reference) => return self.implicit_parameters(&reference.inner, names),
+            TypeKind::Reference(reference) => {
+                return self.implicit_parameters(&reference.inner, names);
+            }
             TypeKind::Pointer(pointer) => return self.implicit_parameters(&pointer.inner, names),
             _ => return,
         };
@@ -816,7 +848,8 @@ impl Walker<'_> {
     }
 
     fn extern_variable(&mut self, variable: &ast::ExternVariableItem, span: Bytes) {
-        let decl = self.decl(&variable.name, DeclKind::Global, span, self.signature(span.0, span.1));
+        let decl =
+            self.decl(&variable.name, DeclKind::Global, span, self.signature(span.0, span.1));
         self.index.decls[decl].type_text = Some(self.written(variable.var_type.span));
         self.ty(&variable.var_type);
     }
@@ -832,10 +865,8 @@ impl Walker<'_> {
     ) {
         let receiver = parameters.first().is_some_and(|parameter| parameter.name.name == "self");
         let explicit = &parameters[usize::from(receiver)..];
-        let written: Vec<String> = explicit
-            .iter()
-            .map(|parameter| self.written(parameter.span))
-            .collect();
+        let written: Vec<String> =
+            explicit.iter().map(|parameter| self.written(parameter.span)).collect();
         let record = &mut self.index.decls[decl];
         record.has_receiver = receiver;
         record.parameters = written;
@@ -977,8 +1008,7 @@ impl Walker<'_> {
                 }
                 return;
             }
-            let decl =
-                self.local(name, DeclKind::Local, from, binding.type_annotation.as_ref());
+            let decl = self.local(name, DeclKind::Local, from, binding.type_annotation.as_ref());
             self.index.decls[decl].is_constant = !binding.is_mutable;
             self.index.decls[decl].initializer =
                 binding.initializer.as_ref().map(|value| bytes(value.span));
@@ -1006,10 +1036,8 @@ impl Walker<'_> {
                 self.type_path(path);
                 let owner = path.last().map(|name| name.name.clone());
                 for field in fields {
-                    let role = Role::LiteralField {
-                        literal: bytes(pattern.span),
-                        owner: owner.clone(),
-                    };
+                    let role =
+                        Role::LiteralField { literal: bytes(pattern.span), owner: owner.clone() };
                     self.name(field.name.span, &field.name.name, role);
                     match &field.pattern {
                         Some(pattern) => self.pattern(pattern, from, None),
@@ -1022,13 +1050,11 @@ impl Walker<'_> {
             PatternKind::Enum { path, variant, data } => {
                 self.type_path(path);
                 let role = match (path.last(), scrutinee) {
-                    (Some(owner), _) => {
-                        Role::StaticMember {
-                            owner: owner.name.clone(),
-                            arguments: Vec::new(),
-                            call: None,
-                        }
-                    }
+                    (Some(owner), _) => Role::StaticMember {
+                        owner: owner.name.clone(),
+                        arguments: Vec::new(),
+                        call: None,
+                    },
                     (None, Some(scrutinee)) => Role::Variant { scrutinee },
                     (None, None) => Role::Value { call: None },
                 };
@@ -1041,7 +1067,11 @@ impl Walker<'_> {
                 self.conditional(start);
                 self.conditional(end);
             }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::NegativeInteger(_) | PatternKind::Nan | PatternKind::Inf { .. } => {}
+            PatternKind::Literal(_)
+            | PatternKind::Wildcard
+            | PatternKind::NegativeInteger(_)
+            | PatternKind::Nan
+            | PatternKind::Inf { .. } => {}
         }
     }
 
@@ -1102,9 +1132,7 @@ impl Walker<'_> {
                         self.call(span, name, arguments);
                     }
                     // `f<T>(x)` reads as a type until it is resolved.
-                    ExpressionKind::TypeName(ty)
-                        if matches!(ty.kind.as_ref(), TypeKind::Named(named) if named.path.len() == 1) =>
-                    {
+                    ExpressionKind::TypeName(ty) if matches!(ty.kind.as_ref(), TypeKind::Named(named) if named.path.len() == 1) => {
                         if let TypeKind::Named(named) = ty.kind.as_ref() {
                             let name = &named.path[0];
                             self.value(name, Role::Value { call: Some(span) });

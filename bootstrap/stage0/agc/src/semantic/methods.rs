@@ -11,7 +11,9 @@ use crate::lexer::Span;
 use crate::mangling;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
-use crate::semantic::monomorph::{instance_declaration, mangle_name, settle_late_calls, type_param_names};
+use crate::semantic::monomorph::{
+    instance_declaration, mangle_name, settle_late_calls, type_param_names,
+};
 use crate::semantic::typeck::TypeChecker;
 use crate::types::Type;
 
@@ -20,7 +22,8 @@ use crate::types::Type;
 /// file. Two impls can differ in their bounds alone.
 pub(crate) fn method_declaration(impl_item: &ast::ImplItem, method: &ast::ImplFunction) -> String {
     let key = |ty: &ast::Type| Type::from_ast(ty).canonical_key();
-    let params: Vec<String> = method.parameters.iter().map(|param| key(&param.param_type)).collect();
+    let params: Vec<String> =
+        method.parameters.iter().map(|param| key(&param.param_type)).collect();
     format!(
         "impl{} {} for {}: {}{}({}) -> {}",
         generics_key(impl_item.generics.as_ref()),
@@ -37,7 +40,9 @@ fn trait_key(trait_ref: &ast::TraitRef) -> String {
     let key = |ty: &ast::Type| Type::from_ast(ty).canonical_key();
     let path: Vec<&str> = trait_ref.path.iter().map(|segment| segment.name.as_str()).collect();
     let mut arguments: Vec<String> = trait_ref.generics.iter().flatten().map(key).collect();
-    arguments.extend(trait_ref.assoc_bindings.iter().map(|(name, ty)| format!("{} = {}", name.name, key(ty))));
+    arguments.extend(
+        trait_ref.assoc_bindings.iter().map(|(name, ty)| format!("{} = {}", name.name, key(ty))),
+    );
     format!("{}<{}>", path.join("."), arguments.join(", "))
 }
 
@@ -55,7 +60,11 @@ fn generics_key(generics: Option<&ast::Generics>) -> String {
     }
     for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
         if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
-            parts.push(format!("where {}{}", Type::from_ast(bounded_type).canonical_key(), bounds_key(bounds)));
+            parts.push(format!(
+                "where {}{}",
+                Type::from_ast(bounded_type).canonical_key(),
+                bounds_key(bounds)
+            ));
         }
     }
     format!("<{}>", parts.join(", "))
@@ -76,17 +85,26 @@ pub(crate) fn hidden_params(program: &ast::Program, modules: &[ModuleArtifact]) 
     let exported = exports.filter(|export| export.is_type()).map(|export| &export.name);
     let types: HashSet<&String> = declared.chain(exported).collect();
     let mut errors = Vec::new();
-    let mut check = |owner: &str, outer: &[String], method: &str, generics: Option<&ast::Generics>| {
-        for param in param_names(generics).filter(|param| outer.contains(&param.name)) {
-            let message = msg::hidden_generic_parameter(&param.name, method, owner);
-            errors.push(Diagnostic::error(param.span, message));
-        }
-    };
+    let mut check =
+        |owner: &str, outer: &[String], method: &str, generics: Option<&ast::Generics>| {
+            for param in param_names(generics).filter(|param| outer.contains(&param.name)) {
+                let message = msg::hidden_generic_parameter(&param.name, method, owner);
+                errors.push(Diagnostic::error(param.span, message));
+            }
+        };
     for item in &program.items {
         match &item.kind {
             ast::ItemKind::Impl(impl_item) => {
-                let mut outer: Vec<_> = param_names(impl_item.generics.as_ref()).map(|param| param.name.clone()).collect();
-                outer.extend(impl_item.implicit_type_params.iter().filter(|name| !types.contains(name)).cloned());
+                let mut outer: Vec<_> = param_names(impl_item.generics.as_ref())
+                    .map(|param| param.name.clone())
+                    .collect();
+                outer.extend(
+                    impl_item
+                        .implicit_type_params
+                        .iter()
+                        .filter(|name| !types.contains(name))
+                        .cloned(),
+                );
                 for member in &impl_item.items {
                     if let ast::ImplItemKind::Function(method) = member {
                         check("impl", &outer, &method.name.name, method.generics.as_ref());
@@ -94,7 +112,9 @@ pub(crate) fn hidden_params(program: &ast::Program, modules: &[ModuleArtifact]) 
                 }
             }
             ast::ItemKind::Trait(trait_item) => {
-                let outer: Vec<_> = param_names(trait_item.generics.as_ref()).map(|param| param.name.clone()).collect();
+                let outer: Vec<_> = param_names(trait_item.generics.as_ref())
+                    .map(|param| param.name.clone())
+                    .collect();
                 for member in &trait_item.items {
                     if let ast::TraitItemKind::Function(method) = member {
                         check("trait", &outer, &method.name.name, method.generics.as_ref());
@@ -117,7 +137,10 @@ fn param_names(generics: Option<&ast::Generics>) -> impl Iterator<Item = &ast::I
 
 /// The type parameters that a call of `method` binds: those of the impl, then
 /// the method's own.
-pub(crate) fn method_type_params(impl_item: &ast::ImplItem, method: &ast::ImplFunction) -> Vec<String> {
+pub(crate) fn method_type_params(
+    impl_item: &ast::ImplItem,
+    method: &ast::ImplFunction,
+) -> Vec<String> {
     let mut params = type_param_names(impl_item.generics.as_ref());
     if params.is_empty() {
         params = impl_item.implicit_type_params.clone();
@@ -156,9 +179,19 @@ impl<'a> MethodInstance<'a> {
             return method.name.name.clone();
         }
         let params = method_type_params(self.impl_item, method);
-        let args: Vec<String> = params.iter().filter_map(|param| self.mapping.get(param)).map(Type::canonical_key).collect();
+        let args: Vec<String> = params
+            .iter()
+            .filter_map(|param| self.mapping.get(param))
+            .map(Type::canonical_key)
+            .collect();
         let (params, return_type) = self.parameter_keys();
-        mangling::generic_instance_symbol(&method.name.name, &args, &params, return_type.as_deref(), method.is_variadic)
+        mangling::generic_instance_symbol(
+            &method.name.name,
+            &args,
+            &params,
+            return_type.as_deref(),
+            method.is_variadic,
+        )
     }
 
     /// The symbol that code generation gives the instance.
@@ -172,7 +205,14 @@ impl<'a> MethodInstance<'a> {
         let is_variadic = self.method.is_variadic || declared.iter().any(|param| param.is_variadic);
         let (owner, name) = (owner_name(&self.owner()), self.name());
         let declaration = self.declaration();
-        mangling::method_symbol(&owner, &name, &params, return_type.as_deref(), is_variadic, declaration.as_deref())
+        mangling::method_symbol(
+            &owner,
+            &name,
+            &params,
+            return_type.as_deref(),
+            is_variadic,
+            declaration.as_deref(),
+        )
     }
 
     /// The declaration with the type parameters or owning trait, if this is not
@@ -190,18 +230,21 @@ impl<'a> MethodInstance<'a> {
     pub(crate) fn signature(&self) -> Type {
         let owner = self.owner();
         let concrete = |ty: &ast::Type| {
-            Type::from_ast(ty).substitute(&self.mapping).rewrite(&mut |part| {
-                (part.bare_name() == Some("Self")).then(|| owner.clone())
-            })
+            Type::from_ast(ty)
+                .substitute(&self.mapping)
+                .rewrite(&mut |part| (part.bare_name() == Some("Self")).then(|| owner.clone()))
         };
-        let params = self.method.parameters.iter().map(|param| concrete(&param.param_type)).collect();
+        let params =
+            self.method.parameters.iter().map(|param| concrete(&param.param_type)).collect();
         let return_type = Box::new(self.method.return_type.as_ref().map_or(Type::Unit, concrete));
         Type::from_ast(&Type::Function { params, return_type }.to_ast())
     }
 
     fn parameter_keys(&self) -> (Vec<String>, Option<String>) {
-        let concrete = |ty: &ast::Type| Type::from_ast(ty).substitute(&self.mapping).canonical_key();
-        let params = self.method.parameters.iter().map(|param| concrete(&param.param_type)).collect();
+        let concrete =
+            |ty: &ast::Type| Type::from_ast(ty).substitute(&self.mapping).canonical_key();
+        let params =
+            self.method.parameters.iter().map(|param| concrete(&param.param_type)).collect();
         (params, self.method.return_type.as_ref().map(concrete))
     }
 }
@@ -240,13 +283,18 @@ impl ImplTemplate {
         Self { impl_item: header, methods: methods.collect() }
     }
 
-    pub(crate) fn instance(&self, method: usize, mapping: HashMap<String, Type>) -> MethodInstance<'_> {
+    pub(crate) fn instance(
+        &self,
+        method: usize,
+        mapping: HashMap<String, Type>,
+    ) -> MethodInstance<'_> {
         MethodInstance::new(&self.impl_item, &self.methods[method], mapping)
     }
 }
 
 fn cast_text(cast: &ast::ImplCast) -> String {
-    let from: Vec<String> = cast.parameters.iter().map(|param| Type::from_ast(&param.param_type).to_string()).collect();
+    let from: Vec<String> =
+        cast.parameters.iter().map(|param| Type::from_ast(&param.param_type).to_string()).collect();
     format!("cast {}({})", Type::from_ast(&cast.target_type), from.join(", "))
 }
 
@@ -304,8 +352,13 @@ impl MethodTemplates {
     ) -> Option<(&Rc<ImplTemplate>, usize, HashMap<String, Type>)> {
         let (template, index) = self.methods.get(&method.declaration)?;
         let params = method_type_params(&template.impl_item, &template.methods[*index]);
-        (params.len() == method.type_arguments.len())
-            .then(|| (template, *index, params.into_iter().zip(method.type_arguments.iter().cloned()).collect()))
+        (params.len() == method.type_arguments.len()).then(|| {
+            (
+                template,
+                *index,
+                params.into_iter().zip(method.type_arguments.iter().cloned()).collect(),
+            )
+        })
     }
 
     pub(crate) fn instance(&self, method: &ast::DeclaredMethod) -> Option<MethodInstance<'_>> {
@@ -331,7 +384,11 @@ impl LateMethods {
     }
 
     /// Whether the bounds of `impl_item` hold for its type parameters.
-    pub(crate) fn impl_applies(&self, impl_item: &ast::ImplItem, mapping: &HashMap<String, Type>) -> bool {
+    pub(crate) fn impl_applies(
+        &self,
+        impl_item: &ast::ImplItem,
+        mapping: &HashMap<String, Type>,
+    ) -> bool {
         self.checker.borrow().impl_applies(impl_item, mapping)
     }
 

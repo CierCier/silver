@@ -91,11 +91,7 @@ struct ProcessHandle {
 
 impl SilverBuffer {
     const fn empty() -> Self {
-        Self {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        }
+        Self { data: ptr::null_mut(), len: 0, cap: 0 }
     }
 
     fn from_vec(mut bytes: Vec<u8>) -> Self {
@@ -113,15 +109,16 @@ impl SilverBuffer {
 
 impl SilverError {
     const fn empty() -> Self {
-        Self {
-            code: SILVER_FFI_OK,
-            message: SilverBuffer::empty(),
-        }
+        Self { code: SILVER_FFI_OK, message: SilverBuffer::empty() }
     }
 }
 
 /// The message for each kind of error, and `code` for all but a missing path.
-fn failure_for(error: &io::Error, code: i32, [missing, denied, invalid, other]: [&'static str; 4]) -> Failure {
+fn failure_for(
+    error: &io::Error,
+    code: i32,
+    [missing, denied, invalid, other]: [&'static str; 4],
+) -> Failure {
     let kind = error.kind();
     let message = match kind {
         io::ErrorKind::NotFound => missing,
@@ -137,14 +134,22 @@ fn failure_for_io(error: io::Error) -> Failure {
     if error.kind() == io::ErrorKind::AlreadyExists {
         return Failure::new(SILVER_FFI_ERR_IO, "path already exists");
     }
-    let messages =
-        ["path was not found", "permission denied", "invalid filesystem input", "filesystem operation failed"];
+    let messages = [
+        "path was not found",
+        "permission denied",
+        "invalid filesystem input",
+        "filesystem operation failed",
+    ];
     failure_for(&error, SILVER_FFI_ERR_IO, messages)
 }
 
 fn failure_for_process(error: io::Error) -> Failure {
-    let messages =
-        ["program was not found", "program permission denied", "invalid process input", "process operation failed"];
+    let messages = [
+        "program was not found",
+        "program permission denied",
+        "invalid process input",
+        "process operation failed",
+    ];
     failure_for(&error, SILVER_FFI_ERR_PROCESS, messages)
 }
 
@@ -158,9 +163,8 @@ fn borrowed_bytes<'a>(value: SilverSlice) -> Result<&'a [u8], Failure> {
     if value.data.is_null() {
         return Err(Failure::null("non-empty slice has a null data pointer"));
     }
-    let len = usize::try_from(value.len).map_err(|_| {
-        Failure::invalid("slice length does not fit this target")
-    })?;
+    let len = usize::try_from(value.len)
+        .map_err(|_| Failure::invalid("slice length does not fit this target"))?;
     if len > isize::MAX as usize {
         return Err(Failure::invalid("slice is too large for this target"));
     }
@@ -170,10 +174,7 @@ fn borrowed_bytes<'a>(value: SilverSlice) -> Result<&'a [u8], Failure> {
 
 fn text_from_slice<'a>(value: SilverSlice) -> Result<&'a str, Failure> {
     str::from_utf8(borrowed_bytes(value)?).map_err(|_| {
-        Failure::new(
-            SILVER_FFI_ERR_INVALID_UTF8,
-            "text arguments must be valid UTF-8",
-        )
+        Failure::new(SILVER_FFI_ERR_INVALID_UTF8, "text arguments must be valid UTF-8")
     })
 }
 
@@ -209,19 +210,14 @@ fn args_from_ptr(args: *const SilverSlice, count: i64) -> Result<Vec<String>, Fa
     if args.is_null() {
         return Err(Failure::null("non-empty argument list has a null pointer"));
     }
-    let count = usize::try_from(count).map_err(|_| {
-        Failure::invalid("argument count does not fit this target")
-    })?;
+    let count = usize::try_from(count)
+        .map_err(|_| Failure::invalid("argument count does not fit this target"))?;
     let max_count = (isize::MAX as usize) / mem::size_of::<SilverSlice>();
     if count > max_count {
         return Err(Failure::invalid("argument list is too large for this target"));
     }
     let values = unsafe { slice::from_raw_parts(args, count) };
-    values
-        .iter()
-        .copied()
-        .map(|value| text_from_slice(value).map(str::to_owned))
-        .collect()
+    values.iter().copied().map(|value| text_from_slice(value).map(str::to_owned)).collect()
 }
 
 fn os_bytes(value: &OsStr) -> Vec<u8> {
@@ -269,10 +265,7 @@ where
         Err(_) => {
             set_error_safely(
                 error,
-                Failure::new(
-                    SILVER_FFI_ERR_PANIC,
-                    "Rust panic was contained at the FFI boundary",
-                ),
+                Failure::new(SILVER_FFI_ERR_PANIC, "Rust panic was contained at the FFI boundary"),
             );
             SILVER_FFI_ERR_PANIC
         }
@@ -536,10 +529,7 @@ pub unsafe extern "C" fn silver_fs_read_file_callback(
             if count == 0 {
                 break;
             }
-            let borrowed = SilverSlice {
-                data: chunk.as_ptr(),
-                len: count as i64,
-            };
+            let borrowed = SilverSlice { data: chunk.as_ptr(), len: count as i64 };
             let callback_code = unsafe { callback(userdata, &borrowed) };
             if callback_code != 0 {
                 return Err(Failure::new(
@@ -626,14 +616,8 @@ pub unsafe extern "C" fn silver_process_spawn(
             return Err(Failure::invalid("program must not be empty"));
         }
         let args = args_from_ptr(args, arg_count)?;
-        let child = Command::new(program)
-            .args(args)
-            .spawn()
-            .map_err(failure_for_process)?;
-        let handle = Box::new(ProcessHandle {
-            child,
-            waited: false,
-        });
+        let child = Command::new(program).args(args).spawn().map_err(failure_for_process)?;
+        let handle = Box::new(ProcessHandle { child, waited: false });
         unsafe { *out_handle = Box::into_raw(handle).cast() };
         Ok(())
     })

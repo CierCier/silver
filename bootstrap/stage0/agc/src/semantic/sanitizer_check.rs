@@ -164,7 +164,13 @@ impl<'a> Checker<'a> {
     }
 
     /// A deferred statement runs at several exits, so one finding can recur.
-    fn report(&mut self, span: Span, message: impl Into<String>, note_span: Span, note: impl Into<String>) {
+    fn report(
+        &mut self,
+        span: Span,
+        message: impl Into<String>,
+        note_span: Span,
+        note: impl Into<String>,
+    ) {
         let message = message.into();
         let repeated =
             || self.findings.iter().any(|old| old.span == Some(span) && old.message == message);
@@ -202,8 +208,12 @@ impl<'a> Checker<'a> {
                 (State::Heap(site), State::Heap(second)) if self.leaked.contains(&site) => {
                     State::Heap(second)
                 }
-                (State::Stack(first), State::Stack(second)) if first != second => State::Stack(None),
-                (first, second) if std::mem::discriminant(&first) == std::mem::discriminant(&second) => {
+                (State::Stack(first), State::Stack(second)) if first != second => {
+                    State::Stack(None)
+                }
+                (first, second)
+                    if std::mem::discriminant(&first) == std::mem::discriminant(&second) =>
+                {
                     first
                 }
                 (State::Freed(_) | State::Escaped, _) | (_, State::Freed(_) | State::Escaped) => {
@@ -402,7 +412,8 @@ impl<'a> Checker<'a> {
 
     fn stack_escape(&mut self, value: &Expression, span: Span) {
         let Some(target) = self.stack_target(value) else { return };
-        let pointer = self.local(value).map(|slot| (self.locals[slot].name, self.locals[slot].declared));
+        let pointer =
+            self.local(value).map(|slot| (self.locals[slot].name, self.locals[slot].declared));
         let message = msg::sanitizer_stack_escape(
             pointer.map(|(name, _)| name),
             target.map(|(name, _)| name),
@@ -594,8 +605,10 @@ impl<'a> Checker<'a> {
             return;
         }
         // `p = p + 1` loses the allocation; `p = c ? p : q` may keep it.
-        let kept = plain && carried.contains(&slot) && !matches!(right.kind.as_ref(), E::Binary { .. });
-        let lost = plain || (is_pointer(left) && matches!(operator, Op::AddAssign | Op::SubtractAssign));
+        let kept =
+            plain && carried.contains(&slot) && !matches!(right.kind.as_ref(), E::Binary { .. });
+        let lost =
+            plain || (is_pointer(left) && matches!(operator, Op::AddAssign | Op::SubtractAssign));
         if let State::Heap(site) = self.states[slot]
             && self.leaks
             && self.locals[slot].owned
@@ -771,7 +784,8 @@ impl<'a> Checker<'a> {
                 });
             }
             E::Call { function, arguments } => {
-                let releases = self.callee(function).is_some_and(|name| is_one_of(name, &RELEASERS));
+                let releases =
+                    self.callee(function).is_some_and(|name| is_one_of(name, &RELEASERS));
                 match arguments.first() {
                     Some(pointer) if releases && is_pointer(pointer) => {
                         self.release(pointer, span);
@@ -820,9 +834,9 @@ impl ConstEnv for Literals {
 /// Whether `callee` is one of `names` or a generic instance of one, whose
 /// symbol appends `__` and the type arguments.
 fn is_one_of(callee: &str, names: &[&str]) -> bool {
-    names
-        .iter()
-        .any(|name| callee.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with("__")))
+    names.iter().any(|name| {
+        callee.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with("__"))
+    })
 }
 
 fn uncast(expression: &Expression) -> &Expression {
@@ -843,7 +857,9 @@ fn is_zero(expression: &Expression) -> bool {
 /// `null` or `(T*)0`.
 fn is_null(expression: &Expression) -> bool {
     matches!(expression.kind.as_ref(), E::Literal(ast::Literal::Null))
-        || (matches!(expression.kind.as_ref(), E::Cast { .. }) && is_pointer(expression) && is_zero(expression))
+        || (matches!(expression.kind.as_ref(), E::Cast { .. })
+            && is_pointer(expression)
+            && is_zero(expression))
 }
 
 #[cfg(test)]
@@ -888,9 +904,14 @@ mod tests {
 
     #[test]
     fn paths_that_disagree_are_not_definite() {
-        assert_clean("void f(bool c) { i32* p = malloc(4); if (c) { free(p); } else { free(p); } }");
+        assert_clean(
+            "void f(bool c) { i32* p = malloc(4); if (c) { free(p); } else { free(p); } }",
+        );
         assert_clean("i32 f(bool c, i32* p) { if (c) { free(p); } return *p; }");
-        assert_finds("use-after-free", "i32 f(bool c, i32* p) { if (c) { free(p); } else { free(p); } return *p; }");
+        assert_finds(
+            "use-after-free",
+            "i32 f(bool c, i32* p) { if (c) { free(p); } else { free(p); } return *p; }",
+        );
     }
 
     #[test]
@@ -904,19 +925,35 @@ mod tests {
         assert_clean(
             "void f(i32 n) { i32* p = (i32*)0; while (n > 0) { if (p != (i32*)0) { *p = 1; free(p); } p = malloc(4); n -= 1; } free(p); }",
         );
-        assert_clean("void f(i32 n) { i32* p = malloc(4); while (n > 0) { free(p); p = malloc(4); n -= 1; } free(p); }");
+        assert_clean(
+            "void f(i32 n) { i32* p = malloc(4); while (n > 0) { free(p); p = malloc(4); n -= 1; } free(p); }",
+        );
         assert_clean("void f() { i32* p = malloc(4); while (true) { free(p); break; } }");
-        assert_clean("void f(bool c) { i32* p = malloc(4); while (true) { if (c) { free(p); break; } } }");
-        assert_finds("leak", "void f(i32 n) { while (n > 0) { i32* p = malloc(4); *p = n; n -= 1; } }");
-        assert_finds("use-after-free", "void f(i32* p) { for (i32 i = 0; i < 2; i += 1) { free(p); i32 v = *p; p = malloc(4); } free(p); }");
+        assert_clean(
+            "void f(bool c) { i32* p = malloc(4); while (true) { if (c) { free(p); break; } } }",
+        );
+        assert_finds(
+            "leak",
+            "void f(i32 n) { while (n > 0) { i32* p = malloc(4); *p = n; n -= 1; } }",
+        );
+        assert_finds(
+            "use-after-free",
+            "void f(i32* p) { for (i32 i = 0; i < 2; i += 1) { free(p); i32 v = *p; p = malloc(4); } free(p); }",
+        );
     }
 
     #[test]
     fn a_pointer_that_leaves_is_not_a_leak() {
-        assert_clean("struct S { i32* at; } S f() { i32* p = malloc(4); S s = { .at = p }; return s; }");
-        assert_clean("void f(bool c, i32* other) { i32* p = malloc(4); i32* q = c ? p : other; free(q); }");
+        assert_clean(
+            "struct S { i32* at; } S f() { i32* p = malloc(4); S s = { .at = p }; return s; }",
+        );
+        assert_clean(
+            "void f(bool c, i32* other) { i32* p = malloc(4); i32* q = c ? p : other; free(q); }",
+        );
         assert_clean("void take(i32** at) {} void f() { i32* p = (i32*)0; take(&p); i32 v = *p; }");
-        assert_clean("void f() { static i32* cache = (i32*)0; if ((i64)cache != 0) { *cache = 1; } cache = malloc(4); }");
+        assert_clean(
+            "void f() { static i32* cache = (i32*)0; if ((i64)cache != 0) { *cache = 1; } cache = malloc(4); }",
+        );
         assert_clean("void f() { i32* p = malloc(4); if (p == (i32*)0) { return; } free(p); }");
     }
 }

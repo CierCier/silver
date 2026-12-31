@@ -71,31 +71,25 @@ impl BtTables {
                         };
                         // Debug info leaves out a parameter whose type it has
                         // no description for, so positions do not match.
-                        let size = sizes.iter().find(|(known, _)| *known == name).map_or(0, |(_, size)| *size);
+                        let size = sizes
+                            .iter()
+                            .find(|(known, _)| *known == name)
+                            .map_or(0, |(_, size)| *size);
                         Some(BtArg { name, fbreg, size })
                     })
                     .collect();
-                Some(BtFunction {
-                    name: function.name,
-                    lines: function.lines,
-                    args,
-                })
+                Some(BtFunction { name: function.name, lines: function.lines, args })
             })
             .collect();
         Self { functions }
     }
 
     pub(crate) fn line_count(&self) -> usize {
-        self.functions
-            .iter()
-            .map(|function| function.lines.len())
-            .sum()
+        self.functions.iter().map(|function| function.lines.len()).sum()
     }
 
     pub(crate) fn functions_with_args(&self) -> impl Iterator<Item = &BtFunction> {
-        self.functions
-            .iter()
-            .filter(|function| !function.args.is_empty())
+        self.functions.iter().filter(|function| !function.args.is_empty())
     }
 }
 
@@ -155,9 +149,8 @@ pub(crate) fn write_into_elf(obj: &[u8], tables: &BtTables) -> Option<Vec<u8>> {
         let name_offset = read_u32(obj, section.header)? as usize;
         c_str(obj, names.offset + name_offset)
     };
-    let table_index = sections
-        .iter()
-        .position(|section| section_name(section) == Some(BT_SECTION.as_bytes()))?;
+    let table_index =
+        sections.iter().position(|section| section_name(section) == Some(BT_SECTION.as_bytes()))?;
     if sections[table_index].ty != SHT_PROGBITS {
         return None;
     }
@@ -196,12 +189,8 @@ pub(crate) fn write_into_elf(obj: &[u8], tables: &BtTables) -> Option<Vec<u8>> {
     }
     let section_symbol = section_symbol?;
     let slot = |name: &str| table_symbols.get(name.as_bytes()).copied();
-    let (lines_slot, lines_count_slot, args_slot, args_count_slot) = (
-        slot(BT_LINES)?,
-        slot(BT_LINES_COUNT)?,
-        slot(BT_ARGS)?,
-        slot(BT_ARGS_COUNT)?,
-    );
+    let (lines_slot, lines_count_slot, args_slot, args_count_slot) =
+        (slot(BT_LINES)?, slot(BT_LINES_COUNT)?, slot(BT_ARGS)?, slot(BT_ARGS_COUNT)?);
     if relocations.size < RELA_SIZE {
         return None;
     }
@@ -224,10 +213,8 @@ pub(crate) fn write_into_elf(obj: &[u8], tables: &BtTables) -> Option<Vec<u8>> {
     data.resize(data.len().next_multiple_of(8), 0);
     let line_count = tables.line_count() as u64;
     let args_count = tables.functions_with_args().count() as u64;
-    let arg_count: u64 = tables
-        .functions_with_args()
-        .map(|function| function.args.len() as u64)
-        .sum();
+    let arg_count: u64 =
+        tables.functions_with_args().map(|function| function.args.len() as u64).sum();
     let lines_at = data.len() as u64;
     let args_at = lines_at + LINE_RECORD_SIZE * line_count;
     let arg_arrays_at = args_at + ARGS_RECORD_SIZE * args_count;
@@ -262,10 +249,7 @@ pub(crate) fn write_into_elf(obj: &[u8], tables: &BtTables) -> Option<Vec<u8>> {
         push(&mut data, 0);
         array_at += ARG_RECORD_SIZE * function.args.len() as u64;
     }
-    for arg in tables
-        .functions_with_args()
-        .flat_map(|function| &function.args)
-    {
+    for arg in tables.functions_with_args().flat_map(|function| &function.args) {
         let at = data.len() as u64;
         relas.push(at, section_symbol, strings.at(&arg.name));
         push(&mut data, 0);
@@ -290,8 +274,7 @@ pub(crate) fn write_into_elf(obj: &[u8], tables: &BtTables) -> Option<Vec<u8>> {
         (args_count_slot, args_count),
     ] {
         let slot = slot as usize;
-        data.get_mut(slot..slot + 8)?
-            .copy_from_slice(&value.to_le_bytes());
+        data.get_mut(slot..slot + 8)?.copy_from_slice(&value.to_le_bytes());
     }
 
     // Append the new contents and point the two section headers at them;
@@ -324,8 +307,7 @@ struct Relocations {
 impl Relocations {
     fn push(&mut self, at: u64, symbol: u64, addend: u64) {
         self.bytes.extend_from_slice(&at.to_le_bytes());
-        self.bytes
-            .extend_from_slice(&(symbol << 32 | self.kind).to_le_bytes());
+        self.bytes.extend_from_slice(&(symbol << 32 | self.kind).to_le_bytes());
         self.bytes.extend_from_slice(&addend.to_le_bytes());
     }
 }

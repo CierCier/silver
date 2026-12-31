@@ -12,23 +12,23 @@
 //! - Macro hygiene for the locals of a macro body.
 //! - Nested / recursive macro expansion to fixpoint.
 
+use rustc_hash::FxHashMap as HashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use rustc_hash::FxHashMap as HashMap;
 
-use crate::lexer::Span;
 use crate::diagnostics::messages as msg;
-use crate::semantic::analyzer::SemanticError;
-use crate::semantic::macro_fold;
-use crate::parser::visit::{
-    self, Visit, VisitMut, walk_expression, walk_expression_mut, walk_item_mut, walk_local_mut,
-    walk_statement, walk_statement_mut, walk_type_mut,
-};
+use crate::lexer::Span;
 use crate::parser::ast::{
     self, BinaryOperator, Block, Expression, ExpressionKind, Identifier, InitializerItem, Item,
     ItemKind, Literal, MacroArg, MacroDef, PatternKind, Statement, StatementKind,
 };
+use crate::parser::visit::{
+    self, Visit, VisitMut, walk_expression, walk_expression_mut, walk_item_mut, walk_local_mut,
+    walk_statement, walk_statement_mut, walk_type_mut,
+};
+use crate::semantic::analyzer::SemanticError;
+use crate::semantic::macro_fold;
 
 static MACRO_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -151,7 +151,9 @@ impl MacroContext<'_> {
         let kind = expected.map(|ty| ty.kind.as_ref());
         let (name, type_args) = match kind {
             Some(ast::TypeKind::Named(named)) => (named.path.last(), named.generics.as_deref()),
-            Some(ast::TypeKind::Generic(generic)) => (Some(&generic.name), Some(generic.args.as_slice())),
+            Some(ast::TypeKind::Generic(generic)) => {
+                (Some(&generic.name), Some(generic.args.as_slice()))
+            }
             _ => (None, None),
         };
         let definition = name.and_then(|name| self.struct_defs.get(&name.name));
@@ -168,7 +170,9 @@ impl MacroContext<'_> {
             let wanted = match (definition, kind) {
                 (Some(definition), _) if !indexed => {
                     let field = match field {
-                        Some(name) => definition.fields.iter().find(|field| &field.name.name == name),
+                        Some(name) => {
+                            definition.fields.iter().find(|field| &field.name.name == name)
+                        }
                         None => definition.fields.get(position),
                     };
                     field.map(|field| field_type(definition, type_args, field))
@@ -176,7 +180,9 @@ impl MacroContext<'_> {
                 (Some(_), _) => None,
                 (None, Some(ast::TypeKind::Array(array))) => Some((*array.element_type).clone()),
                 (None, Some(ast::TypeKind::Slice(slice))) => Some((*slice.element_type).clone()),
-                (None, Some(ast::TypeKind::Tuple(types))) if !indexed => types.get(position).cloned(),
+                (None, Some(ast::TypeKind::Tuple(types))) if !indexed => {
+                    types.get(position).cloned()
+                }
                 _ => None,
             };
             self.expect(value, wanted);
@@ -224,7 +230,14 @@ impl MacroContext<'_> {
             return;
         }
 
-        match expand_macro_invocation(def, &type_args, &call_args, expected.as_ref(), discarded, expr.span) {
+        match expand_macro_invocation(
+            def,
+            &type_args,
+            &call_args,
+            expected.as_ref(),
+            discarded,
+            expr.span,
+        ) {
             Ok(expansion) => *expr = expansion,
             Err(error) => {
                 self.errors.push(error);
@@ -349,7 +362,9 @@ impl VisitMut for MacroContext<'_> {
             | ExpressionKind::Launch(operand)
             | ExpressionKind::Wait(operand)
             | ExpressionKind::Comptime(operand)
-            | ExpressionKind::Reference { expression: operand, .. } => self.expect(operand, expected),
+            | ExpressionKind::Reference { expression: operand, .. } => {
+                self.expect(operand, expected)
+            }
             ExpressionKind::Cast { expression, target_type } => {
                 self.expect(expression, Some((**target_type).clone()));
             }
@@ -369,7 +384,9 @@ impl VisitMut for MacroContext<'_> {
                 let count = arguments.len();
                 for (i, argument) in arguments.iter_mut().enumerate() {
                     // A receiver parameter takes the first slot.
-                    let wanted = parameters.as_ref().and_then(|p| p.get(i + usize::from(p.len() == count + 1)));
+                    let wanted = parameters
+                        .as_ref()
+                        .and_then(|p| p.get(i + usize::from(p.len() == count + 1)));
                     self.expect(argument, wanted.cloned());
                 }
             }
@@ -418,7 +435,8 @@ impl VisitMut for MacroContext<'_> {
                 };
                 for field in fields {
                     let wanted = definition.and_then(|definition| {
-                        let found = definition.fields.iter().find(|f| f.name.name == field.name.name)?;
+                        let found =
+                            definition.fields.iter().find(|f| f.name.name == field.name.name)?;
                         Some(field_type(definition, type_args, found))
                     });
                     self.expect(&mut field.value, wanted);
@@ -522,9 +540,10 @@ struct RemapExpansion(HashMap<u32, u32>);
 
 impl RemapExpansion {
     fn remap(&mut self, old: u32) -> u32 {
-        *self.0.entry(old).or_insert_with(|| {
-            expansion_id(MACRO_COUNTER.fetch_add(1, Ordering::Relaxed))
-        })
+        *self
+            .0
+            .entry(old)
+            .or_insert_with(|| expansion_id(MACRO_COUNTER.fetch_add(1, Ordering::Relaxed)))
     }
 
     fn remap_pattern(&mut self, pattern: &mut ast::Pattern) {
@@ -681,11 +700,17 @@ fn expand_macro_invocation(
 /// The expression that has the value of `block`.
 fn block_value(mut block: Block, span: Span) -> Expression {
     if let [Statement { kind: StatementKind::Expression(_), .. }] = block.statements.as_slice()
-        && let Some(Statement { kind: StatementKind::Expression(value), .. }) = block.statements.pop()
+        && let Some(Statement { kind: StatementKind::Expression(value), .. }) =
+            block.statements.pop()
     {
         return value;
     }
-    Expression { kind: Box::new(ExpressionKind::Block(block)), span, ty: Default::default(), methods: Default::default() }
+    Expression {
+        kind: Box::new(ExpressionKind::Block(block)),
+        span,
+        ty: Default::default(),
+        methods: Default::default(),
+    }
 }
 
 /// Rewrites a body that returns a value into a block that ends in that value:
@@ -693,7 +718,8 @@ fn block_value(mut block: Block, span: Span) -> Expression {
 /// `None` when a path has no value, or a `return` is somewhere it cannot
 /// become one, such as a loop.
 fn returned_value(mut block: Block) -> Option<Block> {
-    let position = block.statements.iter().position(|statement| statement_returns(statement).is_some())?;
+    let position =
+        block.statements.iter().position(|statement| statement_returns(statement).is_some())?;
     let mut rest = block.statements.split_off(position + 1);
     let Statement { kind, span } = block.statements.pop()?;
     let value = match kind {
@@ -701,11 +727,15 @@ fn returned_value(mut block: Block) -> Option<Block> {
         StatementKind::Expression(expression) => {
             let span = expression.span;
             let (condition, mut then_branch, else_branch) = match *expression.kind {
-                ExpressionKind::If { condition, then_branch, else_branch } => (condition, then_branch, else_branch),
+                ExpressionKind::If { condition, then_branch, else_branch } => {
+                    (condition, then_branch, else_branch)
+                }
                 // What is left of an `if` on `@cfg`.
                 ExpressionKind::Block(inner) if always_returns(&inner) => {
                     let value = block_value(returned_value(inner)?, span);
-                    block.statements.push(Statement { kind: StatementKind::Expression(value), span });
+                    block
+                        .statements
+                        .push(Statement { kind: StatementKind::Expression(value), span });
                     return Some(block);
                 }
                 _ => return None,
@@ -721,7 +751,9 @@ fn returned_value(mut block: Block) -> Option<Block> {
                     (false, false) => return None,
                 };
                 if let Some(open) = open {
-                    let scoped = |s: &Statement| matches!(s.kind, StatementKind::Let(_) | StatementKind::Defer(_));
+                    let scoped = |s: &Statement| {
+                        matches!(s.kind, StatementKind::Let(_) | StatementKind::Defer(_))
+                    };
                     if open.statements.iter().any(scoped) {
                         // The branch's locals and defers end before what follows.
                         let scope = std::mem::replace(open, empty());
@@ -741,7 +773,9 @@ fn returned_value(mut block: Block) -> Option<Block> {
                 methods: Default::default(),
             }
         }
-        StatementKind::Block(inner) if always_returns(&inner) => block_value(returned_value(inner)?, span),
+        StatementKind::Block(inner) if always_returns(&inner) => {
+            block_value(returned_value(inner)?, span)
+        }
         _ => return None,
     };
     block.statements.push(Statement { span: value.span, kind: StatementKind::Expression(value) });
@@ -751,18 +785,24 @@ fn returned_value(mut block: Block) -> Option<Block> {
 /// Makes an `if` at the end of `block` whose branches both end in an
 /// expression give the value of the branch taken.
 fn choose_value(block: &mut Block) {
-    let Some(Statement { kind: StatementKind::Expression(expression), .. }) = block.statements.last_mut() else {
+    let Some(Statement { kind: StatementKind::Expression(expression), .. }) =
+        block.statements.last_mut()
+    else {
         return;
     };
     let span = expression.span;
-    let ExpressionKind::If { condition, then_branch, else_branch: Some(else_branch) } = expression.kind.as_mut()
+    let ExpressionKind::If { condition, then_branch, else_branch: Some(else_branch) } =
+        expression.kind.as_mut()
     else {
         return;
     };
     choose_value(then_branch);
     choose_value(else_branch);
     let ends_in_value = |block: &Block| {
-        matches!(block.statements.last(), Some(Statement { kind: StatementKind::Expression(_), .. }))
+        matches!(
+            block.statements.last(),
+            Some(Statement { kind: StatementKind::Expression(_), .. })
+        )
     };
     if ends_in_value(then_branch) && ends_in_value(else_branch) {
         *expression.kind = ExpressionKind::Ternary {
@@ -811,7 +851,9 @@ impl<'a> Visit<'a> for Exits {
     fn expression(&mut self, expression: &'a Expression) {
         match expression.kind.as_ref() {
             ExpressionKind::Lambda { .. } => {}
-            ExpressionKind::While { .. } | ExpressionKind::For { .. } | ExpressionKind::ForIn { .. } => {
+            ExpressionKind::While { .. }
+            | ExpressionKind::For { .. }
+            | ExpressionKind::ForIn { .. } => {
                 let outer = self.leaves_loop;
                 walk_expression(self, expression);
                 self.leaves_loop = outer;
@@ -861,7 +903,9 @@ impl Substitution<'_> {
     fn declare_pattern(&mut self, pattern: &mut ast::Pattern) {
         match &mut pattern.kind {
             PatternKind::Identifier(name) | PatternKind::Move(name) => self.declare(name),
-            PatternKind::Tuple(items) => items.iter_mut().for_each(|item| self.declare_pattern(item)),
+            PatternKind::Tuple(items) => {
+                items.iter_mut().for_each(|item| self.declare_pattern(item))
+            }
             _ => self.bind_pattern(pattern),
         }
     }
@@ -909,7 +953,12 @@ impl Substitution<'_> {
 
     /// What a use of a hygienic local or the variadics becomes.
     fn replacement(&self, expr: &Expression) -> Option<Expression> {
-        let rewritten = |kind| Expression { kind: Box::new(kind), span: expr.span, ty: Default::default(), methods: Default::default() };
+        let rewritten = |kind| Expression {
+            kind: Box::new(kind),
+            span: expr.span,
+            ty: Default::default(),
+            methods: Default::default(),
+        };
         let count = |values: Rc<[Expression]>| {
             rewritten(ExpressionKind::Literal(Literal::Integer(values.len() as i128)))
         };
@@ -962,7 +1011,10 @@ impl VisitMut for Substitution<'_> {
                     let argument = Named::Argument(Rc::new(argument.clone()));
                     iteration.names.insert(binding.name.clone(), argument);
                     iteration.block(&mut unrolled);
-                    statements.push(Statement { kind: StatementKind::Block(unrolled), span: statement.span });
+                    statements.push(Statement {
+                        kind: StatementKind::Block(unrolled),
+                        span: statement.span,
+                    });
                 }
                 continue;
             }
@@ -1065,7 +1117,11 @@ impl VisitMut for SubstituteTypes<'_> {
 }
 
 /// The type of `field` in an instance of `definition` with `type_args`.
-fn field_type(definition: &ast::StructItem, type_args: Option<&[ast::Type]>, field: &ast::Field) -> ast::Type {
+fn field_type(
+    definition: &ast::StructItem,
+    type_args: Option<&[ast::Type]>,
+    field: &ast::Field,
+) -> ast::Type {
     let mut ty = field.field_type.clone();
     if let (Some(generics), Some(args)) = (&definition.generics, type_args) {
         let subst = generics.params.iter().map(param_name).zip(args.iter().cloned()).collect();

@@ -313,10 +313,30 @@ macro_rules! visitor {
     };
 }
 
-visitor!(Visit<'a>, walk_item, walk_function, walk_block, walk_statement, walk_local, walk_expression, walk_type, iter, as_ref);
 visitor!(
-    VisitMut, walk_item_mut, walk_function_mut, walk_block_mut, walk_statement_mut, walk_local_mut, walk_expression_mut,
-    walk_type_mut, iter_mut, as_mut, mut
+    Visit<'a>,
+    walk_item,
+    walk_function,
+    walk_block,
+    walk_statement,
+    walk_local,
+    walk_expression,
+    walk_type,
+    iter,
+    as_ref
+);
+visitor!(
+    VisitMut,
+    walk_item_mut,
+    walk_function_mut,
+    walk_block_mut,
+    walk_statement_mut,
+    walk_local_mut,
+    walk_expression_mut,
+    walk_type_mut,
+    iter_mut,
+    as_mut,
+    mut
 );
 
 fn walk_trait_ref(v: &mut (impl VisitMut + ?Sized), trait_ref: &mut TraitRef) {
@@ -382,7 +402,9 @@ pub fn walk_declared_types(v: &mut (impl VisitMut + ?Sized), item: &mut Item) {
             for member in &mut item.items {
                 match member {
                     TraitItemKind::Function(f) => walk_generics(v, f.generics.as_mut()),
-                    TraitItemKind::AssociatedType(associated) => associated.default.iter_mut().for_each(|ty| v.ty(ty)),
+                    TraitItemKind::AssociatedType(associated) => {
+                        associated.default.iter_mut().for_each(|ty| v.ty(ty))
+                    }
                     TraitItemKind::AssociatedFunctionValue(value) => {
                         value.fn_type.parameters.iter_mut().for_each(|ty| v.ty(ty));
                         v.ty(&mut value.fn_type.return_type);
@@ -390,12 +412,20 @@ pub fn walk_declared_types(v: &mut (impl VisitMut + ?Sized), item: &mut Item) {
                 }
             }
         }
-        ItemKind::ExternFunction(f) => {
-            walk_function_mut(v, &mut f.signature.parameters, f.signature.return_type.as_mut(), None)
-        }
+        ItemKind::ExternFunction(f) => walk_function_mut(
+            v,
+            &mut f.signature.parameters,
+            f.signature.return_type.as_mut(),
+            None,
+        ),
         ItemKind::ExternBlock(block) => {
             for f in &mut block.functions {
-                walk_function_mut(v, &mut f.signature.parameters, f.signature.return_type.as_mut(), None);
+                walk_function_mut(
+                    v,
+                    &mut f.signature.parameters,
+                    f.signature.return_type.as_mut(),
+                    None,
+                );
             }
             block.variables.iter_mut().for_each(|variable| v.ty(&mut variable.var_type));
         }

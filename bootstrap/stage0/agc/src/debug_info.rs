@@ -89,19 +89,15 @@ impl<'ctx> DebugContext<'ctx> {
         source_path: &Path,
         source_text: &str,
     ) -> Self {
-        let debug_metadata_version = context
-            .i32_type()
-            .const_int(debug_metadata_version() as u64, false);
+        let debug_metadata_version =
+            context.i32_type().const_int(debug_metadata_version() as u64, false);
         module.add_basic_value_flag(
             "Debug Info Version",
             FlagBehavior::Warning,
             debug_metadata_version,
         );
 
-        let filename = source_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown.ag");
+        let filename = source_path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown.ag");
         let directory = source_path.parent().and_then(|p| p.to_str()).unwrap_or(".");
 
         let (dibuilder, compile_unit) = module.create_debug_info_builder(
@@ -149,10 +145,7 @@ impl<'ctx> DebugContext<'ctx> {
         }
         if let Some(source) = crate::lexer::source_file(span.file) {
             let path = Path::new(&source.path);
-            let filename = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown.ag");
+            let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown.ag");
             let directory = path.parent().and_then(|p| p.to_str()).unwrap_or(".");
             let file = self.dibuilder.create_file(filename, directory);
             let source_map = SourceMap::new(&source.text);
@@ -168,12 +161,7 @@ impl<'ctx> DebugContext<'ctx> {
         if let Some((_, source_map)) = self.files.get(&span.file) {
             return source_map.span_to_line_col(span);
         }
-        (
-            span.start_line.max(1),
-            span.start_col.max(1),
-            span.end_line.max(1),
-            span.end_col.max(1),
-        )
+        (span.start_line.max(1), span.start_col.max(1), span.end_line.max(1), span.end_col.max(1))
     }
 
     /// DIFile of the main compilation unit (fallback for type metadata that
@@ -231,8 +219,7 @@ impl<'ctx> DebugContext<'ctx> {
         col: u32,
     ) -> DILocation<'ctx> {
         let scope = self.current_scope();
-        self.dibuilder
-            .create_debug_location(context, line, col, scope, None)
+        self.dibuilder.create_debug_location(context, line, col, scope, None)
     }
 
     pub fn create_basic_type(
@@ -241,8 +228,7 @@ impl<'ctx> DebugContext<'ctx> {
         size_in_bits: u64,
         encoding: u32,
     ) -> Result<DIBasicType<'ctx>, inkwell::error::Error> {
-        self.dibuilder
-            .create_basic_type(name, size_in_bits, encoding, DIFlags::PUBLIC)
+        self.dibuilder.create_basic_type(name, size_in_bits, encoding, DIFlags::PUBLIC)
     }
 
     /// Cached unsigned-char basic type; fallback for pointers to types that
@@ -266,8 +252,7 @@ impl<'ctx> DebugContext<'ctx> {
         return_type: Option<DIType<'ctx>>,
         param_types: &[DIType<'ctx>],
     ) -> DISubroutineType<'ctx> {
-        self.dibuilder
-            .create_subroutine_type(file, return_type, param_types, DIFlags::PUBLIC)
+        self.dibuilder.create_subroutine_type(file, return_type, param_types, DIFlags::PUBLIC)
     }
 
     #[expect(

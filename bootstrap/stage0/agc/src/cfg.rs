@@ -151,12 +151,9 @@ pub struct CfgError {
 fn cfg_arg_key(arg: &ast::AttributeArg) -> Option<String> {
     match arg {
         ast::AttributeArg::Identifier(id) => Some(id.name.clone()),
-        ast::AttributeArg::Path(path) => Some(
-            path.iter()
-                .map(|id| id.name.as_str())
-                .collect::<Vec<_>>()
-                .join("."),
-        ),
+        ast::AttributeArg::Path(path) => {
+            Some(path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join("."))
+        }
         ast::AttributeArg::Literal(ast::Literal::String(value)) => Some(value.clone()),
         _ => None,
     }
@@ -184,10 +181,8 @@ pub(crate) fn eval_cfg_attrs(
     cfg: &CfgSet,
     errors: &mut Vec<CfgError>,
 ) -> Option<bool> {
-    let cfg_attrs: Vec<&ast::Attribute> = attributes
-        .iter()
-        .filter(|attr| attr.name.name == "cfg")
-        .collect();
+    let cfg_attrs: Vec<&ast::Attribute> =
+        attributes.iter().filter(|attr| attr.name.name == "cfg").collect();
     if cfg_attrs.is_empty() {
         return None;
     }
@@ -241,9 +236,7 @@ pub fn gate_items(program: &mut ast::Program, cfg: &CfgSet) -> Vec<CfgError> {
         }
     }
     // Then filter top-level items.
-    program
-        .items
-        .retain(|item| eval_cfg_attrs(&item.attributes, cfg, &mut errors).unwrap_or(true));
+    program.items.retain(|item| eval_cfg_attrs(&item.attributes, cfg, &mut errors).unwrap_or(true));
     errors
 }
 
@@ -264,11 +257,7 @@ pub fn eval_cfg_expr_to_bool(expr: &ast::Expression, cfg: &CfgSet) -> Option<boo
         {
             eval_cfg_expr_to_bool(operand, cfg).map(|v| !v)
         }
-        ast::ExpressionKind::Binary {
-            left,
-            right,
-            operator,
-        } => match operator {
+        ast::ExpressionKind::Binary { left, right, operator } => match operator {
             ast::BinaryOperator::LogicalAnd => match eval_cfg_expr_to_bool(left, cfg) {
                 Some(false) => Some(false),
                 Some(true) => eval_cfg_expr_to_bool(right, cfg),

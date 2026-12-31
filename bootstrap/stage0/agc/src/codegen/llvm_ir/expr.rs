@@ -58,15 +58,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // A `Slice<u8>` / `String` scrutinee compared against string patterns
         // is read in place by each arm's `__eq(&self, str)` call.
         let str_eq = arms.iter().any(|arm| {
-            matches!(
-                &arm.pattern.kind,
-                ast::PatternKind::Literal(ast::Literal::String(_))
-            )
+            matches!(&arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_)))
         }) && self.resolve_argument_type(expression).is_some_and(|ty| {
-            matches!(
-                ty.kind.as_ref(),
-                ast::TypeKind::Slice(_) | ast::TypeKind::Named(_)
-            )
+            matches!(ty.kind.as_ref(), ast::TypeKind::Slice(_) | ast::TypeKind::Named(_))
         });
         let needs_place = moves || str_eq;
         let rvalue_field = needs_place && Self::is_rvalue_field_place(expression);
@@ -87,10 +81,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // A dereference reads storage its referent still owns.
         let dereference = matches!(
             expression.kind.as_ref(),
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Dereference,
-                ..
-            }
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
         );
         if str_eq {
             let owned =
@@ -111,8 +102,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && !Self::is_rvalue_field_place(expression)
             && self.type_needs_drop_glue(&scrutinee_ty, &mut Vec::new())?
         {
-            self.spill_owned_value(value, &scrutinee_ty, expression.span)?
-                .1
+            self.spill_owned_value(value, &scrutinee_ty, expression.span)?.1
         } else {
             None
         };
@@ -132,10 +122,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: Span,
     ) -> CodegenResult<IntValue<'ctx>> {
         let Some((ptr, ty, state)) = scrutinee_addr else {
-            return Err(CodegenError::with_span(
-                "string pattern has no scrutinee place",
-                span,
-            ));
+            return Err(CodegenError::with_span("string pattern has no scrutinee place", span));
         };
         let place = super::reference::ResolvedPlace {
             ptr: *ptr,
@@ -143,14 +130,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             state: *state,
             raw: state.is_none(),
         };
-        let literal = synthetic(
-            ast::ExpressionKind::Literal(ast::Literal::String(text.to_string())),
-            span,
-        );
-        let method = ast::Identifier {
-            name: "__eq".to_string(),
-            span,
-        };
+        let literal =
+            synthetic(ast::ExpressionKind::Literal(ast::Literal::String(text.to_string())), span);
+        let method = ast::Identifier { name: "__eq".to_string(), span };
         match self.emit_method_call_with_values(
             CalledMethod::Checked(comparison),
             Receiver { expression, prepared: Some((place, scrutinee)) },
@@ -160,10 +142,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &span,
         )? {
             Some(BasicValueEnum::IntValue(cond)) => Ok(cond),
-            _ => Err(CodegenError::with_span(
-                "string pattern `__eq` must return bool",
-                span,
-            )),
+            _ => Err(CodegenError::with_span("string pattern `__eq` must return bool", span)),
         }
     }
 
@@ -228,10 +207,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Identifier(_) => true,
             ast::ExpressionKind::FieldAccess { object, .. }
             | ast::ExpressionKind::Index { object, .. } => Self::is_named_place(object),
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Dereference,
-                operand,
-            } => Self::is_named_place(operand),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
+                Self::is_named_place(operand)
+            }
             _ => false,
         }
     }
@@ -305,10 +283,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let bool_type = self.context.bool_type();
         let flag = self.create_entry_alloca(function, name, bool_type.as_basic_type_enum())?;
         let builder = self.context.create_builder();
-        match flag
-            .as_instruction_value()
-            .and_then(|alloca| alloca.get_next_instruction())
-        {
+        match flag.as_instruction_value().and_then(|alloca| alloca.get_next_instruction()) {
             Some(next) => builder.position_before(&next),
             None => builder.position_at_end(
                 flag.as_instruction_value()
@@ -343,21 +318,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .ok_or_else(|| missing("integer"))
         };
         let float = |value: FloatValue<'ctx>| {
-            value
-                .get_constant()
-                .map(|(value, _)| value)
-                .ok_or_else(|| missing("float"))
+            value.get_constant().map(|(value, _)| value).ok_or_else(|| missing("float"))
         };
         match (value, target) {
-            (BasicValueEnum::IntValue(value), BasicTypeEnum::IntType(int_ty)) => Ok(int_ty
-                .const_int(int(value)? as u64, true)
-                .as_basic_value_enum()),
-            (BasicValueEnum::IntValue(value), BasicTypeEnum::FloatType(float_ty)) => Ok(float_ty
-                .const_float(int(value)? as f64)
-                .as_basic_value_enum()),
-            (BasicValueEnum::FloatValue(value), BasicTypeEnum::IntType(int_ty)) => Ok(int_ty
-                .const_int(float(value)? as i64 as u64, true)
-                .as_basic_value_enum()),
+            (BasicValueEnum::IntValue(value), BasicTypeEnum::IntType(int_ty)) => {
+                Ok(int_ty.const_int(int(value)? as u64, true).as_basic_value_enum())
+            }
+            (BasicValueEnum::IntValue(value), BasicTypeEnum::FloatType(float_ty)) => {
+                Ok(float_ty.const_float(int(value)? as f64).as_basic_value_enum())
+            }
+            (BasicValueEnum::FloatValue(value), BasicTypeEnum::IntType(int_ty)) => {
+                Ok(int_ty.const_int(float(value)? as i64 as u64, true).as_basic_value_enum())
+            }
             (BasicValueEnum::IntValue(value), BasicTypeEnum::PointerType(ptr_ty)) => {
                 // Integer-to-pointer constant cast, valid in global initializers
                 // (e.g. a MMIO/video buffer base like `(volatile u8*)0xB8000`).
@@ -547,9 +519,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let struct_name = Self::named_type_key(named);
                 let struct_ty = self.ensure_named_struct_type(named)?;
                 let declared_fields = self.declared_struct_fields(&struct_name, *span)?;
-                let named_mode = items
-                    .iter()
-                    .any(|item| matches!(item, ast::InitializerItem::Field { .. }));
+                let named_mode =
+                    items.iter().any(|item| matches!(item, ast::InitializerItem::Field { .. }));
                 let mut values = Vec::with_capacity(declared_fields.len());
 
                 if named_mode {
@@ -594,9 +565,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Array(array) => {
                 let element_llvm_ty = self.lower_basic_type(&array.element_type)?;
                 let n = array.size as usize;
-                let positional = items
-                    .iter()
-                    .all(|item| matches!(item, ast::InitializerItem::Positional(_)));
+                let positional =
+                    items.iter().all(|item| matches!(item, ast::InitializerItem::Positional(_)));
                 if positional {
                     // C-style flat initializer for multi-dimensional arrays:
                     // `i32 table[2][3] = {1,2,3,4,5,6}` lays values out across
@@ -660,10 +630,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::TypeKind::Tuple(types) => {
                 if items.len() != types.len() {
-                    return Err(CodegenError::with_span(
-                        "tuple initializer arity mismatch",
-                        *span,
-                    ));
+                    return Err(CodegenError::with_span("tuple initializer arity mismatch", *span));
                 }
                 let mut values = Vec::with_capacity(types.len());
                 for (item, ty) in items.iter().zip(types.iter()) {
@@ -675,10 +642,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     };
                     values.push(self.emit_const_value_for_type(expr, ty)?);
                 }
-                Ok(self
-                    .context
-                    .const_struct(&values, false)
-                    .as_basic_value_enum())
+                Ok(self.context.const_struct(&values, false).as_basic_value_enum())
             }
             _ => Err(CodegenError::with_span(
                 "initializer is not supported for this global type",
@@ -708,11 +672,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && let Some(shape) = self.const_int_shape(target_type)
             && let Some(value) = fold_const_int(self, expr, shape)
         {
-            return Ok(Self::const_int_with_shape(
-                target.into_int_type(),
-                value,
-                shape,
-            ));
+            return Ok(Self::const_int_with_shape(target.into_int_type(), value, shape));
         }
         if let ast::ExpressionKind::FieldAccess { object, field } = expr.kind.as_ref()
             && let Some(bound) = self.emit_numeric_bound_access(object, &field.name, expr)
@@ -735,33 +695,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         unsafe { float_ty.const_float_from_string(&magnitude) }
                             .as_basic_value_enum()
                     }
-                    _ => self
-                        .context
-                        .i64_type()
-                        .const_int(*value as u64, true)
-                        .as_basic_value_enum(),
+                    _ => {
+                        self.context.i64_type().const_int(*value as u64, true).as_basic_value_enum()
+                    }
                 }
             }
             ast::ExpressionKind::Literal(ast::Literal::Float(value)) => match target {
                 BasicTypeEnum::FloatType(float_ty) => {
                     float_ty.const_float(*value).as_basic_value_enum()
                 }
-                _ => self
-                    .context
-                    .f64_type()
-                    .const_float(*value)
-                    .as_basic_value_enum(),
+                _ => self.context.f64_type().const_float(*value).as_basic_value_enum(),
             },
-            ast::ExpressionKind::Literal(ast::Literal::Bool(value)) => self
-                .context
-                .bool_type()
-                .const_int(u64::from(*value), false)
-                .as_basic_value_enum(),
-            ast::ExpressionKind::Literal(ast::Literal::Char(value)) => self
-                .context
-                .i32_type()
-                .const_int((*value) as u64, false)
-                .as_basic_value_enum(),
+            ast::ExpressionKind::Literal(ast::Literal::Bool(value)) => {
+                self.context.bool_type().const_int(u64::from(*value), false).as_basic_value_enum()
+            }
+            ast::ExpressionKind::Literal(ast::Literal::Char(value)) => {
+                self.context.i32_type().const_int((*value) as u64, false).as_basic_value_enum()
+            }
             ast::ExpressionKind::Literal(ast::Literal::String(value)) => {
                 self.intern_const_string_global(value).as_basic_value_enum()
             }
@@ -787,8 +737,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 {
                     let text = format!("-{}", *value as u128);
                     // Leading '-' plus decimal digits is always a valid LLVM float literal.
-                    return Ok(unsafe { float_ty.const_float_from_string(&text) }
-                        .as_basic_value_enum());
+                    return Ok(
+                        unsafe { float_ty.const_float_from_string(&text) }.as_basic_value_enum()
+                    );
                 }
                 let inner = self.emit_const_value_for_type(operand, target_type)?;
                 match (operator, inner) {
@@ -806,10 +757,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     expr.span,
                                 )
                             })?;
-                        float_value
-                            .get_type()
-                            .const_float(negated)
-                            .as_basic_value_enum()
+                        float_value.get_type().const_float(negated).as_basic_value_enum()
                     }
                     (ast::UnaryOperator::Not, BasicValueEnum::IntValue(int_value))
                     | (ast::UnaryOperator::BitwiseNot, BasicValueEnum::IntValue(int_value)) => {
@@ -831,9 +779,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             {
                 let arg = &arguments[0];
                 let dest_ty = expr.ty.get().unwrap();
-                let arg_ty = self
-                    .recorded_expr_type(arg)
-                    .unwrap_or_else(|| dest_ty.clone());
+                let arg_ty = self.recorded_expr_type(arg).unwrap_or_else(|| dest_ty.clone());
                 let dest_llvm = self.lower_basic_type(&dest_ty)?;
                 if let BasicTypeEnum::FloatType(ft) = dest_llvm
                     && let Some(shape) = self.const_int_shape(&arg_ty)
@@ -851,13 +797,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.const_cast_value_to_basic_type(inner, dest_llvm, &expr.span)?
                 }
             }
-            ast::ExpressionKind::Cast {
-                expression,
-                target_type: cast_target,
-            } => {
-                let source_ty = self
-                    .recorded_expr_type(expression)
-                    .unwrap_or_else(|| (**cast_target).clone());
+            ast::ExpressionKind::Cast { expression, target_type: cast_target } => {
+                let source_ty =
+                    self.recorded_expr_type(expression).unwrap_or_else(|| (**cast_target).clone());
                 let cast_llvm = self.lower_basic_type(cast_target)?;
                 if let BasicTypeEnum::FloatType(ft) = cast_llvm
                     && let Some(shape) = self.const_int_shape(&source_ty)
@@ -906,9 +848,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     BasicValueEnum::FloatValue(fv) if fv.get_type() == ft => {
                         fv.as_basic_value_enum()
                     }
-                    BasicValueEnum::FloatValue(fv) => {
-                        self.const_cast_value_to_basic_type(fv.as_basic_value_enum(), target, &expr.span)?
-                    }
+                    BasicValueEnum::FloatValue(fv) => self.const_cast_value_to_basic_type(
+                        fv.as_basic_value_enum(),
+                        target,
+                        &expr.span,
+                    )?,
                     BasicValueEnum::IntValue(_) => {
                         let ty = self.global_variables.get(&id.name).cloned();
                         let shape = ty.as_ref().and_then(|t| self.const_int_shape(t));
@@ -940,9 +884,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::MacroCall { name, args } if name.name == "align" => {
                 self.align_codegen(expr, args)?
             }
-            ast::ExpressionKind::FieldAccess { object, field }
-                if target.is_int_type() =>
-            {
+            ast::ExpressionKind::FieldAccess { object, field } if target.is_int_type() => {
                 let variant = match object.kind.as_ref() {
                     ast::ExpressionKind::Identifier(enum_id) => self
                         .enum_variants
@@ -1006,9 +948,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })?;
             let bits = int_ty.get_bit_width();
             if bits == 1 {
-                return Ok(int_ty
-                    .const_int(u64::from(n != 0.0), false)
-                    .as_basic_value_enum());
+                return Ok(int_ty.const_int(u64::from(n != 0.0), false).as_basic_value_enum());
             }
             let unsigned = super::operators::type_is_unsigned(target_type);
             let shape = ConstIntShape { bits, unsigned };
@@ -1024,16 +964,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             } else {
                 let limit = 2f64.powi((bits - 1) as i32);
-                let min_val = if bits == 128 {
-                    i128::MIN
-                } else {
-                    -(1i128 << (bits - 1))
-                };
-                let max_val = if bits == 128 {
-                    i128::MAX
-                } else {
-                    (1i128 << (bits - 1)) - 1
-                };
+                let min_val = if bits == 128 { i128::MIN } else { -(1i128 << (bits - 1)) };
+                let max_val = if bits == 128 { i128::MAX } else { (1i128 << (bits - 1)) - 1 };
                 if n >= limit {
                     max_val
                 } else if n <= -limit {
@@ -1051,10 +983,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// lowered type (signed unless the type is an unsigned primitive).
     fn const_int_shape(&mut self, ty: &ast::Type) -> Option<ConstIntShape> {
         ConstIntShape::primitive(ty).or_else(|| match self.lower_basic_type(ty) {
-            Ok(BasicTypeEnum::IntType(int_ty)) => Some(ConstIntShape {
-                bits: int_ty.get_bit_width(),
-                unsigned: false,
-            }),
+            Ok(BasicTypeEnum::IntType(int_ty)) => {
+                Some(ConstIntShape { bits: int_ty.get_bit_width(), unsigned: false })
+            }
             _ => None,
         })
     }
@@ -1108,27 +1039,72 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         use ast::PrimitiveType as P;
         let value = match prim {
-            P::I8 => self.context.i8_type().const_int(if is_max { i8::MAX as u64 } else { i8::MIN as u8 as u64 }, false).as_basic_value_enum(),
-            P::I16 => self.context.i16_type().const_int(if is_max { i16::MAX as u64 } else { i16::MIN as u16 as u64 }, false).as_basic_value_enum(),
-            P::I32 => self.context.i32_type().const_int(if is_max { i32::MAX as u64 } else { i32::MIN as u32 as u64 }, false).as_basic_value_enum(),
-            P::I64 => self.context.i64_type().const_int(if is_max { i64::MAX as u64 } else { i64::MIN as u64 }, false).as_basic_value_enum(),
+            P::I8 => self
+                .context
+                .i8_type()
+                .const_int(if is_max { i8::MAX as u64 } else { i8::MIN as u8 as u64 }, false)
+                .as_basic_value_enum(),
+            P::I16 => self
+                .context
+                .i16_type()
+                .const_int(if is_max { i16::MAX as u64 } else { i16::MIN as u16 as u64 }, false)
+                .as_basic_value_enum(),
+            P::I32 => self
+                .context
+                .i32_type()
+                .const_int(if is_max { i32::MAX as u64 } else { i32::MIN as u32 as u64 }, false)
+                .as_basic_value_enum(),
+            P::I64 => self
+                .context
+                .i64_type()
+                .const_int(if is_max { i64::MAX as u64 } else { i64::MIN as u64 }, false)
+                .as_basic_value_enum(),
             P::I128 => {
                 let words = if is_max { [u64::MAX, i64::MAX as u64] } else { [0, 1u64 << 63] };
                 self.context.i128_type().const_int_arbitrary_precision(&words).as_basic_value_enum()
             }
-            P::U8 => self.context.i8_type().const_int(if is_max { u64::from(u8::MAX) } else { 0 }, false).as_basic_value_enum(),
-            P::U16 => self.context.i16_type().const_int(if is_max { u64::from(u16::MAX) } else { 0 }, false).as_basic_value_enum(),
-            P::U32 => self.context.i32_type().const_int(if is_max { u64::from(u32::MAX) } else { 0 }, false).as_basic_value_enum(),
-            P::U64 => self.context.i64_type().const_int(if is_max { u64::MAX } else { 0 }, false).as_basic_value_enum(),
+            P::U8 => self
+                .context
+                .i8_type()
+                .const_int(if is_max { u64::from(u8::MAX) } else { 0 }, false)
+                .as_basic_value_enum(),
+            P::U16 => self
+                .context
+                .i16_type()
+                .const_int(if is_max { u64::from(u16::MAX) } else { 0 }, false)
+                .as_basic_value_enum(),
+            P::U32 => self
+                .context
+                .i32_type()
+                .const_int(if is_max { u64::from(u32::MAX) } else { 0 }, false)
+                .as_basic_value_enum(),
+            P::U64 => self
+                .context
+                .i64_type()
+                .const_int(if is_max { u64::MAX } else { 0 }, false)
+                .as_basic_value_enum(),
             P::U128 => {
                 let words = if is_max { [u64::MAX, u64::MAX] } else { [0, 0] };
                 self.context.i128_type().const_int_arbitrary_precision(&words).as_basic_value_enum()
             }
-            P::F32 => self.context.f32_type().const_float(if is_max { f64::from(f32::MAX) } else { f64::from(f32::MIN) }).as_basic_value_enum(),
-            P::F64 => self.context.f64_type().const_float(if is_max { f64::MAX } else { f64::MIN }).as_basic_value_enum(),
+            P::F32 => self
+                .context
+                .f32_type()
+                .const_float(if is_max { f64::from(f32::MAX) } else { f64::from(f32::MIN) })
+                .as_basic_value_enum(),
+            P::F64 => self
+                .context
+                .f64_type()
+                .const_float(if is_max { f64::MAX } else { f64::MIN })
+                .as_basic_value_enum(),
             P::F80 => {
-                let literal = if is_max { "0x1.fffffffffffffffep+16383" } else { "-0x1.fffffffffffffffep+16383" };
-                unsafe { self.context.x86_f80_type().const_float_from_string(literal) }.as_basic_value_enum()
+                let literal = if is_max {
+                    "0x1.fffffffffffffffep+16383"
+                } else {
+                    "-0x1.fffffffffffffffep+16383"
+                };
+                unsafe { self.context.x86_f80_type().const_float_from_string(literal) }
+                    .as_basic_value_enum()
             }
             _ => return None,
         };
@@ -1150,10 +1126,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let owns_definition = self.inline_global_owner.as_ref().is_none_or(|owner| {
             crate::lexer::source_file(item.name.span.file).is_none_or(|source| {
                 let source_path = std::path::Path::new(&source.path);
-                match (
-                    std::fs::canonicalize(source_path),
-                    std::fs::canonicalize(owner),
-                ) {
+                match (std::fs::canonicalize(source_path), std::fs::canonicalize(owner)) {
                     (Ok(source), Ok(owner)) => source == owner,
                     _ => source_path == owner,
                 }
@@ -1163,8 +1136,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Another object defines a constant that this module does not own. Its
         // value is still visible here, for the optimizer and for device code,
         // which cannot link to a host object.
-        let copies_value =
-            !owns_definition && !item.is_mutable && !item.is_volatile && !kept && item.initializer.is_some();
+        let copies_value = !owns_definition
+            && !item.is_mutable
+            && !item.is_volatile
+            && !kept
+            && item.initializer.is_some();
         global.set_linkage(if copies_value {
             Linkage::AvailableExternally
         } else if owns_definition && internal {
@@ -1190,8 +1166,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // unreferenced.
             self.keep_items.push(item.name.name.clone());
         }
-        self.global_variables
-            .insert(item.name.name.clone(), item.var_type.clone());
+        self.global_variables.insert(item.name.name.clone(), item.var_type.clone());
         if !item.is_mutable && !item.is_volatile {
             // Record an immutable constant that holds a single integer literal
             // so `__atomic_*` ops can name a constant (e.g. `seq_cst`) and have
@@ -1200,12 +1175,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(ast::ExpressionKind::Literal(ast::Literal::Integer(value))) =
                 item.initializer.as_ref().map(|init| init.kind.as_ref())
             {
-                self.global_const_values
-                    .insert(item.name.name.clone(), *value);
+                self.global_const_values.insert(item.name.name.clone(), *value);
             }
         }
-        self.symbol_table
-            .intern(format!("codegen::global::{}", item.name.name));
+        self.symbol_table.intern(format!("codegen::global::{}", item.name.name));
         Ok(())
     }
 
@@ -1225,10 +1198,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && let Some(args) = &named.generics
             && params.len() == args.len()
         {
-            let mapping = params
-                .into_iter()
-                .zip(args.iter().cloned())
-                .collect::<HashMap<_, _>>();
+            let mapping = params.into_iter().zip(args.iter().cloned()).collect::<HashMap<_, _>>();
             let _ = self.register_monomorphized_enum(base, &monomorph, &mapping);
         }
         monomorph
@@ -1357,18 +1327,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 {
                     let magnitude = (*value as u128).to_string();
                     // Decimal digits from `u128::to_string` are always a valid LLVM float literal.
-                    return Ok(unsafe { float_ty.const_float_from_string(&magnitude) }.as_basic_value_enum());
+                    return Ok(unsafe { float_ty.const_float_from_string(&magnitude) }
+                        .as_basic_value_enum());
                 }
                 let is_u128 = *value < 0
                     && self.recorded_integer_type(expr).is_some_and(|ty| {
-                        matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::U128))
+                        matches!(
+                            ty.kind.as_ref(),
+                            ast::TypeKind::Primitive(ast::PrimitiveType::U128)
+                        )
                     });
                 if !is_u128 && *value >= i64::MIN as i128 && *value <= i64::MAX as i128 {
-                    Ok(self
-                        .context
-                        .i64_type()
-                        .const_int(*value as u64, true)
-                        .as_basic_value_enum())
+                    Ok(self.context.i64_type().const_int(*value as u64, true).as_basic_value_enum())
                 } else {
                     // Values beyond i64 need their full width preserved:
                     // const_int truncates through u64. Emit as i128 and let
@@ -1382,21 +1352,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         })
                 }
             }
-            ast::ExpressionKind::Literal(ast::Literal::Float(value)) => Ok(self
-                .context
-                .f64_type()
-                .const_float(*value)
-                .as_basic_value_enum()),
+            ast::ExpressionKind::Literal(ast::Literal::Float(value)) => {
+                Ok(self.context.f64_type().const_float(*value).as_basic_value_enum())
+            }
             ast::ExpressionKind::Literal(ast::Literal::Bool(value)) => Ok(self
                 .context
                 .bool_type()
                 .const_int(u64::from(*value), false)
                 .as_basic_value_enum()),
-            ast::ExpressionKind::Literal(ast::Literal::Char(value)) => Ok(self
-                .context
-                .i32_type()
-                .const_int((*value) as u64, false)
-                .as_basic_value_enum()),
+            ast::ExpressionKind::Literal(ast::Literal::Char(value)) => {
+                Ok(self.context.i32_type().const_int((*value) as u64, false).as_basic_value_enum())
+            }
             ast::ExpressionKind::Literal(ast::Literal::String(value)) => {
                 Ok(self.intern_const_string_global(value).as_basic_value_enum())
             }
@@ -1437,14 +1403,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     if self.lvalue_is_volatile(expr) {
                         return self.emit_volatile_load(llvm_ty, ptr, &identifier.name);
                     }
-                    return self
-                        .load_value(llvm_ty, ptr, &identifier.name)
-                        .map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to load variable `{}`: {e}", identifier.name),
-                                identifier.span,
-                            )
-                        });
+                    return self.load_value(llvm_ty, ptr, &identifier.name).map_err(|e| {
+                        CodegenError::with_span(
+                            format!("failed to load variable `{}`: {e}", identifier.name),
+                            identifier.span,
+                        )
+                    });
                 }
                 let name = &identifier.name;
                 let llvm_name = self.effective_function_symbol(name);
@@ -1530,9 +1494,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // `Optional` lexes as a dedicated type token).
                 let enum_name = match object.kind.as_ref() {
                     ast::ExpressionKind::Identifier(owner)
-                        if self
-                            .enum_member_constant(&owner.name, &field.name)
-                            .is_some() =>
+                        if self.enum_member_constant(&owner.name, &field.name).is_some() =>
                     {
                         Some(owner.name.clone())
                     }
@@ -1550,9 +1512,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         if let Some(named) = named_opt
                             && named.path.len() == 1
-                            && self
-                                .enum_member_constant(&named.path[0].name, &field.name)
-                                .is_some()
+                            && self.enum_member_constant(&named.path[0].name, &field.name).is_some()
                         {
                             let base = &named.path[0].name;
                             let monomorph = self.register_named_enum_monomorph(&named, base);
@@ -1570,10 +1530,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     _ => None,
                 };
                 if let Some(owner_name) = enum_name {
-                    let owner = ast::Identifier {
-                        name: owner_name,
-                        span: object.span,
-                    };
+                    let owner = ast::Identifier { name: owner_name, span: object.span };
                     if let Some(_struct_ty) = self.enum_payload_layouts.get(&owner.name) {
                         return self.emit_enum_construction_impl(&owner, field, &[], &expr.span);
                     }
@@ -1584,21 +1541,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let (ptr, ty) = self.resolve_lvalue_ptr(expr)?;
                 self.load_lvalue(expr, ptr, &ty)
             }
-            ast::ExpressionKind::Binary {
-                left,
-                operator,
-                right,
-            } => self.emit_binary_expression(left, operator, right, expr),
+            ast::ExpressionKind::Binary { left, operator, right } => {
+                self.emit_binary_expression(left, operator, right, expr)
+            }
             ast::ExpressionKind::Unary { operator, operand } => {
                 self.emit_unary_expression(operator, operand, expr)
             }
             ast::ExpressionKind::Postfix { operator, operand } => {
                 self.emit_postfix_expression(operator, operand, expr)
             }
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
+            ast::ExpressionKind::Call { function, arguments } => {
                 let value = self.emit_call_expression(function, arguments, false, &expr.span)?;
                 value.ok_or_else(|| {
                     CodegenError::with_span(
@@ -1607,11 +1559,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 })
             }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } => {
+            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
                 // Check if this is an enum variant construction: either a bare
                 // type-name receiver (`Optional.Some(...)`, `Box2<i32>.Full(...)`)
                 // or an identifier naming an enum (`OptInt.Some(42)`).
@@ -1651,10 +1599,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     _ => None,
                 };
                 if let Some(enum_name) = enum_receiver {
-                    let receiver_ident = ast::Identifier {
-                        name: enum_name,
-                        span: receiver.span,
-                    };
+                    let receiver_ident = ast::Identifier { name: enum_name, span: receiver.span };
                     return self.emit_enum_construction_impl(
                         &receiver_ident,
                         method,
@@ -1663,27 +1608,30 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     );
                 }
                 let value = self.emit_recorded_method_call(
-                    &expr.methods, receiver, method, arguments, false, &expr.span,
+                    &expr.methods,
+                    receiver,
+                    method,
+                    arguments,
+                    false,
+                    &expr.span,
                 )?;
                 value.ok_or_else(|| {
                     CodegenError::with_span("void method call cannot be used as a value", expr.span)
                 })
             }
-            ast::ExpressionKind::Cast {
-                expression,
-                target_type,
-            } => {
+            ast::ExpressionKind::Cast { expression, target_type } => {
                 let source = self.emit_expression_value(expression)?;
                 if self.user_cast(expression, target_type).is_none() {
-                    return self.cast_expr_to_ast_type(source, Some(expression), target_type, &expr.span);
+                    return self.cast_expr_to_ast_type(
+                        source,
+                        Some(expression),
+                        target_type,
+                        &expr.span,
+                    );
                 }
                 self.apply_user_cast(source, expression, target_type, &expr.span)
             }
-            ast::ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
+            ast::ExpressionKind::If { condition, then_branch, else_branch } => {
                 let Some(else_branch) = else_branch.as_ref() else {
                     return Err(CodegenError::with_span(
                         "if expression requires an else branch",
@@ -1699,11 +1647,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     &expr.span,
                 )
             }
-            ast::ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
+            ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
                 // Reuse the value-if machinery: wrap each branch in a
                 // single-expression block, then phi-merge the results.
                 let then_block = expression_block(then_expr);
@@ -1722,7 +1666,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let val_ty = self.resolve_receiver_type(value);
                 let is_pointer = val_ty
                     .as_ref()
-                    .map(|t| matches!(t.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)))
+                    .map(|t| {
+                        matches!(
+                            t.kind.as_ref(),
+                            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
+                        )
+                    })
                     .unwrap_or(false);
                 if is_pointer {
                     self.emit_pointer_fallback(value, fallback, &expr.span)
@@ -1739,10 +1688,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     };
 
                     // `value ?? fallback` matches the success variant and moves its payload out.
-                    let ident = |name: &str, span| ast::Identifier {
-                        name: name.to_string(),
-                        span,
-                    };
+                    let ident = |name: &str, span| ast::Identifier { name: name.to_string(), span };
                     let (enum_name, success, failure) = if is_result {
                         ("Result", "Ok", "Err")
                     } else {
@@ -1753,12 +1699,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             kind: ast::PatternKind::Enum {
                                 path: vec![ident(enum_name, value.span)],
                                 variant: ident(variant, value.span),
-                                data: data.map(|kind| {
-                                    Box::new(ast::Pattern {
-                                        kind,
-                                        span: value.span,
-                                    })
-                                }),
+                                data: data
+                                    .map(|kind| Box::new(ast::Pattern { kind, span: value.span })),
                             },
                             span,
                         },
@@ -1775,12 +1717,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         arm(success, moved, unwrapped, value.span),
                         arm(failure, ignored, (**fallback).clone(), fallback.span),
                     ];
-                    self.emit_match_expression_value(value, &value.methods, &arms, result.as_ref(), &expr.span)
+                    self.emit_match_expression_value(
+                        value,
+                        &value.methods,
+                        &arms,
+                        result.as_ref(),
+                        &expr.span,
+                    )
                 }
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 let result = self.recorded_expr_type(expr);
-                self.emit_match_expression_value(expression, &expr.methods, arms, result.as_ref(), &expr.span)
+                self.emit_match_expression_value(
+                    expression,
+                    &expr.methods,
+                    arms,
+                    result.as_ref(),
+                    &expr.span,
+                )
             }
             ast::ExpressionKind::StructLiteral { path, fields } => {
                 self.emit_struct_literal_value(path, fields, &expr.span)
@@ -1870,10 +1824,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
                 // For non-pointer types (struct, slice), use the trait path (__index_get)
-                let method_ident = ast::Identifier {
-                    name: "__index_get".to_string(),
-                    span: expr.span,
-                };
+                let method_ident =
+                    ast::Identifier { name: "__index_get".to_string(), span: expr.span };
                 let result = self.emit_recorded_method_call(
                     &expr.methods,
                     object,
@@ -1885,12 +1837,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 result
                     .ok_or_else(|| CodegenError::with_span("__index_get returned void", expr.span))
             }
-            ast::ExpressionKind::Slice {
-                object,
-                start,
-                end,
-                step: _,
-            } => {
+            ast::ExpressionKind::Slice { object, start, end, step: _ } => {
                 let object_ty = self.resolve_receiver_type(object);
                 let i64_ty = self.context.i64_type();
 
@@ -1906,10 +1853,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                     // A homogeneous tuple is laid out like an array of its
                     // element type, so it is viewed the same way.
-                    let sequence_ty = ast::Type {
-                        kind: Box::new(actual_kind.clone()),
-                        span: expr.span,
-                    };
+                    let sequence_ty =
+                        ast::Type { kind: Box::new(actual_kind.clone()), span: expr.span };
                     if let Some((element_type, len)) = Type::sequence_view(&sequence_ty) {
                         // A user `__index_get` returns its element by value,
                         // so the view needs a temporary to point into.
@@ -1929,10 +1874,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         );
                     }
 
-                    if matches!(
-                        actual_kind,
-                        ast::TypeKind::Primitive(ast::PrimitiveType::Str)
-                    ) {
+                    if matches!(actual_kind, ast::TypeKind::Primitive(ast::PrimitiveType::Str)) {
                         let base_val = self.emit_expression_value(object)?;
                         let base_val =
                             self.load_reference_value(base_val, ty.clone(), object.span)?;
@@ -1956,12 +1898,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let slice_val =
                             self.load_reference_value(slice_val, ty.clone(), object.span)?;
                         let slice_struct = slice_val.into_struct_value();
-                        let base_ptr = self
-                            .extract_field(slice_struct, 0, "slice.ptr")?
-                            .into_pointer_value();
-                        let len_val = self
-                            .extract_field(slice_struct, 1, "slice.len")?
-                            .into_int_value();
+                        let base_ptr =
+                            self.extract_field(slice_struct, 0, "slice.ptr")?.into_pointer_value();
+                        let len_val =
+                            self.extract_field(slice_struct, 1, "slice.len")?.into_int_value();
                         let elem_ty = self.lower_basic_type(&slice.element_type)?;
                         return self.emit_slice_construct(
                             Sequence {
@@ -1988,10 +1928,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let start_arg = bound(start, 0);
                 let end_arg = bound(end, i64::MAX as i128);
 
-                let method_ident = ast::Identifier {
-                    name: "__slice_get".to_string(),
-                    span: expr.span,
-                };
+                let method_ident =
+                    ast::Identifier { name: "__slice_get".to_string(), span: expr.span };
                 let result = self.emit_recorded_method_call(
                     &expr.methods,
                     object,
@@ -2066,16 +2004,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Comptime(inner) => self.emit_expression_value(inner),
             ast::ExpressionKind::Launch(_) => self.emit_launch_expression(expr),
             ast::ExpressionKind::Wait(_) => self.emit_wait_expression(expr),
-            ast::ExpressionKind::Asm {
-                code,
-                inputs,
-                clobbers,
-            } => self.emit_asm_expression(code, inputs, clobbers, &expr.span),
-            ast::ExpressionKind::EnumVariant {
-                path,
-                variant,
-                fields,
-            } => {
+            ast::ExpressionKind::Asm { code, inputs, clobbers } => {
+                self.emit_asm_expression(code, inputs, clobbers, &expr.span)
+            }
+            ast::ExpressionKind::EnumVariant { path, variant, fields } => {
                 let enum_name = if path.len() == 1 {
                     &path[0].name
                 } else {
@@ -2090,8 +2022,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // Store payload values into data field
                     if !fields.is_empty() {
                         let data_ptr =
-                            self.builder
-                                .build_struct_gep(struct_ty, ptr, 1, "enum.data")?;
+                            self.builder.build_struct_gep(struct_ty, ptr, 1, "enum.data")?;
                         let payload_types_opt = self
                             .enum_variant_payload_types
                             .get(enum_name)
@@ -2105,7 +2036,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 let target = self.lower_basic_type(payload_type)?;
                                 let field_ptr = self.enum_payload_field_ptr(data_ptr, offset)?;
                                 let value = self.emit_expression_value(field)?;
-                                let value = self.sanitize_escaping_value(value, payload_type, field.span)?;
+                                let value =
+                                    self.sanitize_escaping_value(value, payload_type, field.span)?;
                                 self.store_enum_payload(field_ptr, value, target, field.span)?;
                             }
                         }
@@ -2126,10 +2058,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Block(block) => self.emit_block_value(block),
             _ => Err(CodegenError::with_span(
-                format!(
-                    "expression kind is not supported in LLVM IR codegen yet: {:?}",
-                    expr.kind
-                ),
+                format!("expression kind is not supported in LLVM IR codegen yet: {:?}", expr.kind),
                 expr.span,
             )),
         }
@@ -2164,8 +2093,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let index = self.pointer_offset(index, value)?;
         let byte_ty = self.context.i8_type();
         let ptr = unsafe {
-            self.builder
-                .build_gep(byte_ty, data.into_pointer_value(), &[index], address)?
+            self.builder.build_gep(byte_ty, data.into_pointer_value(), &[index], address)?
         };
         Ok(self.builder.build_load(byte_ty, ptr, load)?)
     }
@@ -2184,11 +2112,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         if width < 64 {
             return if is_unsigned {
-                self.builder
-                    .build_int_z_extend_or_bit_cast(value, i64_ty, name)
+                self.builder.build_int_z_extend_or_bit_cast(value, i64_ty, name)
             } else {
-                self.builder
-                    .build_int_s_extend_or_bit_cast(value, i64_ty, name)
+                self.builder.build_int_s_extend_or_bit_cast(value, i64_ty, name)
             }
             .map_err(|e| CodegenError::with_span(e.to_string(), span));
         }
@@ -2212,11 +2138,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let max_i64 = source_ty.const_int(i64::MAX as u64, false);
-        let high_predicate = if is_unsigned {
-            IntPredicate::UGT
-        } else {
-            IntPredicate::SGT
-        };
+        let high_predicate = if is_unsigned { IntPredicate::UGT } else { IntPredicate::SGT };
         let above = self.builder.build_int_compare(
             high_predicate,
             value,
@@ -2324,40 +2246,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ],
         )?;
 
-        let raw_len = self
-            .builder
-            .build_int_sub(final_end, final_start, "slice.raw_len")?;
+        let raw_len = self.builder.build_int_sub(final_end, final_start, "slice.raw_len")?;
         let len_is_neg = self.builder.build_int_compare(
             IntPredicate::SLT,
             raw_len,
             i64_zero,
             "slice.len_neg",
         )?;
-        let final_len = self
-            .builder
-            .build_select(len_is_neg, i64_zero, raw_len, "slice.len")?
-            .into_int_value();
+        let final_len =
+            self.builder.build_select(len_is_neg, i64_zero, raw_len, "slice.len")?.into_int_value();
 
-        let elem_ptr = unsafe {
-            self.builder
-                .build_gep(elem_ty, base_ptr, &[final_start], "slice.ptr")?
-        };
+        let elem_ptr =
+            unsafe { self.builder.build_gep(elem_ty, base_ptr, &[final_start], "slice.ptr")? };
 
         let slice_named = ast::NamedType {
-            path: vec![ast::Identifier {
-                name: "Slice".to_string(),
-                span,
-            }],
+            path: vec![ast::Identifier { name: "Slice".to_string(), span }],
             generics: Some(vec![elem_ast_ty.clone()]),
         };
         let slice_struct_ty = self.ensure_named_struct_type(&slice_named)?;
         let undef_struct = slice_struct_ty.get_undef();
-        let s1 = self
-            .builder
-            .build_insert_value(undef_struct, elem_ptr, 0, "slice.s1")?;
-        let s2 = self
-            .builder
-            .build_insert_value(s1, final_len, 1, "slice.s2")?;
+        let s1 = self.builder.build_insert_value(undef_struct, elem_ptr, 0, "slice.s1")?;
+        let s2 = self.builder.build_insert_value(s1, final_len, 1, "slice.s2")?;
         Ok(s2.as_basic_value_enum())
     }
 
@@ -2372,9 +2281,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(struct_ty) = self.enum_payload_layouts.get(enum_name).copied() {
             let ptr = self.emit_tagged_enum(struct_ty, enum_name, &variant.name)?;
             if !arguments.is_empty() {
-                let data_ptr = self
-                    .builder
-                    .build_struct_gep(struct_ty, ptr, 1, "enum.data")?;
+                let data_ptr = self.builder.build_struct_gep(struct_ty, ptr, 1, "enum.data")?;
                 let payload_types_opt = self
                     .enum_variant_payload_types
                     .get(enum_name)
@@ -2429,15 +2336,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let function = self.insertion_function()?;
         let ptr = self.create_entry_alloca(function, enum_name, struct_ty.into())?;
         self.store_value(ptr, struct_ty.const_zero())?;
-        if let Some(tag_value) = self
-            .enum_variants
-            .get(enum_name)
-            .and_then(|variants| variants.get(variant))
+        if let Some(tag_value) =
+            self.enum_variants.get(enum_name).and_then(|variants| variants.get(variant))
         {
             let tag = self.context.i16_type().const_int(*tag_value as u64, false);
-            let tag_ptr = self
-                .builder
-                .build_struct_gep(struct_ty, ptr, 0, "enum.tag")?;
+            let tag_ptr = self.builder.build_struct_gep(struct_ty, ptr, 0, "enum.tag")?;
             self.builder.build_store(tag_ptr, tag)?;
         }
         Ok(ptr)
@@ -2453,8 +2356,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let offset = self.context.i32_type().const_int(offset, false);
         Ok(unsafe {
-            self.builder
-                .build_gep(self.context.i8_type(), data, &[offset], "enum.field.gep")?
+            self.builder.build_gep(self.context.i8_type(), data, &[offset], "enum.field.gep")?
         })
     }
 
@@ -2480,9 +2382,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// register names like "nosyscall" don't trigger it).
     fn normalized_asm_contains_syscall(code: &str) -> bool {
         let lower = code.to_ascii_lowercase();
-        lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| word == "syscall")
+        lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "syscall")
     }
 
     pub(crate) fn emit_asm_expression(
@@ -2503,13 +2403,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Win64, so they are implicitly added as clobbers — LLVM then spills
         // and restores any live values around the asm. User-mode `syscall`
         // has no stable contract on Windows (WoW64 breaks it) and is rejected.
-        let triple = self
-            .module
-            .get_triple()
-            .as_str()
-            .to_str()
-            .unwrap_or("")
-            .to_string();
+        let triple = self.module.get_triple().as_str().to_str().unwrap_or("").to_string();
         let is_windows = crate::codegen::abi::target_is_windows(Some(&triple));
         // WebAssembly has no registers, no x86 instruction set, and the fixed
         // register model below cannot be expressed — mirror the asm()-on-
@@ -2534,11 +2428,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ["{rax}", "{rdi}", "{rsi}", "{rdx}", "{r10}", "{r8}", "{r9}"],
                 ",~{rcx},~{r11}",
             ),
-            "aarch64" | "arm64" => (
-                "{x0}",
-                ["{x8}", "{x0}", "{x1}", "{x2}", "{x3}", "{x4}", "{x5}"],
-                "",
-            ),
+            "aarch64" | "arm64" => {
+                ("{x0}", ["{x8}", "{x0}", "{x1}", "{x2}", "{x3}", "{x4}", "{x5}"], "")
+            }
             _ => {
                 return Err(CodegenError::with_span(
                     crate::diagnostics::messages::asm_unsupported_arch(&triple),
@@ -2628,9 +2520,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         );
 
         // 5. Call the inline asm via indirect call
-        let call = self
-            .builder
-            .build_indirect_call(fn_type, asm_fn, &args, "asm_result")?;
+        let call = self.builder.build_indirect_call(fn_type, asm_fn, &args, "asm_result")?;
 
         // 6. Extract the i64 return value
         call.try_as_basic_value().basic().ok_or_else(|| {
@@ -2660,10 +2550,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let mut provided_by_name: HashMap<String, &ast::FieldInit> = HashMap::default();
         for field in fields {
-            if provided_by_name
-                .insert(field.name.name.clone(), field)
-                .is_some()
-            {
+            if provided_by_name.insert(field.name.name.clone(), field).is_some() {
                 return Err(CodegenError::with_span(
                     format!("duplicate field `{}` in struct literal", field.name.name),
                     field.name.span,
@@ -2672,10 +2559,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         for field in fields {
-            if !declared_fields
-                .iter()
-                .any(|(name, _)| name == &field.name.name)
-            {
+            if !declared_fields.iter().any(|(name, _)| name == &field.name.name) {
                 return Err(CodegenError::with_span(
                     format!("unknown field `{}` on `{struct_name}`", field.name.name),
                     field.name.span,
@@ -2696,25 +2580,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let field_value = self.emit_expression_value(&field_init.value)?;
             self.transfer_owner_value(&field_init.value)?;
             let llvm_field_ty =
-                struct_ty
-                    .get_field_type_at_index(index as u32)
-                    .ok_or_else(|| {
-                        CodegenError::with_span(
-                            format!("missing LLVM field type for `{field_name}`"),
-                            field_init.name.span,
-                        )
-                    })?;
+                struct_ty.get_field_type_at_index(index as u32).ok_or_else(|| {
+                    CodegenError::with_span(
+                        format!("missing LLVM field type for `{field_name}`"),
+                        field_init.name.span,
+                    )
+                })?;
             let field_value =
                 self.cast_value_to_basic_type(field_value, llvm_field_ty, &field_init.value.span)?;
             let field_ptr =
-                self.builder
-                    .build_struct_gep(struct_ty, temp, index as u32, "struct.lit.ptr")?;
+                self.builder.build_struct_gep(struct_ty, temp, index as u32, "struct.lit.ptr")?;
             self.store_value(field_ptr, field_value)?;
         }
-        self.load_value(struct_ty.as_basic_type_enum(), temp, "struct.lit.value")
-            .map_err(|e| {
-                CodegenError::with_span(format!("failed to load struct literal: {e}"), *span)
-            })
+        self.load_value(struct_ty.as_basic_type_enum(), temp, "struct.lit.value").map_err(|e| {
+            CodegenError::with_span(format!("failed to load struct literal: {e}"), *span)
+        })
     }
 
     pub(crate) fn emit_array_literal_value(
@@ -2759,8 +2639,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.context.i32_type().const_int(index as u64, false),
             ];
             let ptr = unsafe {
-                self.builder
-                    .build_in_bounds_gep(array_llvm_ty, alloca, &indices, "arr.lit.ptr")
+                self.builder.build_in_bounds_gep(array_llvm_ty, alloca, &indices, "arr.lit.ptr")
             }?;
             self.store_value(ptr, *value)?;
         }
@@ -2768,18 +2647,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Build the Slice struct value
         let ptr_ty = self.context.ptr_type(AddressSpace::default());
         let i64_ty = self.context.i64_type();
-        let slice_ty = self.context.struct_type(
-            &[ptr_ty.as_basic_type_enum(), i64_ty.as_basic_type_enum()],
-            false,
-        );
+        let slice_ty = self
+            .context
+            .struct_type(&[ptr_ty.as_basic_type_enum(), i64_ty.as_basic_type_enum()], false);
         let mut slice = slice_ty.get_undef();
 
         // Field 0: data pointer
         let data_ptr = alloca.as_basic_value_enum();
-        slice = self
-            .builder
-            .build_insert_value(slice, data_ptr, 0, "slice.data")?
-            .into_struct_value();
+        slice =
+            self.builder.build_insert_value(slice, data_ptr, 0, "slice.data")?.into_struct_value();
 
         // Field 1: length
         let len = i64_ty.const_int(values.len() as u64, false);
@@ -2803,10 +2679,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let item_ty = self.resolve_argument_type(item);
             self.load_moved_array(&mut value, item_ty.as_ref())?;
             // Literals are emitted wide; the tuple has their checked types.
-            if let Some(ty) = item
-                .ty
-                .get()
-                .filter(|_| value.is_int_value() || value.is_float_value())
+            if let Some(ty) =
+                item.ty.get().filter(|_| value.is_int_value() || value.is_float_value())
             {
                 value = self.convert_arm(value, Some(item), Some(&ty))?;
             }
@@ -2886,9 +2760,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     "init.struct.tmp",
                     struct_ty.as_basic_type_enum(),
                 )?;
-                let named_mode = items
-                    .iter()
-                    .any(|item| matches!(item, ast::InitializerItem::Field { .. }));
+                let named_mode =
+                    items.iter().any(|item| matches!(item, ast::InitializerItem::Field { .. }));
 
                 if named_mode {
                     let by_name = Self::named_initializer_fields(
@@ -2905,9 +2778,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             ));
                         };
                         let value = self.emit_initializer_element(value_expr, field_ty)?;
-                        let llvm_field_ty = struct_ty
-                            .get_field_type_at_index(index as u32)
-                            .ok_or_else(|| {
+                        let llvm_field_ty =
+                            struct_ty.get_field_type_at_index(index as u32).ok_or_else(|| {
                                 CodegenError::with_span(
                                     format!("missing LLVM field type for `{field_name}`"),
                                     value_expr.span,
@@ -2925,10 +2797,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 } else if items.is_empty() {
                     // `{}` zeroes every field.
-                    self.store_value(temp, struct_ty.const_zero())
-                        .map_err(|e| {
-                            CodegenError::with_span(format!("failed to zero struct: {e}"), *span)
-                        })?;
+                    self.store_value(temp, struct_ty.const_zero()).map_err(|e| {
+                        CodegenError::with_span(format!("failed to zero struct: {e}"), *span)
+                    })?;
                 } else {
                     if items.len() != declared_fields.len() {
                         return Err(CodegenError::with_span(
@@ -2950,9 +2821,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             )
                         })?;
                         let value = self.emit_initializer_element(expr, field_ty)?;
-                        let llvm_field_ty = struct_ty
-                            .get_field_type_at_index(index as u32)
-                            .ok_or_else(|| {
+                        let llvm_field_ty =
+                            struct_ty.get_field_type_at_index(index as u32).ok_or_else(|| {
                                 CodegenError::with_span(
                                     format!("missing LLVM field type at index {index}"),
                                     expr.span,
@@ -2969,20 +2839,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         self.store_value(field_ptr, value)?;
                     }
                 }
-                self.load_value(struct_ty.as_basic_type_enum(), temp, "init.struct.value")
-                    .map_err(|e| {
+                self.load_value(struct_ty.as_basic_type_enum(), temp, "init.struct.value").map_err(
+                    |e| {
                         CodegenError::with_span(
                             format!("failed to load struct initializer: {e}"),
                             *span,
                         )
-                    })
+                    },
+                )
             }
             ast::TypeKind::Tuple(types) => {
                 if items.len() != types.len() {
-                    return Err(CodegenError::with_span(
-                        "tuple initializer arity mismatch",
-                        *span,
-                    ));
+                    return Err(CodegenError::with_span("tuple initializer arity mismatch", *span));
                 }
                 let elements = items.iter().map(|item| match item {
                     ast::InitializerItem::Positional(expr) => Ok(expr),
@@ -3006,9 +2874,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // Zero-initialize the temp, then overwrite specified positions
                 self.store_value(temp, array_llvm_ty.const_zero())?;
 
-                let positional = items
-                    .iter()
-                    .all(|item| matches!(item, ast::InitializerItem::Positional(_)));
+                let positional =
+                    items.iter().all(|item| matches!(item, ast::InitializerItem::Positional(_)));
 
                 if positional {
                     // C-style flat initializer for multi-dimensional arrays:
@@ -3118,7 +2985,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
         target: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        if let Some(value) = target.map(|ty| self.borrow_reference_slot(expr, ty)).transpose()?.flatten() {
+        if let Some(value) =
+            target.map(|ty| self.borrow_reference_slot(expr, ty)).transpose()?.flatten()
+        {
             return Ok(value);
         }
         match (expr.kind.as_ref(), target) {
@@ -3148,10 +3017,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && let ast::TypeKind::Tuple(types) = expected_type.kind.as_ref()
         {
             if items.len() != types.len() {
-                return Err(CodegenError::with_span(
-                    "tuple initializer arity mismatch",
-                    expr.span,
-                ));
+                return Err(CodegenError::with_span("tuple initializer arity mismatch", expr.span));
             }
             self.emit_typed_tuple(types, items.iter().map(Ok))
         } else {
@@ -3187,10 +3053,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.push_scope();
         let diverged = |this: &Self| {
-            this.builder
-                .get_insert_block()
-                .and_then(|bb| bb.get_terminator())
-                .is_some()
+            this.builder.get_insert_block().and_then(|bb| bb.get_terminator()).is_some()
         };
         let mut value = None;
         for (index, statement) in block.statements.iter().enumerate() {
@@ -3284,11 +3147,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // runs its own Drop.
                 ast::ExpressionKind::FieldAccess { .. } | ast::ExpressionKind::Index { .. } => {
                     let yielded_ty =
-                        self.lvalue_root_and_path(expression)
-                            .and_then(|(root, path)| {
-                                let var = self.lookup_variable(&root)?;
-                                self.field_type_at_path(&var.ty, &path).ok()
-                            });
+                        self.lvalue_root_and_path(expression).and_then(|(root, path)| {
+                            let var = self.lookup_variable(&root)?;
+                            self.field_type_at_path(&var.ty, &path).ok()
+                        });
                     let owned = match yielded_ty {
                         Some(ty) => self.type_needs_drop_glue(&ty, &mut Vec::new())?,
                         None => true,
@@ -3316,10 +3178,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (Some(arm), Some(result)) = (arm, result) else {
             return Ok(value);
         };
-        let left = self
-            .builder
-            .get_insert_block()
-            .is_some_and(|bb| bb.get_terminator().is_some());
+        let left = self.builder.get_insert_block().is_some_and(|bb| bb.get_terminator().is_some());
         if !left {
             // A named array decays to a pointer, but the join holds the array itself.
             self.load_moved_array(&mut value, Some(result))?;
@@ -3343,7 +3202,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         err_msg: &str,
     ) -> CodegenResult<BasicTypeEnum<'ctx>> {
         // `&x` is a reference until it joins a raw pointer, as in `flag ? &v : null`.
-        let raw = incoming.iter().map(|(value, _)| value.get_type()).find(|ty| ty.is_pointer_type());
+        let raw =
+            incoming.iter().map(|(value, _)| value.get_type()).find(|ty| ty.is_pointer_type());
         let phi_ty = raw.unwrap_or_else(|| incoming[0].0.get_type());
 
         for (value, bb) in incoming.iter_mut() {
@@ -3367,11 +3227,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .ok_or_else(|| CodegenError::new("expression arm has no branch"))?;
                 self.builder.position_before(&branch);
                 let casted = if int_val.get_type().get_bit_width() > target_ty.get_bit_width() {
-                    self.builder
-                        .build_int_truncate(int_val, target_ty, "phi.trunc")?
+                    self.builder.build_int_truncate(int_val, target_ty, "phi.trunc")?
                 } else {
-                    self.builder
-                        .build_int_s_extend(int_val, target_ty, "phi.sext")?
+                    self.builder.build_int_s_extend(int_val, target_ty, "phi.sext")?
                 };
                 *value = casted.as_basic_value_enum();
             } else {
@@ -3416,15 +3274,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let cond_value = self.emit_expression_value(condition)?;
         let cond_bool = self.emit_as_bool(&cond_value, &condition.span)?;
-        self.builder
-            .build_conditional_branch(cond_bool, then_bb, else_bb)?;
+        self.builder.build_conditional_branch(cond_bool, then_bb, else_bb)?;
 
         let mut incoming: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> = Vec::new();
 
-        for (block, branch, name) in [
-            (then_bb, then_branch, "then"),
-            (else_bb, else_branch, "else"),
-        ] {
+        for (block, branch, name) in
+            [(then_bb, then_branch, "then"), (else_bb, else_branch, "else")]
+        {
             self.builder.position_at_end(block);
             let value = self.emit_block_value(branch)?;
             let value = self.convert_arm(value, block_tail(branch), result)?;
@@ -3474,8 +3330,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let fallback_bb = self.context.append_basic_block(function, "ptr.fallback");
         let cont_bb = self.context.append_basic_block(function, "ptr.fallback.cont");
         let absent = self.builder.build_is_null(pointer, "ptr.absent")?;
-        self.builder
-            .build_conditional_branch(absent, fallback_bb, cont_bb)?;
+        self.builder.build_conditional_branch(absent, fallback_bb, cont_bb)?;
 
         self.builder.position_at_end(fallback_bb);
         let other = self.emit_expression_value(fallback)?;
@@ -3485,7 +3340,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.builder.build_unconditional_branch(cont_bb)?;
             incoming.push((other, end));
         }
-        let ty = self.coerce_phi_incoming(&mut incoming, span, "pointer fallback has a different type")?;
+        let ty =
+            self.coerce_phi_incoming(&mut incoming, span, "pointer fallback has a different type")?;
         self.builder.position_at_end(cont_bb);
         self.build_value_phi(ty, &incoming, "ptr.fallback")
     }
@@ -3503,8 +3359,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let mut incoming: Vec<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> = Vec::new();
-        let (end_bb, unmatched_bb) =
-            self.emit_match_arms(expression, comparison, arms, "match.expr", |generator, arm, end_bb| {
+        let (end_bb, unmatched_bb) = self.emit_match_arms(
+            expression,
+            comparison,
+            arms,
+            "match.expr",
+            |generator, arm, end_bb| {
                 let mut value = generator.emit_expression_value(&arm.body)?;
                 if generator.insertion_block()?.get_terminator().is_some() {
                     return Ok(());
@@ -3525,7 +3385,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 generator.builder.build_unconditional_branch(end_bb)?;
                 incoming.push((value, arm_end));
                 Ok(())
-            })?;
+            },
+        )?;
         // The type checker proved the arms exhaustive.
         self.builder.position_at_end(unmatched_bb);
         if unmatched_bb.get_terminator().is_none() {
@@ -3584,10 +3445,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let llvm_ty = self.lower_basic_type(ty)?;
         match self.builder.build_load(llvm_ty, slot, "field.ptr.load")? {
             BasicValueEnum::PointerValue(pointer) => Ok(pointer),
-            _ => Err(CodegenError::with_span(
-                "pointer receiver did not lower to a pointer",
-                span,
-            )),
+            _ => Err(CodegenError::with_span("pointer receiver did not lower to a pointer", span)),
         }
     }
 
@@ -3608,8 +3466,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<Option<super::reference::ResolvedPlace<'ctx>>> {
         use ast::ExpressionKind as E;
         let dereference = ast::UnaryOperator::Dereference;
-        if matches!(object.kind.as_ref(), E::Identifier(_) | E::FieldAccess { .. } | E::Index { .. })
-            || matches!(object.kind.as_ref(), E::Unary { operator, .. } if *operator == dereference)
+        if matches!(
+            object.kind.as_ref(),
+            E::Identifier(_) | E::FieldAccess { .. } | E::Index { .. }
+        ) || matches!(object.kind.as_ref(), E::Unary { operator, .. } if *operator == dereference)
         {
             return Ok(None);
         }
@@ -3644,12 +3504,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     {
                         state = Some(self.initialized_reference_state());
                     }
-                    return Ok(ResolvedPlace {
-                        ptr,
-                        ty,
-                        state,
-                        raw: false,
-                    });
+                    return Ok(ResolvedPlace { ptr, ty, state, raw: false });
                 }
                 let name = &identifier.name;
                 let llvm_name = self.effective_function_symbol(name);
@@ -3708,10 +3563,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             let name = format!("field.rvalue.tmp.{}", self.temp_counter);
                             self.temp_counter += 1;
                             if self.register_temporary_owner(
-                                &ast::Identifier {
-                                    name,
-                                    span: object.span,
-                                },
+                                &ast::Identifier { name, span: object.span },
                                 &ty,
                                 temp,
                             )? {
@@ -3728,7 +3580,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_)
                     )
                 {
-                    let value = self.load_value(self.reference_type(), object_ptr, "reference.field")?;
+                    let value =
+                        self.load_value(self.reference_type(), object_ptr, "reference.field")?;
                     object_ptr = self.reference_data(value, object.span)?;
                     object_ty = (*reference.inner).clone();
                 }
@@ -3829,9 +3682,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                     ast::TypeKind::Pointer(pointer) => {
                         object_state = match object.kind.as_ref() {
-                            ast::ExpressionKind::Identifier(ident) => self
-                                .lookup_storage(&ident.name)
-                                .and_then(|(slot, _)| self.borrowed_binding_states.get(&slot).copied()),
+                            ast::ExpressionKind::Identifier(ident) => {
+                                self.lookup_storage(&ident.name).and_then(|(slot, _)| {
+                                    self.borrowed_binding_states.get(&slot).copied()
+                                })
+                            }
                             _ => None,
                         };
                         object_raw = object_state.is_none();
@@ -3861,10 +3716,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         object.span,
                     )
                 })?;
-                let Some((field_index, (_, field_ty))) = fields
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (name, _))| name == &field.name)
+                let Some((field_index, (_, field_ty))) =
+                    fields.iter().enumerate().find(|(_, (name, _))| name == &field.name)
                 else {
                     return Err(CodegenError::with_span(
                         format!("unknown field `{}` on `{owner_name}`", field.name),
@@ -3899,17 +3752,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         )
                     })
                     .transpose()?;
-                Ok(ResolvedPlace {
-                    ptr: field_ptr,
-                    ty: field_ty,
-                    state,
-                    raw: object_raw,
-                })
+                Ok(ResolvedPlace { ptr: field_ptr, ty: field_ty, state, raw: object_raw })
             }
-            ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Dereference,
-                operand,
-            } => {
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
                 let operand_ty = self.resolve_argument_type(operand).ok_or_else(|| {
                     CodegenError::with_span(
                         "cannot determine dereference operand type",
@@ -3945,12 +3790,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else {
                     None
                 };
-                Ok(ResolvedPlace {
-                    ptr,
-                    ty: inner_ty,
-                    state,
-                    raw: state.is_none(),
-                })
+                Ok(ResolvedPlace { ptr, ty: inner_ty, state, raw: state.is_none() })
             }
             ast::ExpressionKind::Index { object, index } => {
                 let object_place = match self.computed_pointer(object)? {
@@ -3968,8 +3808,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::TypeKind::Pointer(pointer) => {
                         let ptr_llvm_ty = self.lower_basic_type(&object_ty)?;
                         let loaded =
-                            self.builder
-                                .build_load(ptr_llvm_ty, object_ptr, "ptr.idx.load")?;
+                            self.builder.build_load(ptr_llvm_ty, object_ptr, "ptr.idx.load")?;
                         let BasicValueEnum::PointerValue(base_ptr) = loaded else {
                             return Err(CodegenError::with_span(
                                 "pointer indexing requires a pointer value",
@@ -4029,14 +3868,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .ok_or_else(|| {
                                 CodegenError::with_span("array access outside function", index.span)
                             })?;
-                        let ready = self
-                            .context
-                            .append_basic_block(function, "array.index.ready");
-                        let failed = self
-                            .context
-                            .append_basic_block(function, "array.index.failed");
-                        self.builder
-                            .build_conditional_branch(valid, ready, failed)?;
+                        let ready = self.context.append_basic_block(function, "array.index.ready");
+                        let failed =
+                            self.context.append_basic_block(function, "array.index.failed");
+                        self.builder.build_conditional_branch(valid, ready, failed)?;
                         self.builder.position_at_end(failed);
                         let abort = self.module.get_function("abort").unwrap_or_else(|| {
                             self.module.add_function(
@@ -4110,10 +3945,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )),
                 }
             }
-            _ => Err(CodegenError::with_span(
-                "expression is not assignable",
-                expr.span,
-            )),
+            _ => Err(CodegenError::with_span("expression is not assignable", expr.span)),
         }
     }
 }
@@ -4131,10 +3963,7 @@ impl ConstEnv for LlvmIrGenerator<'_> {
         }
         let Some((ty, init)) = self.const_global_initializers.get(name).cloned() else {
             let value = *self.global_const_values.get(name)?;
-            let shape = self
-                .extern_globals
-                .get(name)
-                .and_then(ConstIntShape::primitive);
+            let shape = self.extern_globals.get(name).and_then(ConstIntShape::primitive);
             return Some(ConstOperand { value, shape });
         };
         let shape = self.const_int_shape(&ty)?;

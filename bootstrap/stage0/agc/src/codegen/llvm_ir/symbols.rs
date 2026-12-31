@@ -144,10 +144,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     && named.generics.is_none()
                     && let Some(mapped) = substitutions.get(&named.path[0].name)
                 {
-                    return ast::Type {
-                        kind: mapped.kind.clone(),
-                        span: ty.span,
-                    };
+                    return ast::Type { kind: mapped.kind.clone(), span: ty.span };
                 }
                 let generics = named.generics.as_ref().map(|args| {
                     args.iter()
@@ -163,10 +160,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Box::new(ast::TypeKind::Reference(ast::ReferenceType {
                     is_mutable: reference.is_mutable,
                     lifetime: reference.lifetime.clone(),
-                    inner: Box::new(Self::substitute_generic_type(
-                        &reference.inner,
-                        substitutions,
-                    )),
+                    inner: Box::new(Self::substitute_generic_type(&reference.inner, substitutions)),
                 }))
             }
             ast::TypeKind::Pointer(pointer) => Box::new(ast::TypeKind::Pointer(ast::PointerType {
@@ -207,10 +201,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             _ => ty.kind.clone(),
         };
 
-        ast::Type {
-            kind,
-            span: ty.span,
-        }
+        ast::Type { kind, span: ty.span }
     }
 
     /// What the declared type parameters of `base` stand for in `named`; empty
@@ -257,11 +248,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if self.enum_backing_types.contains_key(&base_name)
             || self.enum_variants.contains_key(&base_name)
         {
-            let backing = self
-                .enum_backing_types
-                .get(&base_name)
-                .cloned()
-                .unwrap_or(ast::PrimitiveType::I32);
+            let backing =
+                self.enum_backing_types.get(&base_name).cloned().unwrap_or(ast::PrimitiveType::I32);
             let llvm_ty = self.lower_basic_type(&ast::Type {
                 kind: Box::new(ast::TypeKind::Primitive(backing)),
                 span: Span::default(),
@@ -307,19 +295,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 params.iter().cloned().zip(args.iter().cloned()).collect();
             template_fields
                 .iter()
-                .map(|(name, ty)| {
-                    (
-                        name.clone(),
-                        Self::substitute_generic_type(ty, &substitutions),
-                    )
-                })
+                .map(|(name, ty)| (name.clone(), Self::substitute_generic_type(ty, &substitutions)))
                 .collect::<Vec<_>>()
         } else {
             template_fields
         };
 
-        self.struct_fields
-            .insert(key.clone(), concrete_fields.clone());
+        self.struct_fields.insert(key.clone(), concrete_fields.clone());
 
         let mut lowered = Vec::with_capacity(concrete_fields.len());
         for (_, field_ty) in &concrete_fields {
@@ -413,18 +395,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             vec![raw as u64, (raw >> 64) as u64]
         };
-        Some(
-            int_ty
-                .const_int_arbitrary_precision(&words)
-                .as_basic_value_enum(),
-        )
+        Some(int_ty.const_int_arbitrary_precision(&words).as_basic_value_enum())
     }
 
     pub(crate) fn path_name(path: &[ast::Identifier]) -> String {
-        path.iter()
-            .map(|segment| segment.name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
+        path.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>().join("::")
     }
 
     pub(crate) fn sanitize_monomorph(value: &str) -> String {
@@ -449,11 +424,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .iter()
                 .map(|arg| crate::mangling::sanitize_type_key(&Type::from_ast(arg).canonical_key()))
                 .collect::<Vec<_>>();
-            if parts.is_empty() {
-                base
-            } else {
-                format!("{}__{}", base, parts.join("_"))
-            }
+            if parts.is_empty() { base } else { format!("{}__{}", base, parts.join("_")) }
         } else {
             base
         }
@@ -476,9 +447,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .map(|param| {
                     let mut ty = Type::from_ast(&param.param_type);
                     if param.is_variadic {
-                        ty = Type::Slice {
-                            element: Box::new(ty),
-                        };
+                        ty = Type::Slice { element: Box::new(ty) };
                     }
                     ty.canonical_key()
                 })
@@ -495,11 +464,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// single signature, `{name}__{hash}` when overloaded (see
     /// crate::mangling for the collision guarantees).
     pub(crate) fn free_function_symbol_name(&self, name: &str, sig: &FreeFunctionSig) -> String {
-        if self
-            .free_function_sigs
-            .get(name)
-            .is_some_and(|sigs| sigs.len() > 1)
-        {
+        if self.free_function_sigs.get(name).is_some_and(|sigs| sigs.len() > 1) {
             crate::mangling::overloaded_free_function_symbol(
                 name,
                 &sig.params,
@@ -535,10 +500,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             return "__silver_main";
         }
-        self.imported_function_links
-            .get(source)
-            .map(String::as_str)
-            .unwrap_or(source)
+        self.imported_function_links.get(source).map(String::as_str).unwrap_or(source)
     }
 
     /// The candidates without type parameters. When `of_trait` is `Some`,
@@ -579,7 +541,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         )
     }
 
-    pub(crate) fn method_signature(impl_item: &ast::ImplItem, method: &ast::ImplFunction) -> FreeFunctionSig {
+    pub(crate) fn method_signature(
+        impl_item: &ast::ImplItem,
+        method: &ast::ImplFunction,
+    ) -> FreeFunctionSig {
         let generic_decl = instance_declaration(&method.attributes).map(str::to_string);
         let is_generic_instance = generic_decl.is_some();
         let of_trait = impl_item
@@ -593,7 +558,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .as_ref()
                 .map(|_| crate::semantic::methods::method_declaration(impl_item, method))
         });
-        let sig = Self::free_signature_from_ast(&method.parameters, method.return_type.as_ref(), method.is_variadic);
+        let sig = Self::free_signature_from_ast(
+            &method.parameters,
+            method.return_type.as_ref(),
+            method.is_variadic,
+        );
         FreeFunctionSig { declaration, is_generic_instance, of_trait, ..sig }
     }
 
@@ -624,23 +593,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// it must be the overload the call itself emits.
     fn overloaded_call_return_type(&mut self, expr: &ast::Expression) -> Option<Option<ast::Type>> {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
+            ast::ExpressionKind::Call { function, arguments } => {
                 let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref() else {
                     return None;
                 };
-                if self
-                    .source_function_symbols
-                    .get(&ident.name)
-                    .is_none_or(|set| set.len() < 2)
-                {
+                if self.source_function_symbols.get(&ident.name).is_none_or(|set| set.len() < 2) {
                     return None;
                 }
-                let symbol = self
-                    .resolve_free_function_symbol(&ident.name, arguments, ident.span)
-                    .ok()?;
+                let symbol =
+                    self.resolve_free_function_symbol(&ident.name, arguments, ident.span).ok()?;
                 self.signature_for_name(&symbol).map(|sig| sig.return_type)
             }
             _ => None,
@@ -661,16 +622,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         arguments: &[ast::Expression],
     ) -> Option<ast::Type> {
         let (owners, receiver_type) = self.receiver_owner(receiver);
-        let generic = receiver_type.map_or_else(Vec::new, |ty| self.generic_methods(&ty, &method.name, None));
+        let generic =
+            receiver_type.map_or_else(Vec::new, |ty| self.generic_methods(&ty, &method.name, None));
         let imported_overloads: usize = owners
             .iter()
             .filter_map(|owner| {
-                self.source_function_symbols
-                    .get(&format!("{owner}::{}", method.name))
+                self.source_function_symbols.get(&format!("{owner}::{}", method.name))
             })
             .map(Vec::len)
             .sum();
-        if self.overloaded_method_names.contains(&method.name) || imported_overloads > 1 || generic.len() > 1 {
+        if self.overloaded_method_names.contains(&method.name)
+            || imported_overloads > 1
+            || generic.len() > 1
+        {
             let overloads: usize = owners
                 .iter()
                 .map(|owner| self.overloaded_method_candidates(owner, &method.name).len())
@@ -678,8 +642,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 + imported_overloads
                 + generic.len();
             if overloads > 1
-                && let Ok(Some((symbol, _))) =
-                    self.select_method_overload_among(&owners, generic.clone(), None, receiver, method, arguments)
+                && let Ok(Some((symbol, _))) = self.select_method_overload_among(
+                    &owners,
+                    generic.clone(),
+                    None,
+                    receiver,
+                    method,
+                    arguments,
+                )
                 && let Some(sig) = self.signature_for_name(&symbol)
             {
                 return sig.return_type;
@@ -711,8 +681,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(method) = generic.into_iter().next() {
             return method.return_type;
         }
-        self.signature_for_name(&method.name)
-            .and_then(|sig| sig.return_type)
+        self.signature_for_name(&method.name).and_then(|sig| sig.return_type)
     }
 
     /// Pure (side-effect-free) type of an argument expression, used to match
@@ -736,10 +705,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::TypeName(ty) => Some(ty.clone()),
             ast::ExpressionKind::Identifier(identifier) => self.lookup_value_type(&identifier.name),
             ast::ExpressionKind::Cast { target_type, .. } => Some((**target_type).clone()),
-            ast::ExpressionKind::Reference {
-                is_mutable,
-                expression,
-            } => {
+            ast::ExpressionKind::Reference { is_mutable, expression } => {
                 let inner_ty = self.resolve_argument_type(expression)?;
                 Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
@@ -773,12 +739,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 None
             }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } => Self::chosen_return_type(expr, &method.name)
-                .or_else(|| self.method_call_return_type(receiver, method, arguments)),
+            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
+                Self::chosen_return_type(expr, &method.name)
+                    .or_else(|| self.method_call_return_type(receiver, method, arguments))
+            }
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let mut obj_ty = self.resolve_argument_type(object)?;
                 loop {
@@ -805,7 +769,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 None
             }
-            ast::ExpressionKind::Index { .. } if let Some(element) = Self::chosen_return_type(expr, "__index_get") => {
+            ast::ExpressionKind::Index { .. }
+                if let Some(element) = Self::chosen_return_type(expr, "__index_get") =>
+            {
                 Some(element)
             }
             ast::ExpressionKind::Index { object, index } => {
@@ -833,9 +799,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::TypeKind::Array(array) => Some((*array.element_type).clone()),
                     ast::TypeKind::Tuple(elements) => match index.kind.as_ref() {
                         ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
-                            usize::try_from(*value)
-                                .ok()
-                                .and_then(|i| elements.get(i).cloned())
+                            usize::try_from(*value).ok().and_then(|i| elements.get(i).cloned())
                         }
                         _ => None,
                     },
@@ -885,7 +849,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.recorded_expr_type(expr)
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
-                    if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
+                    if left_ty
+                        .as_ref()
+                        .is_some_and(|ty| self.overloads_operator(operator, ty, right))
+                    {
                         return self.overloaded_operator_type(expr).or(left_ty);
                     }
                     numeric_binary_result(expr, left_ty)
@@ -912,11 +879,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
                 let typed = ternary_typed_branches(then_expr, else_expr);
                 let recorded = expr.ty.get().filter(|_| typed.is_empty());
-                recorded.or_else(|| typed.iter().find_map(|branch| self.resolve_argument_type(branch)))
+                recorded
+                    .or_else(|| typed.iter().find_map(|branch| self.resolve_argument_type(branch)))
             }
-            ast::ExpressionKind::UnwrapOr { value: _, fallback } => self
-                .resolve_receiver_type(expr)
-                .or_else(|| self.resolve_argument_type(fallback)),
+            ast::ExpressionKind::UnwrapOr { value: _, fallback } => {
+                self.resolve_receiver_type(expr).or_else(|| self.resolve_argument_type(fallback))
+            }
             _ => None,
         }
     }
@@ -1001,9 +969,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn owner_name_from_type(ty: &ast::Type) -> Option<String> {
         match ty.kind.as_ref() {
-            ast::TypeKind::Array(_) => Some(crate::mangling::array_owner(
-                &Type::from_ast(ty).canonical_key(),
-            )),
+            ast::TypeKind::Array(_) => {
+                Some(crate::mangling::array_owner(&Type::from_ast(ty).canonical_key()))
+            }
             ast::TypeKind::Named(named) => Some(Self::monomorph_owner_name_from_named(named)),
             ast::TypeKind::Reference(reference) => Self::owner_name_from_type(&reference.inner),
             ast::TypeKind::Pointer(pointer) => Self::owner_name_from_type(&pointer.inner),
@@ -1037,10 +1005,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::TypeKind::Slice(slice) => {
                 let named = ast::NamedType {
-                    path: vec![ast::Identifier {
-                        name: "Slice".to_string(),
-                        span: ty.span,
-                    }],
+                    path: vec![ast::Identifier { name: "Slice".to_string(), span: ty.span }],
                     generics: Some(vec![*slice.element_type.clone()]),
                 };
                 Self::owner_name_candidates_from_type(&ast::Type {
@@ -1082,12 +1047,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // `{name}__{K}_{args}__{P}_{params}__{hash}`; match the
             // registered instance with the same type-arg count and
             // list and the same value arity (P = arity).
-            let fn_name = named
-                .path
-                .iter()
-                .map(|id| id.name.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
+            let fn_name =
+                named.path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join(".");
             let rhs_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
             let arg_keys = rhs_args
                 .iter()
@@ -1101,7 +1062,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let found = if let Some(chosen) = self.imported_templates.chosen(call) {
                 // Until the chosen instance is declared the call stays as it is.
                 let templates = self.generic_function_templates.get(&fn_name).into_iter().flatten();
-                let template = templates.map(|(template, _)| template).find(|template| signature(template) == *chosen);
+                let template = templates
+                    .map(|(template, _)| template)
+                    .find(|template| signature(template) == *chosen);
                 let instance = template.map(|template| {
                     let params = template_type_params(template);
                     let mapping = params.into_iter().zip(rhs_args.iter().cloned()).collect();
@@ -1110,7 +1073,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 instance.filter(|instance| self.function_name_to_symbol.contains_key(instance))
             } else {
                 let names = self.function_name_to_symbol.keys();
-                names.filter(|name| name.starts_with(&param_prefix)).min_by_key(|name| name.len()).cloned()
+                names
+                    .filter(|name| name.starts_with(&param_prefix))
+                    .min_by_key(|name| name.len())
+                    .cloned()
             };
             if let Some(mangled) = found {
                 *function = ast::Expression {
@@ -1156,11 +1122,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 template.parameters.len() == arg_count
                     && chosen.is_none_or(|chosen| signature(template) == *chosen)
                     && template.generics.as_ref().is_some_and(|generics| {
-                        let types = generics.params.iter().filter(|param| matches!(param, ast::GenericParam::Type(_)));
+                        let types = generics
+                            .params
+                            .iter()
+                            .filter(|param| matches!(param, ast::GenericParam::Type(_)));
                         types.count() == args.len()
                     })
             });
-            let (Some((template, template_no_sanitize)), None) = (fitting.next().cloned(), fitting.next()) else {
+            let (Some((template, template_no_sanitize)), None) =
+                (fitting.next().cloned(), fitting.next())
+            else {
                 continue;
             };
             let Some(generics) = &template.generics else {
@@ -1178,19 +1149,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             let sem_args: Vec<crate::types::Type> =
                 args.iter().map(crate::types::Type::from_ast).collect();
-            let sem_mapping: HashMap<String, crate::types::Type> = mapping
-                .iter()
-                .map(|(k, v)| (k.clone(), crate::types::Type::from_ast(v)))
-                .collect();
-            let instance = mangle_function_instance(
-                &template,
-                &sem_args,
-                &sem_mapping,
-            );
+            let sem_mapping: HashMap<String, crate::types::Type> =
+                mapping.iter().map(|(k, v)| (k.clone(), crate::types::Type::from_ast(v))).collect();
+            let instance = mangle_function_instance(&template, &sem_args, &sem_mapping);
             if self.module.get_function(&instance).is_some() || !declared.insert(instance.clone()) {
                 continue;
             }
-            let name = Type::Named { path: vec![fn_name.clone()], generics: sem_args.clone() }.to_string();
+            let name =
+                Type::Named { path: vec![fn_name.clone()], generics: sem_args.clone() }.to_string();
             let declared_at = declaration_key(template.name.span);
             self.late_instances
                 .insert(caller.as_deref(), &instance, declared_at, name, sem_args.iter())
@@ -1307,41 +1273,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         mangled_name: &str,
         mapping: &HashMap<String, ast::Type>,
     ) -> CodegenResult<()> {
-        let variants = self
-            .enum_variants
-            .get(base_name)
-            .cloned()
-            .unwrap_or_default();
-        self.enum_variants
-            .insert(mangled_name.to_string(), variants);
+        let variants = self.enum_variants.get(base_name).cloned().unwrap_or_default();
+        self.enum_variants.insert(mangled_name.to_string(), variants);
 
         if let Some(backing) = self.enum_backing_types.get(base_name) {
-            self.enum_backing_types
-                .insert(mangled_name.to_string(), backing.clone());
+            self.enum_backing_types.insert(mangled_name.to_string(), backing.clone());
         }
 
-        let base_payloads = self
-            .enum_variant_payload_types
-            .get(base_name)
-            .cloned()
-            .unwrap_or_default();
+        let base_payloads =
+            self.enum_variant_payload_types.get(base_name).cloned().unwrap_or_default();
         let mut substituted: HashMap<String, Vec<ast::Type>> = HashMap::default();
         for (variant, payload) in base_payloads {
-            let concrete: Vec<ast::Type> = payload
-                .iter()
-                .map(|pt| Self::substitute_generic_type(pt, mapping))
-                .collect();
+            let concrete: Vec<ast::Type> =
+                payload.iter().map(|pt| Self::substitute_generic_type(pt, mapping)).collect();
             substituted.insert(variant, concrete);
         }
         let layout = self.enum_payload_layout(substituted.values().map(Vec::as_slice))?;
-        self.enum_variant_payload_types
-            .insert(mangled_name.to_string(), substituted);
+        self.enum_variant_payload_types.insert(mangled_name.to_string(), substituted);
 
         if let Some(struct_ty) = layout {
-            self.enum_payload_layouts
-                .insert(mangled_name.to_string(), struct_ty);
-            self.struct_types
-                .insert(mangled_name.to_string(), struct_ty);
+            self.enum_payload_layouts.insert(mangled_name.to_string(), struct_ty);
+            self.struct_types.insert(mangled_name.to_string(), struct_ty);
         }
         Ok(())
     }
@@ -1403,10 +1355,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let element = self.type_of_alignment(align)?;
         let storage = element.array_type(size.div_ceil(u64::from(align)) as u32);
-        Ok(Some(self.context.struct_type(
-            &[self.context.i16_type().into(), storage.into()],
-            false,
-        )))
+        Ok(Some(self.context.struct_type(&[self.context.i16_type().into(), storage.into()], false)))
     }
 
     /// The registered name whose payload layout describes `scrutinee`, a value
@@ -1486,7 +1435,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // The type can be a pointer to the one that has the parameters.
         let named = Self::extract_named_type_owned(&template.self_type)?;
         let types = |types: &[ast::Type]| types.iter().map(Type::from_ast).collect::<Vec<_>>();
-        let mapping = impl_arguments(template, &types(named.generics.as_ref()?), &types(args), Default::default())?;
+        let mapping = impl_arguments(
+            template,
+            &types(named.generics.as_ref()?),
+            &types(args),
+            Default::default(),
+        )?;
         self.methods
             .impl_applies(template, &mapping)
             .then(|| mapping.into_iter().map(|(param, arg)| (param, arg.to_ast())).collect())
@@ -1509,8 +1463,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let base = Self::named_type_name(&named);
         let mut methods = Vec::new();
         for template in self.generic_impl_templates.get(&base).into_iter().flatten() {
-            let trait_name = || template.impl_item.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
-            if required_trait.is_some_and(|required| trait_name().is_none_or(|name| name.name != required)) {
+            let trait_name = || {
+                template.impl_item.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last())
+            };
+            if required_trait
+                .is_some_and(|required| trait_name().is_none_or(|name| name.name != required))
+            {
                 continue;
             }
             let mut mapping = None;
@@ -1518,7 +1476,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if function.name.name != method_name || function.generics.is_some() {
                     continue;
                 }
-                let Some(mapping) = mapping.get_or_insert_with(|| self.impl_mapping(&template.impl_item, args)) else {
+                let Some(mapping) =
+                    mapping.get_or_insert_with(|| self.impl_mapping(&template.impl_item, args))
+                else {
                     break;
                 };
                 methods.push(self.generic_method(template, index, mapping));
@@ -1538,13 +1498,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let types = mapping.iter().map(|(param, ty)| (param.clone(), Type::from_ast(ty))).collect();
         let instance = template.instance(index, types);
         let self_type = Self::substitute_generic_type(&template.impl_item.self_type, mapping);
-        let base = Self::extract_named_type_owned(&self_type).map(|named| Self::named_type_name(&named));
+        let base =
+            Self::extract_named_type_owned(&self_type).map(|named| Self::named_type_name(&named));
         let mut parameters = function.parameters.clone();
         for param in &mut parameters {
             param.param_type = Self::substitute_generic_type(&param.param_type, mapping);
         }
-        let return_type =
-            function.return_type.as_ref().map(|return_ty| Self::substitute_generic_type(return_ty, mapping));
+        let return_type = function
+            .return_type
+            .as_ref()
+            .map(|return_ty| Self::substitute_generic_type(return_ty, mapping));
         GenericMethod {
             template: template.clone(),
             index,
@@ -1562,7 +1525,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// The method that type checking chose for a call, which has an instance
     /// in the program unless the call is in a body that is instantiated here.
-    pub(crate) fn chosen_method(&mut self, method: &ast::DeclaredMethod) -> CodegenResult<(String, FunctionValue<'ctx>)> {
+    pub(crate) fn chosen_method(
+        &mut self,
+        method: &ast::DeclaredMethod,
+    ) -> CodegenResult<(String, FunctionValue<'ctx>)> {
         if method.type_arguments.is_empty()
             && let Some(symbol) = self.concrete_method_symbols.get(&method.declaration).cloned()
         {
@@ -1589,7 +1555,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     fn chosen_return_type(expr: &ast::Expression, name: &str) -> Option<ast::Type> {
         match expr.methods.get(name)?.choice {
             ast::MethodChoice::Declared(ast::DeclaredMethod {
-                signature: Type::Function { return_type, .. }, ..
+                signature: Type::Function { return_type, .. },
+                ..
             }) if *return_type != Type::Unit => Some(return_type.to_ast()),
             _ => None,
         }
@@ -1607,7 +1574,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let arguments: std::collections::BTreeMap<_, _> =
             mapping.iter().map(|(param, ty)| (param, Type::from_ast(ty))).collect();
-        let types: HashMap<_, _> = arguments.iter().map(|(param, ty)| ((*param).clone(), ty.clone())).collect();
+        let types: HashMap<_, _> =
+            arguments.iter().map(|(param, ty)| ((*param).clone(), ty.clone())).collect();
         let instance = method.template.instance(method.index, types.clone());
         let (owner_type, name) = (instance.owner(), instance.name());
         self.late_instances
@@ -1618,7 +1586,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 format!("{owner_type}.{}", function.name.name),
                 arguments.values(),
             )
-            .map_err(|growth| CodegenError { message: growth.message(), span: Some(function.name.span) })?;
+            .map_err(|growth| CodegenError {
+                message: growth.message(),
+                span: Some(function.name.span),
+            })?;
         let caller = self.late_caller.replace(mangled_name.clone());
         let mut func = function.clone();
         func.name.name = name;
@@ -1634,10 +1605,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             base_name.clone(),
             ast::Type {
                 kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                    path: vec![ast::Identifier {
-                        name: owner.clone(),
-                        span: func.name.span,
-                    }],
+                    path: vec![ast::Identifier { name: owner.clone(), span: func.name.span }],
                     generics: None,
                 })),
                 span: func.name.span,
@@ -1666,11 +1634,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // (e.g. `next() -> Optional<T>` for a struct impl): the return
         // type's concrete enum (`Optional__i32`) must exist before the
         // signature is lowered so it resolves to the 4-byte layout.
-        let mut signature_types: Vec<ast::Type> = func
-            .parameters
-            .iter()
-            .map(|p| p.param_type.clone())
-            .collect();
+        let mut signature_types: Vec<ast::Type> =
+            func.parameters.iter().map(|p| p.param_type.clone()).collect();
         if let Some(ret) = &func.return_type {
             signature_types.push(ret.clone());
         }
@@ -1689,23 +1654,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 && let Some(params) = self.struct_generics.get(&sig_base)
                 && params.len() == args.len()
             {
-                let enum_mapping = params
-                    .iter()
-                    .cloned()
-                    .zip(args.iter().cloned())
-                    .collect::<HashMap<_, _>>();
+                let enum_mapping =
+                    params.iter().cloned().zip(args.iter().cloned()).collect::<HashMap<_, _>>();
                 self.register_monomorphized_enum(&sig_base, &sig_owner, &enum_mapping)?;
             }
         }
 
         // Other modules can hold the same instance.
         func.attributes.push(crate::semantic::monomorph::monomorph_instance_attr());
-        let signature = Self::declared_signature(
-            &func.parameters,
-            func.return_type.as_ref(),
-            func.is_variadic,
-        );
-        let function = self.declare_method(&mangled_name, signature, &func.visibility, &func.attributes)?;
+        let signature =
+            Self::declared_signature(&func.parameters, func.return_type.as_ref(), func.is_variadic);
+        let function =
+            self.declare_method(&mangled_name, signature, &func.visibility, &func.attributes)?;
         if self.sanitize.address
             && crate::attributes::function_has_no_sanitize(&func.attributes, "address")
         {
@@ -1713,21 +1673,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let expects_ref = takes_receiver_by_ref(&func.parameters);
-        self.method_receivers
-            .insert((owner.clone(), func.name.name.clone()), expects_ref);
+        self.method_receivers.insert((owner.clone(), func.name.name.clone()), expects_ref);
 
-        let is_drop_method = method
-            .template
-            .impl_item
-            .trait_ref
-            .as_ref()
-            .is_some_and(|trait_ref| {
-                trait_ref
-                    .path
-                    .last()
-                    .is_some_and(|segment| segment.name == "Drop")
-            })
-            && method.template.methods[method.index].name.name == "drop";
+        let is_drop_method =
+            method.template.impl_item.trait_ref.as_ref().is_some_and(|trait_ref| {
+                trait_ref.path.last().is_some_and(|segment| segment.name == "Drop")
+            }) && method.template.methods[method.index].name.name == "drop";
 
         self.emit_nested_function(
             function,
@@ -1745,7 +1696,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Finds the methods that a body calls once it is instantiated with `types`.
-    fn settle_calls(&self, body: &mut ast::Block, types: &HashMap<String, Type>) -> CodegenResult<()> {
+    fn settle_calls(
+        &self,
+        body: &mut ast::Block,
+        types: &HashMap<String, Type>,
+    ) -> CodegenResult<()> {
         let settled = self.methods.settle(body, types);
         settled.map_err(|error| CodegenError { message: error.message, span: error.span })
     }
@@ -1768,10 +1723,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let saved_temporaries = std::mem::take(&mut self.rvalue_temporaries);
         let saved_statics = self.static_local_counter;
         let saved_nested = std::mem::replace(&mut self.debug_nested, true);
-        let saved_debug = self
-            .debug
-            .as_mut()
-            .map(|debug| (debug.current_subprogram, std::mem::take(&mut debug.current_lexical_blocks)));
+        let saved_debug = self.debug.as_mut().map(|debug| {
+            (debug.current_subprogram, std::mem::take(&mut debug.current_lexical_blocks))
+        });
 
         self.emit_function_body(function, source, false, is_drop_method)?;
 
@@ -1833,7 +1787,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Unary { operator, .. } => unary_operator_method_name(operator),
             _ => None,
         };
-        name.and_then(|name| Self::chosen_return_type(expr, name)).or_else(|| self.recorded_expr_type(expr))
+        name.and_then(|name| Self::chosen_return_type(expr, name))
+            .or_else(|| self.recorded_expr_type(expr))
     }
 
     /// The type of a unary operator other than `*`.
@@ -1883,7 +1838,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// The checker's type of the bounds of a range: an integer type or `char`.
     pub(crate) fn recorded_range_type(&self, expr: &ast::Expression) -> Option<ast::Type> {
         self.recorded_integer_type(expr).or_else(|| {
-            let is_char = |ty: &ast::Type| *ty.kind == ast::TypeKind::Primitive(ast::PrimitiveType::Char);
+            let is_char =
+                |ty: &ast::Type| *ty.kind == ast::TypeKind::Primitive(ast::PrimitiveType::Char);
             expr.ty.get().filter(is_char)
         })
     }
@@ -1959,19 +1915,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::FieldAccess { .. }
             | ast::ExpressionKind::Index { .. }
             | ast::ExpressionKind::Slice { .. }
-            | ast::ExpressionKind::Unary {
-                operator: ast::UnaryOperator::Dereference,
-                ..
-            } => self.resolve_argument_type(expr),
+            | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. } => {
+                self.resolve_argument_type(expr)
+            }
             ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
                 let typed = ternary_typed_branches(then_expr, else_expr);
                 let recorded = expr.ty.get().filter(|_| typed.is_empty());
-                recorded.or_else(|| typed.iter().find_map(|branch| self.resolve_receiver_type(branch)))
+                recorded
+                    .or_else(|| typed.iter().find_map(|branch| self.resolve_receiver_type(branch)))
             }
-            ast::ExpressionKind::Reference {
-                is_mutable,
-                expression,
-            } => {
+            ast::ExpressionKind::Reference { is_mutable, expression } => {
                 let inner_ty = self.resolve_receiver_type(expression)?;
                 Some(reference_to(inner_ty, *is_mutable, refers_to_reference(expr), expr.span))
             }
@@ -2020,12 +1973,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .unwrap_or_else(|| primitive_type(ast::PrimitiveType::Void, expr.span));
                 Some(named_type("Task", Some(vec![result]), expr.span))
             }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } => Self::chosen_return_type(expr, &method.name)
-                .or_else(|| self.method_call_return_type(receiver, method, arguments)),
+            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
+                Self::chosen_return_type(expr, &method.name)
+                    .or_else(|| self.method_call_return_type(receiver, method, arguments))
+            }
             ast::ExpressionKind::Binary { left, operator, right } => {
                 if yields_bool(operator) {
                     Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
@@ -2033,7 +1984,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.recorded_expr_type(expr)
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
-                    if left_ty.as_ref().is_some_and(|ty| self.overloads_operator(operator, ty, right)) {
+                    if left_ty
+                        .as_ref()
+                        .is_some_and(|ty| self.overloads_operator(operator, ty, right))
+                    {
                         return self.overloaded_operator_type(expr).or(left_ty);
                     }
                     numeric_binary_result(expr, left_ty)
@@ -2063,7 +2017,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::MacroCall { name, .. } => match name.name.as_str() {
                 "json" => Some(primitive_type(ast::PrimitiveType::Str, expr.span)),
                 "format" => Some(named_type("String", None, expr.span)),
-                "hash" | "size" | "align" => Some(primitive_type(ast::PrimitiveType::I64, expr.span)),
+                "hash" | "size" | "align" => {
+                    Some(primitive_type(ast::PrimitiveType::I64, expr.span))
+                }
                 _ => None,
             },
             _ => None,
@@ -2075,14 +2031,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// The owner names a receiver's methods can go by, and its type if known.
-    pub(crate) fn receiver_owner(&mut self, expr: &ast::Expression) -> (Vec<String>, Option<ast::Type>) {
+    pub(crate) fn receiver_owner(
+        &mut self,
+        expr: &ast::Expression,
+    ) -> (Vec<String>, Option<ast::Type>) {
         if let ast::ExpressionKind::StructLiteral { path, .. } = expr.kind.as_ref() {
             return (vec![Self::path_name(path)], self.resolve_receiver_type(expr));
         }
         let ty = self.resolve_receiver_type(expr);
         let owners = match (&ty, expr.kind.as_ref()) {
             (Some(ty), _) => Self::owner_name_candidates_from_type(ty),
-            (None, ast::ExpressionKind::Identifier(identifier)) => vec![Self::sanitize_monomorph(&identifier.name)],
+            (None, ast::ExpressionKind::Identifier(identifier)) => {
+                vec![Self::sanitize_monomorph(&identifier.name)]
+            }
             _ => Vec::new(),
         };
         (owners, ty)
@@ -2101,10 +2062,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 named
                     .generics
                     .as_ref()
-                    .map(|args| {
-                        args.iter()
-                            .any(|arg| self.has_generic_placeholder_type(arg))
-                    })
+                    .map(|args| args.iter().any(|arg| self.has_generic_placeholder_type(arg)))
                     .unwrap_or(false)
             }
             ast::TypeKind::Reference(reference) => {
@@ -2120,9 +2078,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .iter()
                         .any(|param| self.has_generic_placeholder_type(param))
             }
-            ast::TypeKind::Tuple(items) => items
-                .iter()
-                .any(|item| self.has_generic_placeholder_type(item)),
+            ast::TypeKind::Tuple(items) => {
+                items.iter().any(|item| self.has_generic_placeholder_type(item))
+            }
             _ => false,
         }
     }
@@ -2141,9 +2099,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             return false;
         }
-        self.struct_generics
-            .values()
-            .any(|params| params.iter().any(|p| p == name))
+        self.struct_generics.values().any(|params| params.iter().any(|p| p == name))
     }
 
     pub(crate) fn has_generic_placeholder_signature(
@@ -2151,12 +2107,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         params: &[ast::Parameter],
         return_type: Option<&ast::Type>,
     ) -> bool {
-        params
-            .iter()
-            .any(|param| self.has_generic_placeholder_type(&param.param_type))
-            || return_type
-                .map(|ret| self.has_generic_placeholder_type(ret))
-                .unwrap_or(false)
+        params.iter().any(|param| self.has_generic_placeholder_type(&param.param_type))
+            || return_type.map(|ret| self.has_generic_placeholder_type(ret)).unwrap_or(false)
     }
 
     pub(crate) fn is_drop_trait_impl(item: &ast::ImplItem) -> bool {
@@ -2211,7 +2163,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &func.name.name,
                         &Self::method_signature(item, func),
                     );
-                    if item.trait_ref.is_some() && instance_declaration(&func.attributes).is_none() {
+                    if item.trait_ref.is_some() && instance_declaration(&func.attributes).is_none()
+                    {
                         self.concrete_method_symbols.insert(
                             crate::semantic::methods::method_declaration(item, func),
                             mangled_name.clone(),
@@ -2245,7 +2198,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         continue;
                     }
                     let mangled_name = self.cast_symbol(&owner, cast);
-                    let signature = Self::declared_signature(&cast.parameters, Some(&cast.target_type), false);
+                    let signature =
+                        Self::declared_signature(&cast.parameters, Some(&cast.target_type), false);
                     self.declare_method(&mangled_name, signature, impl_visibility, &[])?;
                 }
                 _ => {}
@@ -2294,10 +2248,7 @@ fn takes_receiver_by_ref(parameters: &[ast::Parameter]) -> bool {
 }
 
 fn type_of(kind: ast::TypeKind, span: Span) -> ast::Type {
-    ast::Type {
-        kind: Box::new(kind),
-        span,
-    }
+    ast::Type { kind: Box::new(kind), span }
 }
 
 fn primitive_type(primitive: ast::PrimitiveType, span: Span) -> ast::Type {
@@ -2305,23 +2256,14 @@ fn primitive_type(primitive: ast::PrimitiveType, span: Span) -> ast::Type {
 }
 
 fn named_type(name: &str, generics: Option<Vec<ast::Type>>, span: Span) -> ast::Type {
-    let name = ast::Identifier {
-        name: name.to_string(),
-        span,
-    };
+    let name = ast::Identifier { name: name.to_string(), span };
     let path = vec![name];
-    type_of(
-        ast::TypeKind::Named(ast::NamedType { path, generics }),
-        span,
-    )
+    type_of(ast::TypeKind::Named(ast::NamedType { path, generics }), span)
 }
 
 fn slice_of(element: ast::Type, span: Span) -> ast::Type {
     let element_type = Box::new(element);
-    type_of(
-        ast::TypeKind::Slice(Box::new(ast::SliceType { element_type })),
-        span,
-    )
+    type_of(ast::TypeKind::Slice(Box::new(ast::SliceType { element_type })), span)
 }
 
 /// The type of `&inner`; referencing a reference adds no level.
@@ -2391,10 +2333,7 @@ fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
     let ty = ty?;
     if let ast::TypeKind::Reference(reference) = ty.kind.as_ref()
         && let ast::TypeKind::Primitive(primitive) = reference.inner.kind.as_ref()
-        && !matches!(
-            primitive,
-            ast::PrimitiveType::Str | ast::PrimitiveType::Void
-        )
+        && !matches!(primitive, ast::PrimitiveType::Str | ast::PrimitiveType::Void)
     {
         return Some((*reference.inner).clone());
     }
@@ -2419,10 +2358,7 @@ fn ternary_typed_branches<'a>(
 /// the left operand alone names the narrower type of `int op float`,
 /// `f32 op f64` and `u8 op i16`, and nothing when it is unresolved. A pointer
 /// keeps its existing resolution.
-fn numeric_binary_result(
-    expr: &ast::Expression,
-    left_ty: Option<ast::Type>,
-) -> Option<ast::Type> {
+fn numeric_binary_result(expr: &ast::Expression, left_ty: Option<ast::Type>) -> Option<ast::Type> {
     let is_float = |ty: &ast::Type| {
         matches!(
             ty.kind.as_ref(),

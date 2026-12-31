@@ -24,7 +24,10 @@ const RANGE_TYPES: [&str; 4] = ["Range", "RangeInclusive", "RangeRev", "RangeInc
 
 /// The std module each builtin macro expands into.
 const MACRO_MODULES: [(&[&str], &[&str]); 5] = [
-    (&["print", "println", "eprint", "eprintln", "fprint", "sprint", "format", "dbg"], &["std", "io"]),
+    (
+        &["print", "println", "eprint", "eprintln", "fprint", "sprint", "format", "dbg"],
+        &["std", "io"],
+    ),
     (&["hash"], &["std", "hash"]),
     // `__silver_assert_failed`.
     (&["assert"], &["std", "mem", "memory"]),
@@ -135,8 +138,8 @@ impl<'a> FileImportResolverHook<'a> {
         // but need the enum types registered. Inject the matching std module
         // when the source uses those bare names, unless a module it imports
         // turns out to define the type.
-        let used_types =
-            CONSTRUCTOR_MODULES.map(|(_, constructors, _)| uses_type_or_constructor(&program.items, constructors));
+        let used_types = CONSTRUCTOR_MODULES
+            .map(|(_, constructors, _)| uses_type_or_constructor(&program.items, constructors));
 
         // Auto-import for builtin macros.
         for (macros, module) in MACRO_MODULES {
@@ -161,7 +164,8 @@ impl<'a> FileImportResolverHook<'a> {
             defines_type(&program.items, name, Some(&cfg_set)) || self.module_defines_type(name)
         });
         if !defines_range && uses_range(&program.items) {
-            let lowered = self.lower_synthesized_import(synthesized_import(&["std", "range"]), base_dir)?;
+            let lowered =
+                self.lower_synthesized_import(synthesized_import(&["std", "range"]), base_dir)?;
             program.items.splice(0..0, lowered.items);
         }
 
@@ -175,11 +179,8 @@ impl<'a> FileImportResolverHook<'a> {
             cast_auto_modules.push(&["std", "io"]);
             cast_auto_modules.push(&["std", "string"]);
         }
-        let primitives: Vec<_> = calls
-            .0
-            .iter()
-            .filter_map(|name| crate::types::parse_primitive_name(name))
-            .collect();
+        let primitives: Vec<_> =
+            calls.0.iter().filter_map(|name| crate::types::parse_primitive_name(name)).collect();
         if primitives.iter().any(|p| {
             crate::types::is_integer(&crate::types::Type::Primitive(p.clone()))
                 && *p != ast::PrimitiveType::Char
@@ -187,10 +188,7 @@ impl<'a> FileImportResolverHook<'a> {
             cast_auto_modules.push(&["std", "cast_text"]);
         }
         if primitives.iter().any(|p| {
-            matches!(
-                p,
-                ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
-            )
+            matches!(p, ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80)
         }) {
             cast_auto_modules.push(&["std", "cast_float"]);
         }
@@ -210,12 +208,13 @@ impl<'a> FileImportResolverHook<'a> {
         let mut post_auto_modules: Vec<&[&str]> = Vec::new();
         for ((enum_name, _, module), used) in CONSTRUCTOR_MODULES.iter().zip(used_types) {
             let imports_define_it = self.module_defines_type(enum_name);
-            let imports_use_it = *enum_name != "Error" && self.module_imports.iter().any(|(_, artifact)| {
-                artifact.exports.iter().any(|export| {
-                    export.signature.contains(enum_name)
-                        || export.fields.iter().any(|f| f.type_key.contains(enum_name))
-                })
-            });
+            let imports_use_it = *enum_name != "Error"
+                && self.module_imports.iter().any(|(_, artifact)| {
+                    artifact.exports.iter().any(|export| {
+                        export.signature.contains(enum_name)
+                            || export.fields.iter().any(|f| f.type_key.contains(enum_name))
+                    })
+                });
             if (used
                 || imports_use_it
                 || (casts && matches!(*enum_name, "Result" | "CastError"))
@@ -245,7 +244,10 @@ impl<'a> FileImportResolverHook<'a> {
         for (module_path, artifact) in &mut self.module_imports {
             artifact.set_active_cfg(cfg_set.clone()).map_err(|errors| {
                 let import = self.import_spans.get(module_path).copied();
-                errors.into_iter().map(|error| in_module(error, module_path, import)).collect::<Vec<_>>()
+                errors
+                    .into_iter()
+                    .map(|error| in_module(error, module_path, import))
+                    .collect::<Vec<_>>()
             })?;
             imported_macros.extend_from_slice(artifact.macro_items());
         }
@@ -256,16 +258,11 @@ impl<'a> FileImportResolverHook<'a> {
             program,
         );
         validate_import_conflicts(
-            self.module_imports
-                .iter()
-                .map(|(module_path, module)| (module_path.as_str(), module)),
+            self.module_imports.iter().map(|(module_path, module)| (module_path.as_str(), module)),
         )
         .map_err(|error| vec![Diagnostic::unlocated(error)])?;
-        let direct_deps: HashSet<String> = self
-            .module_imports
-            .iter()
-            .map(|(module_path, _)| module_path.clone())
-            .collect();
+        let direct_deps: HashSet<String> =
+            self.module_imports.iter().map(|(module_path, _)| module_path.clone()).collect();
         let transitive: Vec<String> = self
             .seen_modules
             .iter()
@@ -289,7 +286,10 @@ impl<'a> FileImportResolverHook<'a> {
         self.module_imports.iter().any(|(_, artifact)| {
             artifact.exports.iter().any(|export| {
                 export.name == name
-                    && matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+                    && matches!(
+                        export.kind,
+                        ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias
+                    )
             })
         })
     }
@@ -315,11 +315,7 @@ impl<'a> FileImportResolverHook<'a> {
                     .parent()
                     .map(|p| p.to_path_buf())
                     .or_else(|| base_dir.map(|p| p.to_path_buf()));
-                for dep in artifact
-                    .transitive_deps
-                    .iter()
-                    .chain(artifact.module_deps.iter())
-                {
+                for dep in artifact.transitive_deps.iter().chain(artifact.module_deps.iter()) {
                     if self.seen_modules.contains(dep) || attempted.contains(dep) {
                         continue;
                     }
@@ -343,7 +339,12 @@ impl<'a> FileImportResolverHook<'a> {
         Ok(())
     }
 
-    fn import_module(&mut self, path: &[ast::Identifier], module: String, artifact: ModuleArtifact) {
+    fn import_module(
+        &mut self,
+        path: &[ast::Identifier],
+        module: String,
+        artifact: ModuleArtifact,
+    ) {
         if let Some(span) = import_span(path) {
             self.import_spans.insert(module.clone(), span);
         }
@@ -395,7 +396,11 @@ impl<'a> FileImportResolverHook<'a> {
             // Malformed attributes are reported below.
             crate::cfg::eval_cfg_attrs(&item.attributes, &cfg_set, &mut Vec::new()) != Some(false)
         };
-        if program.items.iter().any(|item| crate::semantic::enum_display::has_display_tag(item) && is_enabled(item)) {
+        if program
+            .items
+            .iter()
+            .any(|item| crate::semantic::enum_display::has_display_tag(item) && is_enabled(item))
+        {
             program.items.insert(0, synthesized_import(&["std", "display"]));
         }
         let mut original_items = Vec::new();
@@ -405,12 +410,7 @@ impl<'a> FileImportResolverHook<'a> {
         // lowering, so the post-lowering gate would never see them).
         let mut cfg_attr_errors: Vec<crate::cfg::CfgError> = Vec::new();
         for item in std::mem::take(&mut program.items) {
-            let ast::Item {
-                kind,
-                span,
-                visibility,
-                attributes,
-            } = item;
+            let ast::Item { kind, span, visibility, attributes } = item;
 
             // Gate imports BEFORE resolving: a cfg-rejected import must not
             // inline its file. Non-import items stay for the post-lowering
@@ -424,12 +424,7 @@ impl<'a> FileImportResolverHook<'a> {
             }
 
             let ast::ItemKind::Import(import_item) = kind else {
-                original_items.push(ast::Item {
-                    kind,
-                    span,
-                    visibility,
-                    attributes,
-                });
+                original_items.push(ast::Item { kind, span, visibility, attributes });
                 continue;
             };
 
@@ -443,8 +438,7 @@ impl<'a> FileImportResolverHook<'a> {
             // module already inlined transitively still needs its selected
             // names aliased for THIS import statement.
             if let Some(selection) = &import_item.selection {
-                self.pending_selections
-                    .push((module_path.clone(), selection.clone()));
+                self.pending_selections.push((module_path.clone(), selection.clone()));
             }
             // Every module path is resolved at most once. A re-import — even
             // while the module is still being lowered further up the stack —
@@ -460,17 +454,19 @@ impl<'a> FileImportResolverHook<'a> {
                 continue;
             }
 
-            let Some(resolved) = self
-                .loader
-                .find_source_import(&effective_import_path, base_dir)
+            let Some(resolved) = self.loader.find_source_import(&effective_import_path, base_dir)
             else {
-                self.skip_or_fail(vec![import_error(&import_item.path, msg::unresolved_import(&module_path))])?;
+                self.skip_or_fail(vec![import_error(
+                    &import_item.path,
+                    msg::unresolved_import(&module_path),
+                )])?;
                 continue;
             };
             match resolved.kind {
                 ResolvedSourceImportKind::File => {
                     // Check on-disk module cache (templates, concurrency intrinsics, and mutual-import tests are source-inlined)
-                    let is_inlined_module = crate::build_graph::is_inlined_source_module(&resolved.source_path);
+                    let is_inlined_module =
+                        crate::build_graph::is_inlined_source_module(&resolved.source_path);
                     if !is_inlined_module
                         && let Some(cached) = self.loader.get_cached_module(&resolved.source_path)
                         && let Ok(artifact) = ModuleArtifact::from_path(&cached.agm_path)
@@ -500,7 +496,8 @@ impl<'a> FileImportResolverHook<'a> {
                         crate::profiler::begin_phase(&import_phase);
                     }
 
-                    let (mut imported_program, errors) = parse_program_from_file(&resolved.source_path)?;
+                    let (mut imported_program, errors) =
+                        parse_program_from_file(&resolved.source_path)?;
                     self.skip_or_fail(errors)?;
                     self.lower_program_recursive(
                         &mut imported_program,
@@ -546,14 +543,18 @@ impl<'a> FileImportResolverHook<'a> {
 
 /// The segments of a module path that the source does not spell.
 fn synthesized_path(path: &[&str]) -> Vec<ast::Identifier> {
-    let segment = |name: &&str| ast::Identifier { name: name.to_string(), span: lexer::Span::default() };
+    let segment =
+        |name: &&str| ast::Identifier { name: name.to_string(), span: lexer::Span::default() };
     path.iter().map(segment).collect()
 }
 
 /// An import of `path` that the source does not spell.
 fn synthesized_import(path: &[&str]) -> ast::Item {
     ast::Item {
-        kind: ast::ItemKind::Import(ast::ImportItem { path: synthesized_path(path), selection: None }),
+        kind: ast::ItemKind::Import(ast::ImportItem {
+            path: synthesized_path(path),
+            selection: None,
+        }),
         span: lexer::Span::default(),
         visibility: ast::Visibility::Private,
         attributes: Vec::new(),
@@ -561,10 +562,7 @@ fn synthesized_import(path: &[&str]) -> ast::Item {
 }
 
 fn cfg_diagnostics(errors: Vec<crate::cfg::CfgError>) -> Vec<Diagnostic> {
-    errors
-        .into_iter()
-        .map(|error| Diagnostic::error(error.span, error.message))
-        .collect()
+    errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect()
 }
 
 /// An implicit import has no source location.
@@ -599,10 +597,9 @@ fn parse_program_from_file(
     if verbose {
         crate::profiler::begin_phase(&format!("read {label}"));
     }
-    let src = crate::build_record::read_to_string(path)
-        .map_err(|e| {
-            vec![Diagnostic::unlocated(format!("failed to read {}: {e}", path.display()))]
-        })?;
+    let src = crate::build_record::read_to_string(path).map_err(|e| {
+        vec![Diagnostic::unlocated(format!("failed to read {}: {e}", path.display()))]
+    })?;
     if verbose {
         crate::profiler::end_phase(&format!("read {label}"));
     }
@@ -628,20 +625,13 @@ fn parse_program_from_file(
 /// rename (calls through the alias jump straight to the original symbol).
 /// Selections never REMOVE exports (non-restrictive semantics); an alias
 /// naming an unknown export warns and is skipped.
-fn apply_selection_to_artifact(
-    artifact: &mut ModuleArtifact,
-    selection: &mut [ast::ImportedName],
-) {
+fn apply_selection_to_artifact(artifact: &mut ModuleArtifact, selection: &mut [ast::ImportedName]) {
     for selected in selection.iter_mut() {
         if selected.local_name.name == selected.name.name {
             continue;
         }
         // Already materialized on a previous pass — don't duplicate.
-        if artifact
-            .exports
-            .iter()
-            .any(|e| e.name == selected.local_name.name)
-        {
+        if artifact.exports.iter().any(|e| e.name == selected.local_name.name) {
             continue;
         }
         match artifact.exports.iter().find(|e| e.name == selected.name.name) {
@@ -649,10 +639,7 @@ fn apply_selection_to_artifact(
                 let mut clone = source_export.clone();
                 clone.name = selected.local_name.name.clone();
                 clone.link_name = Some(
-                    source_export
-                        .link_name
-                        .clone()
-                        .unwrap_or_else(|| source_export.name.clone()),
+                    source_export.link_name.clone().unwrap_or_else(|| source_export.name.clone()),
                 );
                 artifact.exports.push(clone);
                 // Done via the artifact; no body clone needed.
@@ -713,10 +700,7 @@ fn apply_all_pending_selections(
 ) {
     let mut pending = pending;
     for (module_path, selection) in pending.iter_mut() {
-        if let Some((_, artifact)) = module_imports
-            .iter_mut()
-            .find(|(p, _)| p == module_path)
-        {
+        if let Some((_, artifact)) = module_imports.iter_mut().find(|(p, _)| p == module_path) {
             apply_selection_to_artifact(artifact, selection);
             // Selections materialized through the artifact are done; the
             // rest fall through to the source route.
@@ -736,10 +720,8 @@ fn apply_all_pending_selections(
 fn import_label(path: &Path) -> String {
     let s = path.display().to_string();
     let comps: Vec<&str> = s.split('/').collect();
-    let start = comps
-        .iter()
-        .position(|c| *c == "std")
-        .unwrap_or_else(|| comps.len().saturating_sub(2));
+    let start =
+        comps.iter().position(|c| *c == "std").unwrap_or_else(|| comps.len().saturating_sub(2));
     let mut parts: Vec<&str> = comps[start..].to_vec();
     if let Some(last) = parts.last_mut() {
         *last = last.strip_suffix(".ag").unwrap_or(last);
@@ -779,15 +761,21 @@ fn uses_type_or_constructor(items: &[ast::Item], names: &[&str]) -> bool {
 
 /// True when `items` hold a range value or name one of its types.
 fn uses_range(items: &[ast::Item]) -> bool {
-    uses(items, &RANGE_TYPES, true, |_, expression| {
-        matches!(expression, ast::ExpressionKind::Binary { operator, .. } if operator.is_range())
-    })
+    uses(
+        items,
+        &RANGE_TYPES,
+        true,
+        |_, expression| matches!(expression, ast::ExpressionKind::Binary { operator, .. } if operator.is_range()),
+    )
 }
 
 fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
-    uses(items, macro_names, false, |names, expression| {
-        matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
-    })
+    uses(
+        items,
+        macro_names,
+        false,
+        |names, expression| matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str())),
+    )
 }
 
 #[derive(Default)]
@@ -841,7 +829,9 @@ impl<'a> Visit<'a> for Scan<'_> {
             ast::ItemKind::Trait(item) => {
                 for member in &item.items {
                     match member {
-                        ast::TraitItemKind::Function(f) => f.default_body.iter().for_each(|body| self.block(body)),
+                        ast::TraitItemKind::Function(f) => {
+                            f.default_body.iter().for_each(|body| self.block(body))
+                        }
                         ast::TraitItemKind::AssociatedType(associated) => {
                             associated.default.iter().for_each(|ty| self.ty(ty));
                         }
@@ -901,7 +891,8 @@ impl<'a> Visit<'a> for Scan<'_> {
 
     fn ty(&mut self, ty: &'a ast::Type) {
         if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
-            self.found |= self.types && named.path.iter().any(|id| self.names.contains(&id.name.as_str()));
+            self.found |=
+                self.types && named.path.iter().any(|id| self.names.contains(&id.name.as_str()));
         }
         walk_type(self, ty);
     }
@@ -931,7 +922,8 @@ mod tests {
 
     #[test]
     fn a_type_named_like_a_builtin_macro_is_not_a_use_of_it() {
-        let local = items("struct vec { i64 n; }\ni64 f(vec v) { vec w = v; return @size(vec) + w.n; }");
+        let local =
+            items("struct vec { i64 n; }\ni64 f(vec v) { vec w = v; return @size(vec) + w.n; }");
         assert!(!uses_macro(&local, &["vec"]));
         assert!(uses_macro(&items("void f() { let v = @vec(1); }"), &["vec"]));
     }
@@ -978,8 +970,14 @@ mod tests {
             "void f([Optional<i64>, i64] a) {}",
             "i64 f(i64 a) { return match (a) { 1, a == Some(1).unwrap(): 1, _: 2 }; }",
         ] {
-            assert!(uses_type_or_constructor(&items(source), &["Optional", "Some", "None"]), "{source}");
+            assert!(
+                uses_type_or_constructor(&items(source), &["Optional", "Some", "None"]),
+                "{source}"
+            );
         }
-        assert!(!uses_type_or_constructor(&items("void f() { i64 n = 1; }"), &["Optional", "None"]));
+        assert!(!uses_type_or_constructor(
+            &items("void f() { i64 n = 1; }"),
+            &["Optional", "None"]
+        ));
     }
 }

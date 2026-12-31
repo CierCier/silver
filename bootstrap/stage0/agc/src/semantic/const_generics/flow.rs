@@ -19,14 +19,8 @@ fn written(e: &Expression) -> Option<&str> {
     root(match e.kind.as_ref() {
         E::Binary { left, operator, .. } if assignment(operator).is_some() => left,
         E::Postfix { operand, .. }
-        | E::Unary {
-            operand,
-            operator: U::Increment | U::Decrement,
-        } => operand,
-        E::Reference {
-            is_mutable: true,
-            expression,
-        } => expression,
+        | E::Unary { operand, operator: U::Increment | U::Decrement } => operand,
+        E::Reference { is_mutable: true, expression } => expression,
         E::MethodCall { receiver, .. } => receiver,
         _ => return None,
     })
@@ -68,14 +62,8 @@ pub(in crate::semantic) fn pattern_names<'a>(p: &'a Pattern, out: &mut Vec<&'a I
 }
 
 /// The outer entry a binding hides, restored when its scope ends.
-pub(super) type Saved = Vec<(
-    String,
-    Option<Option<Type>>,
-    Option<Value>,
-    bool,
-    Option<Span>,
-    bool,
-)>;
+pub(super) type Saved =
+    Vec<(String, Option<Option<Type>>, Option<Value>, bool, Option<Span>, bool)>;
 
 /// Makes `map` hold `entry` under `name`, or nothing.
 fn put<V>(map: &mut Map<String, V>, name: &str, entry: Option<V>) {
@@ -252,10 +240,7 @@ impl Engine {
             // Generated storage is not a source binding the linter may report.
             self.read((span.file, span.start));
             let pattern = Pattern {
-                kind: PatternKind::Identifier(Identifier {
-                    name: name.clone(),
-                    span,
-                }),
+                kind: PatternKind::Identifier(Identifier { name: name.clone(), span }),
                 span,
             };
             declarations.push(Statement {
@@ -293,10 +278,7 @@ impl Engine {
         env.restore(restore);
         if !deferred.is_empty() {
             // Deferred statements run at scope exit, after every use above.
-            let body = Block {
-                statements: deferred,
-                span: b.span,
-            };
+            let body = Block { statements: deferred, span: b.span };
             env.forget(&writes([&body], []));
         }
         Ok(())
@@ -334,11 +316,8 @@ impl Engine {
         if let Some(t) = &mut l.type_annotation {
             self.resolve(t, env)?
         }
-        let inferred = if let Some(x) = &mut l.initializer {
-            self.expression(x, env)?
-        } else {
-            None
-        };
+        let inferred =
+            if let Some(x) = &mut l.initializer { self.expression(x, env)? } else { None };
         let mut names = vec![];
         pattern_names(&l.pattern, &mut names);
         let saved = env.save(names.iter().copied());
@@ -444,21 +423,16 @@ impl Engine {
                     *x.kind = E::TypeName(concrete.clone());
                     return Ok(Some(concrete));
                 }
-                return Ok(env
-                    .locals
-                    .get(&id.name)
-                    .cloned()
-                    .unwrap_or_else(|| self.globals.get(&id.name).map(|g| g.item.var_type.clone())));
+                return Ok(env.locals.get(&id.name).cloned().unwrap_or_else(|| {
+                    self.globals.get(&id.name).map(|g| g.item.var_type.clone())
+                }));
             }
             E::Literal(_) => return Ok(self.eval(x, None, env).ok().map(|v| v.ty)),
             E::TypeName(t) => {
                 self.resolve(t, env)?;
                 return Ok(Some(t.clone()));
             }
-            E::Reference {
-                expression,
-                is_mutable,
-            } => {
+            E::Reference { expression, is_mutable } => {
                 if *is_mutable {
                     env.invalidate(expression)?;
                     if let Some(name) = root(expression) {
@@ -477,18 +451,12 @@ impl Engine {
                     )
                 }));
             }
-            E::Cast {
-                expression,
-                target_type,
-            } => {
+            E::Cast { expression, target_type } => {
                 self.expression(expression, env)?;
                 self.resolve(target_type, env)?;
                 return Ok(Some(*target_type.clone()));
             }
-            E::Call {
-                function,
-                arguments,
-            } => {
+            E::Call { function, arguments } => {
                 if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))
                     || matches!(function.kind.as_ref(), E::Identifier(id) if env.constants.contains(&id.name))
                 {
@@ -503,19 +471,12 @@ impl Engine {
                 let ret = self.call(function, &actual, env)?;
                 env.invalidate_aliases();
                 // An unresolved generic return can carry a pointer to an argument.
-                if ret
-                    .as_ref()
-                    .is_some_and(|t| matches!(*t.kind, K::Primitive(_)))
-                {
+                if ret.as_ref().is_some_and(|t| matches!(*t.kind, K::Primitive(_))) {
                     env.escaped = previous;
                 }
                 return Ok(ret);
             }
-            E::MethodCall {
-                receiver,
-                arguments,
-                method,
-            } => {
+            E::MethodCall { receiver, arguments, method } => {
                 let receiver_ty = self.expression(receiver, env)?;
                 let mut actual = vec![];
                 for a in arguments {
@@ -534,11 +495,7 @@ impl Engine {
                 env.invalidate_aliases();
                 return Ok(output);
             }
-            E::Binary {
-                left,
-                operator,
-                right,
-            } => {
+            E::Binary { left, operator, right } => {
                 if let Some(op) = assignment(operator) {
                     if let Some(n) = root(left)
                         && env.constants.contains(n)
@@ -585,28 +542,16 @@ impl Engine {
                     return Ok(Some(*a.element_type.clone()));
                 }
             }
-            E::Slice {
-                object,
-                start,
-                end,
-                step,
-            } => {
+            E::Slice { object, start, end, step } => {
                 self.expression(object, env)?;
                 for e in [start, end, step].into_iter().flatten() {
                     self.expression(e, env)?;
                 }
             }
 
-            E::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
+            E::If { condition, then_branch, else_branch } => {
                 self.expression(condition, env)?;
-                let known = self
-                    .eval(condition, None, env)
-                    .ok()
-                    .and_then(|v| v.boolean());
+                let known = self.eval(condition, None, env).ok().and_then(|v| v.boolean());
                 let (mut a, mut b) = (env.clone(), env.clone());
                 self.block(then_branch, &mut a)?;
                 if let Some(block) = else_branch {
@@ -618,11 +563,7 @@ impl Engine {
                     None => env.merge(a, b),
                 }
             }
-            E::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
+            E::Ternary { condition, then_expr, else_expr } => {
                 self.expression(condition, env)?;
                 let (mut a, mut b) = (env.clone(), env.clone());
                 self.expression(then_expr, &mut a)?;
@@ -648,12 +589,7 @@ impl Engine {
                 env.escaped.extend(inner.escaped);
                 env.forget(&writes([&*body], []));
             }
-            E::For {
-                init,
-                condition,
-                increment,
-                body,
-            } => {
+            E::For { init, condition, increment, body } => {
                 // The initializer runs once, and its outer effects persist.
                 let saved = self.declare(init, env)?;
                 env.forget(&writes([&*body], [&**condition, &**increment]));
@@ -670,12 +606,7 @@ impl Engine {
                 env.forget(&after_body);
                 env.restore(saved);
             }
-            E::ForIn {
-                binding,
-                iterable,
-                body,
-                ..
-            } => {
+            E::ForIn { binding, iterable, body, .. } => {
                 self.tag(&mut binding.span, env.expansion);
                 self.expression(iterable, env)?;
                 env.forget(&writes([&*body], []));
@@ -728,9 +659,7 @@ impl Engine {
                 // Inside the body, any outer local of a written name may
                 // change through another call.
                 scope.escaped.extend(
-                    writes([&*body], [])
-                        .into_iter()
-                        .filter(|n| env.locals.contains_key(n)),
+                    writes([&*body], []).into_iter().filter(|n| env.locals.contains_key(n)),
                 );
                 for p in parameters {
                     if let Some(t) = &mut p.type_annotation {
@@ -740,8 +669,8 @@ impl Engine {
                 }
                 let enclosing = self.captured_writes.replace(vec![]);
                 let analyzed = self.block(body, &mut scope);
-                let seen = std::mem::replace(&mut self.captured_writes, enclosing)
-                    .unwrap_or_default();
+                let seen =
+                    std::mem::replace(&mut self.captured_writes, enclosing).unwrap_or_default();
                 analyzed?;
                 // Any later call may run the body, so a captured local it
                 // writes behaves like a local whose address escaped. A write

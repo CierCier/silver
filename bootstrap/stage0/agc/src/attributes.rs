@@ -246,9 +246,5 @@ pub fn function_target_features(attributes: &[ast::Attribute]) -> Option<String>
             features.push(feature);
         }
     }
-    if features.is_empty() {
-        None
-    } else {
-        Some(format!("+{}", features.join(",+")))
-    }
+    if features.is_empty() { None } else { Some(format!("+{}", features.join(",+"))) }
 }

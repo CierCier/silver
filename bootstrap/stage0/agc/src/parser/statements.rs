@@ -38,10 +38,7 @@ fn expression_statement(kind: ExpressionKind, span: Span) -> Statement {
 }
 
 fn binding(name: &str, span: Span) -> ast::Pattern {
-    ast::Pattern {
-        kind: PatternKind::Identifier(ident(name, span)),
-        span,
-    }
+    ast::Pattern { kind: PatternKind::Identifier(ident(name, span)), span }
 }
 
 impl<'t> Parser<'t> {
@@ -70,8 +67,9 @@ impl<'t> Parser<'t> {
         let tokens = self.tokens;
         let kind = |index: usize| tokens.get(index).map(|token| &token.kind);
         let start = self.pos;
-        let ends_declarator =
-            |index: usize| matches!(kind(index), Some(Token::Assign | Token::Semicolon | Token::Comma));
+        let ends_declarator = |index: usize| {
+            matches!(kind(index), Some(Token::Assign | Token::Semicolon | Token::Comma))
+        };
         let past_stars = |mut index: usize| {
             while kind(index) == Some(&Token::Star) {
                 index += 1;
@@ -84,7 +82,8 @@ impl<'t> Parser<'t> {
         match kind(start + 1) {
             // `Name ident [`, `Name ident =`, `Name ident *;`
             Some(Token::Identifier(_)) => {
-                kind(start + 2) == Some(&Token::LeftBracket) || ends_declarator(past_stars(start + 2))
+                kind(start + 2) == Some(&Token::LeftBracket)
+                    || ends_declarator(past_stars(start + 2))
             }
             // `Name* ident =`: a bare product has no effect.
             Some(Token::Star) => {
@@ -119,7 +118,8 @@ impl<'t> Parser<'t> {
             return false;
         }
         let start = self.pos;
-        let found = self.ty(Grammar::Declaration).is_some() && matches!(self.peek(), Some(Token::Identifier(_)));
+        let found = self.ty(Grammar::Declaration).is_some()
+            && matches!(self.peek(), Some(Token::Identifier(_)));
         self.pos = start;
         found
     }
@@ -143,13 +143,14 @@ impl<'t> Parser<'t> {
             Ok::<_, ParseError>(statements)
         })?;
         self.pos = close + 1;
-        Ok(Block {
-            statements,
-            span: self.span_from(start),
-        })
+        Ok(Block { statements, span: self.span_from(start) })
     }
 
-    fn block_statement(&mut self, value_tail: bool, statements: &mut Vec<Statement>) -> Result<(), ParseError> {
+    fn block_statement(
+        &mut self,
+        value_tail: bool,
+        statements: &mut Vec<Statement>,
+    ) -> Result<(), ParseError> {
         let start = self.pos;
         let parsed = match self.peek() {
             // A stray `;`, such as after an `if` block, is an empty statement.
@@ -292,25 +293,21 @@ impl<'t> Parser<'t> {
         let start = self.pos;
         let pattern = if self.at(&Token::LeftBracket) {
             self.tuple_pattern()?
-        } else if matches!(self.peek(), Some(Token::Identifier(_))) && self.nth(1) == Some(&Token::Comma) {
+        } else if matches!(self.peek(), Some(Token::Identifier(_)))
+            && self.nth(1) == Some(&Token::Comma)
+        {
             let mut names = Vec::new();
             while !self.eof() && !self.at(&Token::Assign) {
                 let name = self.ident("expected identifier in let pattern")?;
                 names.push(match name.name.as_str() {
-                    "_" => ast::Pattern {
-                        kind: PatternKind::Wildcard,
-                        span: name.span,
-                    },
+                    "_" => ast::Pattern { kind: PatternKind::Wildcard, span: name.span },
                     _ => binding(&name.name, name.span),
                 });
                 if !self.eat(&Token::Comma) && !self.eof() && !self.at(&Token::Assign) {
                     return self.error("expected ',' or '=' in let pattern");
                 }
             }
-            ast::Pattern {
-                kind: PatternKind::Tuple(names),
-                span: self.span_from(start),
-            }
+            ast::Pattern { kind: PatternKind::Tuple(names), span: self.span_from(start) }
         } else {
             let name = self.ident("expected a binding name after 'let'")?;
             match name.name.as_str() {
@@ -346,14 +343,14 @@ impl<'t> Parser<'t> {
             }
             self.one_statement()?
         };
-        Ok(statement(
-            StatementKind::Defer(Box::new(deferred)),
-            self.span_from(start),
-        ))
+        Ok(statement(StatementKind::Defer(Box::new(deferred)), self.span_from(start)))
     }
 
     /// `( expression )`, for a condition.
-    pub(super) fn parenthesized(&mut self, unterminated: &str) -> Result<ast::Expression, ParseError> {
+    pub(super) fn parenthesized(
+        &mut self,
+        unterminated: &str,
+    ) -> Result<ast::Expression, ParseError> {
         let close = self.bracket(&Token::LeftParen, unterminated)?;
         self.inside(close, Self::whole_expression)
     }
@@ -363,10 +360,7 @@ impl<'t> Parser<'t> {
         self.pos += 1;
         let condition = Box::new(self.parenthesized("unterminated while condition")?);
         let body = self.block("missing while block")?;
-        Ok(expression_statement(
-            ExpressionKind::While { condition, body },
-            self.span_from(start),
-        ))
+        Ok(expression_statement(ExpressionKind::While { condition, body }, self.span_from(start)))
     }
 
     /// `if (c) {..}` or `if let P = e {..}`, with any `else` chain.
@@ -391,10 +385,7 @@ impl<'t> Parser<'t> {
             None
         } else if self.at(&Token::If) {
             let nested = self.nested(Self::if_statement)?;
-            Some(Block {
-                span: nested.span,
-                statements: vec![nested],
-            })
+            Some(Block { span: nested.span, statements: vec![nested] })
         } else {
             Some(self.block("expected '{' or 'if' after 'else'")?)
         };
@@ -403,11 +394,7 @@ impl<'t> Parser<'t> {
             IfHeader::Condition(condition) => {
                 let condition = Box::new(condition);
                 return Ok(expression_statement(
-                    ExpressionKind::If {
-                        condition,
-                        then_branch,
-                        else_branch,
-                    },
+                    ExpressionKind::If { condition, then_branch, else_branch },
                     span,
                 ));
             }
@@ -428,24 +415,16 @@ impl<'t> Parser<'t> {
                 block.statements.last().map(|last| &last.kind),
                 Some(StatementKind::Expression(_))
             ) {
-                let unit = Block {
-                    statements: Vec::new(),
-                    span: block.span,
-                };
+                let unit = Block { statements: Vec::new(), span: block.span };
                 block.statements.push(statement(StatementKind::Block(unit), block.span));
             }
             let span = block.span;
             expr(ExpressionKind::Block(block), span)
         };
         let then_body = attach_tuple_binds(binds, unit_arm(then_branch));
-        let else_body = unit_arm(else_branch.unwrap_or(Block {
-            statements: Vec::new(),
-            span: self.prev(),
-        }));
-        let wildcard = ast::Pattern {
-            kind: PatternKind::Wildcard,
-            span,
-        };
+        let else_body =
+            unit_arm(else_branch.unwrap_or(Block { statements: Vec::new(), span: self.prev() }));
+        let wildcard = ast::Pattern { kind: PatternKind::Wildcard, span };
         let arms = vec![
             ast::MatchArm {
                 guard: None,
@@ -453,17 +432,9 @@ impl<'t> Parser<'t> {
                 pattern,
                 body: then_body,
             },
-            ast::MatchArm {
-                guard: None,
-                span: else_body.span,
-                pattern: wildcard,
-                body: else_body,
-            },
+            ast::MatchArm { guard: None, span: else_body.span, pattern: wildcard, body: else_body },
         ];
-        let kind = ExpressionKind::Match {
-            expression: Box::new(scrutinee),
-            arms,
-        };
+        let kind = ExpressionKind::Match { expression: Box::new(scrutinee), arms };
         Ok(expression_statement(kind, span))
     }
 
@@ -587,7 +558,9 @@ impl<'t> Parser<'t> {
         if !self.eat(&Token::In) {
             return self.error_at(keyword, "expected 'in' after for binding");
         }
-        let Some(open) = (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace) else {
+        let Some(open) =
+            (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace)
+        else {
             return self.error_at(keyword, "missing for block");
         };
         if open == self.pos {

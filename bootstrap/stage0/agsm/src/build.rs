@@ -62,26 +62,18 @@ pub fn build(options: &BuildOptions) -> Result<PathBuf, BuildError> {
         options.defines.clone(),
     );
     // `Path::parent` of a bare file name is "", which `canonicalize` rejects.
-    let base_dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let base_dir =
+        path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let base_dir = fs::canonicalize(base_dir).map_err(|error| BuildError::Io {
         path: base_dir.to_path_buf(),
         message: error.to_string(),
     })?;
     let artifact = build_artifact(&resolved, &base_dir, options.target.as_deref())?;
-    let output = options
-        .output
-        .clone()
-        .unwrap_or_else(|| base_dir.join(format!("{}.agm", resolved.name)));
-    let bytes = artifact.to_bytes().map_err(|message| BuildError::Io {
-        path: output.clone(),
-        message,
-    })?;
-    fs::write(&output, bytes).map_err(|error| BuildError::Io {
-        path: output.clone(),
-        message: error.to_string(),
-    })?;
+    let output =
+        options.output.clone().unwrap_or_else(|| base_dir.join(format!("{}.agm", resolved.name)));
+    let bytes =
+        artifact.to_bytes().map_err(|message| BuildError::Io { path: output.clone(), message })?;
+    fs::write(&output, bytes)
+        .map_err(|error| BuildError::Io { path: output.clone(), message: error.to_string() })?;
     Ok(output)
 }

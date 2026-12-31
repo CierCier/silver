@@ -242,33 +242,19 @@ impl std::fmt::Debug for Span {
 impl Span {
     /// Synthetic span with no source location (file 0, unknown line/col).
     pub fn new(start: usize, end: usize) -> Self {
-        Self {
-            start,
-            end,
-            ..Self::default()
-        }
+        Self { start, end, ..Self::default() }
     }
 
     /// Span running from `self.start` through `other.end`, carrying `self`'s
     /// file and start location plus `other`'s end location. Used to combine
     /// two token spans when building AST nodes.
     pub fn extend_to(&self, other: &Span) -> Self {
-        Self {
-            end: other.end,
-            end_line: other.end_line,
-            end_col: other.end_col,
-            ..*self
-        }
+        Self { end: other.end, end_line: other.end_line, end_col: other.end_col, ..*self }
     }
 
     /// Keep the start location and file, but set a new end byte offset.
     pub fn with_end(&self, end: usize) -> Self {
-        Self {
-            end,
-            end_line: 0,
-            end_col: 0,
-            ..*self
-        }
+        Self { end, end_line: 0, end_col: 0, ..*self }
     }
 
     /// True when the span carries no usable source location.
@@ -379,7 +365,9 @@ pub fn register_source(path: &str, text: &str) -> u32 {
 /// from a module artifact). Deduplicates by both `path` and `text`, so
 /// separate fragments from the same file keep their own spans and text.
 pub fn register_source_fragment(path: &str, text: &str) -> u32 {
-    register_unless(path, text, None, |file| file.owner.is_none() && file.path == path && file.text == text)
+    register_unless(path, text, None, |file| {
+        file.owner.is_none() && file.path == path && file.text == text
+    })
 }
 
 /// Register generated source owned by `owner` (such as a synthesized `impl`
@@ -387,20 +375,23 @@ pub fn register_source_fragment(path: &str, text: &str) -> u32 {
 /// module export and ownership checks still see `owner`.
 pub fn register_derived_source(owner: u32, path: &str, text: &str) -> u32 {
     let owner = Some(owner).filter(|&id| id != 0);
-    register_unless(path, text, owner, |file| file.owner == owner && file.path == path && file.text == text)
+    register_unless(path, text, owner, |file| {
+        file.owner == owner && file.path == path && file.text == text
+    })
 }
 
-fn register_unless(path: &str, text: &str, owner: Option<u32>, known: impl Fn(&SourceFile) -> bool) -> u32 {
+fn register_unless(
+    path: &str,
+    text: &str,
+    owner: Option<u32>,
+    known: impl Fn(&SourceFile) -> bool,
+) -> u32 {
     SOURCE_REGISTRY.with(|registry| {
         let mut files = registry.borrow_mut();
         if let Some(index) = files.iter().position(known) {
             return index as u32 + 1;
         }
-        files.push(SourceFile {
-            path: path.to_string(),
-            text: text.to_string(),
-            owner,
-        });
+        files.push(SourceFile { path: path.to_string(), text: text.to_string(), owner });
         files.len() as u32
     })
 }
@@ -446,13 +437,7 @@ pub struct Lexer {
 
 impl Lexer {
     pub fn with_source(input: String, file: u32) -> Self {
-        Self {
-            input,
-            position: 0,
-            line: 1,
-            column: 1,
-            file,
-        }
+        Self { input, position: 0, line: 1, column: 1, file }
     }
 
     pub fn tokenize_with_spans(&mut self) -> Result<Vec<LexToken>, LexError> {
@@ -470,7 +455,8 @@ impl Lexer {
                 (self.next_token()?, None)
             };
             // A comment's text is its content; any other token's is its source spelling.
-            let text = text.unwrap_or_else(|| self.input.get(start..self.position).unwrap_or("").to_string());
+            let text = text
+                .unwrap_or_else(|| self.input.get(start..self.position).unwrap_or("").to_string());
             let done = kind == Token::Eof;
             let span = Span {
                 start,
@@ -535,7 +521,9 @@ impl Lexer {
             }
             '<' => self.choose([('=', Token::LessEqual)], Token::Less),
             '>' => self.choose([('=', Token::GreaterEqual)], Token::Greater),
-            '&' => self.choose([('&', Token::And), ('=', Token::BitwiseAndAssign)], Token::BitwiseAnd),
+            '&' => {
+                self.choose([('&', Token::And), ('=', Token::BitwiseAndAssign)], Token::BitwiseAnd)
+            }
             '|' => self.choose([('|', Token::Or), ('=', Token::BitwiseOrAssign)], Token::BitwiseOr),
             '^' => self.choose([('=', Token::BitwiseXorAssign)], Token::BitwiseXor),
             ':' => self.choose([(':', Token::DoubleColon)], Token::Colon),
@@ -567,10 +555,7 @@ impl Lexer {
     }
 
     fn string_error(&self, start: usize, message: impl Into<String>) -> LexError {
-        LexError::InvalidString {
-            span: (start, self.position),
-            message: message.into(),
-        }
+        LexError::InvalidString { span: (start, self.position), message: message.into() }
     }
 
     fn string_literal(&mut self) -> Result<Token, LexError> {
@@ -579,7 +564,9 @@ impl Lexer {
         // semantics), so the literal is assembled byte-wise and validated as
         // UTF-8 at the end (Silver `str` is UTF-8 text).
         let mut bytes: Vec<u8> = Vec::new();
-        let push = |bytes: &mut Vec<u8>, ch: char| bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+        let push = |bytes: &mut Vec<u8>, ch: char| {
+            bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes())
+        };
 
         while !self.is_at_end() && self.peek() != '"' {
             let ch = self.advance_utf8_char();
@@ -595,7 +582,9 @@ impl Lexer {
                 'x' => {
                     let (hi, lo) = (self.advance(), self.advance());
                     let (Some(high), Some(low)) = (hi.to_digit(16), lo.to_digit(16)) else {
-                        return Err(self.string_error(start, format!("Invalid hex escape: \\x{hi}{lo}")));
+                        return Err(
+                            self.string_error(start, format!("Invalid hex escape: \\x{hi}{lo}"))
+                        );
                     };
                     bytes.push((high * 16 + low) as u8);
                 }
@@ -603,7 +592,8 @@ impl Lexer {
                 _ => match Self::simple_escape(escaped) {
                     Some(ch) => push(&mut bytes, ch),
                     None => {
-                        return Err(self.string_error(start, format!("Invalid escape sequence: \\{escaped}")));
+                        return Err(self
+                            .string_error(start, format!("Invalid escape sequence: \\{escaped}")));
                     }
                 },
             }
@@ -644,8 +634,9 @@ impl Lexer {
         if !self.match_char('}') {
             return Err(self.string_error(start, "Unclosed \\u{ escape"));
         }
-        char::from_u32(codepoint)
-            .ok_or_else(|| self.string_error(start, format!("Invalid Unicode scalar: \\u{{{codepoint:X}}}")))
+        char::from_u32(codepoint).ok_or_else(|| {
+            self.string_error(start, format!("Invalid Unicode scalar: \\u{{{codepoint:X}}}"))
+        })
     }
 
     fn char_literal(&mut self) -> Result<Token, LexError> {
@@ -654,7 +645,8 @@ impl Lexer {
             span: (start_pos, lexer.position),
             message,
         };
-        let unterminated = |lexer: &Self| error(lexer, "Unterminated character literal".to_string());
+        let unterminated =
+            |lexer: &Self| error(lexer, "Unterminated character literal".to_string());
 
         if self.is_at_end() {
             return Err(unterminated(self));
@@ -720,7 +712,8 @@ impl Lexer {
                 let mut digits = String::new();
                 self.digits(radix, &mut digits);
                 if digits.is_empty() {
-                    let message = format!("Invalid {name} literal: expected {name} digits after 0{prefix}");
+                    let message =
+                        format!("Invalid {name} literal: expected {name} digits after 0{prefix}");
                     return Err(error(self, message));
                 }
                 let value = u128::from_str_radix(&digits, radix)
@@ -731,7 +724,9 @@ impl Lexer {
 
         let mut number = String::from(first_digit);
         self.digits(10, &mut number);
-        let float = !self.is_at_end() && self.peek() == '.' && self.peek_next().is_some_and(|c| c.is_ascii_digit());
+        let float = !self.is_at_end()
+            && self.peek() == '.'
+            && self.peek_next().is_some_and(|c| c.is_ascii_digit());
         if float {
             number.push(self.advance()); // consume '.'
             self.digits(10, &mut number);
@@ -887,9 +882,7 @@ impl Lexer {
                     }
                 }
                 if depth > 0 {
-                    return Err(LexError::UnexpectedEof {
-                        span: (start_pos, self.position),
-                    });
+                    return Err(LexError::UnexpectedEof { span: (start_pos, self.position) });
                 }
                 let text = self.input[content_start..content_end].trim().to_string();
                 return Ok((kind, text));
@@ -936,11 +929,7 @@ impl Lexer {
     }
 
     fn peek(&self) -> char {
-        self.input
-            .as_bytes()
-            .get(self.position)
-            .copied()
-            .unwrap_or(0) as char
+        self.input.as_bytes().get(self.position).copied().unwrap_or(0) as char
     }
 
     fn peek_next(&self) -> Option<char> {

@@ -35,10 +35,7 @@ pub enum StructPass<'ctx> {
     /// As a value of `ty`, reinterpreted from the struct's bytes. `ty` equal to
     /// the struct type means no reinterpretation. `stack_align` is the
     /// `alignstack` attribute for a value that spills to the stack.
-    Direct {
-        ty: BasicTypeEnum<'ctx>,
-        stack_align: Option<u64>,
-    },
+    Direct { ty: BasicTypeEnum<'ctx>, stack_align: Option<u64> },
     /// As a copy in the caller's outgoing argument area (`byval`). Arguments only.
     ByVal,
     /// Through a pointer to a caller-owned copy. For a result this is the
@@ -48,10 +45,7 @@ pub enum StructPass<'ctx> {
 
 impl<'ctx> StructPass<'ctx> {
     fn direct(ty: impl BasicType<'ctx>) -> Self {
-        Self::Direct {
-            ty: ty.as_basic_type_enum(),
-            stack_align: None,
-        }
+        Self::Direct { ty: ty.as_basic_type_enum(), stack_align: None }
     }
 
     /// The LLVM type of the argument or result that carries the struct.
@@ -60,9 +54,9 @@ impl<'ctx> StructPass<'ctx> {
     pub fn llvm_type(self, context: &'ctx Context) -> BasicTypeEnum<'ctx> {
         match self {
             Self::Direct { ty, .. } => ty,
-            Self::ByVal | Self::Indirect => context
-                .ptr_type(AddressSpace::default())
-                .as_basic_type_enum(),
+            Self::ByVal | Self::Indirect => {
+                context.ptr_type(AddressSpace::default()).as_basic_type_enum()
+            }
         }
     }
 }
@@ -101,10 +95,7 @@ pub trait AbiHandler {
 /// An integer of `bytes` bytes (at least one bit, as LLVM requires).
 fn int_of_bytes(context: &Context, bytes: u64) -> BasicTypeEnum<'_> {
     let bits = NonZeroU32::new((bytes * 8).max(1) as u32).expect("nonzero width");
-    context
-        .custom_width_int_type(bits)
-        .expect("valid integer width")
-        .as_basic_type_enum()
+    context.custom_width_int_type(bits).expect("valid integer width").as_basic_type_enum()
 }
 
 /// The registers an eightbyte passes in, under the SysV classification.
@@ -395,11 +386,7 @@ impl AbiHandler for Arm64Abi {
         if size > 16 {
             return StructPass::Indirect;
         }
-        let unit: u64 = if Self::natural_alignment(target_data, struct_ty) >= 16 {
-            16
-        } else {
-            8
-        };
+        let unit: u64 = if Self::natural_alignment(target_data, struct_ty) >= 16 { 16 } else { 8 };
         let units = size.div_ceil(unit);
         let unit_ty = int_of_bytes(context, unit);
         if units == 1 {
@@ -511,11 +498,9 @@ pub fn get_abi_handler(target_triple: &str) -> Option<Box<dyn AbiHandler>> {
 fn target_is_darwin(triple: &str) -> bool {
     triple.split('-').skip(1).any(|part| {
         part == "apple"
-            || [
-                "darwin", "macos", "ios", "tvos", "watchos", "xros", "visionos",
-            ]
-            .iter()
-            .any(|os| part.starts_with(os))
+            || ["darwin", "macos", "ios", "tvos", "watchos", "xros", "visionos"]
+                .iter()
+                .any(|os| part.starts_with(os))
     })
 }
 
@@ -577,7 +562,8 @@ mod tests {
         let i128_type = context.i128_type();
         let to_16 = byte.vec_type(16).array_type(0);
         let to_32 = byte.vec_type(32).array_type(0);
-        let amd64 = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+        let amd64 =
+            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
         let arm64 = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
         let cases: [(&[BasicTypeEnum], &str, &str); 13] = [
             (&[int.into()], "i32", "i64"),
@@ -642,7 +628,10 @@ mod tests {
             slots(&arguments, returns_in_memory).split_off(count)
         };
         assert_eq!(after(7, double, &[raised_double], false), [Argument]);
-        assert_eq!(after(8, double, &[raised_double, raised_long], false), [StackArgument, Argument]);
+        assert_eq!(
+            after(8, double, &[raised_double, raised_long], false),
+            [StackArgument, Argument]
+        );
         assert_eq!(after(5, long, &[raised_long, raised_long], false), [Argument, StackArgument]);
         // The hidden result pointer takes a register.
         assert_eq!(after(5, long, &[raised_long], true), [StackArgument]);

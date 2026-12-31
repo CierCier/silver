@@ -167,7 +167,10 @@ impl Analyzer {
     fn insert_symbol(&mut self, ident: &ast::Identifier, kind: SymbolKind) {
         // `Ptr<T>` always means `T*`, so a declaration would never be used.
         if ident.name == "Ptr" {
-            self.errors.push(SemanticError { message: msg::PTR_IS_BUILT_IN.to_string(), span: ident.span });
+            self.errors.push(SemanticError {
+                message: msg::PTR_IS_BUILT_IN.to_string(),
+                span: ident.span,
+            });
             return;
         }
         if let Some(existing) = self.symbols.get(&ident.name) {
@@ -193,14 +196,16 @@ impl Analyzer {
     }
 
     fn has_symbol(&self, name: &str) -> Option<SymbolKind> {
-        self.symbols
-            .get(name)
-            .copied()
-            .or_else(|| self.imported_symbols.get(name).copied())
+        self.symbols.get(name).copied().or_else(|| self.imported_symbols.get(name).copied())
     }
 
     /// Checks the signature and body of a function, method or cast.
-    fn check_function(&mut self, parameters: &[ast::Parameter], return_type: &Option<ast::Type>, body: &ast::Block) {
+    fn check_function(
+        &mut self,
+        parameters: &[ast::Parameter],
+        return_type: &Option<ast::Type>,
+        body: &ast::Block,
+    ) {
         self.push_var_scope();
         for param in parameters {
             self.ty(&param.param_type);
@@ -218,7 +223,8 @@ impl Analyzer {
         if !impl_item.generics.as_ref().is_some_and(|generics| {
             generics.params.iter().any(|param| matches!(param, ast::GenericParam::Type(_)))
         }) {
-            let mut collector = ImplicitTypeParams { symbols: &self.symbols, params: &mut implicit };
+            let mut collector =
+                ImplicitTypeParams { symbols: &self.symbols, params: &mut implicit };
             collector.ty(&impl_item.self_type);
         }
         self.push_type_params(impl_item.generics.as_ref());
@@ -329,10 +335,7 @@ impl Analyzer {
         if let Some(where_clause) = &generics.where_clause {
             for predicate in &where_clause.predicates {
                 match predicate {
-                    ast::WherePredicate::Type {
-                        bounded_type,
-                        bounds,
-                    } => {
+                    ast::WherePredicate::Type { bounded_type, bounds } => {
                         self.ty(bounded_type);
                         self.check_trait_bounds(bounds);
                     }
@@ -403,10 +406,7 @@ impl Analyzer {
 
     fn bind_var(&mut self, ident: &ast::Identifier, span: Span) {
         if self.scopes.last_mut().is_some_and(|scope| !scope.insert(ident.name.clone())) {
-            self.errors.push(SemanticError {
-                message: msg::duplicate_variable(&ident.name),
-                span,
-            });
+            self.errors.push(SemanticError { message: msg::duplicate_variable(&ident.name), span });
         }
     }
 
@@ -701,15 +701,14 @@ impl<'ast> Visit<'ast> for Analyzer {
             }
             ast::ExpressionKind::Unary { operator, operand }
             | ast::ExpressionKind::Postfix { operator, operand } => {
-                if matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement) {
+                if matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement)
+                {
                     self.mark_mutated(operand);
                 }
                 walk_expression(self, expr);
             }
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id)
+            ast::ExpressionKind::Call { function, arguments }
+                if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id)
                     if self.is_type_param(&id.name) || crate::types::parse_primitive_name(&id.name).is_some()) =>
             {
                 for argument in arguments {
@@ -783,7 +782,9 @@ impl<'ast> Visit<'ast> for PrivateTypes<'_> {
             ast::TypeKind::Generic(generic) => Some(&generic.name),
             _ => None,
         };
-        if let Some(name) = name && !self.0.is_type_param(&name.name) {
+        if let Some(name) = name
+            && !self.0.is_type_param(&name.name)
+        {
             self.0.check_visibility(name);
         }
         walk_type(self, ty);

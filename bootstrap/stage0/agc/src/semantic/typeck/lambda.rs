@@ -55,14 +55,16 @@ fn key(span: Span) -> ExprKey {
 }
 
 fn identifier(name: &str, span: Span) -> ast::Identifier {
-    ast::Identifier {
-        name: name.to_string(),
-        span,
-    }
+    ast::Identifier { name: name.to_string(), span }
 }
 
 fn expression(kind: ast::ExpressionKind, span: Span) -> ast::Expression {
-    ast::Expression { kind: Box::new(kind), span, ty: Default::default(), methods: Default::default() }
+    ast::Expression {
+        kind: Box::new(kind),
+        span,
+        ty: Default::default(),
+        methods: Default::default(),
+    }
 }
 
 /// A generated node that carries the type the checker would give it (#179).
@@ -82,12 +84,7 @@ fn dereference(operand: ast::Expression, span: Span, ty: &Type) -> ast::Expressi
 }
 
 fn item(kind: ast::ItemKind, span: Span) -> ast::Item {
-    ast::Item {
-        kind,
-        span,
-        visibility: ast::Visibility::Private,
-        attributes: Vec::new(),
-    }
+    ast::Item { kind, span, visibility: ast::Visibility::Private, attributes: Vec::new() }
 }
 
 /// The type a lambda returns `value` as when nothing else says: `&place` is
@@ -103,7 +100,9 @@ pub(super) fn as_reference(value: &ast::Expression, ty: Type) -> Type {
         (ast::ExpressionKind::Reference { is_mutable, .. }, Type::Pointer { inner, .. }) => {
             Type::Reference { is_mutable: *is_mutable, inner: inner.clone() }
         }
-        (ast::ExpressionKind::Ternary { then_expr, else_expr, .. }, _) => joined(&[then_expr, else_expr]),
+        (ast::ExpressionKind::Ternary { then_expr, else_expr, .. }, _) => {
+            joined(&[then_expr, else_expr])
+        }
         (ast::ExpressionKind::Match { arms, .. }, _) => {
             joined(&arms.iter().map(|arm| &arm.body).collect::<Vec<_>>())
         }
@@ -117,10 +116,9 @@ fn place_root(expression: &ast::Expression) -> Option<&ast::Identifier> {
         ast::ExpressionKind::FieldAccess { object, .. }
         | ast::ExpressionKind::Index { object, .. } => place_root(object),
         ast::ExpressionKind::Move(value) => place_root(value),
-        ast::ExpressionKind::Unary {
-            operator: ast::UnaryOperator::Dereference,
-            operand,
-        } => place_root(operand),
+        ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
+            place_root(operand)
+        }
         _ => None,
     }
 }
@@ -128,9 +126,7 @@ fn place_root(expression: &ast::Expression) -> Option<&ast::Identifier> {
 impl TypeChecker {
     pub(super) fn record_lambda_type(&mut self, expression: &ast::Expression, ty: &Type) {
         if !self.lambdas.frames.is_empty() {
-            self.lambdas
-                .checked_types
-                .insert(key(expression.span), ty.clone());
+            self.lambdas.checked_types.insert(key(expression.span), ty.clone());
         }
     }
 
@@ -139,9 +135,7 @@ impl TypeChecker {
     pub(super) fn type_is_copy(&self, ty: &Type) -> bool {
         let mut context = TypePropertiesContext::new();
         context.insert_module_exports(&self.imported_modules);
-        context
-            .drop_bases
-            .extend(self.drop_owner_bases.iter().cloned());
+        context.drop_bases.extend(self.drop_owner_bases.iter().cloned());
         for (name, definition) in &self.struct_defs {
             context.insert_generic_struct(
                 name.clone(),
@@ -180,7 +174,9 @@ impl TypeChecker {
         let parts: Vec<&ast::Expression> = match expression.kind.as_ref() {
             ast::ExpressionKind::Match { arms, .. } => arms.iter().map(|arm| &arm.body).collect(),
             ast::ExpressionKind::Block(block) => match block.statements.last() {
-                Some(ast::Statement { kind: ast::StatementKind::Expression(value), .. }) => vec![value],
+                Some(ast::Statement { kind: ast::StatementKind::Expression(value), .. }) => {
+                    vec![value]
+                }
                 _ => Vec::new(),
             },
             ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => vec![then_expr, else_expr],
@@ -188,7 +184,9 @@ impl TypeChecker {
             ast::ExpressionKind::Array(items)
             | ast::ExpressionKind::Tuple(items)
             | ast::ExpressionKind::EnumVariant { fields: items, .. } => items.iter().collect(),
-            ast::ExpressionKind::StructLiteral { fields, .. } => fields.iter().map(|field| &field.value).collect(),
+            ast::ExpressionKind::StructLiteral { fields, .. } => {
+                fields.iter().map(|field| &field.value).collect()
+            }
             ast::ExpressionKind::Initializer { items } => items
                 .iter()
                 .map(|item| {
@@ -232,12 +230,9 @@ impl TypeChecker {
             return;
         }
         match parameter {
-            Type::Reference {
-                is_mutable: true, ..
+            Type::Reference { is_mutable: true, .. } | Type::Pointer { is_mutable: true, .. } => {
+                self.demand_capture(expression, CaptureMode::Mutable)
             }
-            | Type::Pointer {
-                is_mutable: true, ..
-            } => self.demand_capture(expression, CaptureMode::Mutable),
             Type::Reference { .. } | Type::Pointer { .. } => {
                 self.demand_capture(expression, CaptureMode::Shared)
             }
@@ -278,14 +273,11 @@ impl TypeChecker {
             if scope >= frame.scope_start {
                 continue;
             }
-            let capture = frame
-                .captures
-                .entry(name.name.clone())
-                .or_insert_with(|| Capture {
-                    ty: ty.clone(),
-                    mode,
-                    span: name.span,
-                });
+            let capture = frame.captures.entry(name.name.clone()).or_insert_with(|| Capture {
+                ty: ty.clone(),
+                mode,
+                span: name.span,
+            });
             capture.mode = capture.mode.max(mode);
         }
     }
@@ -317,10 +309,9 @@ impl TypeChecker {
                 }
             }
             E::Move(value) => self.demand_capture(value, CaptureMode::Owned),
-            E::Reference {
-                is_mutable: true,
-                expression: value,
-            } => self.demand_capture(value, CaptureMode::Mutable),
+            E::Reference { is_mutable: true, expression: value } => {
+                self.demand_capture(value, CaptureMode::Mutable)
+            }
             E::Binary { left, operator, .. } if operator.is_assignment() => {
                 self.demand_capture(left, CaptureMode::Mutable)
             }
@@ -373,10 +364,7 @@ impl TypeChecker {
             };
         }
         let expected_signature = match expected {
-            Some(Type::Function {
-                params,
-                return_type,
-            }) => Some((params, return_type.as_ref())),
+            Some(Type::Function { params, return_type }) => Some((params, return_type.as_ref())),
             _ => None,
         };
         // An unknown expected return (a method's own type parameter, as in
@@ -402,9 +390,7 @@ impl TypeChecker {
         // by binding `x` to the value.
         let mut copied_parameters: Vec<(String, Type, String, Option<bool>)> = Vec::new();
         for (index, parameter) in parameters.iter().enumerate() {
-            let contextual = expected_signature
-                .and_then(|(params, _)| params.get(index))
-                .cloned();
+            let contextual = expected_signature.and_then(|(params, _)| params.get(index)).cloned();
             let mut ty = parameter
                 .type_annotation
                 .as_ref()
@@ -440,18 +426,13 @@ impl TypeChecker {
             ) {
                 let mutable = parameter.mode == ast::LambdaParameterMode::Mutable;
                 if parameter.type_annotation.is_some() || !matches!(ty, Type::Reference { .. }) {
-                    ty = Type::Reference {
-                        is_mutable: mutable,
-                        inner: Box::new(ty),
-                    };
+                    ty = Type::Reference { is_mutable: mutable, inner: Box::new(ty) };
                 }
             }
             let bound_ty = binding.clone().unwrap_or_else(|| ty.clone());
             self.bind(&parameter.name.name, bound_ty.clone(), true, parameter.span);
-            self.expr_types.insert(
-                (parameter.name.span.start, parameter.name.span.end),
-                bound_ty.to_string(),
-            );
+            self.expr_types
+                .insert((parameter.name.span.start, parameter.name.span.end), bound_ty.to_string());
             let mut parameter_name = parameter.name.clone();
             if let Some(value) = binding {
                 parameter_name.name = format!("__silver_copy_{}", parameter.name.name);
@@ -505,7 +486,8 @@ impl TypeChecker {
             .iter()
             .map(|parameter| Type::from_ast(&parameter.param_type))
             .collect();
-        let mut name = format!("{}{}_{}", crate::semantic::LAMBDA_TYPE_PREFIX, span.file, span.start);
+        let mut name =
+            format!("{}{}_{}", crate::semantic::LAMBDA_TYPE_PREFIX, span.file, span.start);
         if span.expansion != 0 {
             name = format!("{name}_m{}", span.expansion);
         }
@@ -558,18 +540,17 @@ impl TypeChecker {
                 body: lowered_body,
             };
             let mut symbols = std::mem::take(&mut self.lambdas.symbols);
-            self.collect_function_item(&function, false, false, ast::Visibility::Private, &mut symbols);
+            self.collect_function_item(
+                &function,
+                false,
+                false,
+                ast::Visibility::Private,
+                &mut symbols,
+            );
             self.lambdas.symbols = symbols;
-            self.lambdas
-                .items
-                .push(item(ast::ItemKind::Function(function), span));
-            self.lambdas
-                .replacements
-                .insert(key(span), variable(&name, span));
-            return Type::Function {
-                params: parameter_types,
-                return_type: Box::new(return_type),
-            };
+            self.lambdas.items.push(item(ast::ItemKind::Function(function), span));
+            self.lambdas.replacements.insert(key(span), variable(&name, span));
+            return Type::Function { params: parameter_types, return_type: Box::new(return_type) };
         }
         if matches!(expected, Some(Type::Function { .. }))
             && !self.lambdas.callable_arguments.contains(&key(span))
@@ -579,22 +560,14 @@ impl TypeChecker {
         }
         let mut captures: Vec<_> = frame.captures.into_iter().collect();
         captures.sort_by_key(|(_, capture)| (capture.span.file, capture.span.start));
-        let mode = captures
-            .iter()
-            .map(|(_, capture)| capture.mode)
-            .max()
-            .unwrap_or(CaptureMode::Shared);
-        let closure_type = Type::Named {
-            path: vec![name.clone()],
-            generics: Vec::new(),
-        };
+        let mode =
+            captures.iter().map(|(_, capture)| capture.mode).max().unwrap_or(CaptureMode::Shared);
+        let closure_type = Type::Named { path: vec![name.clone()], generics: Vec::new() };
         let mut fields = Vec::new();
         let mut initializers = Vec::new();
         let mut replacements = HashMap::default();
-        let mut body_names: HashSet<_> = parameters
-            .iter()
-            .map(|parameter| parameter.name.name.clone())
-            .collect();
+        let mut body_names: HashSet<_> =
+            parameters.iter().map(|parameter| parameter.name.name.clone()).collect();
         visit::expressions_in_block(&mut lowered_body, &mut |expression| {
             if let ast::ExpressionKind::Identifier(name) = expression.kind.as_ref() {
                 body_names.insert(name.name.clone());
@@ -702,9 +675,7 @@ impl TypeChecker {
             method_kind: if mode == CaptureMode::Owned {
                 ast::MethodKind::InstanceValue
             } else {
-                ast::MethodKind::InstancePointer {
-                    is_mutable: mode == CaptureMode::Mutable,
-                }
+                ast::MethodKind::InstancePointer { is_mutable: mode == CaptureMode::Mutable }
             },
             attributes: Vec::new(),
             body_bounds: Vec::new(),
@@ -717,11 +688,7 @@ impl TypeChecker {
             items: vec![ast::ImplItemKind::Function(Box::new(method.clone()))],
             implicit_type_params: Vec::new(),
         };
-        let definition = ast::StructItem {
-            name: identifier(&name, span),
-            generics: None,
-            fields,
-        };
+        let definition = ast::StructItem { name: identifier(&name, span), generics: None, fields };
         self.known_types.insert(name.clone());
         self.struct_defs.insert(
             name.clone(),
@@ -741,16 +708,10 @@ impl TypeChecker {
                 module: None,
             },
         );
-        let field_types: Vec<_> = definition
-            .fields
-            .iter()
-            .map(|field| Type::from_ast(&field.field_type))
-            .collect();
-        let layout = struct_layout(
-            &self.type_ctx,
-            &field_types,
-            &crate::types::StructAttributes::default(),
-        );
+        let field_types: Vec<_> =
+            definition.fields.iter().map(|field| Type::from_ast(&field.field_type)).collect();
+        let layout =
+            struct_layout(&self.type_ctx, &field_types, &crate::types::StructAttributes::default());
         self.type_ctx.register_named(&[name.clone()], layout);
         let symbol = self.lambdas.symbols.intern(method_declaration(&implementation, &method));
         self.method_symbols.insert(
@@ -769,15 +730,10 @@ impl TypeChecker {
                 source_method: Rc::new(method),
             },
         );
-        self.methods
-            .insert((name.clone(), "__call".to_string()), vec![symbol]);
+        self.methods.insert((name.clone(), "__call".to_string()), vec![symbol]);
         self.lambdas.callable_types.insert(name.clone());
-        self.lambdas
-            .items
-            .push(item(ast::ItemKind::Struct(definition), span));
-        self.lambdas
-            .items
-            .push(item(ast::ItemKind::Impl(implementation), span));
+        self.lambdas.items.push(item(ast::ItemKind::Struct(definition), span));
+        self.lambdas.items.push(item(ast::ItemKind::Impl(implementation), span));
         let closure = ast::ExpressionKind::StructLiteral {
             path: vec![identifier(&name, span)],
             fields: initializers,
@@ -805,10 +761,8 @@ impl TypeChecker {
                 }
                 let symbol = self.methods.get(&(name.clone(), "__call".to_string()))?.first()?;
                 let signature = self.method_symbols.get(symbol)?;
-                let once = matches!(
-                    signature.source_method.method_kind,
-                    ast::MethodKind::InstanceValue
-                );
+                let once =
+                    matches!(signature.source_method.method_kind, ast::MethodKind::InstanceValue);
                 Some((
                     Type::Function {
                         params: signature.params.iter().skip(1).cloned().collect(),
@@ -874,10 +828,7 @@ impl TypeChecker {
         let Type::Named { path, .. } = &ty else {
             return None;
         };
-        if !path
-            .last()
-            .is_some_and(|name| self.lambdas.callable_types.contains(name))
-        {
+        if !path.last().is_some_and(|name| self.lambdas.callable_types.contains(name)) {
             return None;
         }
         let method_call = ast::ExpressionKind::MethodCall {
@@ -909,7 +860,10 @@ impl TypeChecker {
 }
 
 /// Puts the generated code in place of a checked lambda or lambda call.
-fn replace_checked(replacements: &HashMap<ExprKey, ast::Expression>, expression: &mut ast::Expression) -> bool {
+fn replace_checked(
+    replacements: &HashMap<ExprKey, ast::Expression>,
+    expression: &mut ast::Expression,
+) -> bool {
     if !matches!(
         expression.kind.as_ref(),
         ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Call { .. }
@@ -959,11 +913,7 @@ fn normalize_void_returns(body: &mut ast::Block) {
         | ast::ExpressionKind::While { body: block, .. }
         | ast::ExpressionKind::ForIn { body: block, .. }
         | ast::ExpressionKind::For { body: block, .. } => normalize_block(block),
-        ast::ExpressionKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
+        ast::ExpressionKind::If { then_branch, else_branch, .. } => {
             normalize_block(then_branch);
             if let Some(block) = else_branch {
                 normalize_block(block);

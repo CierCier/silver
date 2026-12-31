@@ -81,18 +81,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             &expr.span,
         )?
         .ok_or_else(|| {
-            CodegenError::with_span(
-                "FromJson::from_json returned no value".to_string(),
-                expr.span,
-            )
+            CodegenError::with_span("FromJson::from_json returned no value".to_string(), expr.span)
         })
     }
 
     fn json_identifier(name: &str, span: crate::lexer::Span) -> ast::Identifier {
-        ast::Identifier {
-            name: name.to_string(),
-            span,
-        }
+        ast::Identifier { name: name.to_string(), span }
     }
 
     fn json_type(name: &str, span: crate::lexer::Span) -> ast::Type {
@@ -129,10 +123,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let ptr = self.create_entry_alloca(function, "json.writer", value.get_type())?;
         self.store_value(ptr, value)?;
         self.insert_json_variable("__json_writer", ptr, "JsonWriter", *span)?;
-        Ok((
-            Self::json_identifier_expression("__json_writer", *span),
-            ptr,
-        ))
+        Ok((Self::json_identifier_expression("__json_writer", *span), ptr))
     }
 
     fn json_begin_reader(
@@ -157,10 +148,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let ptr = self.create_entry_alloca(function, "json.reader", value.get_type())?;
         self.store_value(ptr, value)?;
         self.insert_json_variable("__json_reader", ptr, "JsonReader", *span)?;
-        Ok((
-            Self::json_identifier_expression("__json_reader", *span),
-            ptr,
-        ))
+        Ok((Self::json_identifier_expression("__json_reader", *span), ptr))
     }
 
     fn json_finish_writer(
@@ -215,9 +203,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     fn json_identifier_expression(name: &str, span: crate::lexer::Span) -> ast::Expression {
         ast::Expression {
-            kind: Box::new(ast::ExpressionKind::Identifier(Self::json_identifier(
-                name, span,
-            ))),
+            kind: Box::new(ast::ExpressionKind::Identifier(Self::json_identifier(name, span))),
             span,
             ty: Default::default(),
             methods: Default::default(),

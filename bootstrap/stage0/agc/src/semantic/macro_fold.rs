@@ -77,7 +77,9 @@ impl Constant {
         Some(match literal {
             // The parser wraps literals past `i128::MAX`.
             Literal::Integer(value) if *value < 0 => return None,
-            Literal::Bool(value) => Self::new(Literal::Integer(i128::from(*value)), Some(Kind::Bool)),
+            Literal::Bool(value) => {
+                Self::new(Literal::Integer(i128::from(*value)), Some(Kind::Bool))
+            }
             Literal::Char(value) => {
                 Self::new(Literal::Integer(i128::from(u32::from(*value))), Some(Kind::Char))
             }
@@ -109,9 +111,8 @@ impl Constant {
                 let widens = from.unsigned == to.unsigned && from.bits <= to.bits;
                 widens.then_some(Literal::Integer(value))?
             }
-            (Literal::Integer(value), None, Kind::F32) => {
-                ((value as f32) as i128 == value).then_some(Literal::Float(f64::from(value as f32)))?
-            }
+            (Literal::Integer(value), None, Kind::F32) => ((value as f32) as i128 == value)
+                .then_some(Literal::Float(f64::from(value as f32)))?,
             (Literal::Integer(value), None, Kind::F64) => {
                 ((value as f64) as i128 == value).then_some(Literal::Float(value as f64))?
             }
@@ -128,7 +129,9 @@ impl Constant {
             (_, Some(kind)) => kind,
             (Literal::Integer(value), None) => {
                 let shape = |bits| ConstIntShape { bits, unsigned: false };
-                Kind::Integer([shape(32), shape(64)].into_iter().find(|s| s.wrap(*value) == *value)?)
+                Kind::Integer(
+                    [shape(32), shape(64)].into_iter().find(|s| s.wrap(*value) == *value)?,
+                )
             }
             (Literal::Float(_), None) => Kind::F64,
             _ => return None,
@@ -137,11 +140,17 @@ impl Constant {
     }
 
     fn into_expression(self, template: &Expression) -> Option<Expression> {
-        let expression =
-            |kind| Expression { kind: Box::new(kind), span: template.span, ty: Default::default(), methods: Default::default() };
+        let expression = |kind| Expression {
+            kind: Box::new(kind),
+            span: template.span,
+            ty: Default::default(),
+            methods: Default::default(),
+        };
         let literal = |literal| expression(ExpressionKind::Literal(literal));
         let value = match (self.value, self.kind) {
-            (Literal::Integer(value), Some(Kind::Bool)) => return Some(literal(Literal::Bool(value != 0))),
+            (Literal::Integer(value), Some(Kind::Bool)) => {
+                return Some(literal(Literal::Bool(value != 0)));
+            }
             (Literal::Integer(value), Some(Kind::Char)) => {
                 return Some(literal(Literal::Char(char::from_u32(u32::try_from(value).ok()?)?)));
             }
@@ -155,10 +164,8 @@ impl Constant {
         let Some(kind) = self.kind.filter(|kind| *kind != Kind::String) else {
             return Some(value);
         };
-        let target_type = Type {
-            kind: Box::new(TypeKind::Primitive(kind.primitive())),
-            span: template.span,
-        };
+        let target_type =
+            Type { kind: Box::new(TypeKind::Primitive(kind.primitive())), span: template.span };
         Some(expression(ExpressionKind::Cast {
             expression: Box::new(value),
             target_type: Box::new(target_type),
@@ -204,14 +211,19 @@ impl Folder {
                         }
                         None => self.expression(initializer, None)?.infer()?,
                     };
-                    let previous = self.locals.insert(name.name.clone(), Variable { value, is_mutable: local.is_mutable });
+                    let previous = self.locals.insert(
+                        name.name.clone(),
+                        Variable { value, is_mutable: local.is_mutable },
+                    );
                     shadowed.push((&name.name, previous));
                 }
                 StatementKind::Block(inner) => {
                     self.block(inner, None)?;
                 }
                 StatementKind::Expression(expression) => match expression.kind.as_ref() {
-                    ExpressionKind::Binary { left, operator, right } if operator.is_assignment() => {
+                    ExpressionKind::Binary { left, operator, right }
+                        if operator.is_assignment() =>
+                    {
                         self.assign(left, operator, right)?;
                     }
                     ExpressionKind::If { condition, then_branch, else_branch } => {
@@ -238,7 +250,12 @@ impl Folder {
         Some(result)
     }
 
-    fn assign(&mut self, target: &Expression, operator: &BinaryOperator, value: &Expression) -> Option<()> {
+    fn assign(
+        &mut self,
+        target: &Expression,
+        operator: &BinaryOperator,
+        value: &Expression,
+    ) -> Option<()> {
         let ExpressionKind::Identifier(name) = target.kind.as_ref() else {
             return None;
         };
@@ -284,7 +301,11 @@ impl Folder {
                 unary(operator, self.expression(operand, context)?)
             }
             ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-                let taken = if self.expression(condition, None)?.is_true()? { then_expr } else { else_expr };
+                let taken = if self.expression(condition, None)?.is_true()? {
+                    then_expr
+                } else {
+                    else_expr
+                };
                 self.expression(taken, context)
             }
             ExpressionKind::Block(block) => self.block(block, context)?,
@@ -299,12 +320,16 @@ fn unary(operator: &UnaryOperator, operand: Constant) -> Option<Constant> {
         _ => ConstIntShape::WIDE,
     };
     let value = match (operator, &operand.value, operand.kind) {
-        (UnaryOperator::Not, Literal::Integer(value), Some(Kind::Bool)) => Literal::Integer(i128::from(*value == 0)),
+        (UnaryOperator::Not, Literal::Integer(value), Some(Kind::Bool)) => {
+            Literal::Integer(i128::from(*value == 0))
+        }
         (_, _, Some(Kind::Bool | Kind::Char)) => return None,
         (UnaryOperator::Minus, Literal::Integer(value), _) if !shape.unsigned => {
             Literal::Integer(shape.wrap(value.checked_neg()?))
         }
-        (UnaryOperator::BitwiseNot, Literal::Integer(value), Some(_)) => Literal::Integer(shape.wrap(!value)),
+        (UnaryOperator::BitwiseNot, Literal::Integer(value), Some(_)) => {
+            Literal::Integer(shape.wrap(!value))
+        }
         (UnaryOperator::Minus, Literal::Float(value), _) => Literal::Float(-value),
         (UnaryOperator::Minus, Literal::Complex(re, im), _) => Literal::Complex(-re, -im),
         _ => return None,
@@ -339,7 +364,9 @@ fn binary(
         (Literal::Integer(l), Literal::Integer(r)) => {
             let logical = matches!(operator, Op::LogicalAnd | Op::LogicalOr);
             match left.kind {
-                Some(Kind::Bool) if !logical && !matches!(operator, Op::Equal | Op::NotEqual) => return None,
+                Some(Kind::Bool) if !logical && !matches!(operator, Op::Equal | Op::NotEqual) => {
+                    return None;
+                }
                 Some(Kind::Char) if logical || !is_comparison(operator) => return None,
                 Some(Kind::Bool | Kind::Char) => {}
                 _ if logical => return None,
@@ -372,9 +399,12 @@ fn binary(
             let single = left.kind.or(context) == Some(Kind::F32);
             // Rounding a double result gives the single result of `+ - * /`.
             let round = |value: f64| if single { f64::from(value as f32) } else { value };
-            let result = eval_binary_op(&Literal::Float(round(*l)), operator, &Literal::Float(round(*r)))?;
+            let result =
+                eval_binary_op(&Literal::Float(round(*l)), operator, &Literal::Float(round(*r)))?;
             match result {
-                Literal::Float(value) => Some(Constant::new(Literal::Float(round(value)), left.kind)),
+                Literal::Float(value) => {
+                    Some(Constant::new(Literal::Float(round(value)), left.kind))
+                }
                 Literal::Bool(value) => Some(truth(value)),
                 _ => None,
             }
@@ -387,7 +417,11 @@ fn binary(
 }
 
 /// `left op right` for two values that are not integers.
-pub(super) fn eval_binary_op(left: &Literal, op: &BinaryOperator, right: &Literal) -> Option<Literal> {
+pub(super) fn eval_binary_op(
+    left: &Literal,
+    op: &BinaryOperator,
+    right: &Literal,
+) -> Option<Literal> {
     use BinaryOperator as Op;
     Some(match (left, op, right) {
         (Literal::Float(l), Op::Add, Literal::Float(r)) => Literal::Float(l + r),
@@ -403,7 +437,9 @@ pub(super) fn eval_binary_op(left: &Literal, op: &BinaryOperator, right: &Litera
             Literal::Bool(eq == (*op == Op::Equal))
         }
         (Literal::Complex(a, b), Op::Add, Literal::Complex(c, d)) => Literal::Complex(a + c, b + d),
-        (Literal::Complex(a, b), Op::Subtract, Literal::Complex(c, d)) => Literal::Complex(a - c, b - d),
+        (Literal::Complex(a, b), Op::Subtract, Literal::Complex(c, d)) => {
+            Literal::Complex(a - c, b - d)
+        }
         (Literal::Complex(a, b), Op::Multiply, Literal::Complex(c, d)) => {
             Literal::Complex(a * c - b * d, a * d + b * c)
         }

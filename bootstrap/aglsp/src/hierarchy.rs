@@ -42,9 +42,8 @@ fn declaration(snapshot: &Snapshot, item: &Item) -> Result<Target, Failure> {
 pub fn prepare_calls(resolver: &Resolver, offset: usize) -> Vec<Value> {
     let name = resolver.file.index.name_at(offset);
     let targets = name.map(|name| resolver.resolve(name)).unwrap_or_default();
-    let is_function = |target: &&Target| {
-        matches!(target.decl().kind, DeclKind::Function | DeclKind::Method)
-    };
+    let is_function =
+        |target: &&Target| matches!(target.decl().kind, DeclKind::Function | DeclKind::Method);
     let found = targets.iter().filter(is_function);
     found.filter_map(|target| item(resolver.snapshot, target)).collect()
 }
@@ -75,7 +74,8 @@ pub fn incoming(snapshot: &Snapshot, item_: &Item, cancel: &Cancel) -> Result<Ve
     let resolver = Resolver::new(snapshot, target.file.clone());
     let targets = family(snapshot, &resolver, vec![target]);
     let mut groups = Vec::new();
-    for Use { file, span, .. } in references(snapshot, &resolver.file.path, &targets, true, cancel)? {
+    for Use { file, span, .. } in references(snapshot, &resolver.file.path, &targets, true, cancel)?
+    {
         let is_call = file.index.calls.iter().any(|call| call.callee == span);
         let caller = Target::all_in(&file)
             .filter(|target| is_call && enclosing(target, span))
@@ -115,7 +115,11 @@ pub fn outgoing(snapshot: &Snapshot, item_: &Item) -> Result<Vec<Value>, Failure
 }
 
 /// Traits the type implements, and the traits a trait extends.
-pub fn supertypes(snapshot: &Snapshot, item_: &Item, cancel: &Cancel) -> Result<Vec<Value>, Failure> {
+pub fn supertypes(
+    snapshot: &Snapshot,
+    item_: &Item,
+    cancel: &Cancel,
+) -> Result<Vec<Value>, Failure> {
     let target = declaration(snapshot, item_)?;
     let name = &target.decl().name;
     let mut found = Vec::new();
@@ -144,7 +148,9 @@ pub fn supertypes(snapshot: &Snapshot, item_: &Item, cancel: &Cancel) -> Result<
         for name in &target.file.index.names {
             if head.contains(&name.span.0) && name.role == Role::Type {
                 let resolved = resolver.resolve(name);
-                found.extend(resolved.into_iter().filter(|name| name.decl().kind == DeclKind::Trait));
+                found.extend(
+                    resolved.into_iter().filter(|name| name.decl().kind == DeclKind::Trait),
+                );
             }
         }
     }
@@ -165,7 +171,9 @@ pub fn subtypes(snapshot: &Snapshot, item_: &Item, cancel: &Cancel) -> Result<Ve
             .index
             .implementations
             .iter()
-            .filter(|implementation| implementation.trait_name.as_ref() == Some(&target.decl().name))
+            .filter(|implementation| {
+                implementation.trait_name.as_ref() == Some(&target.decl().name)
+            })
             .map(|implementation| &implementation.type_name)
             .collect();
         if types.is_empty() {

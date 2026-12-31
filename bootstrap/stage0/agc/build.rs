@@ -4,9 +4,7 @@ fn main() {
     // for the missing ones (see win_llvm_stubs.c).
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=win_llvm_stubs.c");
-        cc::Build::new()
-            .file("win_llvm_stubs.c")
-            .compile("silver_llvm_target_stubs");
+        cc::Build::new().file("win_llvm_stubs.c").compile("silver_llvm_target_stubs");
         // The recursive frontend and codegen run on the main thread; give it
         // the 8 MiB Linux main threads get instead of the 1 MiB PE default,
         // which overflows while compiling large modules such as std.net.http.
@@ -23,14 +21,7 @@ fn main() {
 
     println!("cargo:rustc-env=GIT_DESCRIBE={}", describe);
     println!("cargo:rustc-env=GIT_SHA={}", sha);
-    println!(
-        "cargo:rustc-env=GIT_DIRTY={}",
-        if describe.ends_with("-dirty") {
-            "1"
-        } else {
-            "0"
-        }
-    );
+    println!("cargo:rustc-env=GIT_DIRTY={}", if describe.ends_with("-dirty") { "1" } else { "0" });
 
     if let Some(git) = &git_dir
         && git.exists()
@@ -69,12 +60,6 @@ fn git_cmd(args: &[&str]) -> Option<String> {
         .args(args)
         .output()
         .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                String::from_utf8(o.stdout).ok()
-            } else {
-                None
-            }
-        })
+        .and_then(|o| if o.status.success() { String::from_utf8(o.stdout).ok() } else { None })
         .map(|s| s.trim().to_string())
 }

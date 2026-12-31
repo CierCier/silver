@@ -95,8 +95,14 @@ pub fn is_inlined_source_module(source_path: &Path) -> bool {
     // this list when they gained Display impls, and std/ops.ag when trait
     // default methods began choosing impls by its `Compare` and `Numeric`
     // impls for primitives).
-    const CACHEABLE_STD: [&str; 6] =
-        ["std/math.ag", "std/math_int.ag", "std/cpu.ag", "std/hash.ag", "std/bytes.ag", "std/cffi.ag"];
+    const CACHEABLE_STD: [&str; 6] = [
+        "std/math.ag",
+        "std/math_int.ag",
+        "std/cpu.ag",
+        "std/hash.ag",
+        "std/bytes.ag",
+        "std/cffi.ag",
+    ];
     p_str.contains("std/") && !CACHEABLE_STD.iter().any(|module| p_str.ends_with(module))
 }
 
@@ -177,7 +183,9 @@ impl<'a> Layering<'a> {
 
 impl DependencyGraph {
     pub fn total_codegen_elements(&self) -> CodegenElements {
-        self.nodes.values().fold(CodegenElements::default(), |total, node| total.add(node.codegen_elements))
+        self.nodes
+            .values()
+            .fold(CodegenElements::default(), |total, node| total.add(node.codegen_elements))
     }
 
     pub fn display_graph(&self) {
@@ -190,7 +198,8 @@ impl DependencyGraph {
         for (layer_idx, layer) in self.topological_layers().iter().enumerate() {
             eprintln!("  {}", format!("Layer {layer_idx}").bold().yellow());
             for (idx, node) in layer.iter().enumerate() {
-                let prefix = if idx + 1 == layer.len() { "    └── " } else { "    ├── " };
+                let prefix =
+                    if idx + 1 == layer.len() { "    └── " } else { "    ├── " };
                 let deps = if node.dependencies.is_empty() {
                     String::new()
                 } else {
@@ -228,7 +237,9 @@ impl DependencyGraph {
     ) -> Result<Option<String>, String> {
         if !visited.insert(canonical(source_path)) {
             if let Some(module_path) = &module_path {
-                self.source_paths.entry(module_path.clone()).or_insert_with(|| source_path.to_path_buf());
+                self.source_paths
+                    .entry(module_path.clone())
+                    .or_insert_with(|| source_path.to_path_buf());
             }
             return Ok(module_path);
         }
@@ -251,16 +262,23 @@ impl DependencyGraph {
             let ast::ItemKind::Import(import_item) = &item.kind else {
                 continue;
             };
-            let (dep_path, dep_import_path) =
-                crate::parser::import_hook::effective_import_path(&import_item.path, allow_entry_import);
-            let Some(resolved) = loader.find_source_import(&dep_import_path, source_path.parent()) else {
+            let (dep_path, dep_import_path) = crate::parser::import_hook::effective_import_path(
+                &import_item.path,
+                allow_entry_import,
+            );
+            let Some(resolved) = loader.find_source_import(&dep_import_path, source_path.parent())
+            else {
                 continue;
             };
             match resolved.kind {
                 ResolvedSourceImportKind::File => {
-                    if let Ok(Some(dep)) =
-                        self.discover_module(loader, &resolved.source_path, Some(dep_path), visited, false)
-                    {
+                    if let Ok(Some(dep)) = self.discover_module(
+                        loader,
+                        &resolved.source_path,
+                        Some(dep_path),
+                        visited,
+                        false,
+                    ) {
                         direct_deps.push(dep);
                     }
                 }
@@ -270,7 +288,10 @@ impl DependencyGraph {
                 }
             }
         }
-        self.source_dependencies.entry(module_path.clone()).or_default().extend(direct_deps.iter().cloned());
+        self.source_dependencies
+            .entry(module_path.clone())
+            .or_default()
+            .extend(direct_deps.iter().cloned());
 
         if !is_inlined_source_module(source_path) {
             let node = ModuleNode {
@@ -285,20 +306,29 @@ impl DependencyGraph {
     }
 
     /// The compiled modules that `node` imports.
-    fn compiled_dependencies<'a>(&'a self, node: &'a ModuleNode) -> impl Iterator<Item = &'a ModuleNode> {
+    fn compiled_dependencies<'a>(
+        &'a self,
+        node: &'a ModuleNode,
+    ) -> impl Iterator<Item = &'a ModuleNode> {
         node.dependencies.iter().filter_map(|dep| self.nodes.get(dep))
     }
 
     /// Groups the modules so that each one's dependencies are in earlier
     /// layers; the members of an import cycle share a layer.
     fn topological_layers(&self) -> Vec<Vec<&ModuleNode>> {
-        let mut layering = Layering { graph: self, visited: HashMap::default(), open: Vec::new(), layer_of: HashMap::default() };
+        let mut layering = Layering {
+            graph: self,
+            visited: HashMap::default(),
+            open: Vec::new(),
+            layer_of: HashMap::default(),
+        };
         for node in self.nodes.values() {
             if !layering.visited.contains_key(node.module_path.as_str()) {
                 layering.visit(node);
             }
         }
-        let mut layers = vec![Vec::new(); layering.layer_of.values().map(|layer| layer + 1).max().unwrap_or(0)];
+        let mut layers =
+            vec![Vec::new(); layering.layer_of.values().map(|layer| layer + 1).max().unwrap_or(0)];
         for node in self.nodes.values() {
             layers[layering.layer_of[node.module_path.as_str()]].push(node);
         }
@@ -314,7 +344,9 @@ impl DependencyGraph {
         node: &ModuleNode,
         module_keys: &HashMap<String, CacheKey>,
     ) -> Result<Vec<(String, String)>, String> {
-        let mut names = reachable(&node.module_path, |name| self.source_dependencies.get(name).into_iter().flatten());
+        let mut names = reachable(&node.module_path, |name| {
+            self.source_dependencies.get(name).into_iter().flatten()
+        });
         names.remove(node.module_path.as_str());
         names.extend(node.dependencies.iter().map(String::as_str));
         names
@@ -324,7 +356,9 @@ impl DependencyGraph {
                     let path = self.source_paths.get(dependency)?;
                     loader.compute_cache_key(path, &[])
                 });
-                let key = key.ok_or_else(|| msg::cache_dependency_key_failed(dependency, &node.module_path))?;
+                let key = key.ok_or_else(|| {
+                    msg::cache_dependency_key_failed(dependency, &node.module_path)
+                })?;
                 Ok((dependency.to_string(), key.hash_hex))
             })
             .collect()
@@ -405,13 +439,16 @@ impl BuildProgress {
             .map(|node| node.module_path.clone())
             .collect();
         roots.sort();
-        let drawn = |name: &String| graph.nodes.contains_key(name) && (with_dependencies || roots.contains(name));
+        let drawn = |name: &String| {
+            graph.nodes.contains_key(name) && (with_dependencies || roots.contains(name))
+        };
         let deps = graph
             .nodes
             .values()
             .filter(|node| drawn(&node.module_path))
             .map(|node| {
-                let dependencies = node.dependencies.iter().filter(|dep| with_dependencies && drawn(dep));
+                let dependencies =
+                    node.dependencies.iter().filter(|dep| with_dependencies && drawn(dep));
                 (node.module_path.clone(), dependencies.cloned().collect())
             })
             .collect();
@@ -437,7 +474,9 @@ impl BuildProgress {
     /// and the cursor's row. A shorter terminal falls back to line output.
     fn tree_mode(&self) -> bool {
         const MIN_ROWS: usize = 6;
-        self.is_terminal && !self.verbose && terminal_size().is_none_or(|(rows, _)| rows >= MIN_ROWS)
+        self.is_terminal
+            && !self.verbose
+            && terminal_size().is_none_or(|(rows, _)| rows >= MIN_ROWS)
     }
 
     fn reporting(&self) -> bool {
@@ -475,7 +514,13 @@ impl BuildProgress {
         }
     }
 
-    pub fn on_finish(&self, module_name: &str, elements: &CodegenElements, cached: bool, duration: Duration) {
+    pub fn on_finish(
+        &self,
+        module_name: &str,
+        elements: &CodegenElements,
+        cached: bool,
+        duration: Duration,
+    ) {
         let current = self.completed.fetch_add(1, Ordering::Relaxed) + 1;
         if !self.reporting() {
             return;
@@ -544,7 +589,13 @@ impl BuildProgress {
         );
     }
 
-    pub fn on_complete(&self, modules: usize, elements: &CodegenElements, cached: usize, compiled: usize) {
+    pub fn on_complete(
+        &self,
+        modules: usize,
+        elements: &CodegenElements,
+        cached: usize,
+        compiled: usize,
+    ) {
         if !self.reporting() {
             return;
         }
@@ -599,7 +650,8 @@ impl BuildProgress {
         let mut tree: Vec<TreeLine> = Vec::new();
         // Roots first so their dependencies sit above them. Units no root reaches
         // are listed after them, but only while unfinished; the footer counts the rest.
-        let mut unreached: Vec<&String> = state.deps.keys().filter(|name| !state.roots.contains(name)).collect();
+        let mut unreached: Vec<&String> =
+            state.deps.keys().filter(|name| !state.roots.contains(name)).collect();
         unreached.sort();
         unreached.retain(|name| !state.finished(name));
         for name in state.roots.iter().chain(unreached) {
@@ -668,7 +720,8 @@ impl BuildProgress {
             _ => &[],
         };
         for (index, dep) in deps.iter().enumerate() {
-            let (dep_connector, indent) = if index + 1 == deps.len() { ("└─ ", "   ") } else { ("├─ ", "│  ") };
+            let (dep_connector, indent) =
+                if index + 1 == deps.len() { ("└─ ", "   ") } else { ("├─ ", "│  ") };
             let next_prefix = format!("{child_prefix}{indent}");
             self.push_subtree(state, dep, child_prefix, dep_connector, &next_prefix, emitted, out);
         }
@@ -684,10 +737,7 @@ impl BuildProgress {
         if hidden > 0 {
             text.push_str(&format!(" (+{hidden} done)").dimmed().to_string());
         }
-        out.push(TreeLine {
-            text,
-            failed: matches!(status, Some(ModuleStatus::Failed)),
-        });
+        out.push(TreeLine { text, failed: matches!(status, Some(ModuleStatus::Failed)) });
     }
 }
 
@@ -699,7 +749,9 @@ fn node_text(status: Option<ModuleStatus>, name: &str, spinner: &str) -> String 
     match status {
         None => format!("{} {}", "[ ]".dimmed(), name.dimmed()),
         Some(ModuleStatus::Building) => format!("{} {}", spinner.yellow().bold(), name.bold()),
-        Some(ModuleStatus::Done { cached: true, .. }) => format!("{} {name} {}", "[x]".green(), "cached".dimmed()),
+        Some(ModuleStatus::Done { cached: true, .. }) => {
+            format!("{} {name} {}", "[x]".green(), "cached".dimmed())
+        }
         Some(ModuleStatus::Done { duration, .. }) => {
             format!("{} {name} {}", "[x]".green(), format!("{duration:.1?}").dimmed())
         }
@@ -790,11 +842,15 @@ pub fn build_dependencies(
             // Compute dependency-aware cache keys and keep the misses.
             let mut misses = Vec::new();
             for node in layer {
-                let key = graph.cache_dependency_hashes(loader, node, &module_keys).and_then(|hashes| {
-                    loader
-                        .compute_cache_key(&node.source_path, &hashes)
-                        .ok_or_else(|| format!("failed to compute cache key for {}", node.source_path.display()))
-                });
+                let key =
+                    graph.cache_dependency_hashes(loader, node, &module_keys).and_then(|hashes| {
+                        loader.compute_cache_key(&node.source_path, &hashes).ok_or_else(|| {
+                            format!(
+                                "failed to compute cache key for {}",
+                                node.source_path.display()
+                            )
+                        })
+                    });
                 let key = match key {
                     Ok(key) => key,
                     Err(error) => {
@@ -809,7 +865,12 @@ pub fn build_dependencies(
                 }
                 if store.get(&key).is_some() {
                     counts.cached += 1;
-                    progress.on_finish(&node.module_path, &node.codegen_elements, true, Duration::ZERO);
+                    progress.on_finish(
+                        &node.module_path,
+                        &node.codegen_elements,
+                        true,
+                        Duration::ZERO,
+                    );
                 } else {
                     misses.push((node, key));
                 }
@@ -828,7 +889,12 @@ pub fn build_dependencies(
                     match result {
                         Ok(_) => {
                             let elapsed = started.elapsed();
-                            progress.on_finish(&node.module_path, &node.codegen_elements, false, elapsed);
+                            progress.on_finish(
+                                &node.module_path,
+                                &node.codegen_elements,
+                                false,
+                                elapsed,
+                            );
                         }
                         Err(_) => {
                             failed.store(true, Ordering::Relaxed);
@@ -868,14 +934,21 @@ fn compile_module(
         unsafe_operations: false,
         warnings_as_errors: false,
     };
-    let options = FrontendOptions { entry_import: false, module: true, test_harness: false, warnings, tooling: None };
+    let options = FrontendOptions {
+        entry_import: false,
+        module: true,
+        test_harness: false,
+        warnings,
+        tooling: None,
+    };
     let mut unit = frontend::analyze(path, &src, loader, &options);
     if unit.has_errors() {
         unit.diagnostics.iter().for_each(|error| progress.print_diagnostic(&error.render()));
         return Err(format!("errors in {}", path.display()));
     }
 
-    let mut native_libs = crate::attributes::collect_program_link_libraries(&unit.program).unwrap_or_default();
+    let mut native_libs =
+        crate::attributes::collect_program_link_libraries(&unit.program).unwrap_or_default();
     for module in &unit.imported_modules {
         crate::attributes::extend_unique_libs(&mut native_libs, &module.native_libs);
     }
@@ -889,8 +962,13 @@ fn compile_module(
 
     // Publish source visibility before widening linkage for code generation.
     unit.export_own_items(true);
-    let temp_o = std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
-    let methods = LateMethods::new(&unit.program, &unit.imported_templates.items, std::mem::take(&mut unit.checker));
+    let temp_o =
+        std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
+    let methods = LateMethods::new(
+        &unit.program,
+        &unit.imported_templates.items,
+        std::mem::take(&mut unit.checker),
+    );
     let input = CodegenInput {
         program: &unit.program,
         imported_modules: &unit.imported_modules,
@@ -903,7 +981,10 @@ fn compile_module(
             opt_level: loader.opt_level.as_deref(),
             debug_info: loader.debug_info,
             leak_check: loader.leak_check,
-            sanitize: SanitizeConfig { address: loader.sanitize_address, leak: loader.sanitize_leak },
+            sanitize: SanitizeConfig {
+                address: loader.sanitize_address,
+                leak: loader.sanitize_leak,
+            },
             // Backtrace tables are process-global: on ELF only the entry
             // object's copy survives, and COFF cannot merge them.
             emit_bt_tables: false,
@@ -911,18 +992,24 @@ fn compile_module(
             split: false,
         },
     };
-    let (_, device_bitcode, device_trap_symbols) = LlvmIrGenerator::emit_module_file(&input, FileType::Object, &temp_o).map_err(|e| {
-        progress.print_diagnostic(&match e.span {
-            Some(span) => crate::diagnostics::render(span, &e.message, crate::diagnostics::Severity::Error),
-            None => format!("error: {}", e.message),
-        });
-        format!("LLVM codegen error in {}: {}", path.display(), e.message)
-    })?;
+    let (_, device_bitcode, device_trap_symbols) =
+        LlvmIrGenerator::emit_module_file(&input, FileType::Object, &temp_o).map_err(|e| {
+            progress.print_diagnostic(&match e.span {
+                Some(span) => crate::diagnostics::render(
+                    span,
+                    &e.message,
+                    crate::diagnostics::Severity::Error,
+                ),
+                None => format!("error: {}", e.message),
+            });
+            format!("LLVM codegen error in {}: {}", path.display(), e.message)
+        })?;
     artifact.device_bitcode = device_bitcode;
     artifact.device_trap_symbols = device_trap_symbols;
     let agm_bytes = artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
 
-    let obj_bytes = std::fs::read(&temp_o).map_err(|e| format!("failed to read temp object: {e}"))?;
+    let obj_bytes =
+        std::fs::read(&temp_o).map_err(|e| format!("failed to read temp object: {e}"))?;
     let _ = std::fs::remove_file(&temp_o);
     store.put(key, &agm_bytes, &obj_bytes).map_err(|e| format!("failed to write cache: {e}"))
 }
@@ -942,7 +1029,8 @@ mod tests {
             };
             graph.nodes.insert(name.to_string(), node);
         }
-        let names = |layer: &Vec<&ModuleNode>| layer.iter().map(|node| node.module_path.clone()).collect();
+        let names =
+            |layer: &Vec<&ModuleNode>| layer.iter().map(|node| node.module_path.clone()).collect();
         graph.topological_layers().iter().map(names).collect()
     }
 

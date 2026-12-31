@@ -75,9 +75,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn roots_of(&self, holder: SlotId) -> impl Iterator<Item = Root> + '_ {
-        self.edges
-            .range((holder, FIRST)..=(holder, LAST))
-            .map(|(_, root)| *root)
+        self.edges.range((holder, FIRST)..=(holder, LAST)).map(|(_, root)| *root)
     }
 
     /// A view taken again is fresh.

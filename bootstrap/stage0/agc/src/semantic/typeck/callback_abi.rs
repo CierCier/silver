@@ -30,10 +30,9 @@ fn scalar_is_supported(ty: &Type) -> bool {
                 | ast::PrimitiveType::Str
         ),
         Type::Pointer { .. } | Type::Reference { .. } => true,
-        Type::Function {
-            params,
-            return_type,
-        } => scalar_is_supported(return_type) && params.iter().all(parameter_is_supported),
+        Type::Function { params, return_type } => {
+            scalar_is_supported(return_type) && params.iter().all(parameter_is_supported)
+        }
         _ => false,
     }
 }
@@ -59,7 +58,10 @@ impl TypeChecker {
             if ast::apply_generic_defaults(&mut normalized, &defaults, &|_| false).is_err() {
                 return true;
             }
-            Self::expand_imported_type_aliases(Type::from_ast(&normalized), &self.callback_abi.aliases)
+            Self::expand_imported_type_aliases(
+                Type::from_ast(&normalized),
+                &self.callback_abi.aliases,
+            )
         } else {
             ty
         };
@@ -72,24 +74,17 @@ impl TypeChecker {
         }
         visiting.insert(key.clone());
         let unsupported = match &ty {
-            Type::Function {
-                params,
-                return_type,
-            } => {
+            Type::Function { params, return_type } => {
                 !scalar_is_supported(&ty)
                     || self.callback_in_aggregate(return_type, visiting)
-                    || params
-                        .iter()
-                        .any(|ty| self.callback_in_aggregate(ty, visiting))
+                    || params.iter().any(|ty| self.callback_in_aggregate(ty, visiting))
             }
             Type::Pointer { inner, .. }
             | Type::Reference { inner, .. }
             | Type::Optional { inner }
             | Type::Array { element: inner, .. }
             | Type::Slice { element: inner } => self.callback_in_aggregate(inner, visiting),
-            Type::Tuple(items) => items
-                .iter()
-                .any(|ty| self.callback_in_aggregate(ty, visiting)),
+            Type::Tuple(items) => items.iter().any(|ty| self.callback_in_aggregate(ty, visiting)),
             Type::Named { path, generics } => {
                 let name = path.last();
                 if let Some(definition) = name.and_then(|name| self.struct_defs.get(name)) {
@@ -130,9 +125,7 @@ impl TypeChecker {
     pub(super) fn check_c_callback_contracts(&mut self, program: &ast::Program) {
         self.callback_abi.unsafe_values.clear();
         self.callback_abi.aliases = self.type_aliases.clone();
-        self.callback_abi
-            .aliases
-            .extend(super::aliases::declared_aliases(program, &[]));
+        self.callback_abi.aliases.extend(super::aliases::declared_aliases(program, &[]));
         for item in &program.items {
             match &item.kind {
                 ast::ItemKind::ExternFunction(function) => {
@@ -187,9 +180,7 @@ impl TypeChecker {
                     self.callback_abi.unsafe_values.insert(export.name.clone());
                 }
                 if self.c_boundary_has_unsupported_callback(&result)
-                    || params
-                        .iter()
-                        .any(|ty| self.c_boundary_has_unsupported_callback(ty))
+                    || params.iter().any(|ty| self.c_boundary_has_unsupported_callback(ty))
                 {
                     self.errors.push(TypeError {
                         message: msg::C_CALLBACK_UNSUPPORTED.to_string(),
@@ -226,14 +217,10 @@ impl TypeChecker {
             || !scalar_is_supported(&result)
             || !params.iter().all(parameter_is_supported)
         {
-            self.callback_abi
-                .unsafe_values
-                .insert(function.name.name.clone());
+            self.callback_abi.unsafe_values.insert(function.name.name.clone());
         }
         if self.c_boundary_has_unsupported_callback(&result)
-            || params
-                .iter()
-                .any(|ty| self.c_boundary_has_unsupported_callback(ty))
+            || params.iter().any(|ty| self.c_boundary_has_unsupported_callback(ty))
         {
             self.error(msg::C_CALLBACK_UNSUPPORTED, function.name.span);
         }

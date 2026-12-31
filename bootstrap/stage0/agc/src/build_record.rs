@@ -93,10 +93,7 @@ pub fn finish() -> Option<Recording> {
     }
     let mut inputs: Vec<_> = recorder.inputs.into_iter().collect();
     inputs.sort_by(|a, b| a.0.cmp(&b.0));
-    Some(Recording {
-        inputs,
-        diagnostics: recorder.diagnostics,
-    })
+    Some(Recording { inputs, diagnostics: recorder.diagnostics })
 }
 
 fn record(path: &Path, fact: InputFact) {
@@ -219,9 +216,6 @@ mod tests {
         assert_eq!(a.merge(InputFact::File), Some(a));
         assert_eq!(InputFact::File.merge(a), Some(a));
         assert_eq!(InputFact::Missing.merge(a), None);
-        assert_eq!(
-            InputFact::Missing.merge(InputFact::Missing),
-            Some(InputFact::Missing)
-        );
+        assert_eq!(InputFact::Missing.merge(InputFact::Missing), Some(InputFact::Missing));
     }
 }

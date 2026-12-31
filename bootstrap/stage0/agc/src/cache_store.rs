@@ -43,8 +43,8 @@ impl Sha256 {
     pub fn new() -> Self {
         Self {
             state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
-                0x1f83d9ab, 0x5be0cd19,
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
             ],
             count: 0,
             buffer: [0u8; 64],
@@ -84,11 +84,7 @@ impl Sha256 {
         let bit_count = self.count * 8;
         let buf_idx = (self.count & 0x3f) as usize;
 
-        let pad_len = if buf_idx < 56 {
-            56 - buf_idx
-        } else {
-            120 - buf_idx
-        };
+        let pad_len = if buf_idx < 56 { 56 - buf_idx } else { 120 - buf_idx };
 
         let mut padding = [0u8; 64];
         padding[0] = 0x80;
@@ -122,10 +118,7 @@ impl Sha256 {
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
         }
 
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
@@ -133,11 +126,7 @@ impl Sha256 {
         for (k, word) in Self::K.iter().zip(w) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ (!e & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(*k)
-                .wrapping_add(word);
+            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(*k).wrapping_add(word);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -174,10 +163,7 @@ pub struct CacheKey {
 
 impl CacheKey {
     pub fn new(module_name: impl Into<String>, hash_hex: impl Into<String>) -> Self {
-        Self {
-            module_name: module_name.into(),
-            hash_hex: hash_hex.into(),
-        }
+        Self { module_name: module_name.into(), hash_hex: hash_hex.into() }
     }
 }
 
@@ -207,27 +193,16 @@ pub fn compiler_identity() -> Option<&'static str> {
     IDENTITY
         .get_or_init(|| {
             let meta = fs::metadata(std::env::current_exe().ok()?).ok()?;
-            let modified = meta
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_nanos();
-            Some(format!(
-                "{}+exe:{}:{modified}",
-                compiler_cache_version(),
-                meta.len()
-            ))
+            let modified =
+                meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            Some(format!("{}+exe:{}:{modified}", compiler_cache_version(), meta.len()))
         })
         .as_deref()
 }
 
 impl CacheKeyBuilder {
     pub fn new(module_name: impl Into<String>) -> Self {
-        let mut builder = Self {
-            module_name: module_name.into(),
-            hasher: Sha256::new(),
-        };
+        let mut builder = Self { module_name: module_name.into(), hasher: Sha256::new() };
         builder.add_str("module_name");
         builder.add_str(&builder.module_name.clone());
         builder
@@ -317,9 +292,7 @@ fn read_u64_at(bytes: &[u8], offset: usize, little_endian: bool) -> Option<u64> 
 }
 
 fn range_fits(bytes: &[u8], offset: usize, len: usize) -> bool {
-    offset
-        .checked_add(len)
-        .is_some_and(|end| end <= bytes.len())
+    offset.checked_add(len).is_some_and(|end| end <= bytes.len())
 }
 
 fn elf_object_is_well_formed(bytes: &[u8]) -> bool {
@@ -361,11 +334,7 @@ fn elf_object_is_well_formed(bytes: &[u8]) -> bool {
         read_u16_at(bytes, section_count_offset, little_endian).unwrap_or(0) as usize;
     if section_count == 0
         || section_entry_len != section_len
-        || !range_fits(
-            bytes,
-            section_offset,
-            section_entry_len.saturating_mul(section_count),
-        )
+        || !range_fits(bytes, section_offset, section_entry_len.saturating_mul(section_count))
     {
         return false;
     }
@@ -404,9 +373,8 @@ fn coff_object_is_well_formed(bytes: &[u8]) -> bool {
     }
     let sig1 = read_u16_at(bytes, 0, true).unwrap_or(0);
     let sig2 = read_u16_at(bytes, 2, true).unwrap_or(0);
-    let is_bigobj = sig1 == 0
-        && sig2 == 0xFFFF
-        && bytes.get(12..28) == Some(&COFF_BIGOBJ_CLASS_ID[..]);
+    let is_bigobj =
+        sig1 == 0 && sig2 == 0xFFFF && bytes.get(12..28) == Some(&COFF_BIGOBJ_CLASS_ID[..]);
     // (machine, section count, section table offset, symbol table, symbol size)
     let (machine, section_count, section_table, symbol_offset, symbol_count, symbol_size) =
         if is_bigobj {
@@ -564,10 +532,7 @@ fn agm_bytes_are_well_formed(bytes: &[u8]) -> bool {
 }
 
 fn invalid_artifact_error(kind: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("invalid cached {kind} artifact"),
-    )
+    io::Error::new(io::ErrorKind::InvalidData, format!("invalid cached {kind} artifact"))
 }
 
 struct StagedFile {
@@ -577,10 +542,7 @@ struct StagedFile {
 
 impl StagedFile {
     fn create(path: PathBuf, bytes: &[u8]) -> io::Result<Self> {
-        let staged = Self {
-            path,
-            published: false,
-        };
+        let staged = Self { path, published: false };
         let write_result = (|| {
             let mut file = fs::File::create(&staged.path)?;
             file.write_all(bytes)?;
@@ -816,11 +778,7 @@ impl CacheStore {
             && Self::artifact_is_valid(&obj_path, object_bytes_are_well_formed);
 
         if valid {
-            Some(CachedModule {
-                key: key.clone(),
-                agm_path,
-                obj_path,
-            })
+            Some(CachedModule { key: key.clone(), agm_path, obj_path })
         } else {
             Self::discard_pair(&agm_path, &obj_path);
             None
@@ -863,9 +821,8 @@ impl CacheStore {
         Self::remove_file_if_exists(&cached.agm_path)?;
         Self::remove_file_if_exists(&cached.obj_path)?;
 
-        if let Err(error) = staged_obj
-            .publish(&cached.obj_path)
-            .and_then(|()| staged_agm.publish(&cached.agm_path))
+        if let Err(error) =
+            staged_obj.publish(&cached.obj_path).and_then(|()| staged_agm.publish(&cached.agm_path))
         {
             Self::discard_pair(&cached.agm_path, &cached.obj_path);
             return Err(error);
@@ -941,22 +898,22 @@ impl CacheStore {
     /// Compute summary statistics of the cache store.
     pub fn stats(&self) -> io::Result<CacheStats> {
         let _store_lock = self.lock_store(false)?;
-        let mut stats = CacheStats {
-            root_dir: self.root_dir.clone(),
-            ..Default::default()
-        };
+        let mut stats = CacheStats { root_dir: self.root_dir.clone(), ..Default::default() };
 
         let now = std::time::SystemTime::now();
         let agm = files_in(&self.agm_dir());
         let obj = files_in(&self.obj_dir());
-        let size = |files: &[(PathBuf, fs::Metadata)]| files.iter().map(|(_, meta)| meta.len()).sum::<u64>();
+        let size = |files: &[(PathBuf, fs::Metadata)]| {
+            files.iter().map(|(_, meta)| meta.len()).sum::<u64>()
+        };
         (stats.agm_count, stats.agm_bytes) = (agm.len(), size(&agm));
         (stats.obj_count, stats.obj_bytes) = (obj.len(), size(&obj));
         stats.total_bytes = stats.agm_bytes + stats.obj_bytes;
         stats.total_files = stats.agm_count + stats.obj_count;
 
         let modified = || agm.iter().chain(&obj).filter_map(|(_, meta)| meta.modified().ok());
-        let age = |time: std::time::SystemTime| now.duration_since(time).ok().map(|age| age.as_secs());
+        let age =
+            |time: std::time::SystemTime| now.duration_since(time).ok().map(|age| age.as_secs());
         stats.oldest_entry_age_secs = modified().min().and_then(age);
         stats.newest_entry_age_secs = modified().max().and_then(age);
 
@@ -968,14 +925,15 @@ impl CacheStore {
     /// Returns the number of files deleted and total bytes freed.
     pub fn prune_to_max_size(&self, max_bytes: u64) -> io::Result<(usize, u64)> {
         let _store_lock = self.lock_store(true)?;
-        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = [self.agm_dir(), self.obj_dir(), self.manifest_dir()]
-            .iter()
-            .flat_map(|dir| files_in(dir))
-            .map(|(path, meta)| {
-                let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                (path, meta.len(), mtime)
-            })
-            .collect();
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> =
+            [self.agm_dir(), self.obj_dir(), self.manifest_dir()]
+                .iter()
+                .flat_map(|dir| files_in(dir))
+                .map(|(path, meta)| {
+                    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    (path, meta.len(), mtime)
+                })
+                .collect();
         let total_bytes: u64 = files.iter().map(|file| file.1).sum();
 
         if total_bytes <= max_bytes {
@@ -1040,7 +998,9 @@ pub fn parse_size_to_bytes(s: &str) -> Option<u64> {
     ];
     let (num_str, unit) = units
         .into_iter()
-        .find_map(|(suffixes, unit)| Some((suffixes.iter().find_map(|suffix| s.strip_suffix(suffix))?, unit)))
+        .find_map(|(suffixes, unit)| {
+            Some((suffixes.iter().find_map(|suffix| s.strip_suffix(suffix))?, unit))
+        })
         .unwrap_or((s, 1024 * 1024)); // Default unit is MB
     let num: f64 = num_str.trim().parse().ok()?;
     Some((num * unit as f64) as u64)
@@ -1068,9 +1028,7 @@ mod tests {
         .unwrap();
         let context = Context::create();
         let module = context.create_module("empty");
-        let buffer = machine
-            .write_to_memory_buffer(&module, FileType::Object)
-            .unwrap();
+        let buffer = machine.write_to_memory_buffer(&module, FileType::Object).unwrap();
         crate::codegen::llvm_ir::entry::object_bytes(&buffer)
     }
 
@@ -1100,9 +1058,7 @@ mod tests {
             OptimizationLevel::None,
         )
         .unwrap();
-        let buffer = machine
-            .write_to_memory_buffer(module, FileType::Object)
-            .unwrap();
+        let buffer = machine.write_to_memory_buffer(module, FileType::Object).unwrap();
         crate::codegen::llvm_ir::entry::object_bytes(&buffer)
     }
 

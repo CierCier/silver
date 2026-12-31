@@ -159,11 +159,10 @@ fn cast_message(operand: &ast::Expression, target: &ast::Type) -> Option<String>
             ast::PrimitiveType::Str | ast::PrimitiveType::Void | ast::PrimitiveType::Bool,
         ) => None,
         // `(T*)0` is a null pointer; dereferencing it is the unsafe part.
-        Type::Primitive(_) => (!matches!(
-            operand.kind.as_ref(),
-            ExpressionKind::Literal(ast::Literal::Integer(0))
-        ))
-        .then(|| msg::unsafe_int_to_pointer(&to)),
+        Type::Primitive(_) => {
+            (!matches!(operand.kind.as_ref(), ExpressionKind::Literal(ast::Literal::Integer(0))))
+                .then(|| msg::unsafe_int_to_pointer(&to))
+        }
         Type::Pointer { inner: source, .. } | Type::Reference { inner: source, .. } => {
             let byte = |ty: &Type| {
                 matches!(ty, Type::Primitive(ast::PrimitiveType::U8 | ast::PrimitiveType::I8))
@@ -364,7 +363,8 @@ impl<'a> Program<'a> {
             .or_else(|| {
                 let name = name?;
                 let parameters = &self.resolved.get(&site)?.parameters;
-                let (_, reason) = self.imported.get(name)?.iter().find(|(declared, _)| declared == parameters)?;
+                let (_, reason) =
+                    self.imported.get(name)?.iter().find(|(declared, _)| declared == parameters)?;
                 Some(Callee::Imported(name, *reason))
             });
         if let Some(callee) = callee {
@@ -398,7 +398,11 @@ pub fn analyze(
                 module.unsafe_to_call.iter().find(|(symbol, _)| Some(symbol) == link_name)
                 && let Ok((parameters, _)) = parse_canonical_function_signature(&export.signature)
             {
-                program.imported.entry(export.name.as_str()).or_default().push((parameters, *reason));
+                program
+                    .imported
+                    .entry(export.name.as_str())
+                    .or_default()
+                    .push((parameters, *reason));
             }
         }
     }
@@ -595,9 +599,8 @@ mod tests {
 
     #[test]
     fn a_user_local_named_like_a_lock_pointer_is_not_exempt() {
-        let found = warnings(
-            "i64 read() { i64 v = 0; i64* __lock_0__v = &v; return *__lock_0__v; }",
-        );
+        let found =
+            warnings("i64 read() { i64 v = 0; i64* __lock_0__v = &v; return *__lock_0__v; }");
         assert_eq!(found, ["unsafe operation: dereferences raw pointer `i64*`"]);
     }
 

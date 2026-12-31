@@ -69,8 +69,10 @@ fn stop(child: &mut Child) {
 /// Runs the saved file at `path`. The program's own output goes nowhere:
 /// standard output carries the protocol.
 pub fn run(snapshot: &Snapshot, path: &Path, cancel: &Cancel) -> Result<Outcome, Failure> {
-    let internal = |what: &str, error: std::io::Error| Failure::Internal(format!("{what}: {error}"));
-    let directory = Directory::new().map_err(|error| internal("cannot create a directory", error))?;
+    let internal =
+        |what: &str, error: std::io::Error| Failure::Internal(format!("{what}: {error}"));
+    let directory =
+        Directory::new().map_err(|error| internal("cannot create a directory", error))?;
     let started = SystemTime::now();
     let mut child = Command::new(compiler())
         .args(["run", "-fsanitize=address", "-o"])

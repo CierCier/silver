@@ -15,7 +15,8 @@ use serde::Deserialize;
 pub const MANIFEST_FILE: &str = "silver.toml";
 const DEFAULT_PACKAGE_VERSION: &str = "0.1.0";
 const DEFAULT_ENTRY: &str = "src/main.ag";
-const DEFAULT_ENTRY_SOURCE: &str = "i32 main() {\n    @println(\"Hello, Silver!\");\n    return 0;\n}\n";
+const DEFAULT_ENTRY_SOURCE: &str =
+    "i32 main() {\n    @println(\"Hello, Silver!\");\n    return 0;\n}\n";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitializedPackage {
@@ -25,13 +26,19 @@ pub struct InitializedPackage {
     pub entry_path: PathBuf,
 }
 
-pub fn initialize_package(root: &Path, name_override: Option<&str>) -> Result<InitializedPackage, String> {
-    let fail = |what: &str, path: &Path, error: std::io::Error| format!("failed to {what} `{}`: {error}", path.display());
+pub fn initialize_package(
+    root: &Path,
+    name_override: Option<&str>,
+) -> Result<InitializedPackage, String> {
+    let fail = |what: &str, path: &Path, error: std::io::Error| {
+        format!("failed to {what} `{}`: {error}", path.display())
+    };
     if root.exists() && !root.is_dir() {
         return Err(format!("package target `{}` exists and is not a directory", root.display()));
     }
     fs::create_dir_all(root).map_err(|e| fail("create package directory", root, e))?;
-    let root = fs::canonicalize(root).map_err(|e| fail("canonicalize package directory", root, e))?;
+    let root =
+        fs::canonicalize(root).map_err(|e| fail("canonicalize package directory", root, e))?;
     let manifest_path = root.join(MANIFEST_FILE);
     if manifest_path.exists() {
         return Err(format!("package manifest already exists: `{}`", manifest_path.display()));
@@ -40,7 +47,8 @@ pub fn initialize_package(root: &Path, name_override: Option<&str>) -> Result<In
     let name = match name_override {
         Some(name) => name,
         None => root.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
-            "could not detect a package name from the target directory; pass `--name NAME`".to_string()
+            "could not detect a package name from the target directory; pass `--name NAME`"
+                .to_string()
         })?,
     }
     .to_string();
@@ -53,16 +61,21 @@ pub fn initialize_package(root: &Path, name_override: Option<&str>) -> Result<In
 
     let entry_path = root.join(DEFAULT_ENTRY);
     if entry_path.exists() && !entry_path.is_file() {
-        return Err(format!("package entry path `{}` exists and is not a file", entry_path.display()));
+        return Err(format!(
+            "package entry path `{}` exists and is not a file",
+            entry_path.display()
+        ));
     }
     let source_dir = entry_path.parent().unwrap_or(&root);
-    fs::create_dir_all(source_dir).map_err(|e| fail("create package source directory", source_dir, e))?;
+    fs::create_dir_all(source_dir)
+        .map_err(|e| fail("create package source directory", source_dir, e))?;
 
     let quoted = toml::Value::String(name.clone()).to_string();
     let manifest = format!(
         "name = {quoted}\nversion = \"{DEFAULT_PACKAGE_VERSION}\"\n\n[bin.{quoted}]\nentry = \"{DEFAULT_ENTRY}\"\n"
     );
-    fs::write(&manifest_path, manifest).map_err(|e| fail("write package manifest", &manifest_path, e))?;
+    fs::write(&manifest_path, manifest)
+        .map_err(|e| fail("write package manifest", &manifest_path, e))?;
     if !entry_path.exists()
         && let Err(error) = fs::write(&entry_path, DEFAULT_ENTRY_SOURCE)
     {
@@ -80,12 +93,7 @@ pub fn initialize_package(root: &Path, name_override: Option<&str>) -> Result<In
         let _ = git(&["init"]);
     }
 
-    Ok(InitializedPackage {
-        root,
-        name,
-        manifest_path,
-        entry_path,
-    })
+    Ok(InitializedPackage { root, name, manifest_path, entry_path })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,7 +132,10 @@ pub enum GitSelector {
 pub enum ManifestSource {
     Local(PathBuf),
     /// The URL is the underlying Git one, without Silver's `git+` prefix.
-    Git { url: String, selector: GitSelector },
+    Git {
+        url: String,
+        selector: GitSelector,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -227,22 +238,35 @@ fn relative_path(value: String, label: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn git_selector(branch: Option<Text>, tag: Option<Text>, rev: Option<Text>, label: &str) -> Result<GitSelector, String> {
+fn git_selector(
+    branch: Option<Text>,
+    tag: Option<Text>,
+    rev: Option<Text>,
+    label: &str,
+) -> Result<GitSelector, String> {
     if let Some(Text(rev)) = &rev
         && (rev.len() != 40 || !rev.bytes().all(|byte| byte.is_ascii_hexdigit()))
     {
-        return Err(format!("{label} field `rev` must be a full 40-character hexadecimal commit ID"));
+        return Err(format!(
+            "{label} field `rev` must be a full 40-character hexadecimal commit ID"
+        ));
     }
     match (branch, tag, rev) {
         (None, None, None) => Ok(GitSelector::Default),
         (Some(Text(branch)), None, None) => Ok(GitSelector::Branch(branch)),
         (None, Some(Text(tag)), None) => Ok(GitSelector::Tag(tag)),
         (None, None, Some(Text(rev))) => Ok(GitSelector::Rev(rev)),
-        _ => Err(format!("{label} specifies multiple Git selectors; choose exactly one of `branch`, `tag`, or `rev`")),
+        _ => Err(format!(
+            "{label} specifies multiple Git selectors; choose exactly one of `branch`, `tag`, or `rev`"
+        )),
     }
 }
 
-fn manifest_source(manifest: String, selector: GitSelector, label: &str) -> Result<ManifestSource, String> {
+fn manifest_source(
+    manifest: String,
+    selector: GitSelector,
+    label: &str,
+) -> Result<ManifestSource, String> {
     if let Some(url) = manifest.strip_prefix("git+") {
         if url.is_empty() {
             return Err(format!("{label} has an empty Git URL"));
@@ -256,17 +280,25 @@ fn manifest_source(manifest: String, selector: GitSelector, label: &str) -> Resu
     relative_path(manifest, &format!("{label} manifest")).map(ManifestSource::Local)
 }
 
-fn manifest_target(name: String, kind: TargetKind, raw: RawTarget) -> Result<Target<ManifestSource>, String> {
+fn manifest_target(
+    name: String,
+    kind: TargetKind,
+    raw: RawTarget,
+) -> Result<Target<ManifestSource>, String> {
     let label = format!("target `[{}.{name}]`", kind.label());
     let selector = git_selector(raw.branch, raw.tag, raw.rev, &label)?;
     let source = match (raw.entry, raw.manifest) {
         (Some(Text(entry)), None) => {
             if selector != GitSelector::Default {
-                return Err(format!("Git selectors are only valid with a `manifest` source for {label}"));
+                return Err(format!(
+                    "Git selectors are only valid with a `manifest` source for {label}"
+                ));
             }
             TargetSource::Entry(relative_path(entry, &format!("{label} entry"))?)
         }
-        (None, Some(Text(manifest))) => TargetSource::Manifest(manifest_source(manifest, selector, &label)?),
+        (None, Some(Text(manifest))) => {
+            TargetSource::Manifest(manifest_source(manifest, selector, &label)?)
+        }
         _ => return Err(format!("{label} must specify exactly one of `entry` or `manifest`")),
     };
     Ok(Target {
@@ -303,7 +335,9 @@ fn discover_tests(manifest_path: &Path, targets: &mut Vec<Target<ManifestSource>
 
 fn lower_manifest(manifest_path: PathBuf, raw: RawManifest) -> Result<PackageManifest, String> {
     let mut targets = Vec::new();
-    for (kind, table) in [(TargetKind::Bin, raw.bin), (TargetKind::Lib, raw.lib), (TargetKind::Test, raw.test)] {
+    for (kind, table) in
+        [(TargetKind::Bin, raw.bin), (TargetKind::Lib, raw.lib), (TargetKind::Test, raw.test)]
+    {
         for (Text(name), target) in table {
             targets.push(manifest_target(name, kind, target)?);
         }
@@ -337,7 +371,8 @@ pub fn parse_manifest(path: impl AsRef<Path>) -> Result<PackageManifest, String>
     toml::from_str(&source)
         .map_err(|error| format!("failed to parse package manifest `{shown}`: {error}"))
         .and_then(|raw| {
-            lower_manifest(manifest_path, raw).map_err(|error| format!("package manifest `{shown}`: {error}"))
+            lower_manifest(manifest_path, raw)
+                .map_err(|error| format!("package manifest `{shown}`: {error}"))
         })
 }
 
@@ -346,8 +381,9 @@ fn canonical_manifest_path(path: &Path) -> Result<PathBuf, String> {
     if !candidate.is_file() {
         return Err(format!("package manifest not found\n  path: {}", candidate.display()));
     }
-    fs::canonicalize(&candidate)
-        .map_err(|error| format!("failed to canonicalize package manifest `{}`: {error}", candidate.display()))
+    fs::canonicalize(&candidate).map_err(|error| {
+        format!("failed to canonicalize package manifest `{}`: {error}", candidate.display())
+    })
 }
 
 /// Return whether a command-line path names a manifest rather than a source
@@ -359,7 +395,8 @@ pub fn is_manifest_candidate(path: &Path) -> bool {
         return false;
     }
     let mut magic = [0u8];
-    !fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok() && magic[0] == 0x7f)
+    !fs::File::open(path)
+        .is_ok_and(|mut file| file.read_exact(&mut magic).is_ok() && magic[0] == 0x7f)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,9 +477,12 @@ impl PackageGraph {
                 if !dependency.targets.iter().any(|target| target.kind == TargetKind::Lib) {
                     continue;
                 }
-                let target = find_target(dependency, TargetKind::Lib, Some(name))
-                    .map_err(|error| {
-                        format!("cannot expose dependency `{name}` from package `{}`: {error}", owner.name)
+                let target =
+                    find_target(dependency, TargetKind::Lib, Some(name)).map_err(|error| {
+                        format!(
+                            "cannot expose dependency `{name}` from package `{}`: {error}",
+                            owner.name
+                        )
                     })?;
                 let target = self.flatten(*id, target)?;
                 let import = DependencyImport {
@@ -450,7 +490,10 @@ impl PackageGraph {
                     owner_root: package_dir(owner).to_path_buf(),
                     source: self.import_source(&target),
                 };
-                match imports.iter().find(|i| i.name == import.name && i.owner_root == import.owner_root) {
+                match imports
+                    .iter()
+                    .find(|i| i.name == import.name && i.owner_root == import.owner_root)
+                {
                     Some(previous) if previous.source != import.source => {
                         return Err(format!(
                             "dependency import `{name}` is ambiguous between `{}` and `{}`",
@@ -482,17 +525,20 @@ impl PackageGraph {
         let root = &self.packages[0];
         let named = |name: &str| root.targets.iter().find(|t| t.name == name);
         let target = match (&selection.name, selection.kind) {
-            (Some(name), Some(kind)) => root.targets.iter().find(|t| t.kind == kind && t.name == *name).ok_or_else(|| {
-                format!(
-                    "package `{}` has no [{}.{name}] target (available: {})",
-                    root.name,
-                    kind.label(),
-                    target_names(root, kind)
-                )
-            })?,
-            (Some(name), None) => {
-                named(name).ok_or_else(|| format!("package `{}` has no target `{name}`", root.name))?
+            (Some(name), Some(kind)) => {
+                root.targets.iter().find(|t| t.kind == kind && t.name == *name).ok_or_else(
+                    || {
+                        format!(
+                            "package `{}` has no [{}.{name}] target (available: {})",
+                            root.name,
+                            kind.label(),
+                            target_names(root, kind)
+                        )
+                    },
+                )?
             }
+            (Some(name), None) => named(name)
+                .ok_or_else(|| format!("package `{}` has no target `{name}`", root.name))?,
             (None, Some(kind)) => find_target(root, kind, None)?,
             (None, None) => {
                 let preferred = root
@@ -534,7 +580,8 @@ impl PackageGraph {
                 sanitize: None,
             },
             TargetSource::Manifest(child) => {
-                let child_target = find_target(&self.packages[child.0], target.kind, Some(&target.name))?;
+                let child_target =
+                    find_target(&self.packages[child.0], target.kind, Some(&target.name))?;
                 self.flatten(*child, child_target)?
             }
         };
@@ -558,13 +605,18 @@ impl PackageGraph {
 }
 
 fn target_names(package: &Package, kind: TargetKind) -> String {
-    let names: Vec<&str> = package.targets.iter().filter(|t| t.kind == kind).map(|t| t.name.as_str()).collect();
+    let names: Vec<&str> =
+        package.targets.iter().filter(|t| t.kind == kind).map(|t| t.name.as_str()).collect();
     if names.is_empty() { "none".to_string() } else { names.join(", ") }
 }
 
 /// The target of `kind` to use when none is named: `preferred`, the
 /// package's default, one named after the package, or the only one.
-fn find_target<'a>(package: &'a Package, kind: TargetKind, preferred: Option<&str>) -> Result<&'a Target, String> {
+fn find_target<'a>(
+    package: &'a Package,
+    kind: TargetKind,
+    preferred: Option<&str>,
+) -> Result<&'a Target, String> {
     let targets: Vec<&Target> = package.targets.iter().filter(|t| t.kind == kind).collect();
     let named = |name: Option<&str>| targets.iter().find(|t| Some(t.name.as_str()) == name);
     let found = named(preferred)
@@ -599,8 +651,13 @@ impl Resolver {
             let Some(start) = self.stack.iter().position(|(loading, _)| *loading == id) else {
                 return Ok(id);
             };
-            let chain: Vec<&str> = self.stack[start..].iter().map(|(_, name)| name.as_str()).collect();
-            return Err(format!("cyclic package dependency\n  {} -> {}", chain.join(" -> "), manifest.name));
+            let chain: Vec<&str> =
+                self.stack[start..].iter().map(|(_, name)| name.as_str()).collect();
+            return Err(format!(
+                "cyclic package dependency\n  {} -> {}",
+                chain.join(" -> "),
+                manifest.name
+            ));
         }
         let id = PackageId(self.packages.len());
         self.ids.insert(manifest.manifest_path.clone(), id);
@@ -612,9 +669,9 @@ impl Resolver {
         let shown = path.display();
         let mut dependencies = BTreeMap::new();
         for (name, source) in &manifest.dependencies {
-            let child = self
-                .load_source(&dir, source)
-                .map_err(|error| format!("failed to resolve dependency `{name}` from `{shown}`:\n  {error}"))?;
+            let child = self.load_source(&dir, source).map_err(|error| {
+                format!("failed to resolve dependency `{name}` from `{shown}`:\n  {error}")
+            })?;
             dependencies.insert(name.clone(), child);
         }
         let mut targets = Vec::new();
@@ -625,10 +682,11 @@ impl Resolver {
                     resolve_entry_path(&dir, &entry, &label, target.kind == TargetKind::Lib)
                         .map_err(|error| format!("{error}\n  manifest: {shown}"))?,
                 ),
-                TargetSource::Manifest(source) => TargetSource::Manifest(
-                    self.load_source(&dir, &source)
-                        .map_err(|error| format!("failed to resolve target `[{label}]` from `{shown}`:\n  {error}"))?,
-                ),
+                TargetSource::Manifest(source) => {
+                    TargetSource::Manifest(self.load_source(&dir, &source).map_err(|error| {
+                        format!("failed to resolve target `[{label}]` from `{shown}`:\n  {error}")
+                    })?)
+                }
             };
             targets.push(Target {
                 name: target.name,
@@ -651,13 +709,21 @@ impl Resolver {
         Ok(id)
     }
 
-    fn load_source(&mut self, base_dir: &Path, source: &ManifestSource) -> Result<PackageId, String> {
+    fn load_source(
+        &mut self,
+        base_dir: &Path,
+        source: &ManifestSource,
+    ) -> Result<PackageId, String> {
         let path = match source {
             ManifestSource::Local(path) => {
                 // A manifest may have any filename (`bin/agc`); otherwise the
                 // path names the directory holding `silver.toml`.
                 let joined = base_dir.join(path);
-                if joined.is_file() || path.ends_with(MANIFEST_FILE) { joined } else { joined.join(MANIFEST_FILE) }
+                if joined.is_file() || path.ends_with(MANIFEST_FILE) {
+                    joined
+                } else {
+                    joined.join(MANIFEST_FILE)
+                }
             }
             ManifestSource::Git { url, selector } => git_checkout(&self.git_dir, url, selector)?,
         };
@@ -667,31 +733,47 @@ impl Resolver {
 }
 
 /// A library entry may be absent when its prebuilt interface is present.
-fn resolve_entry_path(base_dir: &Path, path: &Path, label: &str, allow_artifact: bool) -> Result<PathBuf, String> {
+fn resolve_entry_path(
+    base_dir: &Path,
+    path: &Path,
+    label: &str,
+    allow_artifact: bool,
+) -> Result<PathBuf, String> {
     let candidate = base_dir.join(path);
     if candidate.is_file() {
         return fs::canonicalize(&candidate).map_err(|error| {
-            format!("failed to canonicalize target `{label}` entry `{}`: {error}", candidate.display())
+            format!(
+                "failed to canonicalize target `{label}` entry `{}`: {error}",
+                candidate.display()
+            )
         });
     }
     let artifact = candidate.with_extension("agm");
     if allow_artifact && artifact.is_file() {
-        return fs::canonicalize(&artifact).map(|artifact| artifact.with_extension("ag")).map_err(|error| {
-            format!("failed to canonicalize target `{label}` artifact `{}`: {error}", artifact.display())
-        });
+        return fs::canonicalize(&artifact).map(|artifact| artifact.with_extension("ag")).map_err(
+            |error| {
+                format!(
+                    "failed to canonicalize target `{label}` artifact `{}`: {error}",
+                    artifact.display()
+                )
+            },
+        );
     }
     Err(format!("target `{label}` entry source not found\n  path: {}", candidate.display()))
 }
 
 fn run_git(command: &mut Command, context: &str) -> Result<String, String> {
-    let output = command
-        .output()
-        .map_err(|error| format!("{context}: could not start Git: {error}"))?;
+    let output =
+        command.output().map_err(|error| format!("{context}: could not start Git: {error}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let reason = if reason.is_empty() { format!("Git exited with status {}", output.status) } else { reason };
+    let reason = if reason.is_empty() {
+        format!("Git exited with status {}", output.status)
+    } else {
+        reason
+    };
     Err(format!("{context}: {reason}"))
 }
 
@@ -702,16 +784,18 @@ fn git_checkout(git_dir: &Path, url: &str, selector: &GitSelector) -> Result<Pat
     let cache = git_dir.join(crate::mangling::signature_hash(url));
     let repository = cache.join("repo.git");
     let create = |dir: &Path| {
-        fs::create_dir_all(dir)
-            .map_err(|error| format!("failed to create Silver Git cache at `{}`: {error}", dir.display()))
+        fs::create_dir_all(dir).map_err(|error| {
+            format!("failed to create Silver Git cache at `{}`: {error}", dir.display())
+        })
     };
     // A directory left by an interrupted clone or checkout is replaced.
     let discard = |dir: &Path| {
         if !dir.exists() {
             return Ok(());
         }
-        fs::remove_dir_all(dir)
-            .map_err(|error| format!("failed to replace incomplete Git cache `{}`: {error}", dir.display()))
+        fs::remove_dir_all(dir).map_err(|error| {
+            format!("failed to replace incomplete Git cache `{}`: {error}", dir.display())
+        })
     };
     let git = || {
         let mut command = Command::new("git");
@@ -734,7 +818,9 @@ fn git_checkout(git_dir: &Path, url: &str, selector: &GitSelector) -> Result<Pat
     }
 
     let (revision, description) = match selector {
-        GitSelector::Branch(branch) => (format!("refs/heads/{branch}"), format!("branch: {branch}")),
+        GitSelector::Branch(branch) => {
+            (format!("refs/heads/{branch}"), format!("branch: {branch}"))
+        }
         GitSelector::Tag(tag) => (format!("refs/tags/{tag}"), format!("tag: {tag}")),
         GitSelector::Rev(rev) => (rev.clone(), format!("revision: {rev}")),
         GitSelector::Default => {
@@ -753,7 +839,9 @@ fn git_checkout(git_dir: &Path, url: &str, selector: &GitSelector) -> Result<Pat
         git().args(["rev-parse", "--verify", &format!("{revision}^{{commit}}")]),
         &format!("resolve Git {description}"),
     )
-    .map_err(|error| format!("failed to resolve Git dependency `{shown}` ({description})\n  reason: {error}"))?;
+    .map_err(|error| {
+        format!("failed to resolve Git dependency `{shown}` ({description})\n  reason: {error}")
+    })?;
     let commit = commit.trim();
 
     let tree = cache.join("trees").join(commit);

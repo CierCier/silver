@@ -72,10 +72,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         let initialized = self.initialized_reference_state();
         let is_external =
-            self.builder
-                .build_int_compare(IntPredicate::EQ, state, initialized, name)?;
-        self.builder
-            .build_conditional_branch(is_external, external, tracked)?;
+            self.builder.build_int_compare(IntPredicate::EQ, state, initialized, name)?;
+        self.builder.build_conditional_branch(is_external, external, tracked)?;
         Ok(())
     }
 
@@ -104,12 +102,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn owner_node_type(&self) -> StructType<'ctx> {
         let i32_type = self.context.i32_type();
         self.context.struct_type(
-            &[
-                i32_type.into(),
-                i32_type.into(),
-                i32_type.into(),
-                self.context.i8_type().into(),
-            ],
+            &[i32_type.into(), i32_type.into(), i32_type.into(), self.context.i8_type().into()],
             false,
         )
     }
@@ -156,11 +149,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let node = &plan.nodes[child];
         let parent = node.parent.expect("validated nonroot node");
         let parent_type = self.lower_basic_type(&plan.nodes[parent].ty)?;
-        match node
-            .projection
-            .as_ref()
-            .expect("resolved nonroot projection")
-        {
+        match node.projection.as_ref().expect("resolved nonroot projection") {
             LayoutProjection::Field(index) => self.builder.build_struct_gep(
                 parent_type.into_struct_type(),
                 parent_value,
@@ -214,21 +203,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .owner_function
             .as_ref()
             .ok_or_else(|| CodegenError::new("owner declaration outside a function"))?;
-        let id = OwnerLocalId {
-            declaration: identifier.span.into(),
-            name: identifier.name.clone(),
-        };
+        let id =
+            OwnerLocalId { declaration: identifier.span.into(), name: identifier.name.clone() };
         let plan = self
             .ownership
             .owner_layout(function_id, id, ty, initialized)
             .map_err(|e| CodegenError::with_span(plan_message(e), identifier.span))?;
-        plan.validate()
-            .map_err(|e| CodegenError::new(plan_message(e)))?;
+        plan.validate().map_err(|e| CodegenError::new(plan_message(e)))?;
         let node_type = self.owner_node_type();
         let storage_type = node_type.array_type(plan.nodes.len() as u32);
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("owner storage outside a function"))?;
+        let function =
+            self.current_fn.ok_or_else(|| CodegenError::new("owner storage outside a function"))?;
         let storage = self.create_entry_alloca(
             function,
             &format!("{}.owner", identifier.name),
@@ -238,26 +223,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let template = self.owner_template(&plan);
         let layout = self.module.get_data_layout();
         let target_data = inkwell::targets::TargetData::create(
-            layout
-                .as_str()
-                .to_str()
-                .map_err(|e| CodegenError::new(e.to_string()))?,
+            layout.as_str().to_str().map_err(|e| CodegenError::new(e.to_string()))?,
         );
         let size = target_data.get_abi_size(&storage_type);
         self.build_memcpy(storage, 4, template, 4, size)?;
-        let owner = RuntimeOwner {
-            plan: Rc::new(plan),
-            nodes: OwnerNodes::Local(storage),
-            data,
-        };
+        let owner = RuntimeOwner { plan: Rc::new(plan), nodes: OwnerNodes::Local(storage), data };
         self.owner_states.insert(data, owner.clone());
         self.defers
             .last_mut()
             .expect("active owner scope")
-            .push(DeferredEntry {
-                action: DeferAction::OwnerCleanup(owner),
-                flag: None,
-            });
+            .push(DeferredEntry { action: DeferAction::OwnerCleanup(owner), flag: None });
         Ok(true)
     }
 
@@ -278,8 +253,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .current_fn
             .ok_or_else(|| CodegenError::new("owning temporary outside a function"))?;
         let flag = self.create_entry_drop_flag(function, &format!("{}.built", identifier.name))?;
-        self.builder
-            .build_store(flag, self.context.bool_type().const_int(1, false))?;
+        self.builder.build_store(flag, self.context.bool_type().const_int(1, false))?;
         if let Some(entry) = self.defers.last_mut().and_then(|scope| scope.last_mut()) {
             entry.flag = Some(flag);
         }
@@ -297,11 +271,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let index = index as i64;
                 [
                     node.parent.map_or(0, |parent| parent as i64 - index),
-                    if node.child_count == 0 {
-                        0
-                    } else {
-                        node.first_child as i64 - index
-                    },
+                    if node.child_count == 0 { 0 } else { node.first_child as i64 - index },
                     i64::from(node.child_count),
                     match node.initial_state {
                         InitState::Initialized => INIT as i64,
@@ -313,11 +283,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .collect();
         let mut hasher = rustc_hash::FxHasher::default();
         fields.hash(&mut hasher);
-        let name = format!(
-            "__silver_owner_template.{}.{:016x}",
-            fields.len(),
-            hasher.finish()
-        );
+        let name = format!("__silver_owner_template.{}.{:016x}", fields.len(), hasher.finish());
         if let Some(global) = self.module.get_global(&name) {
             return global.as_pointer_value();
         }
@@ -335,9 +301,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ])
             })
             .collect();
-        let global = self
-            .module
-            .add_global(node_type.array_type(nodes.len() as u32), None, &name);
+        let global = self.module.add_global(node_type.array_type(nodes.len() as u32), None, &name);
         global.set_initializer(&node_type.const_array(&nodes));
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
@@ -360,16 +324,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .ownership
             .owner_layout(
                 function,
-                OwnerLocalId {
-                    declaration: span.into(),
-                    name: "<borrowed>".into(),
-                },
+                OwnerLocalId { declaration: span.into(), name: "<borrowed>".into() },
                 ty,
                 false,
             )
             .map_err(|e| CodegenError::with_span(plan_message(e), span))?;
-        plan.validate()
-            .map_err(|e| CodegenError::with_span(plan_message(e), span))?;
+        plan.validate().map_err(|e| CodegenError::with_span(plan_message(e), span))?;
         let mut nodes = vec![state];
         for node in plan.nodes.iter().skip(1) {
             let parent = node.parent.expect("validated borrowed node");
@@ -379,11 +339,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.context.i64_type().const_int(offset as u64, false),
             )?);
         }
-        Ok(RuntimeOwner {
-            plan: Rc::new(plan),
-            nodes: OwnerNodes::Borrowed(nodes),
-            data,
-        })
+        Ok(RuntimeOwner { plan: Rc::new(plan), nodes: OwnerNodes::Borrowed(nodes), data })
     }
 
     pub(crate) fn emit_borrowed_cleanup(
@@ -402,15 +358,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let function = self
             .current_fn
             .ok_or_else(|| CodegenError::new("borrowed cleanup outside a function"))?;
-        let foreign = self
-            .context
-            .append_basic_block(function, "borrowed.initialized.drop");
-        let tracked = self
-            .context
-            .append_basic_block(function, "borrowed.tracked.drop");
-        let done = self
-            .context
-            .append_basic_block(function, "borrowed.drop.done");
+        let foreign = self.context.append_basic_block(function, "borrowed.initialized.drop");
+        let tracked = self.context.append_basic_block(function, "borrowed.tracked.drop");
+        let done = self.context.append_basic_block(function, "borrowed.drop.done");
         self.branch_if_external(state, foreign, tracked, "borrowed.initialized")?;
         self.builder.position_at_end(foreign);
         self.emit_drop_glue_at_pointer(ty, data)?;
@@ -433,10 +383,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Whether `identifier` is a `*self` or `&mut` binding that move analysis
     /// marked for local runtime owner tracking.
     pub(crate) fn is_tracked_borrow(&self, identifier: &ast::Identifier) -> bool {
-        let id = OwnerLocalId {
-            declaration: identifier.span.into(),
-            name: identifier.name.clone(),
-        };
+        let id =
+            OwnerLocalId { declaration: identifier.span.into(), name: identifier.name.clone() };
         self.owner_function
             .as_ref()
             .and_then(|fn_id| self.ownership.functions.get(fn_id))
@@ -452,9 +400,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<(PointerValue<'ctx>, u64)> {
         let node_type = self.owner_node_type();
         let storage_type = node_type.array_type(plan.nodes.len() as u32);
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("owner storage outside a function"))?;
+        let function =
+            self.current_fn.ok_or_else(|| CodegenError::new("owner storage outside a function"))?;
         let storage = self.create_entry_alloca(
             function,
             &format!("{name}.borrowed.owner"),
@@ -462,10 +409,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         )?;
         let layout = self.module.get_data_layout();
         let target_data = inkwell::targets::TargetData::create(
-            layout
-                .as_str()
-                .to_str()
-                .map_err(|e| CodegenError::new(e.to_string()))?,
+            layout.as_str().to_str().map_err(|e| CodegenError::new(e.to_string()))?,
         );
         let size = target_data.get_abi_size(&storage_type);
         self.local_borrowed_owners.push((storage, size));
@@ -491,10 +435,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .owner_function
             .as_ref()
             .ok_or_else(|| CodegenError::new("self owner outside a function"))?;
-        let id = OwnerLocalId {
-            declaration: identifier.span.into(),
-            name: identifier.name.clone(),
-        };
+        let id =
+            OwnerLocalId { declaration: identifier.span.into(), name: identifier.name.clone() };
         let mut plan = self
             .ownership
             .owner_layout(function_id, id, inner_ty, true)
@@ -506,8 +448,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 InitState::Uninitialized
             };
         }
-        plan.validate()
-            .map_err(|e| CodegenError::new(plan_message(e)))?;
+        plan.validate().map_err(|e| CodegenError::new(plan_message(e)))?;
         let (storage, size) = self.alloc_local_owner_tree(&identifier.name, &plan)?;
         let template = self.owner_template(&plan);
         self.build_memcpy(storage, 4, template, 4, size)?;
@@ -528,10 +469,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         name: &str,
         span: crate::lexer::Span,
         existing_storage: Option<(PointerValue<'ctx>, u64)>,
-    ) -> CodegenResult<(
-        inkwell::values::BasicValueEnum<'ctx>,
-        Option<(PointerValue<'ctx>, u64)>,
-    )> {
+    ) -> CodegenResult<(inkwell::values::BasicValueEnum<'ctx>, Option<(PointerValue<'ctx>, u64)>)>
+    {
         if !self.type_needs_drop_glue(inner_ty, &mut Vec::new())? {
             return Ok((ref_val, existing_storage));
         }
@@ -539,16 +478,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .owner_function
             .as_ref()
             .ok_or_else(|| CodegenError::new("borrowed reference outside a function"))?;
-        let id = OwnerLocalId {
-            declaration: span.into(),
-            name: format!("{name}.ref"),
-        };
+        let id = OwnerLocalId { declaration: span.into(), name: format!("{name}.ref") };
         let plan = self
             .ownership
             .owner_layout(function_id, id, inner_ty, true)
             .map_err(|e| CodegenError::with_span(plan_message(e), span))?;
-        plan.validate()
-            .map_err(|e| CodegenError::new(plan_message(e)))?;
+        plan.validate().map_err(|e| CodegenError::new(plan_message(e)))?;
         let (storage, size) = match existing_storage {
             Some(existing) => existing,
             None => self.alloc_local_owner_tree(name, &plan)?,
@@ -572,9 +507,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.build_unconditional_branch(done)?;
 
         self.builder.position_at_end(done);
-        let phi = self
-            .builder
-            .build_phi(self.context.ptr_type(AddressSpace::default()), "ref.state")?;
+        let phi =
+            self.builder.build_phi(self.context.ptr_type(AddressSpace::default()), "ref.state")?;
         phi.add_incoming(&[(&storage, external), (&orig_state, tracked)]);
         let effective = phi.as_basic_value().into_pointer_value();
         let rebuilt = self.build_reference(data, effective)?;
@@ -593,9 +527,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Reference(_) => true,
-            ast::TypeKind::Tuple(items) => items
-                .iter()
-                .any(|item| self.type_may_contain_reference_inner(item, visited)),
+            ast::TypeKind::Tuple(items) => {
+                items.iter().any(|item| self.type_may_contain_reference_inner(item, visited))
+            }
             ast::TypeKind::Array(array) => {
                 self.type_may_contain_reference_inner(&array.element_type, visited)
             }
@@ -605,9 +539,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return false;
                 }
                 if let Some(fields) = self.struct_fields.get(&key) {
-                    fields
-                        .iter()
-                        .any(|(_, field_ty)| self.type_may_contain_reference_inner(field_ty, visited))
+                    fields.iter().any(|(_, field_ty)| {
+                        self.type_may_contain_reference_inner(field_ty, visited)
+                    })
                 } else {
                     named
                         .generics
@@ -673,9 +607,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Array(array) if value.is_array_value() => {
                 let mut current = value.into_array_value();
                 for index in 0..array.size {
-                    let elem = self
-                        .builder
-                        .build_extract_value(current, index as u32, "sanitize.arr")?;
+                    let elem =
+                        self.builder.build_extract_value(current, index as u32, "sanitize.arr")?;
                     let clean = self.sanitize_escaping_value(elem, &array.element_type, span)?;
                     current = self
                         .builder
@@ -738,12 +671,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let function = self
             .current_fn
             .ok_or_else(|| CodegenError::new("borrowed initialization outside a function"))?;
-        let tracked = self
-            .context
-            .append_basic_block(function, "borrowed.initialize");
-        let done = self
-            .context
-            .append_basic_block(function, "borrowed.initialized");
+        let tracked = self.context.append_basic_block(function, "borrowed.initialize");
+        let done = self.context.append_basic_block(function, "borrowed.initialized");
         self.branch_if_external(state, done, tracked, "borrowed.external")?;
         self.builder.position_at_end(tracked);
         self.emit_owner_transition(state, true)?;
@@ -768,15 +697,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 span,
             ));
         }
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("borrowed move outside a function"))?;
-        let invalid = self
-            .context
-            .append_basic_block(function, "borrowed.move.untracked");
-        let tracked = self
-            .context
-            .append_basic_block(function, "borrowed.move.tracked");
+        let function =
+            self.current_fn.ok_or_else(|| CodegenError::new("borrowed move outside a function"))?;
+        let invalid = self.context.append_basic_block(function, "borrowed.move.untracked");
+        let tracked = self.context.append_basic_block(function, "borrowed.move.tracked");
         self.branch_if_external(state, invalid, tracked, "borrowed.move.external")?;
         self.builder.position_at_end(invalid);
         // A thin foreign/container reference cannot leave its pointee partial.
@@ -884,8 +808,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.context.ptr_type(AddressSpace::default()).into(),
         )?;
         self.builder.build_store(slot, state)?;
-        self.indexed_owner_states
-            .insert((expression.span.into(), function), (slot, place.ty));
+        self.indexed_owner_states.insert((expression.span.into(), function), (slot, place.ty));
         Ok(Some(value))
     }
 
@@ -898,10 +821,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(function) = self.current_fn else {
             return Ok(false);
         };
-        let Some((slot, ty)) = self
-            .indexed_owner_states
-            .get(&(expression.span.into(), function))
-            .cloned()
+        let Some((slot, ty)) =
+            self.indexed_owner_states.get(&(expression.span.into(), function)).cloned()
         else {
             return Ok(false);
         };
@@ -1014,10 +935,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // A moved name's drop flags clear here too, so a reinitialization
         // later in the same expression stays owned.
         if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
-            if let Some(flag) = self
-                .lookup_variable(&ident.name)
-                .and_then(|var| var.drop_flag)
-            {
+            if let Some(flag) = self.lookup_variable(&ident.name).and_then(|var| var.drop_flag) {
                 self.builder
                     .build_store(flag, self.context.bool_type().const_int(0, false))
                     .map_err(|e| {
@@ -1033,14 +951,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Whether the move checker recorded `expression` as moving its value.
     pub(crate) fn records_move(&self, expression: &ast::Expression) -> bool {
-        self.owner_function
-            .as_ref()
-            .and_then(|id| self.ownership.functions.get(id))
-            .is_some_and(|f| {
+        self.owner_function.as_ref().and_then(|id| self.ownership.functions.get(id)).is_some_and(
+            |f| {
                 f.transitions.iter().any(|t| {
                     t.site == expression.span.into() && t.state == InitState::Uninitialized
                 })
-            })
+            },
+        )
     }
 
     pub(crate) fn transition_owner_path(
@@ -1055,10 +972,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(owner) = self.owner_states.get(&var.ptr).cloned() else {
             return Ok(false);
         };
-        let node = owner
-            .plan
-            .node_for_path(path)
-            .map_err(|e| CodegenError::new(plan_message(e)))?;
+        let node =
+            owner.plan.node_for_path(path).map_err(|e| CodegenError::new(plan_message(e)))?;
         let Some(node) = node else {
             return Ok(false);
         };
@@ -1074,12 +989,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         initialized: bool,
     ) -> CodegenResult<()> {
         let helper = self.owner_helper(TRANSITION_HELPER)?;
-        let state = self
-            .context
-            .i8_type()
-            .const_int(if initialized { INIT } else { UNINIT }, false);
-        self.builder
-            .build_call(helper, &[node.into(), state.into()], "")?;
+        let state =
+            self.context.i8_type().const_int(if initialized { INIT } else { UNINIT }, false);
+        self.builder.build_call(helper, &[node.into(), state.into()], "")?;
         Ok(())
     }
 
@@ -1129,8 +1041,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let left = if plan.child_count == 0 { UNINIT } else { PARTIAL };
         let state = self.owner_state_ptr(owner, node)?;
-        self.builder
-            .build_store(state, self.context.i8_type().const_int(left, false))?;
+        self.builder.build_store(state, self.context.i8_type().const_int(left, false))?;
         self.emit_owner_cleanup(owner, node)
     }
 
@@ -1148,15 +1059,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             return Ok(());
         }
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("borrowed drop outside a function"))?;
-        let tracked = self
-            .context
-            .append_basic_block(function, "borrowed.dropped");
-        let done = self
-            .context
-            .append_basic_block(function, "borrowed.dropped.done");
+        let function =
+            self.current_fn.ok_or_else(|| CodegenError::new("borrowed drop outside a function"))?;
+        let tracked = self.context.append_basic_block(function, "borrowed.dropped");
+        let done = self.context.append_basic_block(function, "borrowed.dropped.done");
         self.branch_if_external(state, done, tracked, "borrowed.dropped.external")?;
         self.builder.position_at_end(tracked);
         let owner = self.borrowed_owner(data, ty, state, span)?;
@@ -1177,9 +1083,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !self.type_needs_drop_glue(&plan.ty, &mut Vec::new())? {
             return Ok(());
         }
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("owner cleanup outside function"))?;
+        let function =
+            self.current_fn.ok_or_else(|| CodegenError::new("owner cleanup outside function"))?;
         let state_ptr = self.owner_state_ptr(owner, node)?;
         let state = self
             .builder
@@ -1226,8 +1131,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.emit_owner_cleanup_at(owner, child, child_value)?;
             }
         }
-        self.builder
-            .build_store(state_ptr, self.context.i8_type().const_zero())?;
+        self.builder.build_store(state_ptr, self.context.i8_type().const_zero())?;
         self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         Ok(())
@@ -1241,18 +1145,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let i8_type = self.context.i8_type();
         let fn_type = match name {
-            SET_HELPER | TRANSITION_HELPER => self
-                .context
-                .void_type()
-                .fn_type(&[pointer.into(), i8_type.into()], false),
+            SET_HELPER | TRANSITION_HELPER => {
+                self.context.void_type().fn_type(&[pointer.into(), i8_type.into()], false)
+            }
             PROJECT_HELPER => {
                 pointer.fn_type(&[pointer.into(), self.context.i64_type().into()], false)
             }
             _ => return Err(CodegenError::new(format!("unknown owner helper `{name}`"))),
         };
-        let function = self
-            .module
-            .add_function(name, fn_type, Some(Linkage::Internal));
+        let function = self.module.add_function(name, fn_type, Some(Linkage::Internal));
         for attribute in ["nounwind", "nofree", "nosync"] {
             function.add_attribute(AttributeLoc::Function, self.enum_attribute(attribute));
         }
@@ -1280,14 +1181,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         field: u32,
         name: &str,
     ) -> CodegenResult<IntValue<'ctx>> {
-        let ty = if field == NODE_STATE {
-            self.context.i8_type()
-        } else {
-            self.context.i32_type()
-        };
-        let pointer = self
-            .builder
-            .build_struct_gep(self.owner_node_type(), node, field, name)?;
+        let ty = if field == NODE_STATE { self.context.i8_type() } else { self.context.i32_type() };
+        let pointer = self.builder.build_struct_gep(self.owner_node_type(), node, field, name)?;
         Ok(self.builder.build_load(ty, pointer, name)?.into_int_value())
     }
 
@@ -1299,11 +1194,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         name: &str,
     ) -> CodegenResult<PointerValue<'ctx>> {
         let offset =
-            self.builder
-                .build_int_s_extend_or_bit_cast(offset, self.context.i64_type(), name)?;
+            self.builder.build_int_s_extend_or_bit_cast(offset, self.context.i64_type(), name)?;
         Ok(unsafe {
-            self.builder
-                .build_in_bounds_gep(self.owner_node_type(), node, &[offset], name)?
+            self.builder.build_in_bounds_gep(self.owner_node_type(), node, &[offset], name)?
         })
     }
 
@@ -1314,19 +1207,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let children = self.context.append_basic_block(function, "children");
         let child = self.context.append_basic_block(function, "child");
         let done = self.context.append_basic_block(function, "done");
-        let node = function
-            .get_nth_param(0)
-            .expect("set node")
-            .into_pointer_value();
-        let state = function
-            .get_nth_param(1)
-            .expect("set state")
-            .into_int_value();
+        let node = function.get_nth_param(0).expect("set node").into_pointer_value();
+        let state = function.get_nth_param(1).expect("set state").into_int_value();
 
         self.builder.position_at_end(entry);
         let state_ptr =
-            self.builder
-                .build_struct_gep(self.owner_node_type(), node, NODE_STATE, "state.ptr")?;
+            self.builder.build_struct_gep(self.owner_node_type(), node, NODE_STATE, "state.ptr")?;
         self.builder.build_store(state_ptr, state)?;
         let count = self.load_node_field(node, NODE_CHILD_COUNT, "count")?;
         let has_children = self.builder.build_int_compare(
@@ -1335,8 +1221,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             i32_type.const_zero(),
             "has.children",
         )?;
-        self.builder
-            .build_conditional_branch(has_children, children, done)?;
+        self.builder.build_conditional_branch(has_children, children, done)?;
 
         self.builder.position_at_end(children);
         let first = self.load_node_field(node, NODE_FIRST_CHILD, "first")?;
@@ -1347,14 +1232,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let index = self.builder.build_phi(i32_type, "index")?;
         let index_value = index.as_basic_value().into_int_value();
         let target = self.offset_node(base, index_value, "target")?;
-        self.builder
-            .build_call(function, &[target.into(), state.into()], "")?;
-        let next = self
-            .builder
-            .build_int_add(index_value, i32_type.const_int(1, false), "next")?;
-        let more = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, next, count, "more")?;
+        self.builder.build_call(function, &[target.into(), state.into()], "")?;
+        let next = self.builder.build_int_add(index_value, i32_type.const_int(1, false), "next")?;
+        let more = self.builder.build_int_compare(IntPredicate::ULT, next, count, "more")?;
         self.builder.build_conditional_branch(more, child, done)?;
         index.add_incoming(&[(&i32_type.const_zero(), children), (&next, child)]);
 
@@ -1382,18 +1262,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let inspect = self.context.append_basic_block(function, "inspect");
         let update = self.context.append_basic_block(function, "update");
         let done = self.context.append_basic_block(function, "done");
-        let node = function
-            .get_nth_param(0)
-            .expect("transition node")
-            .into_pointer_value();
-        let state = function
-            .get_nth_param(1)
-            .expect("transition state")
-            .into_int_value();
+        let node = function.get_nth_param(0).expect("transition node").into_pointer_value();
+        let state = function.get_nth_param(1).expect("transition state").into_int_value();
 
         self.builder.position_at_end(entry);
-        self.builder
-            .build_call(set, &[node.into(), state.into()], "")?;
+        self.builder.build_call(set, &[node.into(), state.into()], "")?;
         self.builder.build_unconditional_branch(ascend)?;
 
         self.builder.position_at_end(ascend);
@@ -1406,8 +1279,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             i32_type.const_zero(),
             "has.parent",
         )?;
-        self.builder
-            .build_conditional_branch(has_parent, parent_block, done)?;
+        self.builder.build_conditional_branch(has_parent, parent_block, done)?;
 
         self.builder.position_at_end(parent_block);
         let parent = self.offset_node(current_value, parent_offset, "parent")?;
@@ -1423,11 +1295,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let index_value = index.as_basic_value().into_int_value();
         let all_value = all.as_basic_value().into_int_value();
         let any_value = any.as_basic_value().into_int_value();
-        let more = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, index_value, count, "more")?;
-        self.builder
-            .build_conditional_branch(more, inspect, update)?;
+        let more = self.builder.build_int_compare(IntPredicate::ULT, index_value, count, "more")?;
+        self.builder.build_conditional_branch(more, inspect, update)?;
 
         self.builder.position_at_end(inspect);
         let child = self.offset_node(base, index_value, "child")?;
@@ -1447,21 +1316,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let next_all = self.builder.build_and(all_value, live, "next.all")?;
         let next_any = self.builder.build_or(any_value, present, "next.any")?;
         let next_index =
-            self.builder
-                .build_int_add(index_value, i32_type.const_int(1, false), "next.index")?;
+            self.builder.build_int_add(index_value, i32_type.const_int(1, false), "next.index")?;
         self.builder.build_unconditional_branch(scan)?;
-        index.add_incoming(&[
-            (&i32_type.const_zero(), parent_block),
-            (&next_index, inspect),
-        ]);
-        all.add_incoming(&[
-            (&bool_type.const_int(1, false), parent_block),
-            (&next_all, inspect),
-        ]);
-        any.add_incoming(&[
-            (&bool_type.const_zero(), parent_block),
-            (&next_any, inspect),
-        ]);
+        index.add_incoming(&[(&i32_type.const_zero(), parent_block), (&next_index, inspect)]);
+        all.add_incoming(&[(&bool_type.const_int(1, false), parent_block), (&next_all, inspect)]);
+        any.add_incoming(&[(&bool_type.const_zero(), parent_block), (&next_any, inspect)]);
 
         self.builder.position_at_end(update);
         let partial = self
@@ -1500,14 +1359,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let entry = self.context.append_basic_block(function, "entry");
         let tracked = self.context.append_basic_block(function, "tracked");
         let external = self.context.append_basic_block(function, "external");
-        let state = function
-            .get_nth_param(0)
-            .expect("project state")
-            .into_pointer_value();
-        let index = function
-            .get_nth_param(1)
-            .expect("project index")
-            .into_int_value();
+        let state = function.get_nth_param(0).expect("project state").into_pointer_value();
+        let index = function.get_nth_param(1).expect("project index").into_int_value();
 
         self.builder.position_at_end(entry);
         self.branch_if_external(state, external, tracked, "initialized")?;

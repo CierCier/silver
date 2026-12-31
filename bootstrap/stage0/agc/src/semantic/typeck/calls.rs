@@ -31,11 +31,14 @@ impl TypeChecker {
         // the normal overload path, and the result is a Task<ret>.
         let call = match inner.kind.as_ref() {
             ast::ExpressionKind::Call { function, arguments } => match function.kind.as_ref() {
-                ast::ExpressionKind::Identifier(ident) => Some((function, ident, Vec::new(), arguments)),
+                ast::ExpressionKind::Identifier(ident) => {
+                    Some((function, ident, Vec::new(), arguments))
+                }
                 // `launch worker<i64>(...)`
                 ast::ExpressionKind::TypeName(ty) => match ty.kind.as_ref() {
                     ast::TypeKind::Named(named) if named.path.len() == 1 => {
-                        let explicit = named.generics.iter().flatten().map(Type::from_ast).collect();
+                        let explicit =
+                            named.generics.iter().flatten().map(Type::from_ast).collect();
                         Some((function, &named.path[0], explicit, arguments))
                     }
                     _ => None,
@@ -51,8 +54,14 @@ impl TypeChecker {
             );
             return Type::Unknown;
         };
-        let (call_ty, arg_types) =
-            self.resolve_overload_with_explicit(function, ident, &explicit_types, None, arguments, inner.span);
+        let (call_ty, arg_types) = self.resolve_overload_with_explicit(
+            function,
+            ident,
+            &explicit_types,
+            None,
+            arguments,
+            inner.span,
+        );
         // The structural Send gate runs on every argument: launch MOVES its
         // args into the child thread, so shared-ownership (Rc), GC-handle and
         // raw-pointer types are rejected. A reference passed to a reference
@@ -72,7 +81,8 @@ impl TypeChecker {
             let crossing_ty = match arg_ty {
                 Type::Reference { inner, .. } if borrows => inner.as_ref(),
                 Type::Pointer { inner, .. }
-                    if borrows && matches!(arg.kind.as_ref(), ast::ExpressionKind::Reference { .. }) =>
+                    if borrows
+                        && matches!(arg.kind.as_ref(), ast::ExpressionKind::Reference { .. }) =>
                 {
                     // `&r` of a reference `r` passes `r` itself, as overload
                     // resolution adapts it.
@@ -85,7 +95,10 @@ impl TypeChecker {
             };
             if let Err(reason) = self.check_send(crossing_ty) {
                 let passed = if borrows { format!("&{crossing_ty}") } else { arg_ty.to_string() };
-                self.error(format!("launch argument of type {passed} is not Send: {reason}"), arg.span);
+                self.error(
+                    format!("launch argument of type {passed} is not Send: {reason}"),
+                    arg.span,
+                );
             }
         }
         // The launched call is checked by overload resolution, not check_expr,
@@ -107,14 +120,21 @@ impl TypeChecker {
         if let Some(result) = self.check_numeric_cast(expr, function, arguments, None) {
             return result;
         }
-        let checked_callee = (!matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(_)))
-            .then(|| self.check_expr(function, None));
-        if let Some(result) = self.check_lambda_call(function, arguments, expr.span, checked_callee.as_ref()) {
+        let checked_callee =
+            (!matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(_)))
+                .then(|| self.check_expr(function, None));
+        if let Some(result) =
+            self.check_lambda_call(function, arguments, expr.span, checked_callee.as_ref())
+        {
             return result;
         }
         match function.kind.as_ref() {
-            ast::ExpressionKind::Identifier(ident) => self.check_named_call(expr, function, ident, arguments, expected),
-            ast::ExpressionKind::TypeName(ty) => self.check_generic_call(expr, function, ty, arguments),
+            ast::ExpressionKind::Identifier(ident) => {
+                self.check_named_call(expr, function, ident, arguments, expected)
+            }
+            ast::ExpressionKind::TypeName(ty) => {
+                self.check_generic_call(expr, function, ty, arguments)
+            }
             _ => {
                 let fn_ty = checked_callee.unwrap_or_else(|| self.check_expr(function, None));
                 self.check_value_call(expr, fn_ty, arguments)
@@ -134,19 +154,32 @@ impl TypeChecker {
         // `Optional<i32> x = Some(42);` / `Result<i32,str> r = Ok(7);`.
         if !self.functions.contains_key(&ident.name) {
             let arguments: Vec<&ast::Expression> = arguments.iter().collect();
-            if let Some(bare) = self.check_bare_enum_constructor(&ident.name, &arguments, expected, &expr.span) {
+            if let Some(bare) =
+                self.check_bare_enum_constructor(&ident.name, &arguments, expected, &expr.span)
+            {
                 return bare;
             }
         }
         // Atomic intrinsics (`__atomic_*`) are recognized by name; they never
         // live in the symbol table.
-        if let Some(result) = self.try_resolve_atomic_intrinsic(function, &ident.name, arguments, expr.span) {
+        if let Some(result) =
+            self.try_resolve_atomic_intrinsic(function, &ident.name, arguments, expr.span)
+        {
             return result;
         }
         // A local or parameter shadows a global function of the same name for
         // its whole scope.
         if self.functions.contains_key(&ident.name) && !self.is_local_binding(&ident.name) {
-            return self.resolve_overload_with_explicit(function, ident, &[], expected, arguments, expr.span).0;
+            return self
+                .resolve_overload_with_explicit(
+                    function,
+                    ident,
+                    &[],
+                    expected,
+                    arguments,
+                    expr.span,
+                )
+                .0;
         }
         // The callee may be a fn pointer variable, or a callable-bound
         // parameter called through its bound (`f(x)` with `F{U(T)}`, #217).
@@ -204,14 +237,19 @@ impl TypeChecker {
         *return_type.clone()
     }
 
-    fn check_indirect_arguments(&mut self, arguments: &[ast::Expression], params: &[Type]) -> Vec<Type> {
+    fn check_indirect_arguments(
+        &mut self,
+        arguments: &[ast::Expression],
+        params: &[Type],
+    ) -> Vec<Type> {
         arguments
             .iter()
             .enumerate()
             .map(|(index, arg)| {
                 if matches!(
                     arg.kind.as_ref(),
-                    ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Literal(ast::Literal::Null)
+                    ast::ExpressionKind::Lambda { .. }
+                        | ast::ExpressionKind::Literal(ast::Literal::Null)
                 ) {
                     self.check_expr(arg, params.get(index))
                 } else if Self::needs_expected_type(arg) {
@@ -235,9 +273,12 @@ impl TypeChecker {
         let problem = match ty.kind.as_ref() {
             ast::TypeKind::Named(named) => match named.path.as_slice() {
                 [ident] if self.functions.contains_key(&ident.name) => {
-                    let explicit: Vec<Type> = named.generics.iter().flatten().map(Type::from_ast).collect();
+                    let explicit: Vec<Type> =
+                        named.generics.iter().flatten().map(Type::from_ast).collect();
                     return self
-                        .resolve_overload_with_explicit(function, ident, &explicit, None, arguments, expr.span)
+                        .resolve_overload_with_explicit(
+                            function, ident, &explicit, None, arguments, expr.span,
+                        )
                         .0;
                 }
                 [ident] if ident.name == "Ptr" => {
@@ -245,7 +286,8 @@ impl TypeChecker {
                     msg::ptr_arity(count)
                 }
                 [ident] => msg::type_not_callable(&ident.name),
-                _ => "cannot call a namespaced type path; calls must use a single function name".into(),
+                _ => "cannot call a namespaced type path; calls must use a single function name"
+                    .into(),
             },
             _ => msg::TYPE_EXPRESSION_NOT_CALLABLE.into(),
         };
@@ -261,7 +303,12 @@ impl TypeChecker {
     }
 
     /// A call of a computed function value.
-    fn check_value_call(&mut self, expr: &ast::Expression, fn_ty: Type, arguments: &[ast::Expression]) -> Type {
+    fn check_value_call(
+        &mut self,
+        expr: &ast::Expression,
+        fn_ty: Type,
+        arguments: &[ast::Expression],
+    ) -> Type {
         // A callable-bound parameter is called through its bound
         // (`(self.f)(x)` with `F{U(T)}`, #217).
         let fn_ty = self.callable_bound_of(&fn_ty).unwrap_or(fn_ty);
@@ -276,7 +323,10 @@ impl TypeChecker {
             let literal_ok = Self::literal_integer_value(&arguments[i]).is_some_and(|value| {
                 matches!(param_ty, Type::Primitive(prim) if Self::integer_value_fits(value, prim))
             });
-            if !literal_ok && !self.is_assignable(param_ty, arg_ty) && !self.is_implicitly_castable(arg_ty, param_ty) {
+            if !literal_ok
+                && !self.is_assignable(param_ty, arg_ty)
+                && !self.is_implicitly_castable(arg_ty, param_ty)
+            {
                 self.error(
                     format!("mismatched argument type for parameter {}: expected {param_ty}, got {arg_ty}", i + 1),
                     arguments[i].span,
@@ -284,7 +334,10 @@ impl TypeChecker {
             }
         }
         if arguments.len() != params.len() {
-            self.error(format!("expected {} arguments, got {}", params.len(), arguments.len()), expr.span);
+            self.error(
+                format!("expected {} arguments, got {}", params.len(), arguments.len()),
+                expr.span,
+            );
         }
         *return_type.clone()
     }
@@ -326,7 +379,8 @@ impl TypeChecker {
         };
         let receiver_ty = match receiver.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident)
-                if style == MethodCallStyle::Static && self.current_type_params.contains(&ident.name) =>
+                if style == MethodCallStyle::Static
+                    && self.current_type_params.contains(&ident.name) =>
             {
                 Type::Named { path: vec![ident.name.clone()], generics: Vec::new() }
             }
@@ -368,13 +422,29 @@ impl TypeChecker {
             && let Some(variant) = enum_def.variants.get(&method.name)
         {
             let (type_params, payload) = (enum_def.type_params.clone(), variant.payload.clone());
-            return self.check_variant_call(expr, &receiver_ty, method, type_params, &payload, arguments, expected);
+            return self.check_variant_call(
+                expr,
+                &receiver_ty,
+                method,
+                type_params,
+                &payload,
+                arguments,
+                expected,
+            );
         }
         if self.is_unaligned_sequence(receiver, &receiver_ty) {
             self.error(msg::packed_field_method(&method.name, &receiver_ty), expr.span);
             return Type::Unknown;
         }
-        self.resolve_method_overload(&receiver_ty, method, arguments, style, expected, chain.as_ref(), MethodSite::of(expr, expr.span))
+        self.resolve_method_overload(
+            &receiver_ty,
+            method,
+            arguments,
+            style,
+            expected,
+            chain.as_ref(),
+            MethodSite::of(expr, expr.span),
+        )
     }
 
     /// `Enum.Variant(...)`.
@@ -404,12 +474,13 @@ impl TypeChecker {
                 arg_mapping.insert(param.clone(), argument.clone());
             }
         }
-        let expected_types: Vec<Type> = payload
-            .iter()
-            .map(|ty| Type::from_ast(ty).substitute(&arg_mapping))
-            .collect();
+        let expected_types: Vec<Type> =
+            payload.iter().map(|ty| Type::from_ast(ty).substitute(&arg_mapping)).collect();
         if arguments.len() != payload.len() {
-            self.error(msg::variant_arg_count_mismatch(&variant.name, payload.len(), arguments.len()), expr.span);
+            self.error(
+                msg::variant_arg_count_mismatch(&variant.name, payload.len(), arguments.len()),
+                expr.span,
+            );
             return enum_ty.clone();
         }
         let mut arg_types = Vec::with_capacity(arguments.len());
@@ -428,10 +499,9 @@ impl TypeChecker {
         // the argument types so the result is `Optional<i32>` rather than bare
         // `Optional`.
         let mut mapping = HashMap::default();
-        let inferred = expected_types
-            .iter()
-            .zip(&arg_types)
-            .all(|(declared, found)| self.infer_type_params(declared, found, &type_params, &mut mapping));
+        let inferred = expected_types.iter().zip(&arg_types).all(|(declared, found)| {
+            self.infer_type_params(declared, found, &type_params, &mut mapping)
+        });
         if !inferred {
             return enum_ty.clone();
         }
@@ -450,10 +520,10 @@ impl TypeChecker {
         let generics: Vec<Type> = type_params
             .iter()
             .map(|param| {
-                mapping
-                    .get(param)
-                    .cloned()
-                    .unwrap_or_else(|| Type::Named { path: vec![param.clone()], generics: Vec::new() })
+                mapping.get(param).cloned().unwrap_or_else(|| Type::Named {
+                    path: vec![param.clone()],
+                    generics: Vec::new(),
+                })
             })
             .collect();
         // Written out for code generation, which lays the payload out by
@@ -468,7 +538,8 @@ impl TypeChecker {
     /// The move checker asks for the `move` of every other place.
     fn check_payload_moved(&mut self, arg: &ast::Expression, arg_ty: &Type) {
         // A lock block's value is `(*__lock_N__name)`.
-        if let ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } = arg.kind.as_ref()
+        if let ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } =
+            arg.kind.as_ref()
             && let ast::ExpressionKind::Identifier(pointer) = operand.kind.as_ref()
             && let Some(name) = crate::sync_sugar::locked_name(&pointer.name)
             && self.type_has_drop_impl(&arg_ty.to_ast())
@@ -512,11 +583,12 @@ impl TypeChecker {
 
         // Integer literals (e.g. the ordering constant) are accepted when
         // they fit the expected width.
-        let arg_types: Vec<Type> = arguments
-            .iter()
-            .map(|arg| self.check_expr_with_literal_naturals(arg))
-            .collect();
-        set_expression_type(callee, Type::Function { params: params.clone(), return_type: Box::new(result.clone()) });
+        let arg_types: Vec<Type> =
+            arguments.iter().map(|arg| self.check_expr_with_literal_naturals(arg)).collect();
+        set_expression_type(
+            callee,
+            Type::Function { params: params.clone(), return_type: Box::new(result.clone()) },
+        );
         record_contextual_literal_types(arguments, &params, None);
         if arguments.len() != params.len() {
             self.error(
@@ -547,7 +619,9 @@ impl TypeChecker {
                 && !self.is_implicitly_castable(arg_ty, param_ty)
             {
                 self.error(
-                    format!("atomic intrinsic '{name}' parameter {i}: expected {param_ty}, got {arg_ty}"),
+                    format!(
+                        "atomic intrinsic '{name}' parameter {i}: expected {param_ty}, got {arg_ty}"
+                    ),
                     arguments[i].span,
                 );
             }
@@ -577,12 +651,7 @@ impl TypeChecker {
                 if !self.bound_trait_sigs.contains_key(&segment.name) {
                     return None;
                 }
-                let args = named
-                    .generics
-                    .iter()
-                    .flatten()
-                    .map(Type::from_ast)
-                    .collect();
+                let args = named.generics.iter().flatten().map(Type::from_ast).collect();
                 Some((segment.name.clone(), args))
             }
             _ => None,

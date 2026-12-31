@@ -65,6 +65,7 @@ NO_CI = [
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
     "LICENSE",
+    "rustfmt.toml",
     "scripts/bench_compile.py",
     "scripts/benchmark_lsp.py",
     "scripts/benchmark_lsp_edits.py",

@@ -51,10 +51,12 @@ use crate::types::Type;
 
 pub use flows::Flow;
 use flows::{Path, Step, writes_argument};
-use index::{Callable, Field, Imported, Index, Kept, Source, closure_name, holds_task, owns_storage};
+use index::{
+    Callable, Field, Imported, Index, Kept, Source, closure_name, holds_task, owns_storage,
+};
 use state::{
-    CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, Root, Roots, SlotId, State, add_root, add_roots,
-    is_marker,
+    CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, Root, Roots, SlotId, State,
+    add_root, add_roots, is_marker,
 };
 
 /// A use of a borrow, or of what it borrows, that the borrow rules forbid.
@@ -96,24 +98,46 @@ pub fn check_program(
             if closure_name(&Type::from_ast(&implementation.self_type)).is_some())
     };
     let (lambdas, others): (Vec<_>, Vec<_>) = program.items.iter().take(items).partition(is_lambda);
-    let mut check = |generics: &Generics, parameters: &[ast::Parameter], returns: Option<&ast::Type>, body: &ast::Block, is_cast: bool| {
+    let mut check = |generics: &Generics,
+                     parameters: &[ast::Parameter],
+                     returns: Option<&ast::Type>,
+                     body: &ast::Block,
+                     is_cast: bool| {
         index.enter_body(generics);
         errors.extend(Walker::new(&index, returns).check_body(parameters, body, is_cast));
     };
     for item in lambdas.into_iter().chain(others) {
         match &item.kind {
             ast::ItemKind::Function(function) => {
-                check(&[function.generics.as_ref()], &function.parameters, function.return_type.as_ref(), &function.body, false);
+                check(
+                    &[function.generics.as_ref()],
+                    &function.parameters,
+                    function.return_type.as_ref(),
+                    &function.body,
+                    false,
+                );
             }
             ast::ItemKind::Impl(implementation) => {
                 let generics = implementation.generics.as_ref();
                 for member in &implementation.items {
                     match member {
                         ast::ImplItemKind::Function(method) => {
-                            check(&[generics, method.generics.as_ref()], &method.parameters, method.return_type.as_ref(), &method.body, false);
+                            check(
+                                &[generics, method.generics.as_ref()],
+                                &method.parameters,
+                                method.return_type.as_ref(),
+                                &method.body,
+                                false,
+                            );
                         }
                         ast::ImplItemKind::Cast(cast) => {
-                            check(&[generics], &cast.parameters, Some(&cast.target_type), &cast.body, true);
+                            check(
+                                &[generics],
+                                &cast.parameters,
+                                Some(&cast.target_type),
+                                &cast.body,
+                                true,
+                            );
                         }
                         ast::ImplItemKind::AssociatedType(_) => {}
                     }
@@ -122,7 +146,8 @@ pub fn check_program(
             _ => {}
         }
     }
-    let flows = published.map(|file| index.own_flows(&program.items[..items], file)).unwrap_or_default();
+    let flows =
+        published.map(|file| index.own_flows(&program.items[..items], file)).unwrap_or_default();
     Checked { errors, flows }
 }
 
@@ -201,7 +226,9 @@ impl Access {
         match (self, pin) {
             (Access::Read, _) => msg::cannot_use_mutably_borrowed(name),
             (Access::Share, _) => msg::cannot_borrow_as_shared_while_mutable(name),
-            (Access::Borrow, _) if loan.is_mutable => msg::cannot_borrow_as_mutable_more_than_once(name),
+            (Access::Borrow, _) if loan.is_mutable => {
+                msg::cannot_borrow_as_mutable_more_than_once(name)
+            }
             (Access::Borrow, _) => msg::cannot_borrow_as_mutable_while_shared(name),
             (Access::Assign | Access::AssignElement, _) => msg::cannot_assign_to_borrowed(name),
             (Access::Move, _) => msg::cannot_move_out_of_borrowed(name),
@@ -294,13 +321,21 @@ struct Found {
 
 impl Found {
     /// The places that a store there may write, `roots` being the operand's.
-    fn places(self, walker: &Walker, state: &State, roots: &[Root], path: &Path, raw: bool) -> Vec<SlotId> {
+    fn places(
+        self,
+        walker: &Walker,
+        state: &State,
+        roots: &[Root],
+        path: &Path,
+        raw: bool,
+    ) -> Vec<SlotId> {
         if !path.deep {
             return self.places.unwrap_or_default();
         }
         let mut targets = Vec::new();
         let mut reached = Roots::new();
-        let is_mutable = |root: &Root| !root.is_marker() && walker.loans[root.loan as usize].is_mutable;
+        let is_mutable =
+            |root: &Root| !root.is_marker() && walker.loans[root.loan as usize].is_mutable;
         match self.places {
             Some(places) => {
                 for place in places {
@@ -430,7 +465,8 @@ impl<'a> Walker<'a> {
         self.push_scope();
         let lambda = parameters.first().and_then(|environment| {
             let ty = Type::from_ast(&environment.param_type);
-            closure_name(ty.strip_refs()).map(|name| (name.to_string(), self.index.captures(ty.strip_refs())))
+            closure_name(ty.strip_refs())
+                .map(|name| (name.to_string(), self.index.captures(ty.strip_refs())))
         });
         for (position, parameter) in parameters.iter().enumerate() {
             let ty = Rc::new(Type::from_ast(&parameter.param_type));
@@ -463,7 +499,14 @@ impl<'a> Walker<'a> {
 
     /// Gives `slot`, a parameter or a lambda's capture of type `ty`, the views
     /// that the caller lends with it, and returns the storage they point into.
-    fn lend(&mut self, state: &mut State, slot: SlotId, name: &str, ty: &Type, span: Span) -> Option<SlotId> {
+    fn lend(
+        &mut self,
+        state: &mut State,
+        slot: SlotId,
+        name: &str,
+        ty: &Type,
+        span: Span,
+    ) -> Option<SlotId> {
         if !self.index.carries(ty) {
             return None;
         }
@@ -471,7 +514,8 @@ impl<'a> Walker<'a> {
             Type::Reference { inner, is_mutable } => (inner.as_ref(), *is_mutable),
             ty => (ty, false),
         };
-        let pointee = self.new_slot(Slot { lent: true, ..Slot::local(name, Rc::new(viewed.clone())) });
+        let pointee =
+            self.new_slot(Slot { lent: true, ..Slot::local(name, Rc::new(viewed.clone())) });
         if matches!(ty, Type::Reference { .. }) {
             self.pointees.insert(slot, pointee);
         }
@@ -599,7 +643,9 @@ impl<'a> Walker<'a> {
 
     fn children(&self, slot: SlotId) -> Vec<SlotId> {
         (0..self.slots.len() as SlotId)
-            .filter(|child| matches!(&self.slot(*child).parent, Some((parent, _)) if *parent == slot))
+            .filter(
+                |child| matches!(&self.slot(*child).parent, Some((parent, _)) if *parent == slot),
+            )
             .collect()
     }
 
@@ -640,7 +686,13 @@ impl<'a> Walker<'a> {
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let parent = match self.environment(object) {
                     Some(environment) => environment,
-                    None if matches!(*self.ty(object), Type::Pointer { .. } | Type::Reference { .. }) => return None,
+                    None if matches!(
+                        *self.ty(object),
+                        Type::Pointer { .. } | Type::Reference { .. }
+                    ) =>
+                    {
+                        return None;
+                    }
                     None => self.holder(object)?,
                 };
                 let ty = self.ty(expr);
@@ -782,7 +834,11 @@ impl<'a> Walker<'a> {
                 .roots_of(slot)
                 .map(|root| root.slot)
                 .filter(|slot| !is_marker(*slot) && self.index.carries(&self.slot(*slot).ty));
-            let more = fields.into_iter().chain(viewed).map(|slot| (slot, true)).chain(parent.map(|slot| (slot, false)));
+            let more = fields
+                .into_iter()
+                .chain(viewed)
+                .map(|slot| (slot, true))
+                .chain(parent.map(|slot| (slot, false)));
             for entry in more {
                 if !reached.contains(&entry) {
                     reached.push(entry);
@@ -826,7 +882,11 @@ impl<'a> Walker<'a> {
                 let parent = self.named_storage(state, object)?;
                 let ty = self.ty(expr);
                 let field = self.field_slot(parent, &field.name, ty);
-                if self.pointees.contains_key(&field) { self.referent(state, field) } else { Some(field) }
+                if self.pointees.contains_key(&field) {
+                    self.referent(state, field)
+                } else {
+                    Some(field)
+                }
             }
             _ => None,
         }
@@ -859,7 +919,9 @@ impl<'a> Walker<'a> {
             .filter(|(holder, root)| {
                 !root.is_marker()
                     && (!shares || self.loans[root.loan as usize].is_mutable)
-                    && !(is_plain && root.slot != storage && self.loans[root.loan as usize].is_partial)
+                    && !(is_plain
+                        && root.slot != storage
+                        && self.loans[root.loan as usize].is_partial)
                     && self.pointees.get(holder) != Some(&root.slot)
                     && (self.enclosing(root.slot).any(|slot| slot == storage)
                         || self.enclosing(storage).any(|slot| slot == root.slot))
@@ -867,11 +929,9 @@ impl<'a> Walker<'a> {
             .collect();
         for (holder, root) in views {
             let loan = self.loans[root.loan as usize];
-            let pin = self
-                .pins
-                .get(&holder)
-                .copied()
-                .filter(|_| !state.dead.contains(&holder) && self.locals.iter().any(|(_, slot)| *slot == holder));
+            let pin = self.pins.get(&holder).copied().filter(|_| {
+                !state.dead.contains(&holder) && self.locals.iter().any(|(_, slot)| *slot == holder)
+            });
             let mut message = access.conflict(&place_name(expr), loan, pin);
             if let Some(pin) = pin {
                 let note = match pin {
@@ -887,7 +947,10 @@ impl<'a> Walker<'a> {
                     state.edges.remove(&(holder, root));
                 }
             } else if !matches!(access, Access::Move | Access::Drop | Access::AssignElement) {
-                let known = self.conflicts.iter().position(|conflict| conflict.span == span && conflict.loan == loan);
+                let known = self
+                    .conflicts
+                    .iter()
+                    .position(|conflict| conflict.span == span && conflict.loan == loan);
                 let conflict = known.unwrap_or_else(|| {
                     self.conflicts.push(Conflict { span, message, loan });
                     self.conflicts.len() - 1
@@ -950,8 +1013,9 @@ impl<'a> Walker<'a> {
         if roots.is_empty() || !self.index.carries(ty) {
             return;
         }
-        let expired =
-            roots.iter().find_map(|root| self.first_dead(state, &[*root]).map(|dead| (dead, root.loan)));
+        let expired = roots
+            .iter()
+            .find_map(|root| self.first_dead(state, &[*root]).map(|dead| (dead, root.loan)));
         let Some((dead, loan)) = expired else {
             return;
         };
@@ -971,7 +1035,10 @@ impl<'a> Walker<'a> {
     /// leads to: anything it holds, if it stores any.
     fn run_destructor(&mut self, state: &mut State, slot: SlotId) {
         let ty = self.slot(slot).ty.clone();
-        if state.dead.contains(&slot) || !self.index.holds_mutable(&ty) || !self.index.destructor_stores(&ty) {
+        if state.dead.contains(&slot)
+            || !self.index.holds_mutable(&ty)
+            || !self.index.destructor_stores(&ty)
+        {
             return;
         }
         let mut held = Roots::new();
@@ -1007,8 +1074,10 @@ impl<'a> Walker<'a> {
         let place = self.place(state, expr);
         if place.readonly {
             self.report(span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
-        } else if let Some(message) =
-            place.roots.iter().find_map(|root| self.unwritable(*root, msg::cannot_write_const_through_view))
+        } else if let Some(message) = place
+            .roots
+            .iter()
+            .find_map(|root| self.unwritable(*root, msg::cannot_write_const_through_view))
         {
             self.report(span, message);
         }
@@ -1030,16 +1099,18 @@ impl<'a> Walker<'a> {
                 let returned = callable.return_type.map(Type::from_ast);
                 let is_untyped = matches!(&returned, Some(Type::Pointer { inner, .. }) if crate::types::is_void(inner));
                 let sources = self.returned_parameters(callable, 0);
-                arguments.iter().zip(callable.parameters).enumerate().any(|(position, (argument, parameter))| {
-                    // `i64*` from an `i64**` parameter is what it points at;
-                    // a `void*` can be any address.
-                    let is_loaded = !is_untyped
-                        && matches!(Type::from_ast(&parameter.param_type),
+                arguments.iter().zip(callable.parameters).enumerate().any(
+                    |(position, (argument, parameter))| {
+                        // `i64*` from an `i64**` parameter is what it points at;
+                        // a `void*` can be any address.
+                        let is_loaded = !is_untyped
+                            && matches!(Type::from_ast(&parameter.param_type),
                             Type::Pointer { inner, .. } if returned.as_ref() == Some(&*inner));
-                    !is_loaded
-                        && sources.as_ref().is_none_or(|sources| sources.contains(&position))
-                        && self.is_local_address(state, argument)
-                })
+                        !is_loaded
+                            && sources.as_ref().is_none_or(|sources| sources.contains(&position))
+                            && self.is_local_address(state, argument)
+                    },
+                )
             }
             _ => false,
         }
@@ -1087,7 +1158,8 @@ impl<'a> Walker<'a> {
             if root.slot == READONLY {
                 return self.report(receiver.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
             }
-            if let Some(message) = self.unwritable(root.slot, msg::cannot_write_const_through_view) {
+            if let Some(message) = self.unwritable(root.slot, msg::cannot_write_const_through_view)
+            {
                 return self.report(receiver.span, message);
             }
         }
@@ -1166,8 +1238,7 @@ impl<'a> Walker<'a> {
         let mut roots = Roots::new();
         self.value_roots(state, base, &mut roots);
         // A `&mut` to a place that holds a `&T` can still write that place.
-        let holds_views =
-            matches!(&*base_ty, Type::Reference { is_mutable: true, inner } if self.index.carries(inner));
+        let holds_views = matches!(&*base_ty, Type::Reference { is_mutable: true, inner } if self.index.carries(inner));
         for root in roots {
             match root.slot {
                 READONLY => place.readonly |= !holds_views,
@@ -1246,7 +1317,9 @@ impl<'a> Walker<'a> {
             },
             ast::ExpressionKind::Index { object: inner, .. }
             | ast::ExpressionKind::Move(inner)
-            | ast::ExpressionKind::Cast { expression: inner, .. } => self.value_roots(state, inner, out),
+            | ast::ExpressionKind::Cast { expression: inner, .. } => {
+                self.value_roots(state, inner, out)
+            }
             ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
                 // `*s` for `&Slice<T> s` is a view behind a shared reference.
                 if matches!(*self.ty(operand), Type::Reference { is_mutable: false, .. }) {
@@ -1306,7 +1379,8 @@ impl<'a> Walker<'a> {
             let pointee = *self.pointees.get(&parameter)?;
             // A store through a view of a part that has the whole's type is
             // taken for one in the whole.
-            let is_whole = state.roots_of(parameter).all(|root| root.is_marker() || root.slot == pointee);
+            let is_whole =
+                state.roots_of(parameter).all(|root| root.is_marker() || root.slot == pointee);
             if !is_whole || self.index.contains_itself(ty.strip_refs()) {
                 return None;
             }
@@ -1376,7 +1450,12 @@ impl<'a> Walker<'a> {
                 } else {
                     self.eval(state, expr, out);
                 }
-                self.access(state, expr, expr.span, if shared { Access::Share } else { Access::Read });
+                self.access(
+                    state,
+                    expr,
+                    expr.span,
+                    if shared { Access::Share } else { Access::Read },
+                );
                 self.view_of_place(state, expr, shared, false, out);
                 self.value_roots(state, expr, out);
                 return;
@@ -1385,7 +1464,12 @@ impl<'a> Walker<'a> {
         self.eval(state, expr, out);
         let borrows = matches!(
             target,
-            Some(Type::Pointer { .. } | Type::Reference { .. } | Type::Slice { .. } | Type::Primitive(_))
+            Some(
+                Type::Pointer { .. }
+                    | Type::Reference { .. }
+                    | Type::Slice { .. }
+                    | Type::Primitive(_)
+            )
         );
         if !borrows && is_place(expr) {
             self.end_storage(state, expr, Access::Move);
@@ -1407,7 +1491,12 @@ impl<'a> Walker<'a> {
             self.check_writable(state, place, expr.span);
         }
         if !raw {
-            self.access(state, place, expr.span, if is_mutable { Access::Borrow } else { Access::Share });
+            self.access(
+                state,
+                place,
+                expr.span,
+                if is_mutable { Access::Borrow } else { Access::Share },
+            );
         }
         self.view_of_place(state, place, !is_mutable && !raw, is_mutable && !raw, out);
     }
@@ -1456,7 +1545,10 @@ impl<'a> Walker<'a> {
             E::Reference { expression, is_mutable } => {
                 self.borrow(state, expr, expression, *is_mutable, false, out);
             }
-            E::Unary { operator: ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement, operand }
+            E::Unary {
+                operator: ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement,
+                operand,
+            }
             | E::Postfix { operand, .. } => {
                 self.subscripts(state, operand);
                 self.check_writable(state, operand, expr.span);
@@ -1505,7 +1597,14 @@ impl<'a> Walker<'a> {
                 self.keep_operands(state, callable, arguments, &roots);
                 match function.kind.as_ref() {
                     E::Identifier(name) if self.lookup(&name.name).is_none() => {
-                        self.apply_flows(state, callable, arguments.iter(), &roots, false, expr.span);
+                        self.apply_flows(
+                            state,
+                            callable,
+                            arguments.iter(),
+                            &roots,
+                            false,
+                            expr.span,
+                        );
                     }
                     // A function value also has what it captured.
                     _ => {
@@ -1601,7 +1700,8 @@ impl<'a> Walker<'a> {
             E::Launch(call) => match call.kind.as_ref() {
                 E::Call { arguments, .. } => {
                     let callable = self.index.function(call);
-                    let parameters = callable.map(|callable| callable.parameters).unwrap_or_default();
+                    let parameters =
+                        callable.map(|callable| callable.parameters).unwrap_or_default();
                     let roots = self.arguments(state, arguments, callable, parameters);
                     self.apply_flows(state, callable, arguments.iter(), &roots, false, call.span);
                     roots.iter().for_each(|roots| add_roots(out, roots));
@@ -1776,9 +1876,8 @@ impl<'a> Walker<'a> {
         if mutates {
             self.check_mutable_receiver(state, receiver, method);
         }
-        let parameters = callable
-            .and_then(|callable| callable.parameters.get(1..))
-            .unwrap_or_default();
+        let parameters =
+            callable.and_then(|callable| callable.parameters.get(1..)).unwrap_or_default();
         // A `&self` receiver is borrowed while the arguments run.
         let held = (is_place(receiver) && !consumed && !mutates && callable.is_some()).then(|| {
             let mut lent = Roots::new();
@@ -1793,11 +1892,13 @@ impl<'a> Walker<'a> {
         if mutates {
             self.access(state, receiver, receiver.span, Access::Borrow);
         }
-        if let Some(lambda) = closure_name(receiver_ty.strip_refs()).filter(|_| method == "__call") {
+        if let Some(lambda) = closure_name(receiver_ty.strip_refs()).filter(|_| method == "__call")
+        {
             self.keep_arguments(state, lambda, receiver, &receiver_roots, &roots, expr.span);
         } else {
             let operands = std::iter::once(receiver).chain(arguments);
-            let roots: Vec<Roots> = std::iter::once(&receiver_roots).chain(&roots).cloned().collect();
+            let roots: Vec<Roots> =
+                std::iter::once(&receiver_roots).chain(&roots).cloned().collect();
             // `callable` can be an instance, which has no bounds left.
             let declared = self.index.function(expr).or(callable);
             self.keep_operands(state, declared, operands, &roots);
@@ -1809,21 +1910,33 @@ impl<'a> Walker<'a> {
             self.store_into_pointee(state, receiver, &roots.concat(), expr.span, true);
         }
         // An unknown method may take `&mut self`.
-        let lent = callable.map_or(Some(true), |callable| match callable.parameters[0].param_type.kind.as_ref() {
-            ast::TypeKind::Reference(reference) => Some(reference.is_mutable),
-            ast::TypeKind::Pointer(_) => Some(true),
-            _ => None,
+        let lent = callable.map_or(Some(true), |callable| {
+            match callable.parameters[0].param_type.kind.as_ref() {
+                ast::TypeKind::Reference(reference) => Some(reference.is_mutable),
+                ast::TypeKind::Pointer(_) => Some(true),
+                _ => None,
+            }
         });
         let mut passed = receiver_roots.clone();
-        if let Some(is_mutable) = lent.filter(|_| is_place(receiver) && owns_storage(&receiver_ty)) {
+        if let Some(is_mutable) = lent.filter(|_| is_place(receiver) && owns_storage(&receiver_ty))
+        {
             passed.clear();
             self.view_of_place(state, receiver, !is_mutable, is_mutable, &mut passed);
         }
         let operands: Vec<Roots> = std::iter::once(&passed).chain(&roots).cloned().collect();
-        self.apply_flows(state, callable, std::iter::once(receiver).chain(arguments), &operands, false, expr.span);
+        self.apply_flows(
+            state,
+            callable,
+            std::iter::once(receiver).chain(arguments),
+            &operands,
+            false,
+            expr.span,
+        );
         if carries {
             let sources = callable.and_then(|callable| self.returned_parameters(callable, 0));
-            let returns = |position: usize| sources.as_ref().is_none_or(|sources| sources.contains(&position));
+            let returns = |position: usize| {
+                sources.as_ref().is_none_or(|sources| sources.contains(&position))
+            };
             let views_receiver =
                 returns(0) && callable.is_some_and(|callable| self.index.returns_view(callable));
             if views_receiver && !consumed {
@@ -1840,7 +1953,8 @@ impl<'a> Walker<'a> {
             if returns(0) {
                 add_roots(out, &receiver_roots);
             }
-            for (_, roots) in roots.iter().enumerate().filter(|(position, _)| returns(position + 1)) {
+            for (_, roots) in roots.iter().enumerate().filter(|(position, _)| returns(position + 1))
+            {
                 add_roots(out, roots);
             }
         }
@@ -1861,7 +1975,9 @@ impl<'a> Walker<'a> {
         parameters: &[ast::Parameter],
     ) -> Vec<Roots> {
         let targets: Vec<Option<Type>> = (0..arguments.len())
-            .map(|position| parameters.get(position).map(|parameter| Type::from_ast(&parameter.param_type)))
+            .map(|position| {
+                parameters.get(position).map(|parameter| Type::from_ast(&parameter.param_type))
+            })
             .collect();
         let mut held = Vec::new();
         let roots: Vec<Roots> = arguments
@@ -1883,8 +1999,10 @@ impl<'a> Walker<'a> {
         let is_raw = |target: &Option<Type>| matches!(target, Some(Type::Pointer { .. }));
         for (position, (argument, target)) in arguments.iter().zip(&targets).enumerate() {
             let ty = self.ty(argument);
-            let explicit =
-                matches!(argument.kind.as_ref(), ast::ExpressionKind::Reference { is_mutable: true, .. });
+            let explicit = matches!(
+                argument.kind.as_ref(),
+                ast::ExpressionKind::Reference { is_mutable: true, .. }
+            );
             // Where a raw pointer leads outside the body is unchecked, but
             // it still updates local views.
             let raw = match target {
@@ -1928,7 +2046,9 @@ impl<'a> Walker<'a> {
         let ty = self.ty(pointer);
         let (storage, place) = match ty.as_ref() {
             Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
-                let place = if let ast::ExpressionKind::Reference { expression, .. } = pointer.kind.as_ref() {
+                let place = if let ast::ExpressionKind::Reference { expression, .. } =
+                    pointer.kind.as_ref()
+                {
                     // `&mut saved` names its place, which says whether it is
                     // a global; the reference's roots alone do not.
                     self.place(state, expression)
@@ -1996,20 +2116,33 @@ impl<'a> Walker<'a> {
     /// `targets`.
     fn record_kept(&mut self, targets: &[SlotId], roots: &[Root]) {
         let source = |slot: SlotId| {
-            self.enclosing(slot).find_map(|slot| self.sources.iter().find(|(known, _)| *known == slot))
+            self.enclosing(slot)
+                .find_map(|slot| self.sources.iter().find(|(known, _)| *known == slot))
         };
         let mut kept = Vec::new();
-        for (slot, (storage, target)) in targets.iter().filter_map(|slot| Some((*slot, source(*slot)?))) {
+        for (slot, (storage, target)) in
+            targets.iter().filter_map(|slot| Some((*slot, source(*slot)?)))
+        {
             let Source::Capture(capture) = target else { continue };
             let mut path: Vec<_> = self
                 .enclosing(slot)
                 .take_while(|slot| slot != storage)
-                .filter_map(|slot| Some((self.slot(slot).parent.as_ref()?.1.clone(), self.slot(slot).ty.clone())))
+                .filter_map(|slot| {
+                    Some((self.slot(slot).parent.as_ref()?.1.clone(), self.slot(slot).ty.clone()))
+                })
                 .collect();
             path.reverse();
             let field = Field { base: self.slot(*storage).ty.clone(), path };
-            for (_, source) in roots.iter().filter_map(|root| source(root.slot)).filter(|(_, source)| source != target) {
-                kept.push(Kept { capture: capture.clone(), field: field.clone(), source: source.clone() });
+            for (_, source) in roots
+                .iter()
+                .filter_map(|root| source(root.slot))
+                .filter(|(_, source)| source != target)
+            {
+                kept.push(Kept {
+                    capture: capture.clone(),
+                    field: field.clone(),
+                    source: source.clone(),
+                });
             }
         }
         kept.retain(|kept| !self.kept.contains(kept));
@@ -2018,11 +2151,21 @@ impl<'a> Walker<'a> {
 
     /// Records that a call may store `roots` in whatever a value that has the
     /// roots `holder` can write to, or only in `field` of it.
-    fn store_behind(&mut self, state: &mut State, holder: &[Root], field: Option<&Field>, roots: &[Root], span: Span) {
+    fn store_behind(
+        &mut self,
+        state: &mut State,
+        holder: &[Root],
+        field: Option<&Field>,
+        roots: &[Root],
+        span: Span,
+    ) {
         let mut reached: Vec<SlotId> = Vec::new();
         let mut pending = holder.to_vec();
         while let Some(root) = pending.pop() {
-            if root.is_marker() || !self.loans[root.loan as usize].is_mutable || reached.contains(&root.slot) {
+            if root.is_marker()
+                || !self.loans[root.loan as usize].is_mutable
+                || reached.contains(&root.slot)
+            {
                 continue;
             }
             reached.push(root.slot);
@@ -2034,13 +2177,16 @@ impl<'a> Walker<'a> {
             let ty = self.slot(slot).ty.clone();
             // Storage that holds a `&mut` can lead to more of its own type, so
             // there the field may be of any of them.
-            if let Some(field) = field.filter(|field| self.slot(slot).ty == field.base && !self.index.holds_mutable(&field.base)) {
+            if let Some(field) = field.filter(|field| {
+                self.slot(slot).ty == field.base && !self.index.holds_mutable(&field.base)
+            }) {
                 for (name, ty) in &field.path {
                     slot = self.field_slot(slot, name, ty.clone());
                 }
             }
             let apart = |root: &&Root| {
-                !self.enclosing(root.slot).any(|other| other == slot) && !self.enclosing(slot).any(|other| other == root.slot)
+                !self.enclosing(root.slot).any(|other| other == slot)
+                    && !self.enclosing(slot).any(|other| other == root.slot)
             };
             let roots: Vec<Root> = roots.iter().filter(apart).copied().collect();
             if !roots.is_empty() && self.index.carries(&ty) {
@@ -2052,7 +2198,9 @@ impl<'a> Walker<'a> {
 
     /// Applies what a new lambda's body keeps of one capture in another.
     fn capture(&mut self, state: &mut State, lambda: &'a ast::Expression) {
-        let ast::ExpressionKind::StructLiteral { path, fields } = lambda.kind.as_ref() else { return };
+        let ast::ExpressionKind::StructLiteral { path, fields } = lambda.kind.as_ref() else {
+            return;
+        };
         let kept = path.last().map(|name| self.index.kept(&name.name)).unwrap_or_default();
         for Kept { capture, field, source } in kept {
             let Source::Capture(source) = source else { continue };
@@ -2089,7 +2237,13 @@ impl<'a> Walker<'a> {
                 holder.clear();
                 self.read_roots(state, captured, &mut holder);
             }
-            self.store_behind(state, &holder, Some(&field), roots.get(position).map_or(&[], Vec::as_slice), span);
+            self.store_behind(
+                state,
+                &holder,
+                Some(&field),
+                roots.get(position).map_or(&[], Vec::as_slice),
+                span,
+            );
         }
     }
 
@@ -2108,7 +2262,9 @@ impl<'a> Walker<'a> {
             if kept.is_empty() {
                 continue;
             }
-            if callable.is_some_and(|callable| kept.iter().any(|kept| self.index.lends_argument(callable, position, *kept))) {
+            if callable.is_some_and(|callable| {
+                kept.iter().any(|kept| self.index.lends_argument(callable, position, *kept))
+            }) {
                 self.report(operand.span, msg::LAMBDA_KEEPS_PARAMETER.to_string());
                 continue;
             }
@@ -2155,8 +2311,11 @@ impl<'a> Walker<'a> {
             _ => &[],
         };
         let passed = |position: usize| {
-            let declared = parameters.get(position).map(|parameter| Type::from_ast(&parameter.param_type));
-            declared.or_else(|| bound.get(position).cloned()).unwrap_or_else(|| types[position].clone())
+            let declared =
+                parameters.get(position).map(|parameter| Type::from_ast(&parameter.param_type));
+            declared
+                .or_else(|| bound.get(position).cloned())
+                .unwrap_or_else(|| types[position].clone())
         };
         let flows = callable.and_then(|callable| self.index.flows(callable)).unwrap_or_else(|| {
             let writable: Vec<bool> = (0..types.len())
@@ -2172,12 +2331,16 @@ impl<'a> Walker<'a> {
         });
         let lambdas: Vec<Callable> = types.iter().flat_map(|ty| self.index.lambdas(ty)).collect();
         let only_captures = !lambdas.is_empty()
-            && lambdas.iter().all(|lambda| self.index.flows(*lambda).is_some_and(|flows| !writes_argument(&flows)));
-        let flows: Vec<Flow> = flows.iter().filter(|flow| !flow.is_called || !only_captures).cloned().collect();
+            && lambdas.iter().all(|lambda| {
+                self.index.flows(*lambda).is_some_and(|flows| !writes_argument(&flows))
+            });
+        let flows: Vec<Flow> =
+            flows.iter().filter(|flow| !flow.is_called || !only_captures).cloned().collect();
         let passed: Vec<Type> = (0..types.len()).map(passed).collect();
         self.run_flows(state, &flows, roots, &passed, span);
         for flow in flows.iter().filter(|flow| flow.target.parameter != flow.source.parameter) {
-            let is_lent = matches!(passed[flow.target.parameter], Type::Reference { is_mutable: true, .. });
+            let is_lent =
+                matches!(passed[flow.target.parameter], Type::Reference { is_mutable: true, .. });
             if is_lent && self.index.carries(types[flow.target.parameter].strip_refs()) {
                 self.check_kept_outside(state, flow, roots, &passed, span);
             }
@@ -2187,7 +2350,14 @@ impl<'a> Walker<'a> {
     /// Reports a call that stores a view outside the body where it may not. Such
     /// storage has no slot when it is a global, or when only a view that the
     /// caller lends leads to it.
-    fn check_kept_outside(&mut self, state: &State, flow: &Flow, roots: &[Roots], types: &[Type], span: Span) {
+    fn check_kept_outside(
+        &mut self,
+        state: &State,
+        flow: &Flow,
+        roots: &[Roots],
+        types: &[Type],
+        span: Span,
+    ) {
         let target = &roots[flow.target.parameter];
         let is_global = target.iter().any(|root| root.slot == GLOBAL);
         if !is_global && !target.is_empty() && target.iter().all(|root| root.slot != CALLER) {
@@ -2196,7 +2366,14 @@ impl<'a> Walker<'a> {
         let source = &roots[flow.source.parameter];
         let raw = matches!(types[flow.source.parameter], Type::Pointer { .. });
         let address = flow.is_address.then_some(span);
-        let values = self.follow(state, source, &flow.source).values(self, state, source, &flow.source, raw, address);
+        let values = self.follow(state, source, &flow.source).values(
+            self,
+            state,
+            source,
+            &flow.source,
+            raw,
+            address,
+        );
         let is_lent = is_global && values.iter().any(|root| root.slot == CALLER);
         if let Some(escaping) = self.first_local(&values).or(is_lent.then_some(CALLER)) {
             self.report_escape(span, escaping);
@@ -2204,18 +2381,33 @@ impl<'a> Walker<'a> {
     }
 
     /// Applies `flows` to operands with `roots`, passed as values of `types`.
-    fn run_flows(&mut self, state: &mut State, flows: &[Flow], roots: &[Roots], types: &[Type], span: Span) {
+    fn run_flows(
+        &mut self,
+        state: &mut State,
+        flows: &[Flow],
+        roots: &[Roots],
+        types: &[Type],
+        span: Span,
+    ) {
         let is_raw = |parameter: usize| matches!(types.get(parameter), Some(Type::Pointer { .. }));
         // One flow can feed another.
         loop {
             let before = state.edges.len();
             for flow in flows {
-                let (Some(target), Some(source)) = (roots.get(flow.target.parameter), roots.get(flow.source.parameter))
+                let (Some(target), Some(source)) =
+                    (roots.get(flow.target.parameter), roots.get(flow.source.parameter))
                 else {
                     continue;
                 };
-                let (raw, raw_source) = (is_raw(flow.target.parameter), is_raw(flow.source.parameter));
-                let targets = self.follow(state, target, &flow.target).places(self, state, target, &flow.target, raw);
+                let (raw, raw_source) =
+                    (is_raw(flow.target.parameter), is_raw(flow.source.parameter));
+                let targets = self.follow(state, target, &flow.target).places(
+                    self,
+                    state,
+                    target,
+                    &flow.target,
+                    raw,
+                );
                 let found = self.follow(state, source, &flow.source);
                 let address = flow.is_address.then_some(span);
                 let values = found.values(self, state, source, &flow.source, raw_source, address);
@@ -2229,7 +2421,14 @@ impl<'a> Walker<'a> {
 
     /// Stores `values` in the places a call leads to. A place does not come to
     /// hold itself unless the call stores its address.
-    fn store_flow(&mut self, state: &mut State, targets: &[SlotId], values: &[Root], is_address: bool, span: Span) {
+    fn store_flow(
+        &mut self,
+        state: &mut State,
+        targets: &[SlotId],
+        values: &[Root],
+        is_address: bool,
+        span: Span,
+    ) {
         for target in targets {
             let ty = self.slot(*target).ty.clone();
             if !self.index.carries(&ty) {
@@ -2240,7 +2439,8 @@ impl<'a> Walker<'a> {
                     && (self.enclosing(root.slot).any(|slot| slot == *target)
                         || self.enclosing(*target).any(|slot| slot == root.slot))
             };
-            let known: Vec<Root> = self.enclosing(*target).flat_map(|slot| state.roots_of(slot)).collect();
+            let known: Vec<Root> =
+                self.enclosing(*target).flat_map(|slot| state.roots_of(slot)).collect();
             let values: Vec<Root> = values
                 .iter()
                 .filter(|root| (is_address || !overlaps(root)) && !known.contains(root))
@@ -2280,7 +2480,9 @@ impl<'a> Walker<'a> {
                     for place in places {
                         let member = self.index.member(&self.slot(place).ty, name);
                         match member.filter(|member| self.index.carries(member)) {
-                            Some(member) => next.push(self.field_slot(place, name, Rc::new(member))),
+                            Some(member) => {
+                                next.push(self.field_slot(place, name, Rc::new(member)))
+                            }
                             // Memory behind a raw pointer counts as its
                             // owner's, and so do the elements of an owner.
                             None => {
@@ -2329,8 +2531,10 @@ impl<'a> Walker<'a> {
         returned_values(callable.body?, &mut returns);
         let parameter = |value: &ast::Expression| {
             let ast::ExpressionKind::Identifier(name) = value.kind.as_ref() else { return None };
-            let position =
-                callable.parameters.iter().position(|parameter| parameter.name.name == name.name)?;
+            let position = callable
+                .parameters
+                .iter()
+                .position(|parameter| parameter.name.name == name.name)?;
             (!self.writes_local(callable.body?, &name.name)).then_some(position)
         };
         let mut sources = Vec::new();
@@ -2343,15 +2547,20 @@ impl<'a> Walker<'a> {
             }
             let (callee, operands): (_, Vec<&ast::Expression>) = match value.kind.as_ref() {
                 ast::ExpressionKind::Call { function, arguments } => {
-                    let ast::ExpressionKind::Identifier(name) = function.kind.as_ref() else { return None };
-                    let hidden =
-                        callable.parameters.iter().any(|parameter| parameter.name.name == name.name);
+                    let ast::ExpressionKind::Identifier(name) = function.kind.as_ref() else {
+                        return None;
+                    };
+                    let hidden = callable
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.name.name == name.name);
                     (self.index.function(value).filter(|_| !hidden)?, arguments.iter().collect())
                 }
                 ast::ExpressionKind::MethodCall { receiver, method, arguments, .. } => {
-                    let callee = self.index.function(value).filter(|callee| {
-                        callee.takes_receiver && callee.name == method.name
-                    })?;
+                    let callee = self
+                        .index
+                        .function(value)
+                        .filter(|callee| callee.takes_receiver && callee.name == method.name)?;
                     (callee, std::iter::once(receiver.as_ref()).chain(arguments).collect())
                 }
                 _ => {
@@ -2396,11 +2605,15 @@ impl<'a> Walker<'a> {
                 ast::ExpressionKind::Reference { expression, is_mutable: true } => {
                     root(expression) == Some(name)
                 }
-                ast::ExpressionKind::MethodCall { receiver, method, .. } if root(receiver) == Some(name) => {
+                ast::ExpressionKind::MethodCall { receiver, method, .. }
+                    if root(receiver) == Some(name) =>
+                {
                     let ty = receiver.ty.get().map_or(Type::Unknown, |ty| Type::from_ast(&ty));
                     self.index.method(expr.span, &ty, &method.name).is_none_or(|callable| {
-                        matches!(callable.parameters.first().map(|own| own.param_type.kind.as_ref()),
-                            Some(ast::TypeKind::Pointer(_))) || callable.borrows_receiver_mutably()
+                        matches!(
+                            callable.parameters.first().map(|own| own.param_type.kind.as_ref()),
+                            Some(ast::TypeKind::Pointer(_))
+                        ) || callable.borrows_receiver_mutably()
                     })
                 }
                 ast::ExpressionKind::Block(block)
@@ -2470,9 +2683,17 @@ impl<'a> Walker<'a> {
 
     /// Declares what `pattern` binds. A binding of a value that can hold a
     /// view holds what the matched value does.
-    fn bind_pattern(&mut self, state: &mut State, pattern: &'a ast::Pattern, ty: &Type, roots: &[Root]) {
+    fn bind_pattern(
+        &mut self,
+        state: &mut State,
+        pattern: &'a ast::Pattern,
+        ty: &Type,
+        roots: &[Root],
+    ) {
         let named = match &pattern.kind {
-            ast::PatternKind::Identifier(name) | ast::PatternKind::Move(name) => vec![(name, ty.clone())],
+            ast::PatternKind::Identifier(name) | ast::PatternKind::Move(name) => {
+                vec![(name, ty.clone())]
+            }
             ast::PatternKind::Tuple(items) => {
                 if let Type::Tuple(types) = ty.strip_refs() {
                     for (item, ty) in items.iter().zip(types) {
@@ -2792,7 +3013,8 @@ impl<'a> Walker<'a> {
             if roots.is_empty() {
                 continue;
             }
-            let slot = path.iter().fold(holder, |slot, name| self.field_slot(slot, name, ty.clone()));
+            let slot =
+                path.iter().fold(holder, |slot, name| self.field_slot(slot, name, ty.clone()));
             let place = Place { roots: vec![slot], ..Place::default() };
             self.store(state, &place, false, roots, ty, span);
         }
@@ -2835,7 +3057,14 @@ impl<'a> Walker<'a> {
             self.report(target.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
         } else if let Some(message) = place.roots.iter().find_map(|root| {
             let direct = !place.indirect && !place.external;
-            self.unwritable(*root, if direct { msg::cannot_assign_const } else { msg::cannot_write_const_through_view })
+            self.unwritable(
+                *root,
+                if direct {
+                    msg::cannot_assign_const
+                } else {
+                    msg::cannot_write_const_through_view
+                },
+            )
         }) {
             self.report(target.span, message);
         }
@@ -2866,7 +3095,8 @@ impl<'a> Walker<'a> {
                 }
             }
             // A lambda's captures outlive the call that assigns one.
-            place = Place { roots: vec![holder], external: self.slot(holder).lent, ..Place::default() };
+            place =
+                Place { roots: vec![holder], external: self.slot(holder).lent, ..Place::default() };
         }
         if by_field {
             self.store_fields(state, place.roots[0], &fields, target.span);
@@ -2942,7 +3172,10 @@ fn returned_values<'a>(block: &'a ast::Block, out: &mut Vec<Option<&'a ast::Expr
 /// state.get() as n` to `let __lock_N__n_guard = state.get().lock();`, which
 /// locks `state`. `lock get(&owner)` locks into each place the call borrows.
 /// Empty for a temporary such as `lock create()`, which no local owns.
-fn lock_guard_places<'a>(name: &str, initializer: Option<&'a ast::Expression>) -> Vec<&'a ast::Expression> {
+fn lock_guard_places<'a>(
+    name: &str,
+    initializer: Option<&'a ast::Expression>,
+) -> Vec<&'a ast::Expression> {
     let Some(initializer) = initializer.filter(|_| crate::sync_sugar::is_lock_guard(name)) else {
         return Vec::new();
     };

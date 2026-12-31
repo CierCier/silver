@@ -58,9 +58,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if function.count_basic_blocks() > 0 {
             return Ok(());
         }
-        self.ownership
-            .ensure_function(parameters, return_type, body)
-            .map_err(CodegenError::new)?;
+        self.ownership.ensure_function(parameters, return_type, body).map_err(CodegenError::new)?;
 
         // Keep a frame pointer in every function so the runtime backtrace
         // walker can follow the rbp chain at any opt level.
@@ -73,11 +71,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let (src_file, trap_source) = crate::lexer::source_file(fn_span.file)
             .map(|sf| {
                 let path = std::path::Path::new(&sf.path);
-                let basename = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown.ag")
-                    .to_string();
+                let basename =
+                    path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown.ag").to_string();
                 let trap_source = super::nvptx::DEVICE_TRAPS
                     .iter()
                     .map(|trap| trap.source)
@@ -87,11 +82,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .unwrap_or_else(|| ("unknown.ag".to_string(), None));
 
         let nested_emission = self.debug_nested;
-        let ret_di = if nested_emission {
-            None
-        } else {
-            return_type.and_then(|rt| self.debug_type_for(rt))
-        };
+        let ret_di =
+            if nested_emission { None } else { return_type.and_then(|rt| self.debug_type_for(rt)) };
         if let Some(debug) = &mut self.debug {
             let (line, _col, _, _) = debug.span_to_line_col(fn_span);
             let file = debug.file_for(fn_span);
@@ -123,13 +115,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.set_debug_location(fn_span);
 
         let saved_return_type = self.current_return_type.clone();
-        let saved_owner_function =
-            self.owner_function
-                .replace(crate::semantic::init_plan::FunctionId::for_body(
-                    parameters,
-                    return_type,
-                    body,
-                ));
+        let saved_owner_function = self.owner_function.replace(
+            crate::semantic::init_plan::FunctionId::for_body(parameters, return_type, body),
+        );
         let saved_local_borrowed_owners = std::mem::take(&mut self.local_borrowed_owners);
         let saved_promoted_ref_slots = std::mem::take(&mut self.promoted_ref_slots);
         let saved_dropping_self_owner = self.dropping_self_owner.take();
@@ -145,16 +133,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let param_sizes = parameters
             .iter()
             .zip(param_ast_types.iter().zip(&param_types))
-            .map(|(parameter, (ty, lowered))| (parameter.name.name.clone(), self.backtrace_size(ty, *lowered)))
+            .map(|(parameter, (ty, lowered))| {
+                (parameter.name.name.clone(), self.backtrace_size(ty, *lowered))
+            })
             .collect();
         self.fn_source_info.insert(
             fn_name.to_string(),
-            FnSourceInfo {
-                file: src_file,
-                trap_source,
-                line: src_line,
-                param_sizes,
-            },
+            FnSourceInfo { file: src_file, trap_source, line: src_line, param_sizes },
         );
         let returns_in_memory = self
             .lower_result_type(return_type)?
@@ -248,8 +233,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // fields hold live resources, so mark them live for the cascade.
             if let Some(var) = self.lookup_variable(&param.name.name) {
                 for (_, flag) in var.field_flags {
-                    self.builder
-                        .build_store(flag, self.context.bool_type().const_int(1, false))?;
+                    self.builder.build_store(flag, self.context.bool_type().const_int(1, false))?;
                 }
             }
         }
@@ -302,8 +286,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let cond_value = self.emit_expression_value(condition)?;
         let cond_bool = self.emit_as_bool(&cond_value, &condition.span)?;
-        self.builder
-            .build_conditional_branch(cond_bool, then_bb, else_bb)?;
+        self.builder.build_conditional_branch(cond_bool, then_bb, else_bb)?;
 
         self.builder.position_at_end(then_bb);
         self.generate_block(then_branch)?;
@@ -343,11 +326,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Runs the drops of the innermost scope where control falls through.
     fn end_temporary_scope(&mut self) -> CodegenResult<()> {
-        if self.block_terminated() {
-            Ok(())
-        } else {
-            self.emit_defers(1)
-        }
+        if self.block_terminated() { Ok(()) } else { self.emit_defers(1) }
     }
 
     pub(crate) fn emit_while_statement(
@@ -365,8 +344,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.builder.position_at_end(cond_bb);
         let cond_bool = self.emit_loop_condition(condition)?;
-        self.builder
-            .build_conditional_branch(cond_bool, body_bb, end_bb)?;
+        self.builder.build_conditional_branch(cond_bool, body_bb, end_bb)?;
 
         self.loop_stack.push((end_bb, cond_bb));
         self.loop_defers_base.push(self.defers.len());
@@ -403,8 +381,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.builder.position_at_end(cond_bb);
         let cond_bool = self.emit_loop_condition(condition)?;
-        self.builder
-            .build_conditional_branch(cond_bool, body_bb, end_bb)?;
+        self.builder.build_conditional_branch(cond_bool, body_bb, end_bb)?;
 
         self.loop_stack.push((end_bb, incr_bb));
         self.loop_defers_base.push(self.defers.len());
@@ -416,9 +393,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.position_at_end(incr_bb);
         self.push_scope();
         // The increment's temporaries drop each iteration, like the condition's.
-        let increment_emitted = self
-            .emit_expression_value(increment)
-            .and_then(|_| self.end_temporary_scope());
+        let increment_emitted =
+            self.emit_expression_value(increment).and_then(|_| self.end_temporary_scope());
         self.pop_scope();
         increment_emitted?;
         self.branch_if_open(cond_bb)?;
@@ -509,7 +485,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.builder.build_conditional_branch(last, end_bb, step_bb)?;
                     self.builder.position_at_end(step_bb);
                 }
-                let mut next = self.builder.build_int_add(i, int_ty.const_int(1, false), "forin.incr")?;
+                let mut next =
+                    self.builder.build_int_add(i, int_ty.const_int(1, false), "forin.incr")?;
                 if *ast_ty.kind == ast::TypeKind::Primitive(ast::PrimitiveType::Char) {
                     // The surrogates between these two are not chars.
                     let gap = self.builder.build_int_compare(
@@ -544,18 +521,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::IterAccessMode::ByPtr => "into_iter_ptr",
                     ast::IterAccessMode::ByConstPtr => "into_iter_const_ptr",
                 };
-                let into_iter_ident = ast::Identifier {
-                    name: method_name.to_string(),
-                    span: dummy_span,
-                };
+                let into_iter_ident =
+                    ast::Identifier { name: method_name.to_string(), span: dummy_span };
                 let iterable_ast_ty = self.require_expr_type(iterable)?;
-                let lends_view = Type::from_ast(&iterable_ast_ty)
-                    .sequence_element()
-                    .is_some();
+                let lends_view = Type::from_ast(&iterable_ast_ty).sequence_element().is_some();
                 let iterator_val = if lends_view {
                     // An array or tuple lends a `Slice` view of itself to
                     // `into_iter`: it is neither copied nor consumed.
-                    self.emit_recorded_method_call(methods, iterable, &into_iter_ident, &[], false, span)?
+                    self.emit_recorded_method_call(
+                        methods,
+                        iterable,
+                        &into_iter_ident,
+                        &[],
+                        false,
+                        span,
+                    )?
                 } else {
                     self.emit_consuming_into_iter(
                         iterable,
@@ -591,10 +571,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // iterator types without a Drop impl).
                 self.register_drop_flag(iter_name, &iter_ast_ty, iter_ptr)?;
 
-                let next_ident = ast::Identifier {
-                    name: "next".to_string(),
-                    span: dummy_span,
-                };
+                let next_ident = ast::Identifier { name: "next".to_string(), span: dummy_span };
                 let iter_expr = synthetic(
                     ast::ExpressionKind::Identifier(ast::Identifier {
                         name: iter_name.to_string(),
@@ -619,9 +596,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 self.builder.position_at_end(cond_bb);
 
-                let opt_struct = self
-                    .builder
-                    .build_load(next_llvm_ty, next_ptr, "forin.opt")?;
+                let opt_struct = self.builder.build_load(next_llvm_ty, next_ptr, "forin.opt")?;
                 let opt_sv = match opt_struct {
                     BasicValueEnum::StructValue(sv) => sv,
                     _ => return Err(CodegenError::new("next() must return a struct Optional<T>")),
@@ -629,8 +604,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let is_present = self.extract_field(opt_sv, 0, "forin.present")?;
                 let is_present = self.emit_as_bool(&is_present, span)?;
 
-                self.builder
-                    .build_conditional_branch(is_present, body_bb, end_bb)?;
+                self.builder.build_conditional_branch(is_present, body_bb, end_bb)?;
 
                 self.loop_stack.push((end_bb, advance_bb));
                 self.loop_defers_base.push(self.defers.len());
@@ -722,8 +696,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }),
             dummy_span,
         );
-        let iterator_val =
-            self.emit_recorded_method_call(methods, &iterable_expr, into_iter_ident, &[], false, span)?;
+        let iterator_val = self.emit_recorded_method_call(
+            methods,
+            &iterable_expr,
+            into_iter_ident,
+            &[],
+            false,
+            span,
+        )?;
 
         // Consuming containers become empty after transferring their
         // storage. A pointer receiver copies a borrow, and a value that owns
@@ -867,10 +847,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     function,
                     sub_patterns,
                     tuple_val,
-                    let_stmt
-                        .type_annotation
-                        .as_ref()
-                        .or(recorded_tuple.as_ref()),
+                    let_stmt.type_annotation.as_ref().or(recorded_tuple.as_ref()),
                     LetQualifiers {
                         is_mutable: let_stmt.is_mutable,
                         is_volatile: let_stmt.is_volatile,
@@ -940,13 +917,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let name = &identifier.name;
         self.declare_local(name, alloca, ty_for_drop.clone(), is_mutable, is_volatile);
 
-        self.emit_debug_variable(
-            &identifier.name,
-            &ty_for_drop,
-            &identifier.span,
-            alloca,
-            None,
-        )?;
+        self.emit_debug_variable(&identifier.name, &ty_for_drop, &identifier.span, alloca, None)?;
 
         if matches!(
             ty_for_drop.kind.as_ref(),
@@ -962,12 +933,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(var) = self.lookup_variable(name) {
             if is_initialized {
                 for (_, flag) in var.field_flags {
-                    self.builder
-                        .build_store(flag, self.context.bool_type().const_int(1, false))?;
+                    self.builder.build_store(flag, self.context.bool_type().const_int(1, false))?;
                 }
             } else if let Some(flag) = var.drop_flag {
-                self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
+                self.builder.build_store(flag, self.context.bool_type().const_int(0, false))?;
             }
         }
         Ok(())
@@ -999,9 +968,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?
             } else if tuple_val.is_pointer_value() {
                 let ptr = tuple_val.into_pointer_value();
-                let struct_ty = self
-                    .lower_basic_type(annotation.unwrap())?
-                    .into_struct_type();
+                let struct_ty = self.lower_basic_type(annotation.unwrap())?.into_struct_type();
                 let elem_ptr = self.builder.build_struct_gep(
                     struct_ty,
                     ptr,
@@ -1088,8 +1055,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         arms: &[ast::MatchArm],
     ) -> CodegenResult<()> {
         let mut all_arms_terminated = !arms.is_empty();
-        let (end_bb, unmatched_bb) =
-            self.emit_match_arms(expression, comparison, arms, "match", |generator, arm, end_bb| {
+        let (end_bb, unmatched_bb) = self.emit_match_arms(
+            expression,
+            comparison,
+            arms,
+            "match",
+            |generator, arm, end_bb| {
                 generator.emit_expression_statement(&arm.body)?;
                 if generator.insertion_block()?.get_terminator().is_none() {
                     all_arms_terminated = false;
@@ -1098,7 +1069,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     generator.builder.build_unconditional_branch(end_bb)?;
                 }
                 Ok(())
-            })?;
+            },
+        )?;
         self.builder.position_at_end(unmatched_bb);
         if unmatched_bb.get_terminator().is_none() {
             if all_arms_terminated {

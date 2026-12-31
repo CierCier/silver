@@ -104,19 +104,15 @@ fn render_expr(expr: &ast::Expression) -> String {
             format!("({} {operator} {})", render_expr(left), render_expr(right))
         }
         E::Unary { operator, operand } => format!("({operator:?} {})", render_expr(operand)),
-        E::Call { function, arguments } => format!("{}({})", render_expr(function), render_exprs(arguments)),
-        E::MethodCall {
-            receiver,
-            method,
-            arguments,
-        } => format!("{}.{}({})", render_expr(receiver), method.name, render_exprs(arguments)),
+        E::Call { function, arguments } => {
+            format!("{}({})", render_expr(function), render_exprs(arguments))
+        }
+        E::MethodCall { receiver, method, arguments } => {
+            format!("{}.{}({})", render_expr(receiver), method.name, render_exprs(arguments))
+        }
         E::FieldAccess { object, field } => format!("{}.{}", render_expr(object), field.name),
         E::Index { object, index } => format!("{}[{}]", render_expr(object), render_expr(index)),
-        E::Ternary {
-            condition,
-            then_expr,
-            else_expr,
-        } => format!(
+        E::Ternary { condition, then_expr, else_expr } => format!(
             "({} ? {} : {})",
             render_expr(condition),
             render_expr(then_expr),
@@ -259,24 +255,15 @@ fn declarations_take_const_parameters() {
          i64 extent<const i64 N>() { return N; }\n",
     );
     use ast::ItemKind as K;
-    let block = find(
-        &program,
-        |kind| if let K::Struct(item) = kind { Some(item) } else { None },
-    );
+    let block = find(&program, |kind| if let K::Struct(item) = kind { Some(item) } else { None });
     assert_eq!(generic_params(&block.generics), ["T", "const i64 N"]);
     let fields: Vec<_> = block.fields.iter().map(|f| render_type(&f.field_type)).collect();
     assert_eq!(fields, ["Array<T, {N}>", "Array<array(T, 2), {N}>", "array(i32, 3)"]);
 
-    let tag = find(
-        &program,
-        |kind| if let K::Enum(item) = kind { Some(item) } else { None },
-    );
+    let tag = find(&program, |kind| if let K::Enum(item) = kind { Some(item) } else { None });
     assert_eq!(generic_params(&tag.generics), ["const u8 K"]);
 
-    let imp = find(
-        &program,
-        |kind| if let K::Impl(item) = kind { Some(item) } else { None },
-    );
+    let imp = find(&program, |kind| if let K::Impl(item) = kind { Some(item) } else { None });
     assert_eq!(generic_params(&imp.generics), ["T", "const i64 N"]);
     assert_eq!(render_type(&imp.self_type), "Array<T, N>");
     assert!(imp.implicit_type_params.is_empty(), "{:?}", imp.implicit_type_params);
@@ -288,18 +275,10 @@ fn declarations_take_const_parameters() {
     let params: Vec<_> = dot.parameters.iter().map(|p| render_type(&p.param_type)).collect();
     assert_eq!(
         params,
-        [
-            "&Array<i32, {N}>",
-            "&Array<i32, N>",
-            "&array(i32, 3)",
-            "&mut Array<f64, {(N * 2)}>"
-        ]
+        ["&Array<i32, {N}>", "&Array<i32, N>", "&array(i32, 3)", "&mut Array<f64, {(N * 2)}>"]
     );
     let reverse = function(&program, "reverse");
-    assert_eq!(
-        reverse.return_type.as_ref().map(render_type).as_deref(),
-        Some("Array<f64, N>")
-    );
+    assert_eq!(reverse.return_type.as_ref().map(render_type).as_deref(), Some("Array<f64, N>"));
     assert_eq!(generic_params(&function(&program, "extent").generics), ["const i64 N"]);
 }
 
@@ -465,16 +444,8 @@ fn bad_generic_syntax_is_reported() {
             "const generic parameters cannot have defaults",
             "=",
         ),
-        (
-            "struct S<const N> { i64 n; }",
-            "expected const generic parameter name",
-            ">",
-        ),
-        (
-            "struct S<const> { i64 n; }",
-            "expected type after 'const' in generic parameter",
-            ">",
-        ),
+        ("struct S<const N> { i64 n; }", "expected const generic parameter name", ">"),
+        ("struct S<const> { i64 n; }", "expected type after 'const' in generic parameter", ">"),
         (
             "struct S<T = i32, const i64 N> { i64 n; }",
             "generic parameters with defaults must be trailing",
@@ -500,26 +471,10 @@ fn bad_generic_syntax_is_reported() {
         ("macro m<>(x) { return x; }", "generic parameter list cannot be empty", "<>"),
         ("macro [] m(x) { return x; }", "generic parameter list cannot be empty", "[]"),
         // Empty generic argument lists.
-        (
-            "struct W { S<> s; }",
-            "expected a generic argument; empty slots are not allowed",
-            ">",
-        ),
-        (
-            "i32 g<T{Tr<>}>(&T x) { return 0; }",
-            "trait generic argument list cannot be empty",
-            "<>",
-        ),
-        (
-            "impl Tr<> for S { }",
-            "trait generic argument list cannot be empty",
-            "<>",
-        ),
-        (
-            "trait B = A<>;",
-            "trait generic argument list cannot be empty",
-            "<>",
-        ),
+        ("struct W { S<> s; }", "expected a generic argument; empty slots are not allowed", ">"),
+        ("i32 g<T{Tr<>}>(&T x) { return 0; }", "trait generic argument list cannot be empty", "<>"),
+        ("impl Tr<> for S { }", "trait generic argument list cannot be empty", "<>"),
+        ("trait B = A<>;", "trait generic argument list cannot be empty", "<>"),
         // The error in a type that is no name either.
         (
             "macro i32(Foo<, i32>) m() {}",
@@ -533,21 +488,9 @@ fn bad_generic_syntax_is_reported() {
         ),
         // Duplicate generic parameters, including type/const collisions.
         ("struct S<T, T> { T x; }", "duplicate generic parameter 'T'", "T"),
-        (
-            "struct S<const i64 N, const i64 N> { i64 x; }",
-            "duplicate generic parameter 'N'",
-            "N",
-        ),
-        (
-            "struct S<T, const i64 T> { T x; }",
-            "duplicate generic parameter 'T'",
-            "T",
-        ),
-        (
-            "struct S<const i64 N, N> { N x; }",
-            "duplicate generic parameter 'N'",
-            "N",
-        ),
+        ("struct S<const i64 N, const i64 N> { i64 x; }", "duplicate generic parameter 'N'", "N"),
+        ("struct S<T, const i64 T> { T x; }", "duplicate generic parameter 'T'", "T"),
+        ("struct S<const i64 N, N> { N x; }", "duplicate generic parameter 'N'", "N"),
         ("struct S<'a, 'a> { i32 x; }", "duplicate lifetime parameter `'a`", "'a"),
         ("i32 f<T, const i64 T>(T x) { return 0; }", "duplicate generic parameter 'T'", "T"),
         ("enum E<T, T> { A(T); }", "duplicate generic parameter 'T'", "T"),
@@ -555,26 +498,10 @@ fn bad_generic_syntax_is_reported() {
         ("impl<T, const i64 T> Box<T> { }", "duplicate generic parameter 'T'", "T"),
         ("macro [T, T] m(T x) { return x; }", "duplicate generic parameter 'T'", "T"),
         // Missing delimiters and trailing tokens in generic parameter lists.
-        (
-            "struct S<T U> { T x; U y; }",
-            "expected ',' or '>' after generic parameter",
-            "U",
-        ),
-        (
-            "struct S<'a 'b> { i32 x; }",
-            "expected ',' or '>' after generic parameter",
-            "'b",
-        ),
-        (
-            "struct S<'a T> { &'a T x; }",
-            "expected ',' or '>' after generic parameter",
-            "T",
-        ),
-        (
-            "struct S<T{A} U{A}> { T x; U y; }",
-            "expected ',' or '>' after generic parameter",
-            "U",
-        ),
+        ("struct S<T U> { T x; U y; }", "expected ',' or '>' after generic parameter", "U"),
+        ("struct S<'a 'b> { i32 x; }", "expected ',' or '>' after generic parameter", "'b"),
+        ("struct S<'a T> { &'a T x; }", "expected ',' or '>' after generic parameter", "T"),
+        ("struct S<T{A} U{A}> { T x; U y; }", "expected ',' or '>' after generic parameter", "U"),
         (
             "struct S<T = i32 U = i64> { T x; U y; }",
             "expected ',' or '>' after generic parameter",
@@ -587,16 +514,8 @@ fn bad_generic_syntax_is_reported() {
         ),
         // Malformed lifetime bounds in generic parameter lists.
         ("struct S<'a:> { i32 x; }", "expected lifetime bound after ':'", ">"),
-        (
-            "struct S<'b, 'a: 'b +> { i32 x; }",
-            "expected lifetime bound after '+'",
-            ">",
-        ),
-        (
-            "struct S<'a: 'b 'c> { i32 x; }",
-            "expected ',' or '>' after generic parameter",
-            "'c",
-        ),
+        ("struct S<'b, 'a: 'b +> { i32 x; }", "expected lifetime bound after '+'", ">"),
+        ("struct S<'a: 'b 'c> { i32 x; }", "expected ',' or '>' after generic parameter", "'c"),
         // Reserved `Self` generic parameter name.
         (
             "struct S<Self> { Self x; }",
@@ -646,10 +565,13 @@ fn a_type_parameter_is_a_type_in_its_own_declaration_only() {
     program(&format!("{product}\n{generic}"));
     program(&format!("{generic}\n{product}"));
     program("impl Box<n> { i64 get(&self) { n*[2] p; return 0; } }\nstruct Box<T> { T value; }");
-    program("struct Box<T> { T value; }\nimpl<T> Box<T> { i64 f<n>(&self) { n*[2] p; return 0; } }");
+    program(
+        "struct Box<T> { T value; }\nimpl<T> Box<T> { i64 f<n>(&self) { n*[2] p; return 0; } }",
+    );
     program("trait Reads<n> { i64 f<m>(&self) { n*[2] p; m*[2] q; return 0; } }");
     program("macro i64 zero<n>(n x) { n*[2] p; return 0; }");
-    parse("i64 f<n>(n x) { return 0; }\ni64 g() { n*[2] p; return 0; }").expect_err("`n` is not in scope");
+    parse("i64 f<n>(n x) { return 0; }\ni64 g() { n*[2] p; return 0; }")
+        .expect_err("`n` is not in scope");
 }
 
 #[test]
@@ -700,10 +622,7 @@ fn an_item_named_where_keeps_the_next_item() {
             3,
         ),
         ("trait A { i64 a(&self); }\ntrait B = A;\nstruct Next { i64 m; }\n", 3),
-        (
-            "macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n",
-            2,
-        ),
+        ("macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n", 2),
     ] {
         assert_eq!(program(source).items.len(), items, "{source}");
     }
@@ -713,10 +632,7 @@ fn an_item_named_where_keeps_the_next_item() {
 #[test]
 fn supertraits_use_equals() {
     let error = parse("trait A { i64 a(&self); }\ntrait B: A { }\n").expect_err("the old spelling");
-    assert!(
-        error.message.contains("supertraits are written `trait X = A + B`"),
-        "{error}"
-    );
+    assert!(error.message.contains("supertraits are written `trait X = A + B`"), "{error}");
     let program = program("trait where { }\ntrait Alias = where;\n");
     let alias = find(&program, |kind| match kind {
         ast::ItemKind::Trait(item) if item.name.name == "Alias" => Some(item),
@@ -728,7 +644,8 @@ fn supertraits_use_equals() {
 
 #[test]
 fn stray_semicolons_are_empty_statements() {
-    let program = program("i32 f(bool c) { ; if (c) { return 1; }; match c { _: {} };; return 0; }");
+    let program =
+        program("i32 f(bool c) { ; if (c) { return 1; }; match c { _: {} };; return 0; }");
     assert_eq!(function(&program, "f").body.statements.len(), 3);
 }
 
@@ -791,7 +708,9 @@ fn ptr_types_casts_and_null_parse() {
             if matches!(target_type.kind.as_ref(), ast::TypeKind::Pointer(ptr) if !ptr.is_mutable)
     ));
     // `Node*(a)` parses as multiplication, NOT a cast
-    let ast::StatementKind::Let(prod_stmt) = &func.body.statements[3].kind else { panic!("let prod") };
+    let ast::StatementKind::Let(prod_stmt) = &func.body.statements[3].kind else {
+        panic!("let prod")
+    };
     assert!(matches!(
         prod_stmt.initializer.as_ref().map(|e| e.kind.as_ref()),
         Some(ast::ExpressionKind::Binary { operator: ast::BinaryOperator::Multiply, .. })
@@ -825,9 +744,16 @@ fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
             }
             let blocks = |n: usize| "if (@cfg(a)) {".repeat(n) + &"}".repeat(n);
             assert!(parse(&blocks(1000)).is_ok());
-            assert_eq!(parse(&blocks(100_000)).expect_err("too deep").message, "nesting exceeds maximum depth (2000)");
-            let generic = format!("void f({}i32{} a) {{}}", "B<".repeat(100_000), ">".repeat(100_000));
-            assert_eq!(parse(&generic).expect_err("too deep").message, "nesting exceeds maximum depth (2000)");
+            assert_eq!(
+                parse(&blocks(100_000)).expect_err("too deep").message,
+                "nesting exceeds maximum depth (2000)"
+            );
+            let generic =
+                format!("void f({}i32{} a) {{}}", "B<".repeat(100_000), ">".repeat(100_000));
+            assert_eq!(
+                parse(&generic).expect_err("too deep").message,
+                "nesting exceeds maximum depth (2000)"
+            );
             // The levels of an operand or an element count in what wraps it.
             let twice = |n: usize| {
                 [
@@ -843,7 +769,11 @@ fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
             };
             for (shallow, deep) in twice(900).iter().zip(twice(1500)) {
                 assert!(parse(shallow).is_ok(), "{:.60}: {:?}", shallow, parse(shallow).err());
-                assert_eq!(parse(&deep).expect_err("too deep").message, "nesting exceeds maximum depth (2000)", "{deep:.60}");
+                assert_eq!(
+                    parse(&deep).expect_err("too deep").message,
+                    "nesting exceeds maximum depth (2000)",
+                    "{deep:.60}"
+                );
             }
             // Binary operands share the same enclosing depth; their heights merge by max.
             let chain = ".c".repeat(1100);

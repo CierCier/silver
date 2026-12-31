@@ -2,9 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use agc::package::{
-    ManifestSource, PackageGraph, TargetKind, TargetSource, parse_manifest,
-};
+use agc::package::{ManifestSource, PackageGraph, TargetKind, TargetSource, parse_manifest};
 use rustc_hash::FxHashSet;
 
 pub use agc::package::MANIFEST_FILE;
@@ -87,14 +85,13 @@ impl Packages {
             let path = root.join(path);
             if path.is_dir() { path.join(MANIFEST_FILE) } else { path }
         };
-        let library = parsed
-            .targets
-            .iter()
-            .filter(|target| target.kind == TargetKind::Lib)
-            .find_map(|target| match &target.source {
-                TargetSource::Entry(entry) => Some(root.join(entry)),
-                TargetSource::Manifest(_) => None,
-            });
+        let library =
+            parsed.targets.iter().filter(|target| target.kind == TargetKind::Lib).find_map(
+                |target| match &target.source {
+                    TargetSource::Entry(entry) => Some(root.join(entry)),
+                    TargetSource::Manifest(_) => None,
+                },
+            );
         if !visited.insert(parsed.manifest_path.clone()) {
             return library;
         }

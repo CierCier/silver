@@ -1,7 +1,9 @@
 //! Type aliases, expanded in place in the source and in imported signatures.
 
 use super::*;
-use crate::parser::visit::{VisitMut, walk_declared_types, walk_generics, walk_item_mut, walk_type_mut};
+use crate::parser::visit::{
+    VisitMut, walk_declared_types, walk_generics, walk_item_mut, walk_type_mut,
+};
 
 type Aliases = HashMap<String, ast::Type>;
 
@@ -87,13 +89,7 @@ pub(super) fn declared_aliases(program: &ast::Program, modules: &[ModuleArtifact
 }
 
 pub(super) fn expand_generics(generics: &mut ast::Generics, aliases: &Aliases) {
-    walk_generics(
-        &mut Expand {
-            aliases,
-            visiting: HashSet::default(),
-        },
-        Some(generics),
-    );
+    walk_generics(&mut Expand { aliases, visiting: HashSet::default() }, Some(generics));
 }
 
 fn expand_program(program: &mut ast::Program, aliases: &Aliases) {
@@ -111,10 +107,8 @@ fn expand_program(program: &mut ast::Program, aliases: &Aliases) {
                 .get_or_insert_with(|| aliases.clone())
                 .insert("Self".to_string(), impl_item.self_type.clone());
         }
-        let mut expand = Expand {
-            aliases: visible.as_ref().unwrap_or(aliases),
-            visiting: HashSet::default(),
-        };
+        let mut expand =
+            Expand { aliases: visible.as_ref().unwrap_or(aliases), visiting: HashSet::default() };
         expand.item(item);
         if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
             keep_mentioned_params(impl_item);
@@ -150,11 +144,7 @@ impl TypeChecker {
     }
 
     pub(crate) fn resolve_type_aliases_in_type(ty: &mut ast::Type, aliases: &Aliases) {
-        Expand {
-            aliases,
-            visiting: HashSet::default(),
-        }
-        .ty(ty);
+        Expand { aliases, visiting: HashSet::default() }.ty(ty);
     }
 
     pub(super) fn expand_imported_type_aliases(ty: Type, aliases: &Aliases) -> Type {
