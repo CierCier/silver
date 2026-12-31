@@ -696,6 +696,24 @@ fn a_dependency_module_can_use_a_result_without_importing_it() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compiler_whose_file_is_replaced_finishes_its_build() {
+    let project = Project::new("replaced-compiler");
+    let compiler = project.path("agc-replaced");
+    std::fs::copy(&project.compiler, &compiler).unwrap();
+    let running = Command::new(&compiler)
+        .args(["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o", "program", "-I"])
+        .arg(checkout())
+        .current_dir(&project.root)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::fs::remove_file(&compiler).unwrap();
+    assert_success(&running.wait_with_output().unwrap(), "removed while it runs");
+}
+
 #[test]
 fn a_module_publishes_the_gated_impls_its_own_build_kept() {
     // The flags of the module's build decide, not those of its importer.
