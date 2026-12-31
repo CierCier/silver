@@ -240,8 +240,7 @@ pub struct CodegenInput<'a> {
 
 #[derive(Clone, Copy)]
 pub struct CodegenOptions<'a> {
-    /// The host when None.
-    pub target: Option<&'a str>,
+    pub target: &'a crate::target::TargetSpec,
     pub opt_level: Option<&'a str>,
     pub debug_info: bool,
     pub leak_check: bool,
@@ -255,6 +254,7 @@ pub struct CodegenOptions<'a> {
 }
 
 pub struct LlvmIrGenerator<'ctx> {
+    pub(crate) target: crate::target::TargetSpec,
     pub(crate) ownership: crate::semantic::init_plan::ProgramInitPlan,
     pub(crate) owner_function: Option<crate::semantic::init_plan::FunctionId>,
     pub(crate) owner_states: HashMap<PointerValue<'ctx>, owner_state::RuntimeOwner<'ctx>>,

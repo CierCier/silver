@@ -2403,13 +2403,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Win64, so they are implicitly added as clobbers — LLVM then spills
         // and restores any live values around the asm. User-mode `syscall`
         // has no stable contract on Windows (WoW64 breaks it) and is rejected.
-        let triple = self.module.get_triple().as_str().to_str().unwrap_or("").to_string();
-        let is_windows = crate::codegen::abi::target_is_windows(Some(&triple));
+        let is_windows = self.target.is_windows();
         // WebAssembly has no registers, no x86 instruction set, and the fixed
         // register model below cannot be expressed — mirror the asm()-on-
         // windows `syscall` policy and reject every asm() at compile time
         // rather than letting LLVM crash or silently mis-lower the blob.
-        if crate::codegen::abi::target_is_wasm(Some(&triple)) {
+        if self.target.is_wasm() {
             return Err(CodegenError::with_span(
                 "inline asm() is not supported on WebAssembly targets: wasm has no registers or x86 instructions — use the std.sys.wasi imports or @wasm_memory_size/@wasm_memory_grow builtins instead",
                 *span,
@@ -2421,23 +2420,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 *span,
             ));
         }
-        let arch = triple.split('-').next().unwrap_or_default();
-        let (result_reg, input_regs, fixed_clobbers): (&str, [&str; 7], &str) = match arch {
-            "x86_64" | "amd64" => (
-                "{rax}",
-                ["{rax}", "{rdi}", "{rsi}", "{rdx}", "{r10}", "{r8}", "{r9}"],
-                ",~{rcx},~{r11}",
-            ),
-            "aarch64" | "arm64" => {
-                ("{x0}", ["{x8}", "{x0}", "{x1}", "{x2}", "{x3}", "{x4}", "{x5}"], "")
-            }
-            _ => {
-                return Err(CodegenError::with_span(
-                    crate::diagnostics::messages::asm_unsupported_arch(&triple),
-                    *span,
-                ));
-            }
-        };
+        let (result_reg, input_regs, fixed_clobbers): (&str, [&str; 7], &str) =
+            match self.target.arch {
+                crate::target::Arch::X86_64 => (
+                    "{rax}",
+                    ["{rax}", "{rdi}", "{rsi}", "{rdx}", "{r10}", "{r8}", "{r9}"],
+                    ",~{rcx},~{r11}",
+                ),
+                crate::target::Arch::Aarch64 => {
+                    ("{x0}", ["{x8}", "{x0}", "{x1}", "{x2}", "{x3}", "{x4}", "{x5}"], "")
+                }
+                _ => {
+                    return Err(CodegenError::with_span(
+                        crate::diagnostics::messages::asm_unsupported_arch(self.target.triple()),
+                        *span,
+                    ));
+                }
+            };
         // One syscall-number register plus six argument registers.
         if inputs.len() > input_regs.len() {
             return Err(CodegenError::with_span(

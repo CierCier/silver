@@ -373,7 +373,7 @@ impl<'a> FileImportResolverHook<'a> {
         crate::cfg::add_derived_cfgs(
             &mut cfg_set,
             self.loader.opt_level.as_deref(),
-            self.loader.target.as_deref(),
+            &self.loader.target,
         );
         cfg_set
     }

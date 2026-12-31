@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
+use crate::target::TargetSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSourceImport {
@@ -39,7 +40,7 @@ pub struct ModuleLoader {
     pub cache_store: Option<Arc<CacheStore>>,
     pub computed_keys: Mutex<HashMap<PathBuf, CacheKey>>,
     pub no_cache: bool,
-    pub target: Option<String>,
+    pub target: TargetSpec,
     pub opt_level: Option<String>,
     pub debug_info: bool,
     pub leak_check: bool,
@@ -67,7 +68,7 @@ impl ModuleLoader {
             cache_store: None,
             computed_keys: Mutex::new(HashMap::default()),
             no_cache: false,
-            target: None,
+            target: TargetSpec::host(),
             opt_level: None,
             debug_info: false,
             leak_check: false,
@@ -78,16 +79,6 @@ impl ModuleLoader {
             tree_shake: false,
             test_harness: false,
         }
-    }
-
-    fn effective_target(&self) -> String {
-        self.target.clone().unwrap_or_else(|| {
-            inkwell::targets::TargetMachine::get_default_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or("default")
-                .to_string()
-        })
     }
 
     pub fn record_computed_cache_key(&self, source_path: &Path, key: CacheKey) {
@@ -112,7 +103,7 @@ impl ModuleLoader {
         // Without a binary identity, objects from another compiler build at the
         // same commit would look current, so such a compiler does not cache.
         builder.add_field("compiler_version", crate::cache_store::compiler_identity()?);
-        builder.add_field("target", &self.effective_target());
+        builder.add_field("target", self.target.triple());
         builder.add_field("opt_level", self.opt_level.as_deref().unwrap_or("0"));
         builder.add_flags(&self.cfg_flags);
         builder.add_str("emit_mode");

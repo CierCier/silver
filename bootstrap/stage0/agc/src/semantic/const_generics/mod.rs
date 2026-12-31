@@ -322,7 +322,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(pointer_size: usize) -> Self {
+    fn new(layout: crate::target::DataLayout) -> Self {
         let s = Span::default();
         let array = vec![
             G::Type(TypeParam {
@@ -334,8 +334,8 @@ impl Engine {
             G::Const { name: Identifier { name: "N".into(), span: s }, ty: primitive(P::I64, s) },
         ];
         Self {
-            context: TypeContext::new(pointer_size),
-            max_size: if pointer_size == 4 { i32::MAX as usize } else { i64::MAX as usize },
+            context: TypeContext::new(layout),
+            max_size: layout.max_object_size(),
             globals: Map::default(),
             global_values: Default::default(),
             pure: Map::default(),
@@ -1062,11 +1062,11 @@ fn template_name(item: &Item) -> Option<&Identifier> {
 pub fn lower(
     program: &mut Program,
     imports: &[ModuleArtifact],
-    pointer_size: usize,
+    layout: crate::target::DataLayout,
     source: u32,
     cfg: &crate::cfg::CfgSet,
 ) -> Result<Lowered> {
-    let mut engine = Engine::new(pointer_size);
+    let mut engine = Engine::new(layout);
     let mut imported = vec![];
     for module in imports {
         engine.register_exports(module);

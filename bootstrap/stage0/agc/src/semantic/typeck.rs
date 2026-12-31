@@ -364,9 +364,9 @@ pub struct TypeChecker {
     /// Checked at every concrete monomorphization request.
     current_implicit_reqs: Vec<ImplicitReq>,
     implicit_reqs: HashMap<String, Vec<ImplicitReq>>,
-    /// Target triple of the compilation unit (empty = host default). Used for
-    /// target-gated semantic checks, e.g. rejecting `launch` on wasm.
-    pub target_triple: String,
+    /// The unit's target, for target-gated checks such as rejecting `launch`
+    /// on wasm.
+    pub target: crate::target::TargetSpec,
     /// Trait-style method calls on bare type params, deferred until concrete
     /// monomorphization.
     current_implicit_method_reqs: Vec<ImplicitMethodReq>,
@@ -5692,9 +5692,7 @@ impl TypeChecker {
     /// enter through source-level types so `agc check` reports a
     /// target-specific message instead of an LLVM lowering failure.
     fn reject_wasm_extended_float(&mut self, ty: &Type, span: Span) {
-        if crate::codegen::abi::target_is_wasm(Some(&self.target_triple))
-            && ty.contains_extended_float()
-        {
+        if self.target.is_wasm() && ty.contains_extended_float() {
             self.error(
                 "`f80`/`c80` are not supported on WebAssembly targets: wasm has no 80-bit float type (use `f64`/`c64`)",
                 span,

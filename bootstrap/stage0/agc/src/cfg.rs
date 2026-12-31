@@ -14,6 +14,7 @@
 
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::target::TargetSpec;
 use rustc_hash::FxHashMap;
 
 /// The set of cfg keys enabled for this compilation, with their values.
@@ -66,32 +67,23 @@ impl CfgSet {
 /// Derive compiler-defined cfg keys from the build configuration:
 ///
 ///   - `debug` when the opt level is unset/0, `release` for 1/2/3/s/z/fast
-///   - `arch.<arch>` and `os.<os>` from the target triple (or the compiler
-///     host when no `--target` is given)
+///   - `arch.<arch>` and `os.<os>` from the target (see
+///     [`TargetSpec::cfg_arch`] and [`TargetSpec::cfg_os`])
 ///
 /// User-provided keys win (insert-if-absent), so explicit `--cfg` values are
 /// never clobbered — e.g. `--cfg "debug=1"` with `-O2` keeps both.
-pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: Option<&str>) {
+pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: &TargetSpec) {
     let release = matches!(opt_level, Some("1" | "2" | "3" | "s" | "z" | "fast"));
     set.insert_if_absent(if release { "release" } else { "debug" });
-    let (arch, os) = match target {
-        Some(triple) => {
-            let mut parts = triple.split('-');
-            let arch = parts.next().unwrap_or("unknown");
-            let os = triple_os(triple);
-            (arch, os)
-        }
-        None => (std::env::consts::ARCH, std::env::consts::OS),
-    };
-    set.insert_if_absent(&format!("arch.{arch}"));
-    set.insert_if_absent(&format!("os.{os}"));
+    set.insert_if_absent(&format!("arch.{}", target.cfg_arch()));
+    set.insert_if_absent(&format!("os.{}", target.cfg_os()));
 
     // Native builds (no explicit --target) advertise the host CPU features
     // as cpu.* keys. `@cfg(cpu.x)` then folds to the runtime probe global
     // (g_has_x), so dispatch stays correct on any machine; `#[cfg(cpu.x)]`
     // items compile in when the build host supports the feature. Only keys
     // whose probe globals std/cpu.ag defines are derived.
-    if target.is_none() {
+    if target.is_native() {
         #[cfg(target_arch = "x86_64")]
         {
             if std::is_x86_feature_detected!("sse4.1") {
@@ -117,28 +109,6 @@ pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: Optio
             }
         }
     }
-}
-
-/// Best-effort OS extraction from a target triple: the token that matches a
-/// known OS name, else the vendor position. WASI triples (wasm32-wasi,
-/// wasm32-wasip1, wasm32-wasip2) normalize to `wasi` regardless of where the
-/// token sits, so `@cfg(os.wasi)` gates the std seam consistently.
-fn triple_os(triple: &str) -> &str {
-    for os in [
-        "linux", "darwin", "macos", "windows", "freebsd", "netbsd", "openbsd", "solaris",
-        "illumos", "android", "ios", "haiku",
-    ] {
-        if triple.split('-').any(|part| part == os) {
-            return os;
-        }
-    }
-    let parts: Vec<&str> = triple.split('-').collect();
-    for part in &parts {
-        if *part == "wasi" || part.starts_with("wasip") {
-            return "wasi";
-        }
-    }
-    parts.get(1).copied().unwrap_or("unknown")
 }
 
 /// A malformed `#[cfg(...)]` attribute.

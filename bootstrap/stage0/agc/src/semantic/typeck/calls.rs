@@ -22,7 +22,7 @@ impl TypeChecker {
         // WebAssembly (WASI preview1) is single-threaded: reject `launch` here
         // so `agc check` catches it and users get a target-specific message
         // before codegen.
-        if crate::codegen::abi::target_is_wasm(Some(&self.target_triple)) {
+        if self.target.is_wasm() {
             let message = "`launch` is not supported on WebAssembly targets: WASI preview1 is single-threaded";
             self.error(message, inner.span);
         }

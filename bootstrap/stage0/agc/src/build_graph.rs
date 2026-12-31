@@ -955,7 +955,7 @@ fn compile_module(
     let mut artifact = unit.publish(
         (node.module_path.clone(), node.module_path.clone()),
         (path, &src),
-        loader.target.as_deref(),
+        &loader.target,
         ModuleCodeArtifacts { has_static_library: true, has_shared_library: false },
         native_libs,
     );
@@ -977,7 +977,7 @@ fn compile_module(
         ownership: &unit.init_plan,
         source: (path, &src),
         options: CodegenOptions {
-            target: loader.target.as_deref(),
+            target: &loader.target,
             opt_level: loader.opt_level.as_deref(),
             debug_info: loader.debug_info,
             leak_check: loader.leak_check,

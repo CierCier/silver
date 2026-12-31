@@ -5,13 +5,12 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use super::cli::{Cli, EmitKind};
-use super::target;
 use crate::cache_store::{CacheKey, CacheKeyBuilder, compiler_identity};
-use crate::codegen::abi::{target_is_wasm, target_is_windows};
 use crate::codegen::llvm_ir::SanitizeConfig;
 use crate::module_loader::ModuleLoader;
 use crate::package::{self, MANIFEST_FILE, PackageGraph, TargetKind, TargetSelection};
 use crate::semantic::linter::WarningConfig;
+use crate::target::TargetSpec;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CompilePlan {
@@ -24,6 +23,7 @@ pub(crate) struct CompilePlan {
     pub(crate) package_roots: Vec<PathBuf>,
     pub(crate) package_imports: Vec<package::DependencyImport>,
     pub(crate) package_target: Option<(TargetKind, String)>,
+    pub(crate) target: TargetSpec,
     pub(crate) debug_info: bool,
     pub(crate) sanitize: SanitizeConfig,
     pub(crate) cfg_flags: Vec<String>,
@@ -109,12 +109,16 @@ impl CompilePlan {
             );
         }
 
-        let output = cli
-            .output
-            .clone()
-            .unwrap_or_else(|| default_output(&cli, emit, &inputs, package_target.as_ref()));
-        let sanitize =
-            resolve_sanitizers(package_sanitize.as_deref(), &cli, emit != EmitKind::Check)?;
+        let target = TargetSpec::resolve(cli.target.as_deref());
+        let output = cli.output.clone().unwrap_or_else(|| {
+            default_output(&cli, &target, emit, &inputs, package_target.as_ref())
+        });
+        let sanitize = resolve_sanitizers(
+            package_sanitize.as_deref(),
+            &cli,
+            &target,
+            emit != EmitKind::Check,
+        )?;
         let is_debug =
             !matches!(cli.opt_level.as_deref(), Some("1" | "2" | "3" | "s" | "z" | "fast"));
         let is_terminal = std::io::stderr().is_terminal() || std::io::stdout().is_terminal();
@@ -122,9 +126,7 @@ impl CompilePlan {
             // A wasm runtime unwinds through the module's `name` section, and
             // the backtrace post-pass reads ELF, so only `-g` adds DWARF there.
             debug_info: !cli.no_debug_info
-                && (cli.debug_info
-                    || sanitize.any()
-                    || (is_debug && !target_is_wasm(cli.target.as_deref()))),
+                && (cli.debug_info || sanitize.any() || (is_debug && !target.is_wasm())),
             cfg_flags: cfg_flags(&cli.cfg_flags, sanitize),
             progress: !cli.no_progress
                 && (cli.progress || (is_terminal && !cli.verbose && !cli.dry_run)),
@@ -139,12 +141,9 @@ impl CompilePlan {
             package_roots,
             package_imports,
             package_target,
+            target,
             sanitize,
         })
-    }
-
-    pub(crate) fn target(&self) -> Option<&str> {
-        self.cli.target.as_deref()
     }
 
     /// The one-line summary that `--dry-run` prints.
@@ -286,15 +285,14 @@ fn package_manifest(
 
 fn default_output(
     cli: &Cli,
+    target: &TargetSpec,
     emit: EmitKind,
     inputs: &[PathBuf],
     package: Option<&(TargetKind, String)>,
 ) -> PathBuf {
-    let windows = target_is_windows(cli.target.as_deref());
-    let wasm = target_is_wasm(cli.target.as_deref());
     if cli.run_mode {
         // CreateProcess only finds the image when the path ends in .exe.
-        let extension = if windows { ".exe" } else { "" };
+        let extension = if target.is_windows() { ".exe" } else { "" };
         return std::env::temp_dir().join(format!("agc_run_{}{extension}", super::unique_suffix()));
     }
     let named = |extension: &str| {
@@ -303,13 +301,7 @@ fn default_output(
     };
     match (emit, package) {
         (EmitKind::Exe, _) => {
-            let extension = if wasm {
-                ".wasm"
-            } else if windows {
-                ".exe"
-            } else {
-                ""
-            };
+            let extension = target.executable_suffix();
             match package {
                 Some((_, name)) => format!("{name}{extension}").into(),
                 None if extension.is_empty() => "a.out".into(),
@@ -318,14 +310,8 @@ fn default_output(
         }
         (EmitKind::Module, Some((TargetKind::Lib, name))) => format!("{name}.agm").into(),
         (EmitKind::Check, _) => PathBuf::new(),
-        (EmitKind::Obj, _) => named(if wasm {
-            "o.wasm"
-        } else if windows {
-            "obj"
-        } else {
-            "o"
-        }),
-        (EmitKind::Asm, _) => named(if windows { "asm" } else { "s" }),
+        (EmitKind::Obj, _) => named(target.object_extension()),
+        (EmitKind::Asm, _) => named(target.assembly_extension()),
         (EmitKind::LlvmIr, _) => named("ll"),
         (EmitKind::Tokens, _) => named("tokens"),
         (EmitKind::Ast, _) => named("ast"),
@@ -355,6 +341,7 @@ fn cfg_flags(flags: &[String], sanitize: SanitizeConfig) -> Vec<String> {
 fn resolve_sanitizers(
     manifest: Option<&str>,
     cli: &Cli,
+    target: &TargetSpec,
     builds: bool,
 ) -> Result<SanitizeConfig, String> {
     let (mut address, mut leak, mut leak_disabled) = (false, false, false);
@@ -388,16 +375,16 @@ fn resolve_sanitizers(
     if !config.any() {
         return Ok(config);
     }
-    let foreign = cli.target.as_deref().filter(|_| builds);
+    let foreign = target.requested_triple().filter(|_| builds);
     Err(if cli.static_link {
         "-fsanitize cannot be combined with --static (the sanitizer runtime requires dynamic linking)".to_string()
     } else if cli.leak_check {
         "-fsanitize cannot be combined with --leak-check (sanitizers replace Silver's custom allocator; drop --leak-check)".to_string()
     } else if builds && !cfg!(target_os = "linux") {
         "-fsanitize is currently supported only on Linux hosts".to_string()
-    } else if let Some(triple) = foreign.filter(|triple| !target::is_linux(triple)) {
+    } else if let Some(triple) = foreign.filter(|_| !target.is_linux()) {
         format!("-fsanitize is currently supported on Linux targets only (got target '{triple}')")
-    } else if foreign.is_some_and(target::is_foreign_linux) {
+    } else if foreign.is_some() && target.is_foreign_linux() {
         "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
             .to_string()
     } else {
@@ -413,7 +400,10 @@ mod tests {
     fn sanitizers(manifest: Option<&str>, args: &str, builds: bool) -> Option<(bool, bool)> {
         let argv = format!("agc {args} main.ag");
         let cli = Cli::parse_args(argv.split_whitespace().map(Into::into));
-        resolve_sanitizers(manifest, &cli, builds).ok().map(|config| (config.address, config.leak))
+        let target = TargetSpec::resolve(cli.target.as_deref());
+        resolve_sanitizers(manifest, &cli, &target, builds)
+            .ok()
+            .map(|config| (config.address, config.leak))
     }
 
     #[test]

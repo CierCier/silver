@@ -11,8 +11,8 @@ use rustc_hash::FxHashSet;
 
 use super::cli::Cli;
 use super::{TempDir, canonical, target};
-use crate::codegen::abi::target_is_windows;
 use crate::package::{MANIFEST_FILE, PackageGraph};
+use crate::target::TargetSpec;
 
 struct TestTarget {
     name: String,
@@ -184,7 +184,8 @@ fn run_test(
     mut binary: PathBuf,
     log: &mut String,
 ) -> Result<(), String> {
-    if target_is_windows(cli.target.as_deref()) {
+    let spec = TargetSpec::resolve(cli.target.as_deref());
+    if spec.is_windows() {
         binary.set_extension("exe");
     }
     let source = std::fs::read_to_string(&test.path).unwrap_or_default();
@@ -239,7 +240,7 @@ fn run_test(
         append_output(log, &compiled);
         return Err("compilation failed".to_string());
     }
-    let mut command = target::run_command(&binary, cli.target.as_deref())?;
+    let mut command = target::run_command(&binary, &spec)?;
     let finished = command
         .args(&cli.run_args)
         .output()

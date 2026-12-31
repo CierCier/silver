@@ -26,10 +26,10 @@ use crate::semantic::{
     unsafety::{self, Unsafety},
 };
 use crate::symbol_table::CompilerSymbolTable;
+use crate::target::TargetSpec;
 use crate::template_facts::{self, TemplateFacts};
 use crate::types::{Type, TypeContext, field_offsets, parse_struct_attributes, struct_layout};
 use crate::{cfg, lexer, parser, profiler};
-use inkwell::targets::TargetMachine;
 use rustc_hash::FxHashMap;
 
 /// What the caller decides about one compilation unit. The loader carries the
@@ -188,7 +188,7 @@ impl Frontend {
         &mut self,
         (name, module_path): (String, String),
         (source_path, source): (&Path, &str),
-        target: Option<&str>,
+        target: &TargetSpec,
         code: ModuleCodeArtifacts,
         native_libs: Vec<String>,
     ) -> ModuleArtifact {
@@ -198,7 +198,7 @@ impl Frontend {
             source_path.display().to_string(),
             source,
             &self.program,
-            target.map_or_else(host_triple, str::to_string),
+            target.triple().to_string(),
             code,
             std::mem::take(&mut self.module_dependencies),
             std::mem::take(&mut self.transitive_module_deps),
@@ -221,10 +221,6 @@ impl Frontend {
         artifact.record_view_flows(std::mem::take(&mut self.view_flows));
         artifact
     }
-}
-
-pub(crate) fn host_triple() -> String {
-    TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
 }
 
 /// A phase that reports errors ends the analysis: later phases assume its
@@ -365,12 +361,11 @@ impl Frontend {
         semantic::kernels::lower(&mut self.program)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
 
-        let pointer_size =
-            if crate::codegen::abi::target_is_wasm(loader.target.as_deref()) { 4 } else { 8 };
+        let layout = loader.target.layout;
         let const_generics = semantic::const_generics::lower(
             &mut self.program,
             &self.imported_modules,
-            pointer_size,
+            layout,
             self.file,
             &cfg_set,
         )
@@ -400,7 +395,7 @@ impl Frontend {
         checker.const_obligations = const_generics.obligations;
         checker.const_conditions = const_generics.conditions;
         checker.const_safe_type_args = const_generics.safe_type_args;
-        checker.target_triple = loader.target.clone().unwrap_or_default();
+        checker.target = loader.target.clone();
         let checked = self.check_types(&mut checker, options);
         if !name_errors.is_empty() {
             let overlaps = |error: &Diagnostic| {
@@ -424,7 +419,7 @@ impl Frontend {
         ensure_none(semantic::const_generics::fold_comptime(
             &mut self.program,
             &self.imported_modules,
-            pointer_size,
+            layout,
             &mut const_reads,
         ))?;
         self.audit_types()?;
@@ -516,7 +511,7 @@ impl Frontend {
         match self
             .imported_modules
             .iter()
-            .find_map(|module| artifact_compatibility_error(module, loader.target.as_deref()))
+            .find_map(|module| artifact_compatibility_error(module, &loader.target))
         {
             Some(error) => Err(vec![Diagnostic::unlocated(error)]),
             None => Ok(()),
@@ -529,7 +524,7 @@ impl Frontend {
     fn configure(&mut self, loader: &ModuleLoader) -> Phase<cfg::CfgSet> {
         profiler::begin_phase("cfg");
         let mut cfg_set = cfg::CfgSet::parse(&loader.cfg_flags);
-        cfg::add_derived_cfgs(&mut cfg_set, loader.opt_level.as_deref(), loader.target.as_deref());
+        cfg::add_derived_cfgs(&mut cfg_set, loader.opt_level.as_deref(), &loader.target);
         let mut errors = cfg::expand_cfg_blocks(&mut self.program, &cfg_set);
         errors.extend(cfg::gate_items(&mut self.program, &cfg_set));
         ensure_none(
@@ -782,9 +777,9 @@ impl Frontend {
 /// Why a precompiled module cannot be used in this build.
 pub(crate) fn artifact_compatibility_error(
     module: &ModuleArtifact,
-    target: Option<&str>,
+    target: &TargetSpec,
 ) -> Option<String> {
-    let expected_target = target.map_or_else(host_triple, str::to_string);
+    let expected_target = target.triple();
 
     if module.target_triple != "unknown" && module.target_triple != expected_target {
         return Some(format!(

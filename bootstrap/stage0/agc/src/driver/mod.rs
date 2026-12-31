@@ -14,7 +14,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use cli::Cli;
 use cli::EmitKind;
 pub(crate) use plan::CompilePlan;
-pub(crate) use target::is_foreign_linux;
 
 use crate::attributes::{collect_program_link_libraries, extend_unique_libs};
 use crate::build_graph::{BuildCounts, DependencyGraph};
@@ -30,7 +29,8 @@ use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use inkwell::targets::FileType;
 use owo_colors::OwoColorize;
 
-use crate::link::{link_exe, link_shared_module};
+use crate::link::{LinkRequest, link_exe, link_shared_module};
+use crate::target::TargetSpec;
 
 /// Read an input source file, hinting when the path looks like a mistyped command.
 fn read_input_source(input: &Path) -> String {
@@ -62,7 +62,7 @@ fn open_cache(plan: &CompilePlan) -> std::io::Result<CacheStore> {
 fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
     let mut loader = ModuleLoader::new();
     loader.no_cache = plan.cli.no_cache;
-    loader.target = plan.cli.target.clone();
+    loader.target = plan.target.clone();
     loader.opt_level = plan.cli.opt_level.clone();
     loader.debug_info = plan.debug_info;
     loader.leak_check = plan.cli.leak_check;
@@ -133,33 +133,16 @@ fn module_path_from_source_path(plan: &CompilePlan, input: &Path) -> String {
         .join(".")
 }
 
-fn module_binary_output_path(manifest_path: &Path, shared: bool, target: Option<&str>) -> PathBuf {
-    let ext = if shared {
-        if crate::codegen::abi::target_is_wasm(target) {
-            "wasm"
-        } else if crate::codegen::abi::target_is_windows(target) {
-            "dll"
-        } else {
-            "so"
-        }
-    } else if crate::codegen::abi::target_is_wasm(target) {
-        // wasm-ld consumes wasm object files (it also accepts ELF relocatable
-        // inputs, but the LLVM wasm backend emits wasm objects).
-        "o.wasm"
-    } else if crate::codegen::abi::target_is_windows(target) {
-        "obj"
-    } else {
-        "o"
-    };
+fn module_binary_output_path(manifest_path: &Path, shared: bool, target: &TargetSpec) -> PathBuf {
+    let ext = if shared { target.shared_library_extension() } else { target.object_extension() };
     manifest_path.with_extension(ext)
 }
 
 /// Extension of an executable's object files in the temp dir. The LLVM wasm
 /// backend emits wasm object files; the .wasm extension lets wasm-ld classify
-/// them (it also accepts ELF objects, but the extension keeps the temp dir
-/// readable).
-fn exe_object_extension(target: Option<&str>) -> &'static str {
-    if crate::codegen::abi::target_is_wasm(target) { "o.wasm" } else { "o" }
+/// them. COFF links take `.o` names too.
+fn exe_object_extension(target: &TargetSpec) -> &'static str {
+    if target.is_wasm() { "o.wasm" } else { "o" }
 }
 
 /// Reports an error that has no source location.
@@ -273,7 +256,7 @@ fn collect_dependency_link_artifacts(
     let closure = loader.resolve_module_closure(roots)?;
     let mut paths = Vec::new();
     for module in closure {
-        if let Some(error) = frontend::artifact_compatibility_error(&module, plan.target()) {
+        if let Some(error) = frontend::artifact_compatibility_error(&module, &plan.target) {
             return Err(error);
         }
         let path = if shared { module.shared_library_path() } else { module.static_library_path() };
@@ -324,7 +307,7 @@ pub fn run(cli: Cli) {
             return;
         }
     }
-    if let Some(target) = plan.target()
+    if let Some(target) = plan.target.requested_triple()
         && matches!(plan.emit, EmitKind::Exe | EmitKind::Obj | EmitKind::Asm | EmitKind::LlvmIr)
     {
         target::validate(target).unwrap_or_else(|error| fail(error));
@@ -641,7 +624,7 @@ fn compile(mut plan: CompilePlan) {
         for (index, object) in reused.root_objects.iter().enumerate() {
             let path = match &temp_dir {
                 Some(dir) => {
-                    dir.0.join(format!("root{index}.{}", exe_object_extension(plan.target())))
+                    dir.0.join(format!("root{index}.{}", exe_object_extension(&plan.target)))
                 }
                 // An obj build has a single root object.
                 None => plan.output.clone(),
@@ -700,7 +683,18 @@ fn compile(mut plan: CompilePlan) {
             fail("no object files to link");
         }
         progress.on_link(&plan.output);
-        profiler::phase("link", || link_exe(&plan, &objects, &link.artifacts, &link.native_libs))
+        let request = LinkRequest {
+            target: &plan.target,
+            output: &plan.output,
+            sysroot: plan.cli.sysroot.as_deref(),
+            lib_dirs: &plan.cli.lib_dirs,
+            static_link: plan.cli.static_link,
+            debug_info: plan.debug_info,
+            sanitize: plan.sanitize,
+            dependencies: &link.artifacts,
+            native_libs: &link.native_libs,
+        };
+        profiler::phase("link", || link_exe(&request, &objects))
             .unwrap_or_else(|error| fail(error));
         progress.on_complete(
             graph.nodes.len(),
@@ -764,7 +758,7 @@ fn compile_input(
             has_shared_library: plan.cli.shared,
         };
         let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
-        unit.publish(names, (input, &source), plan.target(), code, link.native_libs.clone())
+        unit.publish(names, (input, &source), &plan.target, code, link.native_libs.clone())
     });
     if is_module {
         unit.export_own_items(false);
@@ -789,7 +783,7 @@ fn compile_input(
     }
 
     let options = CodegenOptions {
-        target: plan.target(),
+        target: &plan.target,
         opt_level: plan.cli.opt_level.as_deref(),
         debug_info: plan.debug_info,
         leak_check: plan.cli.leak_check,
@@ -814,7 +808,7 @@ fn compile_input(
     };
 
     if let Some(mut artifact) = artifact {
-        let output = module_binary_output_path(&plan.output, plan.cli.shared, plan.target());
+        let output = module_binary_output_path(&plan.output, plan.cli.shared, &plan.target);
         let object = if plan.cli.shared {
             plan.output.with_extension("module.tmp.o")
         } else {
@@ -835,15 +829,18 @@ fn compile_input(
             fail(format_args!("failed to write {}: {error}", plan.output.display()));
         }
         if plan.cli.shared {
-            link_shared_module(
-                plan,
-                &object,
-                &output,
-                &link.artifacts,
-                &link.native_libs,
-                &link.lib_dirs,
-            )
-            .unwrap_or_else(|error| fail(error));
+            let request = LinkRequest {
+                target: &plan.target,
+                output: &output,
+                sysroot: plan.cli.sysroot.as_deref(),
+                lib_dirs: &link.lib_dirs,
+                static_link: plan.cli.static_link,
+                debug_info: plan.debug_info,
+                sanitize: plan.sanitize,
+                dependencies: &link.artifacts,
+                native_libs: &link.native_libs,
+            };
+            link_shared_module(&request, &object).unwrap_or_else(|error| fail(error));
             let _ = std::fs::remove_file(&object);
         }
         return;
@@ -854,7 +851,7 @@ fn compile_input(
         EmitKind::LlvmIr => {
             let ir = LlvmIrGenerator::generate_ir(&codegen(options))
                 .unwrap_or_else(|error| fail_codegen(&error));
-            let ir = apply_llvm_target_metadata(ir, plan.target());
+            let ir = apply_llvm_target_metadata(ir, plan.target.requested_triple());
             let written = if plan.output.as_os_str() == "-" {
                 std::io::Write::write_all(&mut std::io::stdout().lock(), ir.as_bytes())
             } else {
@@ -872,7 +869,7 @@ fn compile_input(
             let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("main");
             let is_exe = plan.emit == EmitKind::Exe;
             let object = match temp_dir {
-                Some(dir) => dir.join(format!("{stem}.{}", exe_object_extension(plan.target()))),
+                Some(dir) => dir.join(format!("{stem}.{}", exe_object_extension(&plan.target))),
                 None => plan.output.clone(),
             };
             let elements = crate::build_graph::CodegenElements::from_program(&unit.program);
@@ -920,7 +917,7 @@ fn run_output(plan: &CompilePlan) -> ! {
         }
         std::process::exit(code)
     };
-    let mut command = target::run_command(&plan.output, plan.target()).unwrap_or_else(|error| {
+    let mut command = target::run_command(&plan.output, &plan.target).unwrap_or_else(|error| {
         report(error);
         finish(1)
     });

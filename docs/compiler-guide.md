@@ -46,6 +46,7 @@ silver/
 │   │   │   │   ├── main.rs          # Entry point; the driver is in driver/
 │   │   │   │   ├── lib.rs           # Exported compiler modules
 │   │   │   │   ├── lexer.rs         # Token definition, lexical scanner, and spans
+│   │   │   │   ├── target.rs        # TargetSpec: what a target triple means
 │   │   │   │   ├── parser/          # Syntactic analysis and import resolution
 │   │   │   │   ├── semantic/        # Semantic analysis, type checking, and monomorphization
 │   │   │   │   │   ├── place.rs          # Place {local, projections} — structural location
@@ -197,6 +198,7 @@ queries that depend on a type parameter wait for its concrete type.
 
 #### 8. Codegen (`codegen/llvm_ir/`)
 - Leverages the `inkwell` LLVM bindings wrapper.
+- Every pass asks a `TargetSpec` (`target.rs`) about the target: its architecture, OS, object format, C ABI, pointer size and primitive layouts. No pass reads the triple text. Building one starts no LLVM backend, so `agc check` and the language server see the target that codegen sees. A build without `--target` uses the host's spec, which keeps the host's `arch.*`, `os.*` and `cpu.*` cfg keys.
 - Interfaces with target machine layouts via `codegen/abi.rs`, classifying struct layouts <= 8 bytes, <= 16 bytes, and > 16 bytes according to System V AMD64 ABI specifications. `AbiHandler::argument_slots` counts registers across the signature: a struct that does not fit in the ones left goes on the stack whole.
 - Translates syntax constructs (variables, scopes, defer blocks, drop flags, and inline `asm`) into native LLVM IR code.
 - Codegen emits a large executable root module (ELF targets) as four objects in parallel (`codegen/llvm_ir/partition.rs`). The split comes after the whole-module IR passes, so inlining is unaffected. Each worker reloads the module's bitcode into its own LLVM context and keeps only its functions. Locals that partitions share become hidden `*.silver_part` symbols. The partition count depends only on the module's size, so the objects are identical for any thread count. The root-object cache stores all of them as one `.objs` entry. `-c`, `-S`, module, and unit builds stay one object.
@@ -205,6 +207,7 @@ queries that depend on a type parameter wait for its concrete type.
 
 #### 9. Linker (`link.rs`)
 - Compiles generated LLVM IR into temporary object files.
+- The driver describes each link with a `LinkRequest`: target, output, sysroot, `-L` directories, static or dynamic, debug info, sanitizers, module libraries and native libraries.
 - Invokes target toolchains (system `cc` or `ld.lld`) to perform symbol resolution, linking in required library dependencies and producing executables or shared libraries.
 
 #### 10. Build cache (`cache_store.rs`, `build_manifest.rs`, `build_record.rs`)

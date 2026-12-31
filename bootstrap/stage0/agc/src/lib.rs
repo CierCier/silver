@@ -25,6 +25,7 @@ pub mod sanitizer_report;
 pub mod semantic;
 pub mod symbol_table;
 pub mod sync_sugar;
+pub mod target;
 pub mod template_facts;
 pub mod traits;
 pub mod types;

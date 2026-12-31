@@ -8,10 +8,10 @@ use crate::parser::visit::{VisitMut, walk_block_mut, walk_expression_mut, walk_l
 pub(crate) fn fold_comptime(
     program: &mut Program,
     imports: &[ModuleArtifact],
-    pointer_size: usize,
+    layout: crate::target::DataLayout,
     reads: &mut Set<(u32, usize)>,
 ) -> Vec<Diagnostic> {
-    let mut engine = Engine::new(pointer_size);
+    let mut engine = Engine::new(layout);
     for module in imports {
         engine.register_exports(module);
     }

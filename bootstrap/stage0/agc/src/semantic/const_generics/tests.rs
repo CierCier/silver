@@ -4,7 +4,7 @@ use crate::parser::parse_tokens;
 fn lower_source(source: &str) -> Result<Program> {
     let tokens = crate::lexer::lex(source).unwrap();
     let mut program = parse_tokens(tokens).expect("probe should parse");
-    lower(&mut program, &[], 8, 0, &Default::default())?;
+    lower(&mut program, &[], Default::default(), 0, &Default::default())?;
     Ok(program)
 }
 
@@ -301,7 +301,7 @@ fn where_clauses_bound_the_concrete_type() {
     )
     .unwrap();
     let mut program = parse_tokens(tokens).expect("probe should parse");
-    let lowered = lower(&mut program, &[], 8, 0, &Default::default()).unwrap();
+    let lowered = lower(&mut program, &[], Default::default(), 0, &Default::default()).unwrap();
     let bounded = lowered
         .obligations
         .iter()

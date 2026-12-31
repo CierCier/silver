@@ -550,7 +550,8 @@ impl ModuleArtifact {
 
     fn default_cfg_for_target(target_triple: &str) -> crate::cfg::CfgSet {
         let mut cfg = crate::cfg::CfgSet::default();
-        crate::cfg::add_derived_cfgs(&mut cfg, None, recorded_target(target_triple));
+        let target = crate::target::TargetSpec::resolve(recorded_target(target_triple));
+        crate::cfg::add_derived_cfgs(&mut cfg, None, &target);
         cfg
     }
 
@@ -697,7 +698,7 @@ impl ModuleArtifact {
     /// those of Unix and Windows. The target's own comes first, but `agsm`
     /// writes `.o` for every target.
     fn library_paths(&self, built: bool, mut extensions: [&str; 2]) -> Vec<PathBuf> {
-        if crate::codegen::abi::target_is_windows(self.target()) {
+        if crate::target::TargetSpec::resolve(self.target()).is_windows() {
             extensions.reverse();
         }
         let interface = self.artifact_path.iter().filter(|_| built);

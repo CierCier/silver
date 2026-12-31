@@ -121,12 +121,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let options = &input.options;
         let module = context.create_module("silver");
         let builder = context.create_builder();
-        // One resolved triple drives both the ABI handler and the module
-        // triple: a windows triple must select Win64 struct passing, and the
-        // default must be the host triple (not a hardcoded Linux triple).
-        let triple = options.target.map(str::to_string).unwrap_or_else(|| {
-            TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
-        });
+        // One target drives both the ABI handler and the module triple: a
+        // windows triple must select Win64 struct passing, and the default
+        // is the host triple (not a hardcoded Linux triple).
+        let triple = options.target.triple().to_string();
         let debug = options.debug_info.then(|| {
             let (path, text) = input.source;
             let main_file_id = crate::lexer::register_source(&path.to_string_lossy(), text);
@@ -199,7 +197,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             debug_nested: false,
             fn_source_info: rustc_hash::FxHashMap::default(),
             stable_places: rustc_hash::FxHashSet::default(),
-            abi_handler: abi::get_abi_handler(&triple),
+            abi_handler: abi::get_abi_handler(options.target),
+            target: options.target.clone(),
             temp_counter: 0,
             rvalue_temporaries: Default::default(),
             task_trampoline_counter: 0,
@@ -264,9 +263,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let options = &input.options;
         let context = Context::create();
         let (mut generator, machine, triple) = LlvmIrGenerator::begin(&context, input)?;
-        let elf = !crate::codegen::abi::target_is_windows(Some(&triple))
-            && !crate::codegen::abi::target_is_wasm(Some(&triple))
-            && !triple.contains("apple");
+        let elf = options.target.object_format == crate::target::ObjectFormat::Elf;
         // Split objects rely on ELF symbol semantics and on bt_tables'
         // ELF writer for debug builds. Disable splitting under ASAN so
         // module-level sanitizer ctors and global redzone tables stay intact.
@@ -303,7 +300,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             generate::run_module_optimization_passes(
                 &generator.module,
                 &machine,
-                generate::wasm_min_opt_level(Some(&triple), options.opt_level),
+                generate::wasm_min_opt_level(options.target, options.opt_level),
                 options.sanitize.address,
             )
         })?;
@@ -981,16 +978,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// True when this module targets a WebAssembly triple.
     pub(super) fn is_wasm_target(&self) -> bool {
-        crate::codegen::abi::target_is_wasm(Some(
-            self.module.get_triple().as_str().to_str().unwrap_or(""),
-        ))
+        self.target.is_wasm()
     }
 
     /// True when this module targets an x86-64 triple.
     pub(super) fn is_x86_64_target(&self) -> bool {
-        crate::codegen::abi::target_is_x86_64(Some(
-            self.module.get_triple().as_str().to_str().unwrap_or(""),
-        ))
+        self.target.is_x86_64()
     }
 
     /// `@wasm_memory_size()` -> u32: current linear memory size in 64 KiB
