@@ -127,8 +127,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let triple = options.target.triple().to_string();
         let debug = options.debug_info.then(|| {
             let (path, text) = input.source;
-            let main_file_id = crate::lexer::register_source(&path.to_string_lossy(), text);
-            DebugContext::new(context, &module, main_file_id, path, text)
+            let main_file_id = input.sources.register(&path.to_string_lossy(), text);
+            DebugContext::new(context, &module, input.sources, main_file_id, path, text)
         });
         let mut generator = LlvmIrGenerator {
             ownership: input.ownership.clone(),
@@ -199,6 +199,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             stable_places: rustc_hash::FxHashSet::default(),
             abi_handler: abi::get_abi_handler(options.target),
             target: options.target.clone(),
+            sources: input.sources,
             temp_counter: 0,
             rvalue_temporaries: Default::default(),
             task_trampoline_counter: 0,

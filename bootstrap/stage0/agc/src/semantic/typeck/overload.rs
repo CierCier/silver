@@ -474,7 +474,7 @@ impl TypeChecker {
                 .flatten()
                 .filter_map(|symbol| self.function_symbols.get(symbol))
                 .filter(|signature| {
-                    signature.is_accessible_from(span.file)
+                    signature.is_accessible_from(&self.sources, span.file)
                         && signature.params.len() == arguments.len()
                 })
                 .filter_map(|signature| {
@@ -568,7 +568,7 @@ impl TypeChecker {
             }
             let rank = Self::initializer_rank(&candidate.params, arguments, variadic, score);
             let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
-            let target = if candidate.is_accessible_from(span.file) {
+            let target = if candidate.is_accessible_from(&self.sources, span.file) {
                 &mut found
             } else {
                 &mut private_found
@@ -1270,10 +1270,9 @@ impl TypeChecker {
             let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
             let accessible =
                 !matches!(candidate.source_method.visibility, ast::Visibility::Private)
-                    || !crate::lexer::outside_file(
-                        candidate.source_method.name.span.file,
-                        site.span.file,
-                    );
+                    || !self
+                        .sources
+                        .outside_file(candidate.source_method.name.span.file, site.span.file);
             let fits_target = if accessible { &mut found } else { &mut private_found };
             self.admit(fits_target, &bounds, &type_params, mapping, rank, candidate, span);
         }
@@ -1467,10 +1466,9 @@ impl TypeChecker {
             let (bounds, type_params) = (candidate.bounds.clone(), candidate.type_params.clone());
             let accessible =
                 !matches!(candidate.source_method.visibility, ast::Visibility::Private)
-                    || !crate::lexer::outside_file(
-                        candidate.source_method.name.span.file,
-                        span.file,
-                    );
+                    || !self
+                        .sources
+                        .outside_file(candidate.source_method.name.span.file, span.file);
             let fits_target = if accessible { &mut found } else { &mut private_found };
             self.admit(fits_target, &bounds, &type_params, mapping, rank, candidate, span);
         }

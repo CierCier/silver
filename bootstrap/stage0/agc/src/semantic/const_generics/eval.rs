@@ -517,7 +517,7 @@ impl Engine {
                 }
                 None if !env.locals.contains_key(&id.name) => {
                     let decl = self.globals.get(&id.name).ok_or_else(|| error(s, msg::UNKNOWN))?;
-                    if decl.visibility.is_inaccessible_from(s.file) {
+                    if decl.visibility.is_inaccessible_from(&self.sources, s.file) {
                         let kind = if decl.item.is_mutable { "global" } else { "constant" };
                         return fail(s, messages::private_item(kind, &id.name));
                     }
@@ -549,7 +549,7 @@ impl Engine {
                     return fail(s, msg::UNKNOWN);
                 }
                 let decl = self.globals.get(&id.name).ok_or_else(|| error(s, msg::UNKNOWN))?;
-                if decl.visibility.is_inaccessible_from(id.span.file) {
+                if decl.visibility.is_inaccessible_from(&self.sources, id.span.file) {
                     let kind = if decl.item.is_mutable { "global" } else { "constant" };
                     return fail(id.span, messages::private_item(kind, &id.name));
                 }
@@ -755,7 +755,10 @@ impl Engine {
                             .or_else(|| {
                                 self.globals
                                     .get(&id.name)
-                                    .filter(|g| !g.visibility.is_inaccessible_from(id.span.file))
+                                    .filter(|g| {
+                                        !g.visibility
+                                            .is_inaccessible_from(&self.sources, id.span.file)
+                                    })
                                     .map(|g| g.item.var_type.clone())
                             })
                             .or_else(|| self.aliases.get(&id.name).cloned())

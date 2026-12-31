@@ -1,11 +1,13 @@
 //! Runs the compiler's frontend on one file and keeps what the server needs.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use agc::diagnostics::Severity;
-use agc::frontend::{self, FrontendOptions, Placement, Tooling, UnsafeScope};
+use agc::diagnostics::{Diagnostic, Severity};
+use agc::frontend::{self, Facts, FrontendOptions, Placement, Tooling, UnsafeScope};
 use agc::module_loader::ModuleLoader;
 use agc::semantic::linter::WarningConfig;
+use agc::source_map::SourceMap;
 use agc::types::Type;
 use rustc_hash::FxHashMap;
 
@@ -50,47 +52,57 @@ pub fn run(
     links: &FxHashMap<PathBuf, PathBuf>,
     tooling: Tooling,
 ) -> Analysis {
-    std::thread::scope(|scope| {
+    let unit = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("analysis".to_string())
             .stack_size(agc::driver::STACK_BYTES)
-            .spawn_scoped(scope, || analyze(path, text, &loader(), links, tooling))
+            .spawn_scoped(scope, || Unit::analyze(path, text, &loader(), tooling))
             .ok()
             .and_then(|thread| thread.join().ok())
-            .unwrap_or_default()
-    })
+    });
+    unit.map_or_else(Analysis::default, |unit| translate(path, unit, links))
 }
 
-fn analyze(
-    path: &Path,
-    text: &str,
-    loader: &ModuleLoader,
-    links: &FxHashMap<PathBuf, PathBuf>,
-    tooling: Tooling,
-) -> Analysis {
-    let unit = frontend::analyze(
-        path,
-        text,
-        loader,
-        &FrontendOptions {
+/// What the server keeps of an analyzed unit, with the sources its spans
+/// point into.
+struct Unit {
+    sources: Arc<SourceMap>,
+    diagnostics: Vec<Diagnostic>,
+    facts: Facts,
+    source_files: Vec<PathBuf>,
+}
+
+impl Unit {
+    fn analyze(path: &Path, text: &str, loader: &ModuleLoader, tooling: Tooling) -> Self {
+        let options = FrontendOptions {
             entry_import: true,
             module: false,
             test_harness: false,
             warnings: WarningConfig::default(),
             tooling: Some(tooling),
-        },
-    );
+        };
+        let unit = frontend::analyze(path, text, loader, &options);
+        Self {
+            sources: unit.sources,
+            diagnostics: unit.diagnostics,
+            facts: unit.facts,
+            source_files: unit.source_files,
+        }
+    }
+}
+
+/// The unit's facts by the paths the server knows its files by.
+fn translate(path: &Path, unit: Unit, links: &FxHashMap<PathBuf, PathBuf>) -> Analysis {
     // The compiler follows links, so its paths are led back to them.
     let known = |path: &Path| {
         let path = canonical(path);
         links.get(&path).cloned().unwrap_or(path)
     };
-    // Source ids belong to this thread, so they are resolved here.
     let mut paths: FxHashMap<u32, Option<PathBuf>> = FxHashMap::default();
     let mut location = |file: u32, span: Bytes| {
-        let path = paths.entry(file).or_insert_with(|| {
-            agc::lexer::source_file(file).map(|source| known(Path::new(&source.path)))
-        });
+        let path = paths
+            .entry(file)
+            .or_insert_with(|| unit.sources.path(file).map(|source| known(Path::new(&source))));
         path.clone().map(|path| Location { path, span })
     };
     let own = canonical(path);

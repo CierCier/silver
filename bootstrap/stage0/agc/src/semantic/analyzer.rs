@@ -24,6 +24,7 @@ enum SymbolKind {
 }
 
 pub struct Analyzer {
+    sources: std::sync::Arc<crate::source_map::SourceMap>,
     errors: Vec<SemanticError>,
     symbols: HashMap<String, SymbolKind>,
     private_names: HashMap<String, u32>,
@@ -35,15 +36,11 @@ pub struct Analyzer {
     imported_traits: HashSet<String>,
 }
 
-impl Default for Analyzer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Analyzer {
-    pub fn new() -> Self {
+    /// An analyzer of a program whose files `sources` holds.
+    pub fn new(sources: std::sync::Arc<crate::source_map::SourceMap>) -> Self {
         Self {
+            sources,
             errors: Vec::new(),
             symbols: HashMap::default(),
             private_names: HashMap::default(),
@@ -100,7 +97,7 @@ impl Analyzer {
 
     fn check_visibility(&mut self, name: &ast::Identifier) {
         if let Some(&file) = self.private_names.get(&name.name)
-            && crate::lexer::outside_file(file, name.span.file)
+            && self.sources.outside_file(file, name.span.file)
         {
             let kind = match self.has_symbol(&name.name) {
                 Some(SymbolKind::GlobalVariable | SymbolKind::ExternVariable) => "global",

@@ -262,6 +262,8 @@ pub struct IterationType {
 
 #[derive(Default)]
 pub struct TypeChecker {
+    /// The unit's sources, which tell what file a declaration belongs to.
+    pub sources: std::sync::Arc<crate::source_map::SourceMap>,
     pub(crate) const_obligations: Vec<super::const_generics::Obligation>,
     pub(crate) const_conditions: Vec<super::const_generics::Condition>,
     pub(crate) const_safe_type_args: HashMap<String, Vec<Type>>,
@@ -479,13 +481,15 @@ struct FunctionSig {
 }
 
 impl FunctionSig {
-    pub(super) fn is_accessible_from(&self, usage_file: u32) -> bool {
+    pub(super) fn is_accessible_from(
+        &self,
+        sources: &crate::source_map::SourceMap,
+        usage_file: u32,
+    ) -> bool {
         if self.visibility == ast::Visibility::Public {
             return true;
         }
-        self.declaring_files
-            .iter()
-            .any(|&decl_file| !crate::lexer::outside_file(decl_file, usage_file))
+        self.declaring_files.iter().any(|&decl_file| !sources.outside_file(decl_file, usage_file))
     }
 }
 
@@ -677,6 +681,12 @@ impl TypeChecker {
         bad
     }
 
+    /// Checks a program whose files `sources` holds.
+    pub fn with_sources(mut self, sources: std::sync::Arc<crate::source_map::SourceMap>) -> Self {
+        self.sources = sources;
+        self
+    }
+
     pub fn with_imported_modules(mut self, modules: &[ModuleArtifact]) -> Self {
         self.imported_modules = modules.to_vec();
         for (index, module) in modules.iter().enumerate() {
@@ -698,7 +708,7 @@ impl TypeChecker {
         program: &ast::Program,
         table: &mut CompilerSymbolTable,
     ) -> (Vec<TypeError>, Vec<MonomorphRequest>) {
-        let mut analyzer = Analyzer::new();
+        let mut analyzer = Analyzer::new(self.sources.clone());
         analyzer.inject_imported_modules(&self.imported_modules);
         for error in analyzer.analyze_program(program) {
             self.errors.push(TypeError { message: error.message, span: error.span });
@@ -2084,7 +2094,7 @@ impl TypeChecker {
                         if let Some(sig) = syms
                             .iter()
                             .filter_map(|sym| self.function_symbols.get(sym))
-                            .find(|sig| sig.is_accessible_from(ident.span.file))
+                            .find(|sig| sig.is_accessible_from(&self.sources, ident.span.file))
                         {
                             return Type::Function {
                                 params: sig.params.clone(),
@@ -6151,7 +6161,7 @@ impl TypeChecker {
             && let Some(struct_name) = path.last()
             && let Some(def) = self.struct_defs.get(struct_name)
             && let Some(&decl_file) = def.private_fields.get(field_name)
-            && decl_file.is_none_or(|file| crate::lexer::outside_file(file, use_span.file))
+            && decl_file.is_none_or(|file| self.sources.outside_file(file, use_span.file))
         {
             self.error(msg::private_member("field", struct_name, field_name), use_span);
         }
@@ -7518,7 +7528,10 @@ mod tests {
              }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
         let mut program = parse_tokens(tokens).expect("probe should parse");
-        let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut program);
+        let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(
+            &mut program,
+            &Default::default(),
+        );
         assert!(macro_errors.is_empty(), "{macro_errors:?}");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (mut program, errors, mut checked) = check_parsed(program);
@@ -7970,7 +7983,9 @@ mod tests {
              enum Mode { On; Off; }\n",
         )
         .expect("write module");
-        let module = crate::module_artifact::ModuleArtifact::from_source(&path).expect("module");
+        let module =
+            crate::module_artifact::ModuleArtifact::from_source(&path, &Default::default())
+                .expect("module");
         std::fs::remove_dir_all(&dir).ok();
         let check = |target: &str| {
             let source = format!(

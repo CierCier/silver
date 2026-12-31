@@ -62,9 +62,11 @@ impl SourceMap {
 pub struct DebugContext<'ctx> {
     pub dibuilder: DebugInfoBuilder<'ctx>,
     pub compile_unit: DICompileUnit<'ctx>,
-    /// Per-source-file (DIFile, SourceMap), keyed by the lexer source
-    /// registry file id. Files are registered lazily when a span from an
-    /// inlined import is first seen.
+    /// The unit's source files.
+    sources: &'ctx crate::source_map::SourceMap,
+    /// Per-source-file (DIFile, SourceMap), keyed by the unit's file id.
+    /// Files are registered lazily when a span from an inlined import is
+    /// first seen.
     pub files: rustc_hash::FxHashMap<u32, (DIFile<'ctx>, SourceMap)>,
     main_file: DIFile<'ctx>,
     /// File of the function being emitted, which synthetic spans belong to.
@@ -85,6 +87,7 @@ impl<'ctx> DebugContext<'ctx> {
     pub fn new(
         context: &'ctx Context,
         module: &Module<'ctx>,
+        sources: &'ctx crate::source_map::SourceMap,
         main_file_id: u32,
         source_path: &Path,
         source_text: &str,
@@ -126,6 +129,7 @@ impl<'ctx> DebugContext<'ctx> {
         Self {
             dibuilder,
             compile_unit,
+            sources,
             files,
             main_file: di_file,
             function_file: di_file,
@@ -138,12 +142,12 @@ impl<'ctx> DebugContext<'ctx> {
     }
 
     /// DIFile for a span's source file, lazily registering inlined imports
-    /// from the lexer's source registry.
+    /// from the unit's sources.
     pub fn file_for(&mut self, span: &Span) -> DIFile<'ctx> {
         if let Some((file, _)) = self.files.get(&span.file) {
             return *file;
         }
-        if let Some(source) = crate::lexer::source_file(span.file) {
+        if let Some(source) = self.sources.file(span.file) {
             let path = Path::new(&source.path);
             let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown.ag");
             let directory = path.parent().and_then(|p| p.to_str()).unwrap_or(".");

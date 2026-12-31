@@ -9,9 +9,10 @@ pub(crate) fn fold_comptime(
     program: &mut Program,
     imports: &[ModuleArtifact],
     layout: crate::target::DataLayout,
+    sources: &Arc<SourceMap>,
     reads: &mut Set<(u32, usize)>,
 ) -> Vec<Diagnostic> {
-    let mut engine = Engine::new(layout);
+    let mut engine = Engine::new(layout, sources.clone());
     for module in imports {
         engine.register_exports(module);
     }

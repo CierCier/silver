@@ -8,9 +8,10 @@
 //! do not produce lint warnings).
 
 use crate::diagnostics::messages as msg;
-use crate::lexer::{Span, source_file};
+use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_local};
+use crate::source_map::SourceMap;
 use rustc_hash::FxHashSet;
 
 #[derive(Debug, Clone)]
@@ -96,6 +97,7 @@ struct Binding {
 }
 
 struct Linter<'a> {
+    sources: &'a SourceMap,
     config: &'a WarningConfig,
     const_reads: &'a FxHashSet<(u32, usize)>,
     warnings: Vec<LintWarning>,
@@ -131,10 +133,10 @@ impl<'a> Linter<'a> {
         if file_id == 0 {
             return true;
         }
-        if let Some(sf) = source_file(file_id) {
+        if let Some(sf) = self.sources.file(file_id) {
             // Windows paths use backslashes; without this, std lints reach
             // users. On Unix a backslash is a filename character.
-            let path = if cfg!(windows) { sf.path.replace('\\', "/") } else { sf.path };
+            let path = if cfg!(windows) { sf.path.replace('\\', "/") } else { sf.path.clone() };
             !path.contains("/std/") && !path.starts_with("std/")
         } else {
             true
@@ -317,11 +319,12 @@ fn statement_terminates(stmt: &ast::Statement) -> bool {
 /// bindings that compile-time evaluation read, which count as used.
 pub(crate) fn lint_with_const_reads(
     program: &ast::Program,
+    sources: &SourceMap,
     config: &WarningConfig,
     reads: &FxHashSet<(u32, usize)>,
 ) -> Vec<LintWarning> {
     let mut linter =
-        Linter { config, const_reads: reads, warnings: Vec::new(), scopes: Vec::new() };
+        Linter { sources, config, const_reads: reads, warnings: Vec::new(), scopes: Vec::new() };
     linter.lint_program(program);
     linter.warnings
 }

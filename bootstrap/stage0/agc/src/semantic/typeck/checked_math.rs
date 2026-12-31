@@ -102,7 +102,9 @@ impl TypeChecker {
             Some(_) => true,
             None => matches!(method.name.as_str(), "low_bits" | "same_bits"),
         };
-        let in_std = crate::lexer::source_file(method.span.file)
+        let in_std = self
+            .sources
+            .file(method.span.file)
             .is_some_and(|file| std::path::Path::new(&file.path).ends_with("std/integer.ag"));
         if built_in && !in_std {
             self.error(msg::built_in_method_conflict(&method.name, self_ty), method.span);

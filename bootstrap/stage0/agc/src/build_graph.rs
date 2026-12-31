@@ -24,6 +24,7 @@ use crate::module_loader::{ModuleLoader, ResolvedSourceImportKind};
 use crate::parser::ast;
 use crate::semantic::linter::WarningConfig;
 use crate::semantic::methods::LateMethods;
+use crate::source_map::SourceMap;
 
 /// The names of the leading counters of [`CodegenElements`]; type aliases,
 /// the last one, only count towards the total.
@@ -246,9 +247,10 @@ impl DependencyGraph {
         let Ok(src) = loader.vfs.read_to_string(source_path) else {
             return Ok(None);
         };
-        let file_id = crate::lexer::register_source(&source_path.display().to_string(), &src);
+        let sources = SourceMap::new();
+        let file_id = sources.register(&source_path.display().to_string(), &src);
         let ast = crate::parser::parse_source(&src, file_id).map_err(|errors| {
-            errors.iter().for_each(|error| eprintln!("{}", error.render()));
+            errors.iter().for_each(|error| eprintln!("{}", error.render(&sources)));
             format!("syntax error in {}", source_path.display())
         })?;
 
@@ -945,7 +947,8 @@ fn compile_module(
     };
     let mut unit = frontend::analyze(path, &src, loader, &options);
     if unit.has_errors() {
-        unit.diagnostics.iter().for_each(|error| progress.print_diagnostic(&error.render()));
+        let sources = &unit.sources;
+        unit.diagnostics.iter().for_each(|error| progress.print_diagnostic(&error.render(sources)));
         return Err(format!("errors in {}", path.display()));
     }
 
@@ -977,6 +980,7 @@ fn compile_module(
         imported_templates: &unit.imported_templates,
         methods: &methods,
         ownership: &unit.init_plan,
+        sources: &unit.sources,
         source: (path, &src),
         options: CodegenOptions {
             target: &loader.target,
@@ -998,6 +1002,7 @@ fn compile_module(
         LlvmIrGenerator::emit_module_file(&input, FileType::Object, &temp_o).map_err(|e| {
             progress.print_diagnostic(&match e.span {
                 Some(span) => crate::diagnostics::render(
+                    &unit.sources,
                     span,
                     &e.message,
                     crate::diagnostics::Severity::Error,

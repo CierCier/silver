@@ -23,6 +23,7 @@ pub mod parser;
 pub mod profiler;
 pub mod sanitizer_report;
 pub mod semantic;
+pub mod source_map;
 pub mod symbol_table;
 pub mod sync_sugar;
 pub mod target;

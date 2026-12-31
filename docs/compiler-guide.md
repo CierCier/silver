@@ -46,6 +46,7 @@ silver/
 │   │   │   │   ├── main.rs          # Entry point; the driver is in driver/
 │   │   │   │   ├── lib.rs           # Exported compiler modules
 │   │   │   │   ├── lexer.rs         # Token definition, lexical scanner, and spans
+│   │   │   │   ├── source_map.rs    # The unit's source files and generated ids
 │   │   │   │   ├── target.rs        # TargetSpec: what a target triple means
 │   │   │   │   ├── parser/          # Syntactic analysis and import resolution
 │   │   │   │   ├── semantic/        # Semantic analysis, type checking, and monomorphization
@@ -138,6 +139,7 @@ flowchart TD
 #### 1. Lexer (`lexer.rs`)
 - Scans raw text into a flat vector of `LexToken` containing the enum token type, exact character spans, and lexed text.
 - Supports multi-character tokens, complex numbers (e.g. `3.5i`), escape sequences, and keyword mapping.
+- A span names its file by an id in the unit's `SourceMap` (`source_map.rs`), which `frontend::analyze` creates and `Frontend::sources` keeps. Every pass that reads a file's path or text, or asks whether generated code belongs to a file, takes the map as an argument; diagnostics render against it. The map's `ExpansionTable` numbers macro expansions, synthetic kernel spans and `@dbg` bindings, and the parser numbers tuple-pattern bindings per file, so analyzing a unit twice in one process gives the same program. The map can move to another thread with the unit's results.
 
 #### 2. Parser (`parser/`)
 - A hand-written recursive-descent parser over one token cursor (`cursor.rs`), with precedence climbing for binary operators.

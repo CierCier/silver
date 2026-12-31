@@ -6,8 +6,9 @@ use std::sync::RwLock;
 use owo_colors::OwoColorize;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use crate::lexer::{Span, source_file};
+use crate::lexer::Span;
 use crate::semantic::kernels::KERNEL_BODY_PREFIXES;
+use crate::source_map::SourceMap;
 
 /// Source spelling of each const-generic instance, so that messages name
 /// `Tensor<f32, 2>` rather than its symbol. The symbol encodes the arguments,
@@ -91,7 +92,9 @@ impl Diagnostic {
         self.severity == Severity::Error
     }
 
-    pub fn render(&self) -> String {
+    /// The diagnostic as `agc` prints it, with the lines of `sources` that
+    /// its spans point at.
+    pub fn render(&self, sources: &SourceMap) -> String {
         let Some(span) = self.span else {
             return format!("agc: {}: {}", "error".red().bold(), self.message);
         };
@@ -99,20 +102,20 @@ impl Diagnostic {
             Some((span, note)) => (Some(*span), Some(note.as_str())),
             None => (None, None),
         };
-        render_with_note(span, &self.message, self.severity, note_span, note)
+        render_with_note(sources, span, &self.message, self.severity, note_span, note)
     }
 }
 
 /// Render a diagnostic for `span`. The span carries its own file id and
-/// 1-based line/column, so the correct source file is looked up through the
-/// source registry — errors in imported modules render against their own
-/// file rather than the top-level input.
-pub fn render(span: Span, message: &str, severity: Severity) -> String {
+/// 1-based line/column, so the correct source file is looked up in
+/// `sources`: errors in imported modules render against their own file
+/// rather than the top-level input.
+pub fn render(sources: &SourceMap, span: Span, message: &str, severity: Severity) -> String {
     let message = readable(message);
-    let (path, line_text, line, col) = match source_file(span.file) {
+    let (path, line_text, line, col) = match sources.file(span.file) {
         Some(file) if span.start_line > 0 => {
             let line_text = file.text.lines().nth(span.start_line as usize - 1).unwrap_or("");
-            (file.path, line_text.to_string(), span.start_line, span.start_col)
+            (file.path.clone(), line_text.to_string(), span.start_line, span.start_col)
         }
         _ => (String::from("memory"), String::new(), span.start_line, span.start_col),
     };
@@ -185,17 +188,18 @@ pub fn render(span: Span, message: &str, severity: Severity) -> String {
 
 /// Render a diagnostic with an optional secondary note pointing to another span.
 pub fn render_with_note(
+    sources: &SourceMap,
     span: Span,
     message: &str,
     severity: Severity,
     note_span: Option<Span>,
     note_message: Option<&str>,
 ) -> String {
-    let main_diag = render(span, message, severity);
+    let main_diag = render(sources, span, message, severity);
     if let (Some(n_span), Some(n_msg)) = (note_span, note_message)
         && n_span.start_line > 0
     {
-        return format!("{}\n{}", main_diag, render(n_span, n_msg, Severity::Note));
+        return format!("{}\n{}", main_diag, render(sources, n_span, n_msg, Severity::Note));
     }
     main_diag
 }

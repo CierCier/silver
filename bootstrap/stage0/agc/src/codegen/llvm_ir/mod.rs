@@ -31,12 +31,16 @@ pub(crate) enum PrivateScope {
 }
 
 impl PrivateScope {
-    pub(crate) fn is_accessible_from(&self, usage_file: u32) -> bool {
+    pub(crate) fn is_accessible_from(
+        &self,
+        sources: &crate::source_map::SourceMap,
+        usage_file: u32,
+    ) -> bool {
         match self {
-            Self::File(decl_file) => !crate::lexer::outside_file(*decl_file, usage_file),
+            Self::File(decl_file) => !sources.outside_file(*decl_file, usage_file),
             Self::Module(source_path) => {
                 usage_file == 0
-                    || crate::lexer::source_file(usage_file).is_some_and(|source| {
+                    || sources.file(usage_file).is_some_and(|source| {
                         let base = source.path.split('#').next().unwrap_or(&source.path);
                         base == source_path
                     })
@@ -233,6 +237,8 @@ pub struct CodegenInput<'a> {
     pub imported_templates: &'a ImportedTemplates,
     pub methods: &'a LateMethods,
     pub ownership: &'a crate::semantic::init_plan::ProgramInitPlan,
+    /// The unit's sources, which the program's spans point into.
+    pub sources: &'a crate::source_map::SourceMap,
     /// The path and text of the main source file.
     pub source: (&'a Path, &'a str),
     pub options: CodegenOptions<'a>,
@@ -255,6 +261,7 @@ pub struct CodegenOptions<'a> {
 
 pub struct LlvmIrGenerator<'ctx> {
     pub(crate) target: crate::target::TargetSpec,
+    pub(crate) sources: &'ctx crate::source_map::SourceMap,
     pub(crate) ownership: crate::semantic::init_plan::ProgramInitPlan,
     pub(crate) owner_function: Option<crate::semantic::init_plan::FunctionId>,
     pub(crate) owner_states: HashMap<PointerValue<'ctx>, owner_state::RuntimeOwner<'ctx>>,

@@ -5,13 +5,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::attributes::function_link_name;
 use crate::diagnostics::{Diagnostic, messages as msg};
-use crate::lexer::{self, Span};
+use crate::lexer::Span;
 use crate::mangling::fnv1a64;
 use crate::parser;
 use crate::parser::ast;
 use crate::semantic::borrow_check::Flow;
 use crate::semantic::monomorph::instance_declaration;
 use crate::semantic::unsafety::UnsafeReason;
+use crate::source_map::SourceMap;
 use crate::template_facts::{self, ChosenCalls, TemplateFacts};
 use crate::types::{
     Type, TypeContext, choose_enum_backing_type, parse_struct_attributes, struct_layout,
@@ -121,6 +122,7 @@ impl TraitDefaults {
     /// The defaults that the impls in `templates` got, and where the foreign
     /// declarations are that the templates need.
     pub(crate) fn collect(
+        sources: &SourceMap,
         templates: &[&ast::Item],
         program: &ast::Program,
         modules: &[ModuleArtifact],
@@ -142,7 +144,9 @@ impl TraitDefaults {
                     Some(source) => source,
                     None => {
                         let Some((span, declaration)) =
-                            foreign_item(program, modules, |item| is_trait_around(item, name))
+                            foreign_item(sources, program, modules, |item| {
+                                is_trait_around(item, name)
+                            })
                         else {
                             continue;
                         };
@@ -166,7 +170,7 @@ impl TraitDefaults {
             .iter()
             .map(|item| item.span)
             .chain(foreign_spans.iter().copied())
-            .filter_map(source_text)
+            .filter_map(|span| source_text(sources, span))
             .collect();
         while let Some(text) = pending.pop() {
             for name in macro_calls(&text) {
@@ -174,7 +178,8 @@ impl TraitDefaults {
                 if templates.iter().any(|item| is_macro(item)) {
                     continue;
                 }
-                let Some((span, declaration)) = foreign_item(program, modules, is_macro) else {
+                let Some((span, declaration)) = foreign_item(sources, program, modules, is_macro)
+                else {
                     continue;
                 };
                 if !foreign_spans.contains(&span) {
@@ -192,6 +197,7 @@ impl TraitDefaults {
     /// trait does not have.
     fn copy_into(
         &self,
+        sources: &SourceMap,
         templates: &mut [ast::Program],
         foreign: &[ast::Program],
     ) -> Result<(), usize> {
@@ -206,9 +212,9 @@ impl TraitDefaults {
                     (
                         Some(ast::Item { kind: ast::ItemKind::Impl(impl_item), .. }),
                         Some(ast::Item { kind: ast::ItemKind::Trait(trait_item), .. }),
-                    ) => {
-                        crate::semantic::trait_defaults::copy_default(impl_item, trait_item, start)
-                    }
+                    ) => crate::semantic::trait_defaults::copy_default(
+                        sources, impl_item, trait_item, start,
+                    ),
                     _ => false,
                 };
             templates[template].items = items;
@@ -230,6 +236,7 @@ fn is_trait_around(item: &ast::Item, name: Span) -> bool {
 
 /// The declaration in another module that `is_wanted` accepts, and its place.
 fn foreign_item(
+    sources: &SourceMap,
     program: &ast::Program,
     modules: &[ModuleArtifact],
     is_wanted: impl Fn(&ast::Item) -> bool,
@@ -245,15 +252,15 @@ fn foreign_item(
             ))
         })?,
     };
-    let file = lexer::source_file(span.file)?;
+    let file = sources.file(span.file)?;
     let type_names =
         imported.map_or_else(|| parser::type_names(&file.text), |module| module.type_names.clone());
-    let text = source_text(span)?;
-    Some((span, ForeignItem { source_path: file.path, text, type_names }))
+    let text = source_text(sources, span)?;
+    Some((span, ForeignItem { source_path: file.path.clone(), text, type_names }))
 }
 
-fn source_text(span: Span) -> Option<String> {
-    lexer::source_file(span.file)?.text.get(span.start..span.end).map(str::to_string)
+fn source_text(sources: &SourceMap, span: Span) -> Option<String> {
+    sources.slice(span)
 }
 
 /// The names after each `@` in `text`. One in a string or a comment does no harm.
@@ -424,14 +431,15 @@ impl ModuleArtifact {
         module_deps: Vec<String>,
         transitive_deps: Vec<String>,
         native_libs: Vec<String>,
+        sources: &SourceMap,
     ) -> Self {
         // Only the library's own items are API. Imported modules are inlined
         // into the program before this point; their items carry their own
         // source file ids, so filtering on the source file keeps the exports
         // to what the library actually declares (generated/synthetic items
         // with file id 0 are excluded too).
-        let lib_file = lexer::register_source(&source_path, source_text);
-        let (exports, internal_exports) = collect_exports(program, lib_file);
+        let lib_file = sources.register(&source_path, source_text);
+        let (exports, internal_exports) = collect_exports(sources, program, lib_file);
         let active_cfg = Self::default_cfg_for_target(&target_triple);
         Self {
             module_name,
@@ -514,8 +522,7 @@ impl ModuleArtifact {
     /// Checks that every published text is one declaration, so that importers
     /// can rely on it.
     fn check_published(&self) -> Result<(), String> {
-        // Parsed as no file: registering the text here would hide the
-        // module's source from a later build of it on this thread.
+        // Parsed as no file: nothing reports where these are.
         let read = |text: &String, type_names: &[String]| {
             let reason = match parser::parse_published(text, 0, type_names) {
                 Ok(program) if program.items.len() == 1 => return Ok(program),
@@ -538,8 +545,9 @@ impl ModuleArtifact {
             .iter()
             .map(|declared| read(&declared.text, &declared.type_names));
         let foreign = foreign.collect::<Result<Vec<_>, _>>()?;
+        // The copies only need ids of their own.
         self.trait_defaults
-            .copy_into(&mut templates, &foreign)
+            .copy_into(&SourceMap::new(), &mut templates, &foreign)
             .map_err(msg::invalid_copied_default)?;
         self.template_facts.check()
     }
@@ -584,23 +592,25 @@ impl ModuleArtifact {
     pub fn set_active_cfg(
         &mut self,
         active_cfg: crate::cfg::CfgSet,
+        sources: &SourceMap,
     ) -> Result<(), Vec<Diagnostic>> {
         self.active_cfg = active_cfg;
-        self.expanded_templates = Some(self.expand_templates()?);
+        self.expanded_templates = Some(self.expand_templates(sources)?);
         Ok(())
     }
 
-    fn expand_templates(&self) -> Result<ExpandedTemplates, Vec<Diagnostic>> {
+    /// Parses the templates into `sources`, the importing unit's.
+    fn expand_templates(&self, sources: &SourceMap) -> Result<ExpandedTemplates, Vec<Diagnostic>> {
         let mut files = Vec::new();
         let mut programs = Vec::new();
         for template in &self.generic_templates {
-            let file_id = lexer::register_source_fragment(&self.source_path, template);
+            let file_id = sources.register_fragment(&self.source_path, template);
             files.push(file_id);
             programs.push(parser::parse_published(template, file_id, &self.type_names)?);
         }
         let mut foreign = Vec::new();
         for declared in &self.trait_defaults.foreign {
-            let file_id = lexer::register_source_fragment(&declared.source_path, &declared.text);
+            let file_id = sources.register_fragment(&declared.source_path, &declared.text);
             files.push(file_id);
             foreign.push(parser::parse_published(&declared.text, file_id, &declared.type_names)?);
         }
@@ -614,7 +624,7 @@ impl ModuleArtifact {
                 impl_item.implicit_type_params.retain(|name| !is_type(name));
             }
         }
-        self.trait_defaults.copy_into(&mut programs, &foreign).map_err(|template| {
+        self.trait_defaults.copy_into(sources, &mut programs, &foreign).map_err(|template| {
             vec![Diagnostic::unlocated(msg::invalid_copied_default(template))]
         })?;
         let is_macro = |item: &&ast::Item| matches!(item.kind, ast::ItemKind::Macro(_));
@@ -631,6 +641,7 @@ impl ModuleArtifact {
                 &macros,
                 &mut program,
                 &self.active_cfg,
+                sources,
             );
             if !errors.is_empty() {
                 return Err(errors
@@ -659,12 +670,13 @@ impl ModuleArtifact {
 
     /// An import built straight from a source file, for tests.
     #[cfg(test)]
-    pub fn from_source(path: &Path) -> Result<Self, String> {
+    pub fn from_source(path: &Path, sources: &SourceMap) -> Result<Self, String> {
         let src = std::fs::read_to_string(path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let file_id = lexer::register_source(&path.display().to_string(), &src);
-        let render =
-            |errors: Vec<Diagnostic>| errors.iter().map(Diagnostic::render).collect::<String>();
+        let file_id = sources.register(&path.display().to_string(), &src);
+        let render = |errors: Vec<Diagnostic>| {
+            errors.iter().map(|error| error.render(sources)).collect::<String>()
+        };
         let ast = parser::parse_source(&src, file_id).map_err(render)?;
         let name = module_name_from_path(path);
         let mut artifact = Self::from_program(
@@ -678,14 +690,16 @@ impl ModuleArtifact {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            sources,
         );
-        artifact.generic_templates = published_templates(&ast, file_id)
+        artifact.generic_templates = published_templates(sources, &ast, file_id)
             .map(|item| {
-                lexer::slice_span(item.span)
+                sources
+                    .slice(item.span)
                     .unwrap_or_else(|| src[item.span.start..item.span.end].to_string())
             })
             .collect();
-        artifact.set_active_cfg(artifact.active_cfg.clone()).map_err(render)?;
+        artifact.set_active_cfg(artifact.active_cfg.clone(), sources).map_err(render)?;
         Ok(artifact)
     }
 
@@ -742,10 +756,11 @@ impl ModuleArtifact {
 }
 
 /// The items that importers get as source.
-pub fn published_templates(
-    program: &ast::Program,
+pub fn published_templates<'a>(
+    sources: &'a SourceMap,
+    program: &'a ast::Program,
     lib_file: u32,
-) -> impl Iterator<Item = &ast::Item> {
+) -> impl Iterator<Item = &'a ast::Item> {
     let is_template = |item: &&ast::Item| {
         match &item.kind {
         ast::ItemKind::Function(func) => func.generics.is_some(),
@@ -770,7 +785,7 @@ pub fn published_templates(
     }
     };
     let own = program.items.iter().filter(move |item| {
-        lexer::belongs_to(item.span.file, lib_file) && item.span.start < item.span.end
+        sources.belongs_to(item.span.file, lib_file) && item.span.start < item.span.end
     });
     own.filter(is_template)
 }
@@ -907,11 +922,12 @@ fn overloaded_names<'a>(items: &[&'a ast::Item]) -> Vec<&'a str> {
 }
 
 fn collect_exports(
+    sources: &SourceMap,
     program: &ast::Program,
     lib_file: u32,
 ) -> (Vec<ModuleExport>, Vec<ModuleExport>) {
     let items: Vec<&ast::Item> =
-        program.items.iter().filter(|item| lexer::belongs_to(item.span.file, lib_file)).collect();
+        program.items.iter().filter(|item| sources.belongs_to(item.span.file, lib_file)).collect();
     // Compute overload hashing across every declaration codegen sees,
     // including private overloads, so exported link names match the object file.
     let overloaded = overloaded_names(&items);
@@ -1281,7 +1297,7 @@ mod reference_abi_tests {
         std::fs::create_dir_all(root.join("obj")).unwrap();
         let source = root.join("cstub.ag");
         std::fs::write(&source, "").unwrap();
-        let mut module = ModuleArtifact::from_source(&source).unwrap();
+        let mut module = ModuleArtifact::from_source(&source, &SourceMap::new()).unwrap();
         module.code_artifacts =
             ModuleCodeArtifacts { has_static_library: true, has_shared_library: true };
         module.artifact_path = Some(root.join("agm/cstub.agm"));
@@ -1329,6 +1345,7 @@ mod reference_abi_tests {
             vec!["dependency".into()],
             Vec::new(),
             vec!["native".into()],
+            &SourceMap::new(),
         );
         artifact.unsafe_to_call = vec![("peek".into(), UnsafeReason::ForgedReturn)];
         let bytes = artifact.to_bytes().expect("encode current artifact");
@@ -1353,7 +1370,8 @@ mod reference_abi_tests {
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let path = dir.join(format!("{name}.ag"));
         std::fs::write(&path, source).expect("write module");
-        let artifact = ModuleArtifact::from_source(&path).expect("build artifact");
+        let artifact =
+            ModuleArtifact::from_source(&path, &SourceMap::new()).expect("build artifact");
         std::fs::remove_dir_all(&dir).ok();
         artifact
     }

@@ -9,6 +9,7 @@ use crate::module_loader::{
 };
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
+use crate::source_map::SourceMap;
 
 /// The std module to import when the source names an enum or one of its constructors.
 const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
@@ -65,6 +66,8 @@ pub fn effective_import_path(
 
 pub struct FileImportResolverHook<'a> {
     loader: &'a ModuleLoader,
+    /// The importing unit's sources, which the imported files join.
+    sources: &'a SourceMap,
     seen_modules: HashSet<String>,
     seen_files: HashSet<PathBuf>,
     module_imports: Vec<(String, ModuleArtifact)>,
@@ -85,9 +88,10 @@ pub struct FileImportResolverHook<'a> {
 }
 
 impl<'a> FileImportResolverHook<'a> {
-    pub fn new(loader: &'a ModuleLoader) -> Self {
+    pub fn new(loader: &'a ModuleLoader, sources: &'a SourceMap) -> Self {
         Self {
             loader,
+            sources,
             seen_modules: HashSet::default(),
             seen_files: HashSet::default(),
             module_imports: Vec::new(),
@@ -242,7 +246,7 @@ impl<'a> FileImportResolverHook<'a> {
         let cfg_set = self.cfg_set();
         let mut imported_macros = Vec::new();
         for (module_path, artifact) in &mut self.module_imports {
-            artifact.set_active_cfg(cfg_set.clone()).map_err(|errors| {
+            artifact.set_active_cfg(cfg_set.clone(), self.sources).map_err(|errors| {
                 let import = self.import_spans.get(module_path).copied();
                 errors
                     .into_iter()
@@ -499,7 +503,7 @@ impl<'a> FileImportResolverHook<'a> {
                     }
 
                     let (mut imported_program, errors) =
-                        parse_program_from_file(self.loader, &resolved.source_path)?;
+                        parse_program_from_file(self.loader, self.sources, &resolved.source_path)?;
                     self.skip_or_fail(errors)?;
                     self.lower_program_recursive(
                         &mut imported_program,
@@ -594,6 +598,7 @@ fn in_module(error: Diagnostic, module: &str, import: Option<lexer::Span>) -> Di
 /// what a recovering parse could read.
 fn parse_program_from_file(
     loader: &ModuleLoader,
+    sources: &SourceMap,
     path: &Path,
 ) -> Result<(ast::Program, Vec<Diagnostic>), Vec<Diagnostic>> {
     let label = import_label(path);
@@ -608,7 +613,7 @@ fn parse_program_from_file(
         crate::profiler::end_phase(&format!("read {label}"));
     }
     // Register the imported file so its diagnostic spans resolve to this file.
-    let file_id = crate::lexer::register_source(&path.display().to_string(), &src);
+    let file_id = sources.register(&path.display().to_string(), &src);
     if verbose {
         crate::profiler::begin_phase(&format!("parse {label}"));
     }

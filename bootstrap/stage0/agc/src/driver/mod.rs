@@ -31,6 +31,7 @@ use owo_colors::OwoColorize;
 
 use crate::build_record::RecordingFs;
 use crate::link::{LinkRequest, link_exe, link_shared_module};
+use crate::source_map::SourceMap;
 use crate::target::TargetSpec;
 use crate::vfs::{DiskFs, Vfs};
 use std::sync::Arc;
@@ -155,8 +156,8 @@ fn report(error: impl std::fmt::Display) {
 }
 
 /// Reports an error at `span`.
-fn report_at(span: lexer::Span, message: &str) {
-    eprintln!("{}", diagnostics::render(span, message, diagnostics::Severity::Error));
+fn report_at(sources: &SourceMap, span: lexer::Span, message: &str) {
+    eprintln!("{}", diagnostics::render(sources, span, message, diagnostics::Severity::Error));
 }
 
 /// Reports `error` and ends the process.
@@ -165,9 +166,9 @@ fn fail(error: impl std::fmt::Display) -> ! {
     std::process::exit(2);
 }
 
-fn fail_codegen(error: &codegen::CodegenError) -> ! {
+fn fail_codegen(sources: &SourceMap, error: &codegen::CodegenError) -> ! {
     let Some(span) = error.span else { fail(&error.message) };
-    report_at(span, &error.message);
+    report_at(sources, span, &error.message);
     std::process::exit(2);
 }
 
@@ -321,7 +322,7 @@ pub fn run(cli: Cli) {
         EmitKind::Tokens => dump(&plan, |source| {
             let tokens = lexer::lex(source).unwrap_or_else(|errors| {
                 for error in errors {
-                    report_at(error.span, &format!("{:?}", error.kind));
+                    report_at(&SourceMap::new(), error.span, &format!("{:?}", error.kind));
                 }
                 fail("the input has lexer errors")
             });
@@ -334,7 +335,8 @@ pub fn run(cli: Cli) {
         }),
         EmitKind::Ast => dump(&plan, |source| {
             let ast = parser::parse_source(source, 0).unwrap_or_else(|errors| {
-                errors.iter().for_each(|error| eprintln!("{}", error.render()));
+                let sources = SourceMap::new();
+                errors.iter().for_each(|error| eprintln!("{}", error.render(&sources)));
                 let ast = parser::parse_recovering(source, 0);
                 if ast.items.is_empty() {
                     std::process::exit(2);
@@ -489,7 +491,7 @@ struct LinkInputs {
 impl LinkInputs {
     fn add(&mut self, unit: &frontend::Frontend, loader: &ModuleLoader, plan: &CompilePlan) {
         let libs = collect_program_link_libraries(&unit.program).unwrap_or_else(|error| {
-            report_at(error.span, &error.message);
+            report_at(&unit.sources, error.span, &error.message);
             std::process::exit(2)
         });
         extend_unique_libs(&mut self.native_libs, &unit.link_libs);
@@ -742,11 +744,11 @@ fn compile_input(
     let mut unit = frontend::analyze(input, &source, loader, &options);
     for diagnostic in &unit.diagnostics {
         if diagnostic.is_error() {
-            eprintln!("{}", diagnostic.render());
+            eprintln!("{}", diagnostic.render(&unit.sources));
         } else {
             match recording {
-                Some(recording) => recording.emit_diagnostic(diagnostic.render()),
-                None => eprintln!("{}", diagnostic.render()),
+                Some(recording) => recording.emit_diagnostic(diagnostic.render(&unit.sources)),
+                None => eprintln!("{}", diagnostic.render(&unit.sources)),
             }
         }
     }
@@ -779,6 +781,7 @@ fn compile_input(
             let file = Some(unit.file);
             semantic::tree_shake::eliminate_dead_ast_items(
                 &mut unit.program,
+                &unit.sources,
                 file,
                 is_module,
                 &unit.monomorphs,
@@ -811,6 +814,7 @@ fn compile_input(
         imported_templates: &unit.imported_templates,
         methods: &methods,
         ownership: &unit.init_plan,
+        sources: &unit.sources,
         source: (input, &source),
         options,
     };
@@ -827,7 +831,7 @@ fn compile_input(
         let input = codegen(CodegenOptions { emit_bt_tables: plan.cli.shared, ..options });
         let (_, device_bitcode, device_trap_symbols) =
             LlvmIrGenerator::emit_module_file(&input, FileType::Object, &object)
-                .unwrap_or_else(|error| fail_codegen(&error));
+                .unwrap_or_else(|error| fail_codegen(&unit.sources, &error));
         artifact.device_bitcode = device_bitcode;
         artifact.device_trap_symbols = device_trap_symbols;
         let bytes = artifact.to_bytes().unwrap_or_else(|error| {
@@ -858,7 +862,7 @@ fn compile_input(
     match plan.emit {
         EmitKind::LlvmIr => {
             let ir = LlvmIrGenerator::generate_ir(&codegen(options))
-                .unwrap_or_else(|error| fail_codegen(&error));
+                .unwrap_or_else(|error| fail_codegen(&unit.sources, &error));
             let ir = apply_llvm_target_metadata(ir, plan.target.requested_triple());
             let written = if plan.output.as_os_str() == "-" {
                 std::io::Write::write_all(&mut std::io::stdout().lock(), ir.as_bytes())
@@ -871,7 +875,7 @@ fn compile_input(
         }
         EmitKind::Asm => {
             LlvmIrGenerator::emit_file(&codegen(options), FileType::Assembly, &plan.output)
-                .unwrap_or_else(|error| fail_codegen(&error));
+                .unwrap_or_else(|error| fail_codegen(&unit.sources, &error));
         }
         _ => {
             let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("main");
@@ -898,7 +902,7 @@ fn compile_input(
                 let objects = LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
                     .unwrap_or_else(|error| {
                         progress.on_fail(stem);
-                        fail_codegen(&error)
+                        fail_codegen(&unit.sources, &error)
                     });
                 progress.on_finish(stem, &elements, false, started.elapsed());
                 if let Some((store, key)) = store.zip(key)

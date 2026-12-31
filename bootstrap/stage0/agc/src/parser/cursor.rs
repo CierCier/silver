@@ -31,6 +31,9 @@ pub(crate) struct Names {
     /// Types declared in this file, without type parameters: a bare name in an
     /// impl's self type that is not one of these is a parameter.
     pub declared: FxHashSet<String>,
+    /// How many hidden tuple-pattern bindings the file has so far, which
+    /// numbers the next one.
+    pub hidden_bindings: usize,
 }
 
 /// How many blocks, `else if`s, operators or type suffixes may contain each
