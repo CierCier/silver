@@ -1189,6 +1189,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 None,
             )?;
             let lazy_fn = self.module.add_function(&instance, fn_ty, None);
+            self.audits.record(super::audit::Late::Free, &instance);
             self.apply_function_linkage(lazy_fn, &ast::Visibility::Private, &[]);
             if template_no_sanitize {
                 self.no_sanitize_fns.insert(instance.clone());
@@ -1589,6 +1590,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 message: growth.message(),
                 span: Some(function.name.span),
             })?;
+        let kind = if Self::is_drop_trait_impl(&method.template.impl_item) {
+            super::audit::Late::Drop
+        } else {
+            super::audit::Late::Method
+        };
+        self.audits.record(kind, &mangled_name);
         let caller = self.late_caller.replace(mangled_name.clone());
         let mut func = function.clone();
         func.name.name = name;

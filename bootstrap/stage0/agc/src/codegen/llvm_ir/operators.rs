@@ -1788,7 +1788,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let shift = wide.const_int(64, false);
         let high = self.builder.build_right_shift(left, shift, false, "div.high")?;
         let high = self.builder.build_int_truncate(high, i64_ty, "div.high")?;
-        let path = crate::lexer::source_file(span.file).map(|file| file.path).unwrap_or_default();
+        let path = self.sources.path(span.file).unwrap_or_default();
         let file =
             std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or("?");
         let file = self.intern_const_string_global(file);
@@ -1845,7 +1845,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let shift64 = wide.const_int(64, false);
         let high = self.builder.build_right_shift(count, shift64, false, "shift.high")?;
         let high = self.builder.build_int_truncate(high, i64_ty, "shift.high")?;
-        let path = crate::lexer::source_file(span.file).map(|file| file.path).unwrap_or_default();
+        let path = self.sources.path(span.file).unwrap_or_default();
         let file =
             std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or("?");
         let file = self.intern_const_string_global(file);

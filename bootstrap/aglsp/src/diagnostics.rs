@@ -3,6 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+use agc::diagnostics::DiagnosticCode;
 use serde_json::{Value, json};
 
 use crate::analysis::{Analysis, Location, Problem};
@@ -60,7 +61,16 @@ fn item(snapshot: &Snapshot, problem: &Problem, client: &Client) -> Option<Value
         "source": SOURCE,
         "message": problem.message,
     });
-    if client.diagnostic_tags && problem.is_warning && problem.message.starts_with("unused ") {
+    if let Some(code) = &problem.code {
+        item["code"] = json!(code.id());
+    }
+    if client.diagnostic_tags
+        && problem.is_warning
+        && matches!(
+            problem.code,
+            Some(DiagnosticCode::UnusedVariable | DiagnosticCode::UnusedParameter)
+        )
+    {
         item["tags"] = json!([UNNECESSARY]);
     }
     if let Some((location, message)) = &problem.note {

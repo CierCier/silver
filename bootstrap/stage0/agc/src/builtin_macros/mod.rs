@@ -131,8 +131,8 @@ pub fn handle_codegen<'ctx>(
             )),
         },
         "file" => {
-            let path = crate::lexer::source_file(expr.span.file)
-                .map_or_else(|| "<unknown>".to_string(), |file| file.path);
+            let path =
+                generator.sources.path(expr.span.file).unwrap_or_else(|| "<unknown>".to_string());
             Ok(generator.intern_const_string_global(&path).as_basic_value_enum())
         }
         "line" => u32_constant(generator, expr.span.start_line as usize),

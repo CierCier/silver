@@ -2553,9 +2553,9 @@ impl<'a> MethodCalls<'a> {
                             method
                         }
                         Err(errors) => {
-                            let errors = errors
-                                .into_iter()
-                                .map(|error| Diagnostic::error(error.span, error.message));
+                            let errors = errors.into_iter().map(|error| {
+                                Diagnostic::error(error.span, error.message).with_code(error.code)
+                            });
                             self.errors.extend(errors);
                             continue;
                         }
@@ -2845,7 +2845,9 @@ impl VisitMut for CallDiscoverer<'_> {
             Some(ast::NumericCast::GenericLiteral)
         ) {
             for error in TypeChecker::check_cast_instance(expr) {
-                self.called.errors.push(Diagnostic::error(error.span, error.message));
+                self.called
+                    .errors
+                    .push(Diagnostic::error(error.span, error.message).with_code(error.code));
             }
         }
         if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_mut() {

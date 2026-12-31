@@ -5,7 +5,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
-use crate::driver::CompilePlan;
+use crate::codegen::llvm_ir::SanitizeConfig;
+use crate::target::{Arch, TargetSpec};
+
+/// What one link needs from the build.
+pub(crate) struct LinkRequest<'a> {
+    pub target: &'a TargetSpec,
+    pub output: &'a Path,
+    pub sysroot: Option<&'a Path>,
+    /// The `-L` directories.
+    pub lib_dirs: &'a [PathBuf],
+    pub static_link: bool,
+    pub debug_info: bool,
+    pub sanitize: SanitizeConfig,
+    /// The libraries of the module dependencies.
+    pub dependencies: &'a [PathBuf],
+    /// `-l` and `#[link]` libraries.
+    pub native_libs: &'a [String],
+}
 
 /// How to invoke the linker for a given target.
 ///
@@ -27,17 +44,15 @@ pub(crate) enum LinkFlavor {
 }
 
 impl LinkFlavor {
-    /// Resolves the flavor from an explicit target triple. When no target is
-    /// given the host is assumed: windows hosts link via the MSVC model,
-    /// everything else via the GNU model.
-    fn for_target(target: Option<&str>) -> Self {
-        if crate::codegen::abi::target_is_wasm(target) {
-            return Self::WasmLd;
-        }
-        let is_windows = crate::codegen::abi::target_is_windows(target);
-        let is_mingw = target.map(|t| t.to_ascii_lowercase().contains("mingw")).unwrap_or(false);
-        if is_windows {
-            if is_mingw { Self::UnsupportedMinGW } else { Self::LldLink }
+    /// Windows links via the MSVC model, everything else but wasm via the
+    /// GNU model.
+    fn for_target(target: &TargetSpec) -> Self {
+        if target.is_wasm() {
+            Self::WasmLd
+        } else if target.is_mingw() {
+            Self::UnsupportedMinGW
+        } else if target.is_windows() {
+            Self::LldLink
         } else {
             Self::GnuLd
         }
@@ -156,14 +171,8 @@ fn msvc_default_libs(static_crt: bool) -> impl Iterator<Item = &'static str> {
 /// Appends everything a COFF link takes after its own flags and objects:
 /// module dependencies, search paths, the CRT set and `#[link]` libraries.
 /// `#[link(name = "foo")]` resolves against the same paths as `foo.lib`.
-fn finish_coff_link(
-    mut link: Command,
-    label: &str,
-    plan: &CompilePlan,
-    dependency_paths: &[PathBuf],
-    native_libs: &[String],
-    lib_dirs: &[PathBuf],
-) -> Result<(), String> {
+fn finish_coff_link(mut link: Command, label: &str, request: &LinkRequest) -> Result<(), String> {
+    let dependency_paths = request.dependencies;
     // Static .agm module objects pass through as inputs; dynamic (.dll)
     // module dependencies need import-lib support and are rejected for now.
     for dep in dependency_paths {
@@ -177,13 +186,13 @@ fn finish_coff_link(
     }
     let mut search_dirs = msvc_library_dirs();
     search_dirs.extend(dependency_library_dirs(dependency_paths));
-    search_dirs.extend(lib_dirs.iter().cloned());
+    search_dirs.extend(request.lib_dirs.iter().cloned());
     for dir in &search_dirs {
         link.arg(format!("/LIBPATH:{}", dir.display()));
     }
-    link.args(msvc_default_libs(plan.cli.static_link));
-    for lib in native_libs {
-        add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
+    link.args(msvc_default_libs(request.static_link));
+    for lib in request.native_libs {
+        add_native_library_win(&mut link, lib, &search_dirs, request.static_link);
     }
     run_tool(link, label)
 }
@@ -308,17 +317,14 @@ pub(crate) fn cc_query_raw(arg: &str) -> Result<String, String> {
 }
 
 /// The glibc dynamic loader (PT_INTERP) for a dynamically linked executable
-/// for `target` (the host when `None`). ld.lld only adds the default
+/// for `target`. ld.lld only adds the default
 /// interpreter when libc is a direct NEEDED dependency, so links against e.g.
 /// raylib alone would run without a loader and jump to null on the first PLT
 /// call. For the host, prefer the loader the C compiler knows about (Nix keeps
 /// it outside /lib); otherwise use the arch's standard path.
-fn dynamic_linker(target: Option<&str>) -> String {
+fn dynamic_linker(target: &TargetSpec) -> String {
     let host = std::env::consts::ARCH;
-    let arch = match target.and_then(|t| t.split('-').next()).unwrap_or(host) {
-        "aarch64" | "arm64" => "aarch64",
-        _ => "x86_64",
-    };
+    let arch = if target.arch == Arch::Aarch64 { "aarch64" } else { "x86_64" };
     let (name, standard) = if arch == "aarch64" {
         ("ld-linux-aarch64.so.1", "/lib/ld-linux-aarch64.so.1")
     } else {
@@ -353,46 +359,29 @@ pub(crate) fn command_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn link_exe(
-    plan: &CompilePlan,
-    object_paths: &[PathBuf],
-    dependency_paths: &[PathBuf],
-    native_libs: &[String],
-) -> Result<(), String> {
+/// Links `object_paths` into the executable `request.output`.
+pub(crate) fn link_exe(request: &LinkRequest, object_paths: &[PathBuf]) -> Result<(), String> {
     if object_paths.is_empty() {
         return Err("no object files to link".to_string());
     }
-    match LinkFlavor::for_target(plan.target()) {
-        LinkFlavor::LldLink => {
-            link_exe_with_lld_link(plan, object_paths, dependency_paths, native_libs)
-        }
-        LinkFlavor::WasmLd => link_exe_with_wasm_ld(plan, object_paths, dependency_paths),
+    match LinkFlavor::for_target(request.target) {
+        LinkFlavor::LldLink => link_exe_with_lld_link(request, object_paths),
+        LinkFlavor::WasmLd => link_exe_with_wasm_ld(request, object_paths),
         LinkFlavor::UnsupportedMinGW => Err(MINGW_UNSUPPORTED_ERR.to_string()),
-        LinkFlavor::GnuLd => {
-            if plan.sanitize.address || plan.sanitize.leak {
-                if let Some(triple) = plan.target()
-                    && crate::driver::is_foreign_linux(triple)
-                {
-                    return Err(
-                        "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
-                            .to_string(),
-                    );
-                }
-                link_exe_with_cc(plan, object_paths, dependency_paths, native_libs)
-            } else {
-                link_exe_with_ld_lld(plan, object_paths, dependency_paths, native_libs).or_else(
-                    |ld_err| {
-                        link_exe_with_cc(plan, object_paths, dependency_paths, native_libs).map_err(
-                            |cc_err| {
-                                format!(
-                                    "ld.lld path failed: {ld_err}; fallback linker failed: {cc_err}"
-                                )
-                            },
-                        )
-                    },
-                )
+        LinkFlavor::GnuLd if request.sanitize.any() => {
+            if !request.target.is_native() && request.target.is_foreign_linux() {
+                return Err(
+                    "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
+                        .to_string(),
+                );
             }
+            link_exe_with_cc(request, object_paths)
         }
+        LinkFlavor::GnuLd => link_exe_with_ld_lld(request, object_paths).or_else(|ld_err| {
+            link_exe_with_cc(request, object_paths).map_err(|cc_err| {
+                format!("ld.lld path failed: {ld_err}; fallback linker failed: {cc_err}")
+            })
+        }),
     }
 }
 
@@ -402,11 +391,7 @@ pub(crate) fn link_exe(
 /// std and the program's own code are already inside the objects (static,
 /// no-libc model like every Silver target); WASI imports resolve in the host
 /// runtime (node, wasmtime, wasmer) at instantiation.
-pub(crate) fn link_exe_with_wasm_ld(
-    plan: &CompilePlan,
-    object_paths: &[PathBuf],
-    dependency_paths: &[PathBuf],
-) -> Result<(), String> {
+fn link_exe_with_wasm_ld(request: &LinkRequest, object_paths: &[PathBuf]) -> Result<(), String> {
     let lld_name = if command_exists("wasm-ld") {
         "wasm-ld"
     } else if command_exists("wasm-ld-22") {
@@ -430,7 +415,7 @@ pub(crate) fn link_exe_with_wasm_ld(
     // instantiation and then again from the host.
     link.arg("--no-entry");
     link.arg("--export=_start");
-    link.arg("-o").arg(&plan.output);
+    link.arg("-o").arg(request.output);
     // WASI imports resolve in the host, so the symbols stay undefined here.
     link.arg("--allow-undefined");
     // The linear stack: 1 MiB matches the runtime's expectations for deep
@@ -439,7 +424,7 @@ pub(crate) fn link_exe_with_wasm_ld(
     link.arg("-z").arg("stack-size=1048576");
     link.arg("--stack-first");
     link.arg("--gc-sections");
-    link.args(object_paths).args(dependency_paths);
+    link.args(object_paths).args(request.dependencies);
     run_tool(link, "wasm linker")
 }
 
@@ -449,45 +434,29 @@ pub(crate) fn link_exe_with_wasm_ld(
 /// CRT's `mainCRTStartup`): Silver programs set up argv and thread cleanup in
 /// `_start`, then call `main` freestanding.
 /// No dynamic loader, no rpath — DLLs are found next to the exe or on PATH.
-pub(crate) fn link_exe_with_lld_link(
-    plan: &CompilePlan,
-    object_paths: &[PathBuf],
-    dependency_paths: &[PathBuf],
-    native_libs: &[String],
-) -> Result<(), String> {
+fn link_exe_with_lld_link(request: &LinkRequest, object_paths: &[PathBuf]) -> Result<(), String> {
     let mut link = find_lld_link()?;
-    link.arg(format!("/OUT:{}", plan.output.display()));
+    link.arg(format!("/OUT:{}", request.output.display()));
     link.arg("/MACHINE:X64");
     link.arg("/SUBSYSTEM:CONSOLE");
     // std.sys.entry defines _start (argv setup, thread join, flush, exit);
     // the CRT's mainCRTStartup is bypassed.
     link.arg("/ENTRY:_start");
     link.args(object_paths);
-    finish_coff_link(link, "COFF linker", plan, dependency_paths, native_libs, &plan.cli.lib_dirs)
-}
-
-pub(crate) fn should_force_non_pie(target: Option<&str>) -> bool {
-    match target {
-        Some(triple) => triple.contains("linux"),
-        None => cfg!(target_os = "linux"),
-    }
+    finish_coff_link(link, "COFF linker", request)
 }
 
 /// Whether the link pulls in any shared object: a `.so` module dependency or
 /// a `-l` library that resolves to `lib<name>.so` in the search dirs. Only
 /// then does the executable need a dynamic loader (PT_INTERP); adding one
 /// without a dynamic section makes ld-linux crash in `dl_main`.
-fn link_has_shared_libraries(
-    native_libs: &[String],
-    plan: &CompilePlan,
-    dependency_paths: &[PathBuf],
-) -> bool {
+fn link_has_shared_libraries(request: &LinkRequest) -> bool {
     let mut search_dirs = cc_library_dirs();
-    search_dirs.extend(plan.cli.lib_dirs.iter().cloned());
-    if dependency_paths.iter().any(|p| p.extension().is_some_and(|e| e == "so")) {
+    search_dirs.extend(request.lib_dirs.iter().cloned());
+    if request.dependencies.iter().any(|p| p.extension().is_some_and(|e| e == "so")) {
         return true;
     }
-    native_libs.iter().any(|lib| {
+    request.native_libs.iter().any(|lib| {
         let path = Path::new(lib);
         if path.is_absolute() {
             path.file_name()
@@ -513,12 +482,7 @@ pub(crate) fn dependency_library_dirs(dependency_paths: &[PathBuf]) -> Vec<PathB
     dirs
 }
 
-pub(crate) fn link_exe_with_ld_lld(
-    plan: &CompilePlan,
-    object_paths: &[PathBuf],
-    dependency_paths: &[PathBuf],
-    native_libs: &[String],
-) -> Result<(), String> {
+fn link_exe_with_ld_lld(request: &LinkRequest, object_paths: &[PathBuf]) -> Result<(), String> {
     // Try ld.lld first; mold is broken in current Nix (produces segfaulting
     // binaries even for trivial objects — see strace SIGSEGV at 0x8). Keep
     // mold opt-in via SILVER_USE_MOLD if needed.
@@ -538,32 +502,31 @@ pub(crate) fn link_exe_with_ld_lld(
         link.arg("-flavor").arg("gnu");
     }
     // mold supports ld.lld-compatible flags.
-    link.arg("-o").arg(&plan.output);
+    link.arg("-o").arg(request.output);
 
     // Silver code and std are always statically linked into the objects; the
     // executable stays non-PIE (codegen is not PIC) but is dynamically linked
     // by default, so the linker adds PT_INTERP and DT_NEEDED entries when
     // external shared libraries (e.g. raylib) are linked. `--static` restores
     // the fully static executable.
-    let has_shared =
-        !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
-    if plan.cli.static_link {
+    let has_shared = !request.static_link && link_has_shared_libraries(request);
+    if request.static_link {
         link.arg("-static");
     } else if has_shared {
-        link.arg("--dynamic-linker").arg(dynamic_linker(plan.target()));
+        link.arg("--dynamic-linker").arg(dynamic_linker(request.target));
     }
 
     // No emulation flag: ld.lld takes the target machine from the first
     // object, so `--target` builds link without one.
-    if let Some(sysroot) = &plan.cli.sysroot {
+    if let Some(sysroot) = request.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
 
-    link.args(object_paths).args(dependency_paths);
-    add_search_dirs(&mut link, plan, has_shared, dependency_paths, |link, dir| {
+    link.args(object_paths).args(request.dependencies);
+    add_search_dirs(&mut link, request, has_shared, |link, dir| {
         link.arg("-rpath").arg(dir);
     });
-    for lib in native_libs {
+    for lib in request.native_libs {
         add_native_library(&mut link, lib);
     }
 
@@ -579,9 +542,8 @@ fn cc_rpath(link: &mut Command, dir: &Path) {
 /// shared library is linked.
 fn add_search_dirs(
     link: &mut Command,
-    plan: &CompilePlan,
+    request: &LinkRequest,
     has_shared: bool,
-    dependency_paths: &[PathBuf],
     rpath: fn(&mut Command, &Path),
 ) {
     for dir in cc_library_dirs() {
@@ -590,45 +552,40 @@ fn add_search_dirs(
             rpath(link, &dir);
         }
     }
-    for dir in plan.cli.lib_dirs.iter().cloned().chain(dependency_library_dirs(dependency_paths)) {
+    for dir in request.lib_dirs.iter().cloned().chain(dependency_library_dirs(request.dependencies))
+    {
         link.arg("-L").arg(&dir);
         rpath(link, &dir);
     }
 }
 
-pub(crate) fn link_exe_with_cc(
-    plan: &CompilePlan,
-    object_paths: &[PathBuf],
-    dependency_paths: &[PathBuf],
-    native_libs: &[String],
-) -> Result<(), String> {
+fn link_exe_with_cc(request: &LinkRequest, object_paths: &[PathBuf]) -> Result<(), String> {
     let mut link = Command::new("cc");
-    link.arg("-o").arg(&plan.output);
-    link.args(object_paths).args(dependency_paths);
+    link.arg("-o").arg(request.output);
+    link.args(object_paths).args(request.dependencies);
     // Non-PIC objects require an ET_EXEC executable; when shared libraries
     // are linked the driver adds PT_INTERP/DYNAMIC itself.
-    if should_force_non_pie(plan.target()) {
+    if request.target.is_linux() {
         link.arg("-no-pie");
     }
-    if let Some(sysroot) = &plan.cli.sysroot {
+    if let Some(sysroot) = request.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
-    let sanitizing = plan.sanitize.address || plan.sanitize.leak;
-    if plan.debug_info || sanitizing {
+    let sanitizing = request.sanitize.any();
+    if request.debug_info || sanitizing {
         link.arg("-g");
     }
-    if plan.sanitize.address {
+    if request.sanitize.address {
         link.arg("-fsanitize=address");
-    } else if plan.sanitize.leak {
+    } else if request.sanitize.leak {
         link.arg("-fsanitize=leak");
     }
     if !sanitizing {
         // Silver never links libc: no CRT startup, no libc/libgcc.
         link.arg("-nostdlib");
     }
-    let has_shared =
-        !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
-    if plan.cli.static_link {
+    let has_shared = !request.static_link && link_has_shared_libraries(request);
+    if request.static_link {
         link.arg("-static");
     } else if !sanitizing {
         // External shared libraries carry their own glibc/libstdc++ deps; let
@@ -636,25 +593,20 @@ pub(crate) fn link_exe_with_cc(
         // (the `-nostdlib` above leaves them out of the link).
         link.arg("-Wl,--allow-shlib-undefined");
         if has_shared {
-            link.arg(format!("-Wl,-dynamic-linker,{}", dynamic_linker(plan.target())));
+            link.arg(format!("-Wl,-dynamic-linker,{}", dynamic_linker(request.target)));
         }
     }
-    add_search_dirs(&mut link, plan, has_shared, dependency_paths, cc_rpath);
-    for lib in native_libs {
+    add_search_dirs(&mut link, request, has_shared, cc_rpath);
+    for lib in request.native_libs {
         add_native_library(&mut link, lib);
     }
     run_tool(link, "cc linker")
 }
 
-pub(crate) fn link_shared_module(
-    plan: &CompilePlan,
-    object_path: &Path,
-    output_path: &Path,
-    dependency_paths: &[PathBuf],
-    native_libs: &[String],
-    lib_dirs: &[PathBuf],
-) -> Result<(), String> {
-    let flavor = LinkFlavor::for_target(plan.target());
+/// Links `object_path` into the shared library `request.output`.
+pub(crate) fn link_shared_module(request: &LinkRequest, object_path: &Path) -> Result<(), String> {
+    let output_path = request.output;
+    let flavor = LinkFlavor::for_target(request.target);
     if flavor == LinkFlavor::UnsupportedMinGW {
         return Err(MINGW_UNSUPPORTED_ERR.to_string());
     }
@@ -669,29 +621,22 @@ pub(crate) fn link_shared_module(
         link.arg(format!("/OUT:{}", output_path.display()));
         link.arg("/MACHINE:X64");
         link.arg(object_path);
-        return finish_coff_link(
-            link,
-            "COFF shared linker",
-            plan,
-            dependency_paths,
-            native_libs,
-            lib_dirs,
-        );
+        return finish_coff_link(link, "COFF shared linker", request);
     }
     let mut link = Command::new("cc");
     link.arg("-shared").arg("-o").arg(output_path).arg(object_path);
-    if let Some(sysroot) = &plan.cli.sysroot {
+    if let Some(sysroot) = request.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
-    link.args(dependency_paths);
-    for dir in lib_dirs {
+    link.args(request.dependencies);
+    for dir in request.lib_dirs {
         link.arg("-L").arg(dir);
     }
-    for dir in dependency_library_dirs(dependency_paths) {
+    for dir in dependency_library_dirs(request.dependencies) {
         link.arg("-L").arg(&dir);
         cc_rpath(&mut link, &dir);
     }
-    for lib in native_libs {
+    for lib in request.native_libs {
         add_native_library(&mut link, lib);
     }
     run_tool(link, "cc shared linker")

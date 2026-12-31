@@ -309,11 +309,28 @@ pub(crate) enum EmitKind {
     Module,
 }
 
+impl EmitKind {
+    /// The kind as `--emit` spells it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Exe => "exe",
+            Self::Check => "check",
+            Self::Obj => "obj",
+            Self::Asm => "asm",
+            Self::LlvmIr => "llvm-ir",
+            Self::Tokens => "tokens",
+            Self::Ast => "ast",
+            Self::Module => "module",
+        }
+    }
+}
+
 impl Cli {
-    /// Parses `argv`, or prints clap's message and exits.
-    pub fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Self {
-        let matches = Cli::command().get_matches_from(normalize(argv));
-        let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    /// Parses `argv`. The error is clap's message, `--help` and `--version`
+    /// included, which the caller prints with `clap::Error::exit`.
+    pub fn try_parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<Self, clap::Error> {
+        let matches = Cli::command().try_get_matches_from(normalize(argv))?;
+        let mut cli = Cli::from_arg_matches(&matches)?;
         let mut ops: Vec<(usize, bool, String)> = Vec::new();
         for (id, enable) in [("sanitize_flags", true), ("no_sanitize_flags", false)] {
             if let (Some(indices), Some(lists)) =
@@ -324,7 +341,13 @@ impl Cli {
         }
         ops.sort();
         cli.sanitize_ops = ops.into_iter().map(|(_, enable, list)| (enable, list)).collect();
-        cli
+        Ok(cli)
+    }
+
+    /// Parses `argv`, which a test knows to be valid.
+    #[cfg(test)]
+    pub(crate) fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Self {
+        Self::try_parse_args(argv).expect("valid arguments")
     }
 }
 

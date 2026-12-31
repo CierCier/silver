@@ -46,6 +46,8 @@ silver/
 │   │   │   │   ├── main.rs          # Entry point; the driver is in driver/
 │   │   │   │   ├── lib.rs           # Exported compiler modules
 │   │   │   │   ├── lexer.rs         # Token definition, lexical scanner, and spans
+│   │   │   │   ├── source_map.rs    # The unit's source files and generated ids
+│   │   │   │   ├── target.rs        # TargetSpec: what a target triple means
 │   │   │   │   ├── parser/          # Syntactic analysis and import resolution
 │   │   │   │   ├── semantic/        # Semantic analysis, type checking, and monomorphization
 │   │   │   │   │   ├── place.rs          # Place {local, projections} — structural location
@@ -137,6 +139,7 @@ flowchart TD
 #### 1. Lexer (`lexer.rs`)
 - Scans raw text into a flat vector of `LexToken` containing the enum token type, exact character spans, and lexed text.
 - Supports multi-character tokens, escape sequences, and keyword mapping.
+- A span names its file by an id in the unit's `SourceMap` (`source_map.rs`), which `frontend::analyze` creates and `Frontend::sources` keeps. Every pass that reads a file's path or text, or asks whether generated code belongs to a file, takes the map as an argument; diagnostics render against it. The map's `ExpansionTable` numbers macro expansions, synthetic kernel spans and `@dbg` bindings, and the parser numbers tuple-pattern bindings per file, so analyzing a unit twice in one process gives the same program. The map can move to another thread with the unit's results.
 
 #### 2. Parser (`parser/`)
 - A hand-written recursive-descent parser over one token cursor (`cursor.rs`), with precedence climbing for binary operators.
@@ -147,8 +150,9 @@ flowchart TD
 - Resolves module import directives (`import std.io;`) recursively:
   - **Source File Imports**: The target `.ag` file is parsed, its imports recursively lowered, and its AST items are **fully inlined** into the importing program's item list.
   - **Precompiled modules** use the [AGM format](agm-format.md). A module's macro definitions are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
+- Configuration (`cfg::configure_file`) runs once for each file, right after the file is parsed and before its imports are found: the unit's own file in `frontend.rs`, each imported file in import lowering, each template of a precompiled module when the import parses it, and each file the build graph reads to find dependencies. It expands top-level `if (@cfg(...))` blocks and folds `@cfg` with `@assert`, `@dbg`, `@file`, `@line` and `@column`, also in the arguments of user macros. No later pass evaluates a cfg; in a debug build `cfg::assert_configured` checks after macro expansion that none is left. Import lowering therefore sees an `@assert` as the `__silver_assert_failed` call it became, and imports `std.mem.memory` for it only when the build kept the check.
 
-After imports, configuration and macro expansion, [const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
+After imports and macro expansion, [const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
 binds each dependent declaration to a concrete set of types and values.
 It normalizes fixed arrays to `Type::Array` and queues concrete declarations
 for ordinary symbol registration, type checking, bound validation and
@@ -197,6 +201,7 @@ queries that depend on a type parameter wait for its concrete type.
 
 #### 8. Codegen (`codegen/llvm_ir/`)
 - Leverages the `inkwell` LLVM bindings wrapper.
+- Every pass asks a `TargetSpec` (`target.rs`) about the target: its architecture, OS, object format, C ABI, pointer size and primitive layouts. No pass reads the triple text. Building one starts no LLVM backend, so `agc check` and the language server see the target that codegen sees. A build without `--target` uses the host's spec, which keeps the host's `arch.*`, `os.*` and `cpu.*` cfg keys.
 - Interfaces with target machine layouts via `codegen/abi.rs`, classifying struct layouts <= 8 bytes, <= 16 bytes, and > 16 bytes according to System V AMD64 ABI specifications. `AbiHandler::argument_slots` counts registers across the signature: a struct that does not fit in the ones left goes on the stack whole.
 - Translates syntax constructs (variables, scopes, defer blocks, drop flags, and inline `asm`) into native LLVM IR code.
 - Codegen emits a large executable root module (ELF targets) as four objects in parallel (`codegen/llvm_ir/partition.rs`). The split comes after the whole-module IR passes, so inlining is unaffected. Each worker reloads the module's bitcode into its own LLVM context and keeps only its functions. Locals that partitions share become hidden `*.silver_part` symbols. The partition count depends only on the module's size, so the objects are identical for any thread count. The root-object cache stores all of them as one `.objs` entry. `-c`, `-S`, module, and unit builds stay one object.
@@ -205,13 +210,16 @@ queries that depend on a type parameter wait for its concrete type.
 
 #### 9. Linker (`link.rs`)
 - Compiles generated LLVM IR into temporary object files.
+- The driver (`driver/`) compiles each input with the steps in `unit.rs` that the build graph's dependency modules also take: the unit's libraries, tree shaking, the codegen input, and `unit::emit_module`, which publishes a module and writes its object. Driver functions return a `DriverError` instead of ending the process; only `main.rs` exits, with the status `driver::run` returns.
+- The driver describes each link with a `LinkRequest`: target, output, sysroot, `-L` directories, static or dynamic, debug info, sanitizers, module libraries and native libraries.
 - Invokes target toolchains (system `cc` or `ld.lld`) to perform symbol resolution, linking in required library dependencies and producing executables or shared libraries.
 
-#### 10. Build cache (`cache_store.rs`, `build_manifest.rs`, `build_record.rs`)
+#### 10. Build cache (`cache_store.rs`, `build_manifest.rs`, `build_record.rs`, `vfs.rs`)
 - The compiler caches module and root objects by content. Every key includes the compiler identity: crate version, git SHA, internal ABI revision, and the size and modification time of the `agc` executable. A rebuilt compiler therefore reuses no object from another build. An `obj` root is cached as one `.o` file. An `exe` root is cached as one `.objs` set holding every partition, and the driver reads it back through the same path whether the root comes from a per-root cache hit or a reused manifest.
 - An `exe` or `obj` build with the cache enabled also stores a whole-build manifest. The manifest is keyed by the compiler identity, the build options, the working directory and the import search directories. It lists every file the frontend read (with a SHA-256 digest), every path that import resolution probed (including paths that did not exist), the root object keys, the link inputs and the warnings the build printed. If every recorded fact still holds, the next build prints the same warnings and links the cached objects without running the frontend.
+- The settings that decide what a unit compiles to (target, whether it is the native host, optimization level, debug info, leak checks, sanitizers, cfg flags, emit kind, tree shaking, test harness) are one `CacheFingerprint`, which `ModuleLoader::build` carries. Object keys and the manifest key both hash it with `CacheFingerprint::add_to`. The manifest key adds the plan's own fields in `CompilePlan::add_root_fields`, which names every field of the plan and of `Cli`, so a new option does not compile until it is hashed or marked as not changing the output. Each list goes in with its name and length (`add_list`, `add_paths`), and paths as the bytes the OS stores.
 - `--verbose`, `--show-graph`, `--no-cache` and other emit kinds always run the full build. A build that runs `agsm` for a `.submodule.toml` stores no manifest.
-- Frontend code that reads a source or module file, or makes a decision from whether a path exists, must use `build_record::{read, read_to_string, is_file, exists}`. A successful build prints its diagnostics through `build_record::emit_diagnostic`. A direct `std::fs` call or `eprintln!` there is a dependency or an output that a reused build cannot see.
+- Frontend code that reads a source or module file, or makes a decision from whether a path exists, goes through the unit's `Vfs` (`loader.vfs`, in `vfs.rs`): `read`, `read_to_string`, `is_file`, `is_dir` and `exists`. `DiskFs` reads the disk. A build that may store a manifest reads through a `RecordingFs`, which records each fact, and prints its warnings through `RecordingFs::emit_diagnostic`. The language server reads through an `OverlayFs`, which puts the editor's unsaved text over the disk. A direct `std::fs` call or `eprintln!` in the frontend is a dependency or an output that a reused build cannot see, and a file that the editor's text cannot replace. Import lowering returns its warnings as diagnostics instead of printing them.
 ---
 
 ## 5. Coding Style & Conventions
@@ -371,6 +379,13 @@ Compiler diagnostic messages are rendered using the `diagnostics::render` utilit
 - **Compiler Warning System & Linter**: Configured via `-Wall`, `-Werror` (treat warnings as errors), `-Wunused`, `-Wunreachable-code`, `-Wunsafe`, and `-Wno-*` flags. Detects unused variables/parameters (suppressed with `_` prefix) and unreachable statements following unconditional returns/breaks/continues.
 - **Fuzzy Typo Suggestions ("Did you mean ...?")**: Levenshtein distance matching generates suggestion suffixes (`did you mean '...'?`) across unknown identifiers, struct fields, methods, types/enums, traits, and compiler-builtin macros.
 - **In-Memory Formatting (`@format`)**: Builtin macro `@format("...", args...)` builds a formatted heap string into an owned `String` instance.
+
+When tooling needs to act on a diagnostic, set `Diagnostic.code` in the pass that
+discovered it. Keep the relevant names, suggestions and missing variants on
+`DiagnosticCode`. The language server publishes `DiagnosticCode::id()` in the LSP
+`code` field and uses compiler data to build edits. Changes to English wording
+must leave those edits intact.
+
 ## 7.1 Debugging Support (DWARF by default)
 
 DWARF is emitted by default for non-release builds (no `-O` / `-O0`) and
@@ -403,6 +418,28 @@ leak-check: leak ptr=0x... size=64 allocated at create_user (test.ag:15)
 ```
 
 ---
+
+## 7.4 Code generation audits
+
+After building the workspace, run both checks on a single compilation unit with
+
+```sh
+SILVER_LAYOUT_AUDIT=warn SILVER_LATE_AUDIT=count \
+  target/debug/agc build tests/collection_drop_glue_test.ag --no-cache -o /tmp/silver-glue
+```
+
+- `SILVER_LAYOUT_AUDIT=warn` compares semantic sizes, alignments and field
+  offsets with LLVM target data for concrete structs and enums. Differences
+  include both byte values. An unknown layout is a finding. In particular, the
+  checker currently registers a payload enum by its backing integer, which
+  can also affect the layout of enclosing types.
+- `SILVER_LATE_AUDIT=count` lists symbols instantiated during IR generation
+  and totals for methods, free functions and generic destructors. Reusing a
+  previously emitted function adds nothing. Use `warn` to flag a nonzero total.
+- Either variable accepts `error` to fail the build on findings. Both are
+  off by default. Audited builds bypass whole-build and root object reuse.
+  Reports cover each unit that generates IR. Use `--no-cache` to include
+  source dependencies in the same unit.
 
 ## 8. Testing Expectations
 

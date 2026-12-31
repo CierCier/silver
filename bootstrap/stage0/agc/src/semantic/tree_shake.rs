@@ -10,6 +10,7 @@ use crate::parser::visit::{
     Visit, walk_expression, walk_function, walk_item, walk_statement, walk_type,
 };
 use crate::semantic::monomorph::MonomorphRequest;
+use crate::source_map::SourceMap;
 use rustc_hash::FxHashSet as HashSet;
 
 /// Prune unreferenced standalone functions and impl methods from `program`.
@@ -17,6 +18,7 @@ use rustc_hash::FxHashSet as HashSet;
 /// Returns the number of items/methods eliminated.
 pub fn eliminate_dead_ast_items(
     program: &mut Program,
+    sources: &SourceMap,
     root_file_id: Option<u32>,
     is_module: bool,
     monomorphs: &[MonomorphRequest],
@@ -46,7 +48,7 @@ pub fn eliminate_dead_ast_items(
     let mut walked_types: HashSet<usize> = HashSet::default();
 
     for (idx, item) in program.items.iter().enumerate() {
-        if is_root_item(item, root_file_id, is_module) {
+        if is_root_item(sources, item, root_file_id, is_module) {
             collector.item(item);
             if let ItemKind::Function(_) = &item.kind {
                 live_function_indices.insert(idx);
@@ -90,8 +92,7 @@ pub fn eliminate_dead_ast_items(
                 ItemKind::Impl(imp) => {
                     let owner = base_type_name(&imp.self_type);
                     let owner_live = owner.as_ref().is_some_and(|o| collector.names.contains(o))
-                        || root_file_id
-                            .is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
+                        || root_file_id.is_some_and(|id| sources.belongs_to(item.span.file, id));
 
                     if owner_live {
                         let is_generic = is_generic_impl(imp);
@@ -99,7 +100,7 @@ pub fn eliminate_dead_ast_items(
                         for (method_idx, member) in imp.items.iter().enumerate() {
                             if let ImplItemKind::Function(f) = member
                                 && (is_generic
-                                    || is_kept_method(of_trait, f, root_file_id)
+                                    || is_kept_method(sources, of_trait, f, root_file_id)
                                     || collector.names.contains(&f.name.name))
                                 && walked_impl_methods.insert((item_idx, method_idx))
                             {
@@ -137,7 +138,7 @@ pub fn eliminate_dead_ast_items(
     let mut retained_items = Vec::with_capacity(program.items.len());
 
     for (item_idx, mut item) in program.items.drain(..).enumerate() {
-        let is_root = is_root_item(&item, root_file_id, is_module);
+        let is_root = is_root_item(sources, &item, root_file_id, is_module);
         match &mut item.kind {
             ItemKind::Function(_) => {
                 if is_root || live_function_indices.contains(&item_idx) {
@@ -149,10 +150,10 @@ pub fn eliminate_dead_ast_items(
             ItemKind::Impl(imp) => {
                 let owner = base_type_name(&imp.self_type);
                 let owner_live = owner.as_ref().is_some_and(|o| collector.names.contains(o))
-                    || root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
+                    || root_file_id.is_some_and(|id| sources.belongs_to(item.span.file, id));
 
                 if !owner_live
-                    && !root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id))
+                    && !root_file_id.is_some_and(|id| sources.belongs_to(item.span.file, id))
                 {
                     pruned_count += imp.items.len().max(1);
                     continue;
@@ -165,7 +166,7 @@ pub fn eliminate_dead_ast_items(
                     let of_trait = imp.trait_ref.is_some();
                     imp.items.retain(|member| match member {
                         ImplItemKind::Function(f) => {
-                            let keep = is_kept_method(of_trait, f, root_file_id)
+                            let keep = is_kept_method(sources, of_trait, f, root_file_id)
                                 || collector.names.contains(&f.name.name);
                             if !keep {
                                 pruned_count += 1;
@@ -194,12 +195,17 @@ pub fn eliminate_dead_ast_items(
 }
 
 /// Methods that stay whether or not anything names them.
-fn is_kept_method(of_trait: bool, method: &ImplFunction, root_file_id: Option<u32>) -> bool {
+fn is_kept_method(
+    sources: &SourceMap,
+    of_trait: bool,
+    method: &ImplFunction,
+    root_file_id: Option<u32>,
+) -> bool {
     method.name.name == "drop"
         || method.name.name.starts_with("__")
         || of_trait
         || has_keep_attribute(&method.attributes)
-        || root_file_id.is_some_and(|id| crate::lexer::belongs_to(method.name.span.file, id))
+        || root_file_id.is_some_and(|id| sources.belongs_to(method.name.span.file, id))
 }
 
 fn has_keep_attribute(attributes: &[Attribute]) -> bool {
@@ -208,8 +214,13 @@ fn has_keep_attribute(attributes: &[Attribute]) -> bool {
     })
 }
 
-fn is_root_item(item: &Item, root_file_id: Option<u32>, is_module: bool) -> bool {
-    if root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id)) {
+fn is_root_item(
+    sources: &SourceMap,
+    item: &Item,
+    root_file_id: Option<u32>,
+    is_module: bool,
+) -> bool {
+    if root_file_id.is_some_and(|id| sources.belongs_to(item.span.file, id)) {
         return true;
     }
     if has_keep_attribute(&item.attributes) {

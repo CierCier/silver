@@ -1843,6 +1843,8 @@ class NativeLsp(unittest.TestCase):
                 errors = [item for item in published["diagnostics"] if item["severity"] == 1]
                 expected = [] if message is None else [{"range": location(text, token), "severity": 1,
                                                        "source": "silver", "message": message}]
+                if token == "missing_local":
+                    expected[0]["code"] = "unknown-name"
                 self.assertEqual(errors, expected)
 
     def test_push_diagnostics_report_core_type_errors_and_clear_after_fixes(self):
@@ -1986,10 +1988,10 @@ class NativeLsp(unittest.TestCase):
                 tokens = ("missing_method", "missing_imported") if version in (2, 3) else ()
                 self.assertCountEqual([item for item in imported["items"] if item["severity"] == 1], [{
                     "range": location(helper, token), "severity": 1, "source": "silver",
-                    "message": f"unknown identifier '{token}'"} for token in tokens])
+                    "code": "unknown-name", "message": f"unknown identifier '{token}'"} for token in tokens])
                 expected = [] if version != 3 else [
                     {"range": location(text, "item.read()"), "severity": 1,
-                     "source": "silver", "message": "unknown method 'read' on type Gauge"}]
+                     "source": "silver", "code": "unknown-name", "message": "unknown method 'read' on type Gauge"}]
                 self.assertEqual([item for item in report.get("items", []) if item["severity"] == 1], expected)
             previous = report["resultId"]
 
@@ -2215,6 +2217,7 @@ class NativeLsp(unittest.TestCase):
                   "unused parameter 'unused_named' (help: prefix with _ to ignore: '_unused_named')"]
         self.assertEqual(len(unused), 1, diagnostics)
         self.assertEqual(unused[0]["range"], location(text, "unused_named"))
+        self.assertEqual(unused[0]["code"], "unused-parameter")
         self.assertEqual(unused[0]["severity"], 2)
 
     def test_parameter_hints_distinguish_names_from_expressions(self):
@@ -3184,6 +3187,34 @@ class NativeLsp(unittest.TestCase):
                              if item["severity"] == 1]
         self.assertTrue(any("missing" in item["message"] for item in unresolved_errors), unresolved_errors)
 
+        nested = ("import integer_overloads.raw;\n"
+                  "struct Holder { i32 n; }\n"
+                  "i32 demo(Holder value, u16 x) { value.missing(open_at(x)); return want(); }\n")
+        nested_uri = self.open(nested, "nested-callable-overlap.ag")
+        nested_params = {"textDocument": {"uri": nested_uri},
+                         "position": position(nested, nested.index("want()") + len("want"))}
+        nested_items = self.session.result("textDocument/completion", nested_params)["items"]
+        self.assertFalse(any(item["label"] == "wanted" for item in nested_items), nested_items)
+        nested_actions = self.session.query(
+            "codeAction", nested_uri, range=location(nested, "want"), context={"diagnostics": []})
+        self.assertFalse(any(action["title"] == "Import wanted from integer_overloads.provider"
+                             for action in nested_actions), nested_actions)
+
+        macro_text = 'void demo(str prnit) { @prnit("{}", prnit); }\n'
+        macro_uri = self.open(macro_text, "macro-typo-arg-shadow.ag")
+        macro_report = self.session.published(macro_uri, 1)
+        macro_diags = [d for d in macro_report["diagnostics"] if d.get("severity") == 1]
+        macro_actions = self.session.query(
+            "codeAction",
+            macro_uri,
+            range=location(macro_text, "prnit", macro_text.index("@prnit")),
+            context={"diagnostics": macro_diags},
+        )
+        macro_fix = next((a for a in macro_actions if a["title"] == "Change to 'print'"), None)
+        self.assertIsNotNone(macro_fix, macro_actions)
+        fixed_macro = apply_edits(macro_text, macro_fix["edit"]["changes"][macro_uri])
+        self.assertEqual(fixed_macro, 'void demo(str prnit) { @print("{}", prnit); }\n')
+
     def test_import_quickfix_preserves_multiple_choices_and_finds_types_in_unsaved_modules(self):
         self.open('i32 choose() { return 1; }', "first.ag")
         self.open('i32 choose() { return 2; }', "second.ag")
@@ -3225,7 +3256,7 @@ class NativeLsp(unittest.TestCase):
         local.write_text('i32 answer(i32 value) { return value; }')
         self.open('i32 value() { return 1; }', "fresh.ag")
         text = ('// 😀 module links\r\nimport helper { answer as read };\r\nimport fresh;\r\n'
-                '#[cfg(windows)] import missing_windows;\r\nimport missing;\r\ni32 main() { return read(1); }\r\n')
+                'if (@cfg(os.windows)) { import missing_windows; }\r\nimport missing;\r\ni32 main() { return read(1); }\r\n')
         uri = self.open(text, "sub/main.ag")
         links = self.session.query("documentLink", uri)
         self.assertEqual(links, [{"range": location(text, "helper"), "target": local.as_uri(), "tooltip": "Open module helper"},
@@ -5588,6 +5619,8 @@ class NativeLsp(unittest.TestCase):
         self.assertTrue(leak_diag.get("relatedInformation"), "expected relatedInformation on leak diagnostic")
 
         # Quick fix for leak: Add defer free(leaked);
+        self.assertEqual(leak_diag["code"], "sanitizer-leak")
+        leak_diag = dict(leak_diag, message="localized finding")
         leak_actions = session.query("codeAction", uri, range=leak_diag["range"],
             context={"diagnostics": [leak_diag], "only": ["quickfix"]})
         leak_fix = next((a for a in leak_actions if "defer free(leaked)" in a["title"]), None)

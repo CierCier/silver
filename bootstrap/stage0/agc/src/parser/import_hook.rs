@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::cfg::CfgSet;
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
@@ -9,6 +10,7 @@ use crate::module_loader::{
 };
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
+use crate::source_map::SourceMap;
 
 /// The std module to import when the source names an enum or one of its constructors.
 const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
@@ -18,6 +20,12 @@ const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 5] = [
     ("Result", &["Ok", "Err", "Result"], &["std", "result"]),
     ("Error", &["Err"], &["std", "error"]),
 ];
+
+/// The std module that defines each function an expanded builtin calls.
+/// Configuration expands `@assert` before imports are found: a debug build
+/// calls its failure handler, and a release build drops the check.
+const EXPANDED_CALL_MODULES: [(&str, &[&str]); 1] =
+    [(crate::semantic::cfg_hook::ASSERT_FAILED, &["std", "mem", "memory"])];
 
 /// The types of `std.range`, which range values and these names import.
 const RANGE_TYPES: [&str; 4] = ["Range", "RangeInclusive", "RangeRev", "RangeInclusiveRev"];
@@ -29,7 +37,7 @@ const MACRO_MODULES: [(&[&str], &[&str]); 5] = [
         &["std", "io"],
     ),
     (&["hash"], &["std", "hash"]),
-    // `__silver_assert_failed`.
+    // A malformed `@assert`, which configuration leaves for the checker.
     (&["assert"], &["std", "mem", "memory"]),
     // Also wanted by `#[serialize]`.
     (&["json", "from_json"], &["std", "json"]),
@@ -65,6 +73,10 @@ pub fn effective_import_path(
 
 pub struct FileImportResolverHook<'a> {
     loader: &'a ModuleLoader,
+    /// The importing unit's sources, which the imported files join.
+    sources: &'a SourceMap,
+    /// The unit's cfg keys, which configure each file as it is read.
+    cfg: &'a CfgSet,
     seen_modules: HashSet<String>,
     seen_files: HashSet<PathBuf>,
     module_imports: Vec<(String, ModuleArtifact)>,
@@ -85,9 +97,12 @@ pub struct FileImportResolverHook<'a> {
 }
 
 impl<'a> FileImportResolverHook<'a> {
-    pub fn new(loader: &'a ModuleLoader) -> Self {
+    /// A hook that lowers the imports of a program configured with `cfg`.
+    pub fn new(loader: &'a ModuleLoader, sources: &'a SourceMap, cfg: &'a CfgSet) -> Self {
         Self {
             loader,
+            sources,
+            cfg,
             seen_modules: HashSet::default(),
             seen_files: HashSet::default(),
             module_imports: Vec::new(),
@@ -145,6 +160,11 @@ impl<'a> FileImportResolverHook<'a> {
         for (macros, module) in MACRO_MODULES {
             let serializes = module == ["std", "json"] && uses_json_or_serialize(&program.items);
             if serializes || uses_macro(&program.items, macros) {
+                auto_modules.push(module);
+            }
+        }
+        for (function, module) in EXPANDED_CALL_MODULES {
+            if calls_function(&program.items, function) && !auto_modules.contains(&module) {
                 auto_modules.push(module);
             }
         }
@@ -236,12 +256,11 @@ impl<'a> FileImportResolverHook<'a> {
         }
         self.close_transitive_deps(program, base_dir)?;
         // Record the importer's active cfg flags on each artifact so imported
-        // generic templates fold `@cfg` before expanding module macros, and
-        // bring the module's macros into the importing program before expansion.
-        let cfg_set = self.cfg_set();
+        // generic templates are configured as they are parsed, and bring the
+        // module's macros into the importing program before expansion.
         let mut imported_macros = Vec::new();
         for (module_path, artifact) in &mut self.module_imports {
-            artifact.set_active_cfg(cfg_set.clone()).map_err(|errors| {
+            artifact.set_active_cfg(self.cfg.clone(), self.sources).map_err(|errors| {
                 let import = self.import_spans.get(module_path).copied();
                 errors
                     .into_iter()
@@ -255,6 +274,7 @@ impl<'a> FileImportResolverHook<'a> {
             std::mem::take(&mut self.pending_selections),
             self.module_imports.as_mut_slice(),
             program,
+            &mut self.diagnostics,
         );
         validate_import_conflicts(
             self.module_imports.iter().map(|(module_path, module)| (module_path.as_str(), module)),
@@ -366,30 +386,14 @@ impl<'a> FileImportResolverHook<'a> {
         Ok(program)
     }
 
-    /// The loader's cfg flags and those derived from its build settings.
-    fn cfg_set(&self) -> crate::cfg::CfgSet {
-        let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
-        crate::cfg::add_derived_cfgs(
-            &mut cfg_set,
-            self.loader.opt_level.as_deref(),
-            self.loader.target.as_deref(),
-        );
-        cfg_set
-    }
-
+    /// Lowers the imports of `program`, a configured file: its conditional
+    /// blocks are expanded and its rejected items, imports among them, are
+    /// gone, so a dead branch never reaches the resolver.
     fn lower_program_recursive(
         &mut self,
         program: &mut ast::Program,
         base_dir: Option<&Path>,
     ) -> Result<(), Vec<Diagnostic>> {
-        // Conditional compilation at global scope runs BEFORE imports resolve:
-        // `if (@cfg(os.windows)) { import ... }` dead branches (and their
-        // imports) never reach the resolver, enabling per-platform files.
-        let cfg_set = self.cfg_set();
-        let cfg_block_errors = crate::cfg::expand_cfg_blocks(program, &cfg_set);
-        if !cfg_block_errors.is_empty() {
-            return Err(cfg_diagnostics(cfg_block_errors));
-        }
         // The `impl Display` written for `display` tags names the trait.
         if program.items.iter().any(crate::semantic::enum_display::has_display_tag) {
             program.items.insert(0, synthesized_import(&["std", "display"]));
@@ -432,10 +436,10 @@ impl<'a> FileImportResolverHook<'a> {
 
             let Some(resolved) = self.loader.find_source_import(&effective_import_path, base_dir)
             else {
-                self.skip_or_fail(vec![import_error(
-                    &import_item.path,
-                    msg::unresolved_import(&module_path),
-                )])?;
+                self.skip_or_fail(vec![
+                    import_error(&import_item.path, msg::unresolved_import(&module_path))
+                        .with_code(crate::diagnostics::DiagnosticCode::UnresolvedImport),
+                ])?;
                 continue;
             };
             match resolved.kind {
@@ -445,7 +449,8 @@ impl<'a> FileImportResolverHook<'a> {
                         crate::build_graph::is_inlined_source_module(&resolved.source_path);
                     if !is_inlined_module
                         && let Some(cached) = self.loader.get_cached_module(&resolved.source_path)
-                        && let Ok(artifact) = ModuleArtifact::from_path(&cached.agm_path)
+                        && let Ok(artifact) =
+                            ModuleArtifact::from_path(&cached.agm_path, self.loader.vfs.as_ref())
                     {
                         if crate::profiler::verbose() {
                             crate::profiler::skip_phase(&format!(
@@ -472,8 +477,12 @@ impl<'a> FileImportResolverHook<'a> {
                         crate::profiler::begin_phase(&import_phase);
                     }
 
-                    let (mut imported_program, errors) =
-                        parse_program_from_file(&resolved.source_path)?;
+                    let (mut imported_program, errors) = parse_program_from_file(
+                        self.loader,
+                        self.sources,
+                        self.cfg,
+                        &resolved.source_path,
+                    )?;
                     self.skip_or_fail(errors)?;
                     self.lower_program_recursive(
                         &mut imported_program,
@@ -487,8 +496,9 @@ impl<'a> FileImportResolverHook<'a> {
                     }
                 }
                 ResolvedSourceImportKind::Module => {
-                    let artifact = ModuleArtifact::from_path(&resolved.source_path)
-                        .map_err(|error| vec![import_error(&import_item.path, error)])?;
+                    let artifact =
+                        ModuleArtifact::from_path(&resolved.source_path, self.loader.vfs.as_ref())
+                            .map_err(|error| vec![import_error(&import_item.path, error)])?;
                     self.import_module(&import_item.path, resolved.module_path, artifact);
                 }
             }
@@ -560,9 +570,13 @@ fn in_module(error: Diagnostic, module: &str, import: Option<lexer::Span>) -> Di
     }
 }
 
-/// The program of `path` and its syntax errors. With errors, the program holds
-/// what a recovering parse could read.
+/// The configured program of `path`, its syntax errors and its malformed cfg
+/// conditions. With errors, the program holds what a recovering parse could
+/// read and the cfg gate kept.
 fn parse_program_from_file(
+    loader: &ModuleLoader,
+    sources: &SourceMap,
+    cfg: &CfgSet,
     path: &Path,
 ) -> Result<(ast::Program, Vec<Diagnostic>), Vec<Diagnostic>> {
     let label = import_label(path);
@@ -570,14 +584,15 @@ fn parse_program_from_file(
     if verbose {
         crate::profiler::begin_phase(&format!("read {label}"));
     }
-    let src = crate::build_record::read_to_string(path).map_err(|e| {
-        vec![Diagnostic::unlocated(format!("failed to read {}: {e}", path.display()))]
-    })?;
+    let src = loader
+        .vfs
+        .read_to_string(path)
+        .map_err(|e| vec![Diagnostic::unlocated(msg::read_failed(path.display(), e))])?;
     if verbose {
         crate::profiler::end_phase(&format!("read {label}"));
     }
     // Register the imported file so its diagnostic spans resolve to this file.
-    let file_id = crate::lexer::register_source(&path.display().to_string(), &src);
+    let file_id = sources.register(&path.display().to_string(), &src);
     if verbose {
         crate::profiler::begin_phase(&format!("parse {label}"));
     }
@@ -589,6 +604,9 @@ fn parse_program_from_file(
     if verbose {
         crate::profiler::end_phase(&format!("parse {label}"));
     }
+    // Reported with the syntax errors, so a recovering import keeps the file.
+    let mut errors = errors;
+    errors.extend(cfg_diagnostics(crate::cfg::configure_file(&mut program, cfg, sources)));
     Ok((program, errors))
 }
 
@@ -598,7 +616,11 @@ fn parse_program_from_file(
 /// rename (calls through the alias jump straight to the original symbol).
 /// Selections never REMOVE exports (non-restrictive semantics); an alias
 /// naming an unknown export warns and is skipped.
-fn apply_selection_to_artifact(artifact: &mut ModuleArtifact, selection: &mut [ast::ImportedName]) {
+fn apply_selection_to_artifact(
+    artifact: &mut ModuleArtifact,
+    selection: &mut [ast::ImportedName],
+    warnings: &mut Vec<Diagnostic>,
+) {
     for selected in selection.iter_mut() {
         if selected.local_name.name == selected.name.name {
             continue;
@@ -618,12 +640,10 @@ fn apply_selection_to_artifact(artifact: &mut ModuleArtifact, selection: &mut [a
                 // Done via the artifact; no body clone needed.
                 selected.local_name = selected.name.clone();
             }
-            None => {
-                crate::build_record::emit_diagnostic(format!(
-                    "agc: warning: selective import alias '{}' names no export '{}'; ignored",
-                    selected.local_name.name, selected.name.name
-                ));
-            }
+            None => warnings.push(Diagnostic::warning(
+                selected.local_name.span,
+                msg::unknown_import_alias(&selected.local_name.name, &selected.name.name),
+            )),
         }
     }
 }
@@ -670,11 +690,12 @@ fn apply_all_pending_selections(
     pending: Vec<(String, Vec<ast::ImportedName>)>,
     module_imports: &mut [(String, ModuleArtifact)],
     program: &mut ast::Program,
+    warnings: &mut Vec<Diagnostic>,
 ) {
     let mut pending = pending;
     for (module_path, selection) in pending.iter_mut() {
         if let Some((_, artifact)) = module_imports.iter_mut().find(|(p, _)| p == module_path) {
-            apply_selection_to_artifact(artifact, selection);
+            apply_selection_to_artifact(artifact, selection, warnings);
             // Selections materialized through the artifact are done; the
             // rest fall through to the source route.
             selection.retain(|sel| sel.local_name.name == sel.name.name);
@@ -702,6 +723,7 @@ fn import_label(path: &Path) -> String {
     parts.join(".")
 }
 
+/// Whether `items`, which a cfg gate has seen, declare a type `name`.
 fn defines_type(items: &[ast::Item], name: &str) -> bool {
     items.iter().any(|item| match &item.kind {
         ast::ItemKind::Struct(s) => s.name.name == name,
@@ -733,6 +755,14 @@ fn uses_range(items: &[ast::Item]) -> bool {
         true,
         |_, expression| matches!(expression, ast::ExpressionKind::Binary { operator, .. } if operator.is_range()),
     )
+}
+
+/// Whether `items` call the function `name` by its bare name.
+fn calls_function(items: &[ast::Item], name: &str) -> bool {
+    uses(items, &[name], false, |names, expression| {
+        matches!(expression, ast::ExpressionKind::Call { function, .. }
+            if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id) if names.contains(&id.name.as_str())))
+    })
 }
 
 fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
@@ -888,6 +918,21 @@ mod tests {
             items("struct vec { i64 n; }\ni64 f(vec v) { vec w = v; return @size(vec) + w.n; }");
         assert!(!uses_macro(&local, &["vec"]));
         assert!(uses_macro(&items("void f() { let v = @vec(1); }"), &["vec"]));
+    }
+
+    #[test]
+    fn a_configured_assertion_imports_its_failure_handler_only_when_it_stays() {
+        let configured = |flag: &str| {
+            let mut program =
+                crate::parser::parse_source("void f(i64 n) { @assert(n == 4); }", 1).unwrap();
+            let cfg = crate::cfg::CfgSet::parse(&[flag.to_string()]);
+            assert!(crate::cfg::configure_file(&mut program, &cfg, &SourceMap::new()).is_empty());
+            program.items
+        };
+        let failed = crate::semantic::cfg_hook::ASSERT_FAILED;
+        assert!(calls_function(&configured("debug"), failed));
+        assert!(!calls_function(&configured("release"), failed));
+        assert!(!uses_macro(&configured("debug"), &["assert"]));
     }
 
     #[test]

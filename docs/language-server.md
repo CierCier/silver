@@ -47,7 +47,9 @@ other LSP client only needs to run the binary for `.ag` files.
 
 An import resolves as in `agc check`: next to the importing file, then through
 the `silver.toml` packages above it, the workspace folders and the standard
-library. The standard library is looked up, in order, in `SILVER_SYSROOT`, the
+library. The server and `agc` build their search paths with the same
+`ModuleLoader::add_import_roots`, so each package root adds its `src` and
+`lib/silver` directories for both. The standard library is looked up, in order, in `SILVER_SYSROOT`, the
 installation that holds the `aglsp` binary, `$XDG_DATA_HOME/silver` (or
 `~/.local/share/silver`), `/usr/local/share/silver` and `/usr/share/silver`.
 

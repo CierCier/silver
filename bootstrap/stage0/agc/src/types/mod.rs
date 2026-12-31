@@ -3,6 +3,7 @@ use std::fmt;
 
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::target::DataLayout;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
@@ -131,8 +132,7 @@ impl TypeLayout {
 
 #[derive(Debug, Clone)]
 pub struct TypeContext {
-    pointer_size: usize,
-    pointer_align: usize,
+    layout: DataLayout,
     named_layouts: HashMap<String, TypeLayout>,
 }
 
@@ -157,13 +157,13 @@ const MAX_STRUCT_ALIGN: usize = 1 << 29;
 
 impl Default for TypeContext {
     fn default() -> Self {
-        Self::new(8)
+        Self::new(DataLayout::default())
     }
 }
 
 impl TypeContext {
-    pub fn new(pointer_size: usize) -> Self {
-        Self { pointer_size, pointer_align: pointer_size, named_layouts: HashMap::default() }
+    pub fn new(layout: DataLayout) -> Self {
+        Self { layout, named_layouts: HashMap::default() }
     }
 
     pub fn register_named(&mut self, path: &[String], layout: TypeLayout) {
@@ -173,16 +173,21 @@ impl TypeContext {
     pub fn layout_of(&self, ty: &Type) -> TypeLayout {
         match ty {
             Type::Unit | Type::Never => TypeLayout::known(0, 1),
-            Type::Primitive(p) => primitive_layout(p, self.pointer_size),
+            Type::Primitive(p) => {
+                let (size, align) = self.layout.primitive(p);
+                TypeLayout::known(size, align)
+            }
             Type::Named { path, .. } => {
                 self.named_layouts.get(&path.join("::")).copied().unwrap_or(TypeLayout::UNKNOWN)
             }
-            Type::Reference { .. } => TypeLayout::known(2 * self.pointer_size, self.pointer_align),
+            Type::Reference { .. } => {
+                TypeLayout::known(2 * self.layout.pointer_size, self.layout.pointer_align)
+            }
             Type::Function { .. } if ty.uses_reference_abi() => {
-                TypeLayout::known(2 * self.pointer_size, self.pointer_align)
+                TypeLayout::known(2 * self.layout.pointer_size, self.layout.pointer_align)
             }
             Type::Pointer { .. } | Type::Function { .. } => {
-                TypeLayout::known(self.pointer_size, self.pointer_align)
+                TypeLayout::known(self.layout.pointer_size, self.layout.pointer_align)
             }
             Type::Optional { inner } => {
                 let inner_layout = self.layout_of(inner);
@@ -195,7 +200,7 @@ impl TypeContext {
                 let overall_align = inner_layout.align.unwrap_or(1).max(1);
                 TypeLayout::known(total_size, overall_align)
             }
-            Type::Task(_) => TypeLayout::known(self.pointer_size, self.pointer_align),
+            Type::Task(_) => TypeLayout::known(self.layout.pointer_size, self.layout.pointer_align),
             Type::Slice { .. } => TypeLayout::known(16, 8),
             Type::Array { element, size } => {
                 let elem_layout = self.layout_of(element);
@@ -794,6 +799,7 @@ impl<'a> TypeParser<'a> {
             return match self.parse_ident()?.as_str() {
                 "unit" => Ok(Type::Unit),
                 "never" => Ok(Type::Never),
+                "null" => Ok(Type::Null),
                 "unknown" => Ok(Type::Unknown),
                 _ => Err(format!("invalid type '{}'", self.text)),
             };
@@ -844,6 +850,7 @@ mod tests {
         let mut types = vec![
             Type::Unit,
             Type::Never,
+            Type::Null,
             Type::Unknown,
             i32_type(),
             Type::Primitive(ast::PrimitiveType::Str),
@@ -877,8 +884,28 @@ mod tests {
                 }
             }
         }
-        for ty in types {
-            assert_eq!(Type::from_canonical_key(&ty.canonical_key()), Ok(ty));
+        // Compose each constructor with every seed, including qualified names
+        // and both pointer qualifiers. Keep the product bounded and deterministic.
+        let empty = HashMap::default();
+        for (index, ty) in types.iter().enumerate() {
+            let other = &types[types.len() - 1 - index];
+            let inner = Box::new(ty.clone());
+            for nested in [
+                ty.clone(),
+                Type::Array { element: inner.clone(), size: index },
+                Type::Task(inner.clone()),
+                Type::Slice { element: inner.clone() },
+                Type::Optional { inner: inner.clone() },
+                Type::Tuple(vec![ty.clone(), other.clone()]),
+                Type::Function { params: vec![other.clone()], return_type: inner },
+                Type::Named {
+                    path: vec!["net".into(), "Map".into()],
+                    generics: vec![ty.clone(), other.clone()],
+                },
+            ] {
+                assert_eq!(nested.substitute(&empty), nested);
+                assert_eq!(Type::from_canonical_key(&nested.canonical_key()), Ok(nested));
+            }
         }
     }
 }
@@ -972,23 +999,6 @@ pub fn choose_enum_backing_type(min_value: i128, max_value: i128) -> ast::Primit
     }
 }
 
-fn primitive_layout(primitive: &ast::PrimitiveType, pointer_size: usize) -> TypeLayout {
-    match primitive {
-        ast::PrimitiveType::I8 | ast::PrimitiveType::U8 => TypeLayout::known(1, 1),
-        ast::PrimitiveType::I16 | ast::PrimitiveType::U16 => TypeLayout::known(2, 2),
-        ast::PrimitiveType::I32 | ast::PrimitiveType::U32 => TypeLayout::known(4, 4),
-        ast::PrimitiveType::I64 | ast::PrimitiveType::U64 => TypeLayout::known(8, 8),
-        ast::PrimitiveType::I128 | ast::PrimitiveType::U128 => TypeLayout::known(16, 16),
-        ast::PrimitiveType::F32 => TypeLayout::known(4, 4),
-        ast::PrimitiveType::F64 => TypeLayout::known(8, 8),
-        ast::PrimitiveType::F80 => TypeLayout::known(16, 16),
-        ast::PrimitiveType::Bool => TypeLayout::known(1, 1),
-        ast::PrimitiveType::Char => TypeLayout::known(4, 4),
-        ast::PrimitiveType::Str => TypeLayout::known(pointer_size, pointer_size),
-        ast::PrimitiveType::Void => TypeLayout::known(0, 1),
-    }
-}
-
 #[cfg(test)]
 mod reference_layout_tests {
     use super::*;
@@ -1008,7 +1018,7 @@ mod reference_layout_tests {
             inner: Box::new(callback.clone()),
         };
         for size in [4, 8] {
-            let context = TypeContext::new(size);
+            let context = TypeContext::new(DataLayout { pointer_size: size, pointer_align: size });
             assert_eq!(context.layout_of(&reference), TypeLayout::known(2 * size, size));
             assert_eq!(context.layout_of(&callback), TypeLayout::known(2 * size, size));
             assert_eq!(context.layout_of(&plain), TypeLayout::known(size, size));

@@ -9,6 +9,7 @@
 //! impls whose `Item` has an `impl Numeric`, or is one of the impl's own
 //! type parameters (checked when instantiated).
 
+use crate::source_map::SourceMap;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::module_artifact::ModuleArtifact;
@@ -19,9 +20,13 @@ use super::monomorph::{substitute_ast_type, substitute_block_types, type_param_n
 
 /// Gives every trait impl in `program` the default methods it lacks. The trait
 /// can be one of `modules`.
-pub fn materialize_trait_defaults(program: &mut ast::Program, modules: &[ModuleArtifact]) {
+pub fn materialize_trait_defaults(
+    program: &mut ast::Program,
+    modules: &[ModuleArtifact],
+    sources: &SourceMap,
+) {
     let targets = (0..program.items.len()).collect::<Vec<_>>();
-    materialize(&mut program.items, modules, &targets, false);
+    materialize(sources, &mut program.items, modules, &targets, false);
 }
 
 /// Gives the trait impls at `targets`, specialized instances of const
@@ -30,14 +35,16 @@ pub fn materialize_trait_defaults(program: &mut ast::Program, modules: &[ModuleA
 /// one symbol twice. Returns each changed impl with the index of its first
 /// copy.
 pub fn materialize_instances(
+    sources: &SourceMap,
     items: &mut [ast::Item],
     modules: &[ModuleArtifact],
     targets: &[usize],
 ) -> Vec<(usize, usize)> {
-    materialize(items, modules, targets, true)
+    materialize(sources, items, modules, targets, true)
 }
 
 fn materialize(
+    sources: &SourceMap,
     items: &mut [ast::Item],
     modules: &[ModuleArtifact],
     targets: &[usize],
@@ -83,7 +90,7 @@ fn materialize(
         };
         if let Some(trait_item) = traits.get(&trait_name.name) {
             let start = impl_item.items.len();
-            copy_defaults(impl_item, trait_item, &implemented, instance);
+            copy_defaults(sources, impl_item, trait_item, &implemented, instance);
             if impl_item.items.len() > start {
                 changed.push((index, start));
             }
@@ -99,6 +106,7 @@ fn trait_has_defaults(trait_item: &ast::TraitItem) -> bool {
 }
 
 fn copy_defaults(
+    sources: &SourceMap,
     impl_item: &mut ast::ImplItem,
     trait_item: &ast::TraitItem,
     implemented: &[(String, Type, bool)],
@@ -152,6 +160,7 @@ fn copy_defaults(
         }
         let own = own_param_names(function, &mapping, &impl_params);
         copies.push(instantiate(
+            sources,
             function,
             body,
             &impl_item.self_type,
@@ -172,6 +181,7 @@ fn copy_defaults(
 /// as `materialize_trait_defaults` did in the module that publishes the impl.
 /// False if there is none.
 pub(crate) fn copy_default(
+    sources: &SourceMap,
     impl_item: &mut ast::ImplItem,
     trait_item: &ast::TraitItem,
     start: usize,
@@ -190,7 +200,8 @@ pub(crate) fn copy_default(
     let mapping = trait_names(impl_item, trait_item);
     let impl_params = impl_type_params(impl_item);
     let own = own_param_names(function, &mapping, &impl_params);
-    let copy = instantiate(function, body, &impl_item.self_type, &mapping, &impl_params, &own);
+    let copy =
+        instantiate(sources, function, body, &impl_item.self_type, &mapping, &impl_params, &own);
     impl_item.items.push(ast::ImplItemKind::Function(Box::new(copy)));
     true
 }
@@ -336,6 +347,7 @@ fn mentions_any(ty: &Type, params: &[String]) -> bool {
 /// Returns the impl method that trait default `function` becomes under
 /// `mapping`, with the names in `own` for its type parameters.
 fn instantiate(
+    sources: &SourceMap,
     function: &ast::TraitFunction,
     body: &ast::Block,
     self_type: &ast::Type,
@@ -362,7 +374,7 @@ fn instantiate(
     let return_type = function.return_type.as_ref().map(|ty| substitute_ast_type(ty, mapping));
     let mut body = body.clone();
     // Each impl's copy means its own overloads, casts and lambdas.
-    super::macro_expand::separate_copy(&mut body);
+    super::macro_expand::separate_copy(sources, &mut body);
     substitute_block_types(&mut body, mapping);
     // Bounds on the trait's names were settled when choosing this impl.
     // Where a name maps to one of the impl's own type parameters, the body

@@ -5,13 +5,12 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use super::cli::{Cli, EmitKind};
-use super::target;
-use crate::cache_store::{CacheKey, CacheKeyBuilder, compiler_identity};
-use crate::codegen::abi::{target_is_wasm, target_is_windows};
+use crate::cache_store::{CacheFingerprint, CacheKey, CacheKeyBuilder, compiler_identity};
 use crate::codegen::llvm_ir::SanitizeConfig;
 use crate::module_loader::ModuleLoader;
 use crate::package::{self, MANIFEST_FILE, PackageGraph, TargetKind, TargetSelection};
 use crate::semantic::linter::WarningConfig;
+use crate::target::TargetSpec;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CompilePlan {
@@ -24,6 +23,7 @@ pub(crate) struct CompilePlan {
     pub(crate) package_roots: Vec<PathBuf>,
     pub(crate) package_imports: Vec<package::DependencyImport>,
     pub(crate) package_target: Option<(TargetKind, String)>,
+    pub(crate) target: TargetSpec,
     pub(crate) debug_info: bool,
     pub(crate) sanitize: SanitizeConfig,
     pub(crate) cfg_flags: Vec<String>,
@@ -109,12 +109,16 @@ impl CompilePlan {
             );
         }
 
-        let output = cli
-            .output
-            .clone()
-            .unwrap_or_else(|| default_output(&cli, emit, &inputs, package_target.as_ref()));
-        let sanitize =
-            resolve_sanitizers(package_sanitize.as_deref(), &cli, emit != EmitKind::Check)?;
+        let target = TargetSpec::resolve(cli.target.as_deref());
+        let output = cli.output.clone().unwrap_or_else(|| {
+            default_output(&cli, &target, emit, &inputs, package_target.as_ref())
+        });
+        let sanitize = resolve_sanitizers(
+            package_sanitize.as_deref(),
+            &cli,
+            &target,
+            emit != EmitKind::Check,
+        )?;
         let is_debug =
             !matches!(cli.opt_level.as_deref(), Some("1" | "2" | "3" | "s" | "z" | "fast"));
         let is_terminal = std::io::stderr().is_terminal() || std::io::stdout().is_terminal();
@@ -122,9 +126,7 @@ impl CompilePlan {
             // A wasm runtime unwinds through the module's `name` section, and
             // the backtrace post-pass reads ELF, so only `-g` adds DWARF there.
             debug_info: !cli.no_debug_info
-                && (cli.debug_info
-                    || sanitize.any()
-                    || (is_debug && !target_is_wasm(cli.target.as_deref()))),
+                && (cli.debug_info || sanitize.any() || (is_debug && !target.is_wasm())),
             cfg_flags: cfg_flags(&cli.cfg_flags, sanitize),
             progress: !cli.no_progress
                 && (cli.progress || (is_terminal && !cli.verbose && !cli.dry_run)),
@@ -139,12 +141,9 @@ impl CompilePlan {
             package_roots,
             package_imports,
             package_target,
+            target,
             sanitize,
         })
-    }
-
-    pub(crate) fn target(&self) -> Option<&str> {
-        self.cli.target.as_deref()
     }
 
     /// The one-line summary that `--dry-run` prints.
@@ -191,28 +190,159 @@ impl CompilePlan {
         line
     }
 
+    /// The settings every unit of the build compiles with.
+    pub(crate) fn fingerprint(&self) -> CacheFingerprint {
+        CacheFingerprint {
+            target: self.target.clone(),
+            opt_level: self.cli.opt_level.clone(),
+            debug_info: self.debug_info,
+            leak_check: self.cli.leak_check,
+            sanitize: self.sanitize,
+            cfg_flags: self.cfg_flags.clone(),
+            emit: self.emit.name(),
+            tree_shake: self.tree_shake,
+            test_harness: self.cli.test_harness,
+        }
+    }
+
     /// Key of the whole-build manifest: everything outside the recorded input
-    /// facts that changes what the frontend and codegen produce. `None` when
-    /// the build has no cache or the compiler binary has no identity.
+    /// facts that changes what the frontend, codegen and linker produce.
+    /// `None` when the build has no cache or the compiler binary has no
+    /// identity.
     pub(super) fn manifest_key(&self, loader: &ModuleLoader) -> Option<CacheKey> {
         loader.cache_store.as_ref()?;
-        // Output paths, UI and cache options do not change the objects. A new
-        // option counts until it is cleared here.
-        let mut plan = self.clone();
-        plan.output = PathBuf::new();
-        plan.progress = false;
-        let cli = &mut plan.cli;
-        (cli.output, cli.cache_dir, cli.cache_prune) = (None, None, None);
-        (cli.jobs, cli.run_args, cli.run_mode) = (0, Vec::new(), false);
-        (cli.progress, cli.no_progress, cli.verbose, cli.dry_run, cli.profile) =
-            (false, false, false, false, false);
-        (cli.show_graph, cli.no_cache, cli.clean, cli.cache_info) = (false, false, false, false);
         let mut key = CacheKeyBuilder::new("build-manifest");
         key.add_field("compiler_version", compiler_identity()?);
+        loader.build.add_to(&mut key);
+        self.add_root_fields(&mut key);
         // Import resolution searches the working directory and the search
         // dirs, which also reflect SILVER_SYSROOT, XDG_DATA_HOME and HOME.
-        key.add_str(&format!("{plan:?} {:?} {:?}", loader.cwd, loader.search_dirs));
+        key.add_paths("cwd", loader.cwd.as_slice());
+        key.add_paths("search_dirs", &loader.search_dirs);
         Some(key.finish())
+    }
+
+    /// Hashes what the plan adds to its [`CacheFingerprint`]: the inputs, the
+    /// package and the link. Each field is named, so a new option fails to
+    /// compile until it is hashed here or said not to change the output.
+    fn add_root_fields(&self, key: &mut CacheKeyBuilder) {
+        let Self {
+            cli,
+            emit: _,
+            inputs,
+            output: _,
+            package_root,
+            package_roots,
+            package_imports,
+            package_target,
+            target: _,
+            debug_info: _,
+            sanitize: _,
+            cfg_flags: _,
+            progress: _,
+            warning_config,
+            tree_shake: _,
+        } = self;
+        key.add_paths("inputs", inputs);
+        key.add_paths("package_root", std::slice::from_ref(package_root));
+        key.add_paths("package_roots", package_roots);
+        key.add_field("package_imports", &package_imports.len().to_string());
+        for import in package_imports {
+            let package::DependencyImport { name, owner_root, source } = import;
+            key.add_field("package_import", name);
+            key.add_paths("package_import_paths", &[owner_root.clone(), source.clone()]);
+        }
+        if let Some((kind, name)) = package_target {
+            key.add_field("package_target", &format!("{kind:?}:{name}"));
+        }
+        let WarningConfig {
+            unused_variables,
+            unused_parameters,
+            unreachable_code,
+            unsafe_operations,
+            warnings_as_errors,
+        } = *warning_config;
+        for (name, value) in [
+            ("unused_variables", unused_variables),
+            ("unused_parameters", unused_parameters),
+            ("unreachable_code", unreachable_code),
+            ("unsafe_operations", unsafe_operations),
+            ("warnings_as_errors", warnings_as_errors),
+        ] {
+            key.add_bool(name, value);
+        }
+        let Cli {
+            // Taken into the plan, or the fingerprint.
+            inputs: _,
+            manifest: _,
+            compile_only: _,
+            emit_asm: _,
+            emit_llvm: _,
+            emit: _,
+            check_only: _,
+            opt_level: _,
+            debug_info: _,
+            no_debug_info: _,
+            target: _,
+            leak_check: _,
+            sanitize_flags: _,
+            no_sanitize_flags: _,
+            sanitize_ops: _,
+            cfg_flags: _,
+            tree_shake: _,
+            no_tree_shake: _,
+            test_harness: _,
+            warnings: _,
+            // What decides where imports and libraries are found.
+            include_dirs,
+            root,
+            bin,
+            lib,
+            sysroot,
+            lib_dirs,
+            libs,
+            defines,
+            no_std,
+            static_runtime,
+            static_link,
+            shared,
+            // Output paths, the UI and the cache do not change the objects.
+            output: _,
+            init: _,
+            init_name: _,
+            verbose: _,
+            dry_run: _,
+            profile: _,
+            cache_dir: _,
+            no_cache: _,
+            clean: _,
+            cache_info: _,
+            cache_prune: _,
+            jobs: _,
+            run_mode: _,
+            run_args: _,
+            show_graph: _,
+            progress: _,
+            no_progress: _,
+            test_mode: _,
+            nocapture: _,
+        } = cli;
+        key.add_paths("include_dirs", include_dirs);
+        key.add_paths("root", root.as_slice());
+        key.add_paths("sysroot", sysroot.as_slice());
+        key.add_paths("lib_dirs", lib_dirs);
+        key.add_list("bin", bin.as_slice());
+        key.add_list("lib", lib.as_slice());
+        key.add_list("libs", libs);
+        key.add_list("defines", defines);
+        for (name, value) in [
+            ("no_std", *no_std),
+            ("static_runtime", *static_runtime),
+            ("static_link", *static_link),
+            ("shared", *shared),
+        ] {
+            key.add_bool(name, value);
+        }
     }
 }
 
@@ -286,15 +416,14 @@ fn package_manifest(
 
 fn default_output(
     cli: &Cli,
+    target: &TargetSpec,
     emit: EmitKind,
     inputs: &[PathBuf],
     package: Option<&(TargetKind, String)>,
 ) -> PathBuf {
-    let windows = target_is_windows(cli.target.as_deref());
-    let wasm = target_is_wasm(cli.target.as_deref());
     if cli.run_mode {
         // CreateProcess only finds the image when the path ends in .exe.
-        let extension = if windows { ".exe" } else { "" };
+        let extension = if target.is_windows() { ".exe" } else { "" };
         return std::env::temp_dir().join(format!("agc_run_{}{extension}", super::unique_suffix()));
     }
     let named = |extension: &str| {
@@ -303,13 +432,7 @@ fn default_output(
     };
     match (emit, package) {
         (EmitKind::Exe, _) => {
-            let extension = if wasm {
-                ".wasm"
-            } else if windows {
-                ".exe"
-            } else {
-                ""
-            };
+            let extension = target.executable_suffix();
             match package {
                 Some((_, name)) => format!("{name}{extension}").into(),
                 None if extension.is_empty() => "a.out".into(),
@@ -318,14 +441,8 @@ fn default_output(
         }
         (EmitKind::Module, Some((TargetKind::Lib, name))) => format!("{name}.agm").into(),
         (EmitKind::Check, _) => PathBuf::new(),
-        (EmitKind::Obj, _) => named(if wasm {
-            "o.wasm"
-        } else if windows {
-            "obj"
-        } else {
-            "o"
-        }),
-        (EmitKind::Asm, _) => named(if windows { "asm" } else { "s" }),
+        (EmitKind::Obj, _) => named(target.object_extension()),
+        (EmitKind::Asm, _) => named(target.assembly_extension()),
         (EmitKind::LlvmIr, _) => named("ll"),
         (EmitKind::Tokens, _) => named("tokens"),
         (EmitKind::Ast, _) => named("ast"),
@@ -355,6 +472,7 @@ fn cfg_flags(flags: &[String], sanitize: SanitizeConfig) -> Vec<String> {
 fn resolve_sanitizers(
     manifest: Option<&str>,
     cli: &Cli,
+    target: &TargetSpec,
     builds: bool,
 ) -> Result<SanitizeConfig, String> {
     let (mut address, mut leak, mut leak_disabled) = (false, false, false);
@@ -388,16 +506,16 @@ fn resolve_sanitizers(
     if !config.any() {
         return Ok(config);
     }
-    let foreign = cli.target.as_deref().filter(|_| builds);
+    let foreign = target.requested_triple().filter(|_| builds);
     Err(if cli.static_link {
         "-fsanitize cannot be combined with --static (the sanitizer runtime requires dynamic linking)".to_string()
     } else if cli.leak_check {
         "-fsanitize cannot be combined with --leak-check (sanitizers replace Silver's custom allocator; drop --leak-check)".to_string()
     } else if builds && !cfg!(target_os = "linux") {
         "-fsanitize is currently supported only on Linux hosts".to_string()
-    } else if let Some(triple) = foreign.filter(|triple| !target::is_linux(triple)) {
+    } else if let Some(triple) = foreign.filter(|_| !target.is_linux()) {
         format!("-fsanitize is currently supported on Linux targets only (got target '{triple}')")
-    } else if foreign.is_some_and(target::is_foreign_linux) {
+    } else if foreign.is_some() && target.is_foreign_linux() {
         "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
             .to_string()
     } else {
@@ -413,7 +531,55 @@ mod tests {
     fn sanitizers(manifest: Option<&str>, args: &str, builds: bool) -> Option<(bool, bool)> {
         let argv = format!("agc {args} main.ag");
         let cli = Cli::parse_args(argv.split_whitespace().map(Into::into));
-        resolve_sanitizers(manifest, &cli, builds).ok().map(|config| (config.address, config.leak))
+        let target = TargetSpec::resolve(cli.target.as_deref());
+        resolve_sanitizers(manifest, &cli, &target, builds)
+            .ok()
+            .map(|config| (config.address, config.leak))
+    }
+
+    #[test]
+    fn the_manifest_key_follows_what_changes_the_build() {
+        let dir = std::env::temp_dir().join(format!("agc-manifest-key-{}", std::process::id()));
+        let store =
+            std::sync::Arc::new(crate::cache_store::CacheStore::with_dir(dir.clone()).unwrap());
+        let key = |args: &str| {
+            let argv = format!("agc {args} main.ag");
+            let plan = CompilePlan::new(Cli::parse_args(argv.split_whitespace().map(Into::into)))
+                .expect("the plan resolves");
+            let mut loader = ModuleLoader::new();
+            loader.cache_store = Some(store.clone());
+            loader.build = plan.fingerprint();
+            plan.manifest_key(&loader).expect("the build has a cache").hash_hex
+        };
+        let base = key("");
+        for same in ["-o other", "--no-progress", "--jobs 3"] {
+            assert_eq!(key(same), base, "{same}");
+        }
+        for changed in ["-O2", "-l m", "-L /opt", "--cfg feature", "--static", "-c", "--shared"] {
+            assert_ne!(key(changed), base, "{changed}");
+        }
+        // Each list has its own label and length.
+        assert_ne!(key("-D flags"), key("-l flags"));
+        assert_ne!(key("-D a -D b"), key("-D a -l b"));
+        // A native build and one for the host's triple derive other cfg keys.
+        let host = crate::target::host_triple();
+        assert_ne!(key(&format!("--target {host}")), base);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Paths that are not UTF-8 are hashed as the bytes the OS stores, so two
+    /// that a lossy conversion spells alike keep their own keys.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_keep_distinct_keys() {
+        use std::os::unix::ffi::OsStrExt;
+        let key = |name: &[u8]| {
+            let mut key = CacheKeyBuilder::new("paths");
+            key.add_paths("inputs", &[PathBuf::from(std::ffi::OsStr::from_bytes(name))]);
+            key.finish().hash_hex
+        };
+        assert_ne!(key(b"main\x80.ag"), key("main\u{FFFD}.ag".as_bytes()));
+        assert_ne!(key(b"main\x80.ag"), key(b"main\x81.ag"));
     }
 
     #[test]

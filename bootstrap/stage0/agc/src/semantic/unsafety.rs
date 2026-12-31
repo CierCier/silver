@@ -10,12 +10,13 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::diagnostics::messages as msg;
-use crate::lexer::{Span, source_file};
+use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleAbi, ModuleArtifact, function_signature};
 use crate::parser::ast::{self, BinaryOperator, ExpressionKind, StatementKind, UnaryOperator};
 use crate::parser::visit::{Visit, walk_block, walk_expression, walk_local, walk_statement};
 use crate::semantic::LAMBDA_TYPE_PREFIX;
 use crate::semantic::typeck::{CallSiteKey, CallableIdentity, ResolvedCallable};
+use crate::source_map::SourceMap;
 use crate::types::{Type, parse_canonical_function_signature};
 
 /// Why calling a function is unsafe.
@@ -370,6 +371,7 @@ pub fn analyze(
     items: &[ast::Item],
     modules: &[ModuleArtifact],
     resolved: &FxHashMap<CallSiteKey, ResolvedCallable>,
+    sources: &SourceMap,
     file: u32,
 ) -> Unsafety {
     let mut program = Program {
@@ -377,7 +379,7 @@ pub fn analyze(
         functions: FxHashMap::default(),
         imported: FxHashMap::default(),
         externs: FxHashSet::default(),
-        text: source_file(file).map(|source| source.text).unwrap_or_default(),
+        text: sources.file(file).map(|source| source.text.clone()).unwrap_or_default(),
     };
     for module in modules {
         for export in module.link_exports().filter(|export| export.kind == ExportKind::Function) {
@@ -400,7 +402,7 @@ pub fn analyze(
 
     let mut bodies = Vec::new();
     for item in items {
-        let own = crate::lexer::belongs_to(item.span.file, file);
+        let own = sources.belongs_to(item.span.file, file);
         match &item.kind {
             ast::ItemKind::Function(function) => {
                 let returns_pointer = function.return_type.as_ref().is_some_and(is_pointer);

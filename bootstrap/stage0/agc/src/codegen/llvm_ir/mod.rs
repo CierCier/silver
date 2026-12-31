@@ -31,12 +31,16 @@ pub(crate) enum PrivateScope {
 }
 
 impl PrivateScope {
-    pub(crate) fn is_accessible_from(&self, usage_file: u32) -> bool {
+    pub(crate) fn is_accessible_from(
+        &self,
+        sources: &crate::source_map::SourceMap,
+        usage_file: u32,
+    ) -> bool {
         match self {
-            Self::File(decl_file) => !crate::lexer::outside_file(*decl_file, usage_file),
+            Self::File(decl_file) => !sources.outside_file(*decl_file, usage_file),
             Self::Module(source_path) => {
                 usage_file == 0
-                    || crate::lexer::source_file(usage_file).is_some_and(|source| {
+                    || sources.file(usage_file).is_some_and(|source| {
                         let base = source.path.split('#').next().unwrap_or(&source.path);
                         base == source_path
                     })
@@ -233,6 +237,8 @@ pub struct CodegenInput<'a> {
     pub imported_templates: &'a ImportedTemplates,
     pub methods: &'a LateMethods,
     pub ownership: &'a crate::semantic::init_plan::ProgramInitPlan,
+    /// The unit's sources, which the program's spans point into.
+    pub sources: &'a crate::source_map::SourceMap,
     /// The path and text of the main source file.
     pub source: (&'a Path, &'a str),
     pub options: CodegenOptions<'a>,
@@ -240,8 +246,7 @@ pub struct CodegenInput<'a> {
 
 #[derive(Clone, Copy)]
 pub struct CodegenOptions<'a> {
-    /// The host when None.
-    pub target: Option<&'a str>,
+    pub target: &'a crate::target::TargetSpec,
     pub opt_level: Option<&'a str>,
     pub debug_info: bool,
     pub leak_check: bool,
@@ -255,6 +260,8 @@ pub struct CodegenOptions<'a> {
 }
 
 pub struct LlvmIrGenerator<'ctx> {
+    pub(crate) target: crate::target::TargetSpec,
+    pub(crate) sources: &'ctx crate::source_map::SourceMap,
     pub(crate) ownership: crate::semantic::init_plan::ProgramInitPlan,
     pub(crate) owner_function: Option<crate::semantic::init_plan::FunctionId>,
     pub(crate) owner_states: HashMap<PointerValue<'ctx>, owner_state::RuntimeOwner<'ctx>>,
@@ -363,6 +370,7 @@ pub struct LlvmIrGenerator<'ctx> {
     /// The instances made here, such as the destructors that scopes need, and
     /// the one being emitted. A chain of them can grow without end as well.
     pub(crate) late_instances: Lineage,
+    audits: audit::Audits,
     pub(crate) late_caller: Option<String>,
     /// LLVM symbols registered via `@kernel_entry(...)` for device codegen.
     pub(crate) kernel_entries: Vec<KernelEntryMeta<'ctx>>,
@@ -437,6 +445,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 }
 
 pub(crate) mod aggregate;
+pub(crate) mod audit;
 pub(crate) mod call;
 mod checked_math;
 pub(crate) mod entry;

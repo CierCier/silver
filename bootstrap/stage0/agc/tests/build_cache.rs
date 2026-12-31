@@ -18,7 +18,8 @@ fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 /// A command for `compiler` run from `project`.
 fn agc(project: &Project, args: &[&str]) -> Command {
     let mut command = Command::new(&project.compiler);
-    command.current_dir(&project.root).args(args);
+    // Without it, a Silver installed on this machine supplies `std`.
+    command.env("SILVER_SYSROOT", checkout()).current_dir(&project.root).args(args);
     command
 }
 
@@ -620,6 +621,93 @@ fn reused_build_replays_warnings_and_matches_fresh_output() {
 }
 
 #[test]
+fn an_unknown_import_alias_warns_at_the_alias_and_on_reuse() {
+    // `helper` reaches a cached build as an artifact, whose exports the
+    // selection is checked against.
+    let project = Project::new("alias-warning");
+    project.write(
+        "main.ag",
+        "import helper { helper_value as value, missing as other };\n\n\
+         i32 main() {\n    return value();\n}\n",
+    );
+    let first = project.cached(&[]);
+    assert!(first.success, "{}", first.stderr);
+    let warning = "selective import alias `other` names no export `missing`";
+    assert!(first.diagnostics().contains(warning), "{}", first.stderr);
+    assert!(first.diagnostics().contains("main.ag:1:"), "{}", first.stderr);
+    let reused = project.cached(&[]);
+    assert!(reused.reused(), "{}", reused.stderr);
+    assert_eq!(reused.diagnostics(), first.diagnostics());
+}
+
+#[test]
+fn a_native_build_and_one_for_the_host_triple_keep_their_own_cache() {
+    // A native build derives the host's `cpu.*` cfg keys and a build that
+    // names the host's triple does not, so they compile differently.
+    let project = Project::new("native-target");
+    project.warm(&[]);
+    let host = agc::target::host_triple();
+    project.assert_rebuilt_like_fresh(&["--target", &host]);
+    let again = project.cached(&[]);
+    assert!(again.reused(), "the native build lost its manifest:\n{}", again.stderr);
+}
+
+#[test]
+fn a_dependency_module_can_assert_in_debug_and_release() {
+    // Configuration expands `@assert` before imports are found, so the
+    // import of its failure handler follows the expansion: a debug build
+    // calls it, and a release build has nothing left to import.
+    let project = Project::new("assert-module");
+    project.write(
+        "helper.ag",
+        "i32 helper_value() {\n    i32 n = 4;\n    @assert(n == 4, \"four\");\n    return n;\n}\n",
+    );
+    for opt in [&[][..], &["-O2"][..]] {
+        for cache in [&["--cache-dir", "cache"][..], &["--no-cache"][..]] {
+            let case = format!("{opt:?} {cache:?}");
+            let (build, program) =
+                project.link(&[&["--no-progress"], opt, cache].concat(), "program");
+            assert_success(&build, &case);
+            assert_exit(&program, 4, &case);
+        }
+    }
+}
+
+#[test]
+fn a_module_publishes_the_gated_impls_its_own_build_kept() {
+    // The flags of the module's build decide, not those of its importer.
+    let p = Project::new("cfg-copied-default");
+    p.write(
+        "tell.ag",
+        "trait Tell { i64 tell(&self); i64 twice(&self) { return self.tell() * 2; } }\n\
+         struct Q<T> { T a; }\n\
+         if (@cfg(feature)) {\n\
+             impl<T> Tell for Q<T> { i64 tell(&self) { return 1; } }\n\
+         } else {\n\
+             impl<T> Tell for Q<T> { i64 tell(&self) { return 5; } }\n\
+         }\n",
+    );
+    let emit =
+        ["build", "tell.ag", "--emit=module", "--no-cache", "--cfg", "feature", "-o", "tell.agm"];
+    assert_success(&agc(&p, &emit).output().unwrap(), "module");
+    std::fs::remove_file(p.path("tell.ag")).unwrap();
+    p.write(
+        "main.ag",
+        "import tell;\ni32 main() { Q<i64> q = { .a = 1 }; return i32.low_bits(q.twice()); }\n",
+    );
+    for cfg in [&[][..], &["--cfg", "feature"][..]] {
+        let output = agc(&p, &[&["check", "main.ag", "--no-cache"], cfg].concat())
+            .arg("-I")
+            .arg(checkout())
+            .output()
+            .unwrap();
+        assert_success(&output, &format!("{cfg:?}"));
+    }
+    let interface = text(&std::fs::read(p.path("tell.agm")).unwrap()).into_owned();
+    assert!(interface.contains("return 1;") && !interface.contains("return 5;"), "{interface}");
+}
+
+#[test]
 fn imported_file_edit_invalidates() {
     let project = Project::new("import-edit");
     project.warm(&[]);
@@ -663,6 +751,30 @@ fn added_and_removed_import_files_invalidate() {
     std::fs::remove_file(project.path("inc/lib/helper.ag")).unwrap();
     let removed = project.cached(&args);
     assert!(!removed.success, "build with a missing import succeeded");
+}
+
+#[test]
+fn a_cfg_rejected_import_is_never_read() {
+    // Each file is configured right after it is parsed, so neither the build
+    // graph nor import lowering reads a file that only a rejected import
+    // names.
+    let project = Project::new("cfg-import");
+    project.write("broken.ag", "i32 broken( {\n");
+    project.write("broken_branch.ag", "i32 broken_branch( {\n");
+    project.write(
+        "main.ag",
+        "if (@cfg(never_set)) {\n    import broken;\n} else if (@cfg(never_set)) {\n    import broken_branch;\n}\n\
+         i32 main() {\n    return 3;\n}\n",
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"][..]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert!(!text(&build.stderr).contains("broken"), "{}", text(&build.stderr));
+        assert_exit(&program, 3, &format!("{cache:?}"));
+    }
+    let (build, _) =
+        project.link(&["--no-progress", "--no-cache", "--cfg", "never_set"], "program");
+    assert!(!build.status.success(), "the enabled import names a file that does not parse");
 }
 
 #[test]
@@ -2587,4 +2699,73 @@ i32 main() {
         assert_success(&build, &format!("{args:?}"));
         assert_exit(&program, 0, &format!("{args:?}"));
     }
+}
+
+#[test]
+fn codegen_audits_run_even_on_a_warm_build() {
+    let project = Project::new("audit-gates");
+    project.write(
+        "main.ag",
+        "
+import std.mem.drop;
+enum Shape { Round(f64); Flat; }
+struct Plain { u8 tag; Shape shape; u8 end; }
+void cleanup<T>(T* _item) {}
+struct Holder<T> { T item; }
+impl<T> Holder<T> {
+    void release(*self) { cleanup<T>(&self.item); }
+}
+impl<T> Drop for Holder<T> {
+    void drop(*self) { self.release(); }
+}
+i32 main() {
+    Plain p = { .tag = 1, .shape = Shape.Flat, .end = 5 };
+    Holder<i32> first = { .item = 1 };
+    Holder<i32> second = { .item = 2 };
+    return first.item + second.item + i32(p.end);
+}
+",
+    );
+    project.warm(&[]);
+    let run = |key: &str, mode: &str| {
+        let mut command = agc(
+            &project,
+            &[
+                "build",
+                "main.ag",
+                "-c",
+                "-o",
+                "out.o",
+                "--no-progress",
+                "--cache-dir",
+                "cache",
+                "-I",
+            ],
+        );
+        command.arg(checkout()).env(key, mode).output().unwrap()
+    };
+    let layout = run("SILVER_LAYOUT_AUDIT", "warn");
+    assert_success(&layout, "layout warning");
+    let report = text(&layout.stderr);
+    // TypeContext currently registers only the backing integer of a payload enum.
+    for difference in [
+        "Shape size: semantic=1, LLVM=16",
+        "Shape alignment: semantic=1, LLVM=8",
+        "Plain end offset: semantic=2, LLVM=24",
+    ] {
+        assert!(report.contains(difference), "{report}");
+    }
+    let late = run("SILVER_LATE_AUDIT", "count");
+    assert_success(&late, "count instances");
+    let report = text(&late.stderr);
+    assert_eq!(report.matches("Drop Holder__i32__drop").count(), 1, "{report}");
+    assert!(report.contains("late audit: 1 instance (methods=0, free=0, Drop=1)"), "{report}");
+    for (key, detail) in
+        [("SILVER_LAYOUT_AUDIT", "Plain end offset"), ("SILVER_LATE_AUDIT", "Holder__i32__drop")]
+    {
+        let output = run(key, "error");
+        assert!(!output.status.success() && text(&output.stderr).contains(detail), "{output:?}");
+    }
+    let normal = project.cached(&[]);
+    assert!(normal.reused() && !normal.stderr.contains("audit:"), "{}", normal.stderr);
 }

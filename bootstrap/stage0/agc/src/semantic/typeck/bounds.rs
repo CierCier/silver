@@ -693,6 +693,7 @@ impl TypeChecker {
                     .collect();
                 providers.sort();
                 self.errors.push(TypeError {
+                    code: None,
                     message: msg::method_not_in_bounds(
                         param,
                         &method.name,
@@ -733,6 +734,7 @@ impl TypeChecker {
                     for (name, fresh) in method_sig.type_params.iter().zip(&fresh_params) {
                         if !inferred.contains_key(fresh) {
                             self.errors.push(TypeError {
+                                code: None,
                                 message: msg::bound_method_uninferred(
                                     &method.name,
                                     &bound.trait_name,
@@ -747,6 +749,7 @@ impl TypeChecker {
                 }
                 if params.len() != arg_types.len() {
                     self.errors.push(TypeError {
+                        code: None,
                         message: msg::bound_method_arity(
                             &method.name,
                             &bound.trait_name,
@@ -767,6 +770,7 @@ impl TypeChecker {
                     };
                     if !self.is_assignable(param_ty, &arg_ty) {
                         self.errors.push(TypeError {
+                            code: None,
                             message: msg::bound_method_argument(
                                 &method.name,
                                 &bound.trait_name,
@@ -789,6 +793,7 @@ impl TypeChecker {
                 let names: Vec<String> =
                     found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();
                 self.errors.push(TypeError {
+                    code: None,
                     message: msg::bound_method_ambiguous(param, &method.name, &names),
                     span,
                 });

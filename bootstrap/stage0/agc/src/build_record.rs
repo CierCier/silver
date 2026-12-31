@@ -1,15 +1,9 @@
 //! Records the filesystem facts and diagnostics of one build, so a later build
 //! can prove that nothing it depends on changed and reuse its result whole
-//! (see `build_manifest`).
-//!
-//! Contract: every frontend step that reads a source or module file, or makes
-//! a decision from whether a path exists, goes through the functions below.
-//! A raw `std::fs` call in import resolution, module loading or the build
-//! graph is a dependency the manifest cannot see.
-//!
-//! Outside a recording the functions are plain filesystem calls.
+//! (see `build_manifest`). The [`RecordingFs`] is the build's [`Vfs`], so the
+//! recording sees every read and probe that the `vfs` contract routes
+//! through it.
 
-use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +11,7 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
 use crate::cache_store::Sha256;
+use crate::vfs::Vfs;
 
 pub type Digest = [u8; 32];
 
@@ -78,136 +73,154 @@ struct Recorder {
     unreplayable: bool,
 }
 
-static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
-
-pub fn begin() {
-    *RECORDER.lock() = Some(Recorder::default());
-}
-
-/// Stops recording. Returns `None` when nothing was recording or the build
-/// cannot be replayed (a contradicting observation or an unreplayable step).
-pub fn finish() -> Option<Recording> {
-    let recorder = RECORDER.lock().take()?;
-    if recorder.unreplayable {
-        return None;
-    }
-    let mut inputs: Vec<_> = recorder.inputs.into_iter().collect();
-    inputs.sort_by(|a, b| a.0.cmp(&b.0));
-    Some(Recording { inputs, diagnostics: recorder.diagnostics })
-}
-
-fn record(path: &Path, fact: InputFact) {
-    let mut guard = RECORDER.lock();
-    let Some(recorder) = guard.as_mut() else {
-        return;
-    };
-    let merged = match recorder.inputs.get(path) {
-        Some(existing) => existing.merge(fact),
-        None => Some(fact),
-    };
-    match merged {
-        Some(fact) => {
-            recorder.inputs.insert(path.to_path_buf(), fact);
+impl Recorder {
+    fn record(&mut self, path: &Path, fact: InputFact) {
+        let merged = match self.inputs.get(path) {
+            Some(existing) => existing.merge(fact),
+            None => Some(fact),
+        };
+        match merged {
+            Some(fact) => {
+                self.inputs.insert(path.to_path_buf(), fact);
+            }
+            None => self.unreplayable = true,
         }
-        None => recorder.unreplayable = true,
     }
 }
 
-fn recording() -> bool {
-    RECORDER.lock().is_some()
+/// The disk, with what the build observed of it while recording.
+pub struct RecordingFs {
+    /// `None` once the recording finished.
+    recorder: Mutex<Option<Recorder>>,
 }
 
-/// Marks the current build as impossible to replay from a manifest, e.g.
-/// because it ran an external tool or printed output outside `emit_diagnostic`.
-pub fn mark_unreplayable() {
-    if let Some(recorder) = RECORDER.lock().as_mut() {
-        recorder.unreplayable = true;
+impl Default for RecordingFs {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// Prints a non-fatal diagnostic of a successful build. A reused build prints
-/// the same text again, so warnings never disappear on a manifest hit.
-pub fn emit_diagnostic(text: String) {
-    eprintln!("{text}");
-    if let Some(recorder) = RECORDER.lock().as_mut() {
-        recorder.diagnostics.push(text);
+impl RecordingFs {
+    /// Starts recording.
+    pub fn new() -> Self {
+        Self { recorder: Mutex::new(Some(Recorder::default())) }
     }
-}
 
-thread_local! {
-    static OVERLAY: RefCell<FxHashMap<PathBuf, String>> = RefCell::default();
-}
-
-/// Makes this thread read `files` instead of the disk, so an editor's unsaved
-/// text is what gets compiled. A path that does not exist on disk is a file
-/// too. Paths must be canonical.
-pub fn set_overlay(files: FxHashMap<PathBuf, String>) {
-    OVERLAY.set(files);
-}
-
-fn overlaid<T>(path: &Path, read: impl Fn(&String) -> T) -> Option<T> {
-    OVERLAY.with_borrow(|files| {
-        if files.is_empty() {
+    /// Stops recording; later calls are plain filesystem calls. Returns
+    /// `None` when the recording already finished or the build cannot be
+    /// replayed (a contradicting observation or an unreplayable step).
+    pub fn finish(&self) -> Option<Recording> {
+        let recorder = self.recorder.lock().take()?;
+        if recorder.unreplayable {
             return None;
         }
-        files.get(path).map(&read).or_else(|| {
-            let canonical = std::fs::canonicalize(path).ok()?;
-            files.get(&canonical).map(&read)
-        })
-    })
-}
+        let mut inputs: Vec<_> = recorder.inputs.into_iter().collect();
+        inputs.sort_by(|a, b| a.0.cmp(&b.0));
+        Some(Recording { inputs, diagnostics: recorder.diagnostics })
+    }
 
-pub fn is_file(path: &Path) -> bool {
-    if overlaid(path, |_| ()).is_some() {
-        return true;
-    }
-    if !recording() {
-        return path.is_file();
-    }
-    let fact = InputFact::observe_kind(path);
-    record(path, fact);
-    fact == InputFact::File
-}
-
-pub fn exists(path: &Path) -> bool {
-    if overlaid(path, |_| ()).is_some() {
-        return true;
-    }
-    if !recording() {
-        return path.exists();
-    }
-    let fact = InputFact::observe_kind(path);
-    record(path, fact);
-    fact != InputFact::Missing
-}
-
-pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-    if let Some(bytes) = overlaid(path, |text| text.clone().into_bytes()) {
-        return Ok(bytes);
-    }
-    let result = std::fs::read(path);
-    if recording() {
-        match &result {
-            Ok(bytes) => record(path, InputFact::Content(Sha256::digest(bytes))),
-            Err(_) => record(path, InputFact::observe_kind(path)),
+    /// Prints a non-fatal diagnostic of a successful build. A reused build
+    /// prints the same text again, so warnings never disappear on a
+    /// manifest hit.
+    pub fn emit_diagnostic(&self, text: String) {
+        eprintln!("{text}");
+        if let Some(recorder) = self.recorder.lock().as_mut() {
+            recorder.diagnostics.push(text);
         }
     }
-    result
+
+    fn record(&self, path: &Path, fact: InputFact) {
+        if let Some(recorder) = self.recorder.lock().as_mut() {
+            recorder.record(path, fact);
+        }
+    }
+
+    fn recording(&self) -> bool {
+        self.recorder.lock().is_some()
+    }
+
+    fn observe(&self, path: &Path) -> InputFact {
+        let fact = InputFact::observe_kind(path);
+        self.record(path, fact);
+        fact
+    }
 }
 
-pub fn read_to_string(path: &Path) -> io::Result<String> {
-    let bytes = read(path)?;
-    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-}
+impl Vfs for RecordingFs {
+    fn is_file(&self, path: &Path) -> bool {
+        if !self.recording() {
+            return path.is_file();
+        }
+        self.observe(path) == InputFact::File
+    }
 
-/// Records the digest of a file the caller already hashed.
-pub fn record_file_digest(path: &Path, digest: Digest) {
-    record(path, InputFact::Content(digest));
+    fn is_dir(&self, path: &Path) -> bool {
+        if !self.recording() {
+            return path.is_dir();
+        }
+        self.observe(path) == InputFact::Directory
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        if !self.recording() {
+            return path.exists();
+        }
+        self.observe(path) != InputFact::Missing
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let result = std::fs::read(path);
+        if self.recording() {
+            match &result {
+                Ok(bytes) => self.record(path, InputFact::Content(Sha256::digest(bytes))),
+                Err(_) => {
+                    self.observe(path);
+                }
+            }
+        }
+        result
+    }
+
+    fn mark_unreplayable(&self) {
+        if let Some(recorder) = self.recorder.lock().as_mut() {
+            recorder.unreplayable = true;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_recording_lists_what_the_build_saw() {
+        let dir = std::env::temp_dir().join(format!("agc-recording-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main.ag");
+        std::fs::write(&file, "text").unwrap();
+        let fs = RecordingFs::new();
+        assert_eq!(fs.read_to_string(&file).unwrap(), "text");
+        assert!(!fs.exists(&dir.join("absent.ag")));
+        assert!(!fs.is_file(&dir));
+        fs.emit_diagnostic("warning".to_string());
+        let recording = fs.finish().expect("nothing made the build unreplayable");
+        let digest = Sha256::digest(b"text");
+        assert_eq!(
+            recording.inputs,
+            [
+                (dir.clone(), InputFact::Directory),
+                (dir.join("absent.ag"), InputFact::Missing),
+                (file.clone(), InputFact::Content(digest)),
+            ]
+        );
+        assert_eq!(recording.diagnostics, ["warning"]);
+        assert!(fs.finish().is_none(), "a recording finishes once");
+
+        let fs = RecordingFs::new();
+        fs.mark_unreplayable();
+        assert!(fs.finish().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn merge_detects_changed_content() {

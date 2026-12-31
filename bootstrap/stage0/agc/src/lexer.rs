@@ -336,92 +336,6 @@ pub fn line_col_at(text: &str, offset: usize) -> (u32, u32) {
     (line, col)
 }
 
-/// A registered source file: path + full text, indexed by file id.
-#[derive(Debug, Clone)]
-pub struct SourceFile {
-    pub path: String,
-    pub text: String,
-    /// The file that generated this synthetic source, if any.
-    pub owner: Option<u32>,
-}
-
-thread_local! {
-    static SOURCE_REGISTRY: std::cell::RefCell<Vec<SourceFile>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Register a source file's path and text, returning its file id (1-based;
-/// id 0 is reserved for synthetic/unregistered spans). Re-registering the
-/// same path returns the existing id.
-pub fn register_source(path: &str, text: &str) -> u32 {
-    register_unless(path, text, None, |file| file.owner.is_none() && file.path == path)
-}
-
-/// Register a source fragment (such as a macro or generic template parsed
-/// from a module artifact). Deduplicates by both `path` and `text`, so
-/// separate fragments from the same file keep their own spans and text.
-pub fn register_source_fragment(path: &str, text: &str) -> u32 {
-    register_unless(path, text, None, |file| {
-        file.owner.is_none() && file.path == path && file.text == text
-    })
-}
-
-/// Register generated source owned by `owner` (such as a synthesized `impl`
-/// for a type declared in `owner`). It keeps its own text and spans while
-/// module export and ownership checks still see `owner`.
-pub fn register_derived_source(owner: u32, path: &str, text: &str) -> u32 {
-    let owner = Some(owner).filter(|&id| id != 0);
-    register_unless(path, text, owner, |file| {
-        file.owner == owner && file.path == path && file.text == text
-    })
-}
-
-fn register_unless(
-    path: &str,
-    text: &str,
-    owner: Option<u32>,
-    known: impl Fn(&SourceFile) -> bool,
-) -> u32 {
-    SOURCE_REGISTRY.with(|registry| {
-        let mut files = registry.borrow_mut();
-        if let Some(index) = files.iter().position(known) {
-            return index as u32 + 1;
-        }
-        files.push(SourceFile { path: path.to_string(), text: text.to_string(), owner });
-        files.len() as u32
-    })
-}
-
-/// Look up a registered source file by id (0 = unregistered).
-pub fn source_file(file: u32) -> Option<SourceFile> {
-    if file == 0 {
-        return None;
-    }
-    SOURCE_REGISTRY.with(|registry| registry.borrow().get(file as usize - 1).cloned())
-}
-
-/// Whether `file` is `owner` or generated source derived from `owner`.
-pub fn belongs_to(file: u32, owner: u32) -> bool {
-    file == owner
-        || SOURCE_REGISTRY.with(|registry| {
-            let index = (file as usize).checked_sub(1);
-            index.and_then(|index| registry.borrow().get(index)?.owner) == Some(owner)
-        })
-}
-
-/// Unregistered spans have no source boundary. Generated code belongs to its source.
-pub(crate) fn outside_file(declaration: u32, usage: u32) -> bool {
-    declaration != 0 && usage != 0 && !belongs_to(usage, declaration)
-}
-
-/// The registered source text covered by `span`, if any.
-pub fn slice_span(span: Span) -> Option<String> {
-    let index = (span.file as usize).checked_sub(1)?;
-    SOURCE_REGISTRY.with(|registry| {
-        registry.borrow().get(index)?.text.get(span.start..span.end).map(str::to_string)
-    })
-}
-
 #[derive(Debug, Clone)]
 pub struct Lexer {
     input: String,
@@ -571,16 +485,14 @@ impl Lexer {
                 continue;
             }
             if self.is_at_end() {
-                return Err(self.string_error(start, "Unterminated string literal"));
+                return Err(self.string_error(start, msg::unterminated_string()));
             }
             let escaped = self.advance();
             match escaped {
                 'x' => {
                     let (hi, lo) = (self.advance(), self.advance());
                     let (Some(high), Some(low)) = (hi.to_digit(16), lo.to_digit(16)) else {
-                        return Err(
-                            self.string_error(start, format!("Invalid hex escape: \\x{hi}{lo}"))
-                        );
+                        return Err(self.string_error(start, msg::invalid_hex_escape(hi, lo)));
                     };
                     bytes.push((high * 16 + low) as u8);
                 }
@@ -588,24 +500,19 @@ impl Lexer {
                 _ => match Self::simple_escape(escaped) {
                     Some(ch) => push(&mut bytes, ch),
                     None => {
-                        return Err(self
-                            .string_error(start, format!("Invalid escape sequence: \\{escaped}")));
+                        return Err(self.string_error(start, msg::invalid_escape(escaped)));
                     }
                 },
             }
         }
 
         if self.is_at_end() {
-            return Err(self.string_error(start, "Unterminated string literal"));
+            return Err(self.string_error(start, msg::unterminated_string()));
         }
 
         self.advance(); // consume closing quote
         let Ok(value) = String::from_utf8(bytes) else {
-            return Err(self.string_error(
-                start,
-                "string literal contains bytes that are not valid UTF-8; \
-                    use \\u{} escapes or literal characters for text",
-            ));
+            return Err(self.string_error(start, msg::invalid_string_bytes()));
         };
         Ok(Token::StringLiteral(value))
     }
@@ -613,26 +520,25 @@ impl Lexer {
     /// The `{...}` part of a `\u{...}` escape.
     fn unicode_escape(&mut self, start: usize) -> Result<char, LexError> {
         if !self.match_char('{') {
-            return Err(self.string_error(start, "Expected `{` after \\u"));
+            return Err(self.string_error(start, msg::unicode_open_brace()));
         }
         let mut codepoint: u32 = 0;
         let mut digits = 0u8;
         while !self.is_at_end() && self.peek() != '}' && digits < 6 {
             let Some(digit) = self.advance().to_digit(16) else {
-                return Err(self.string_error(start, "Invalid hex digit in \\u escape"));
+                return Err(self.string_error(start, msg::unicode_hex_digit()));
             };
             codepoint = codepoint * 16 + digit;
             digits += 1;
         }
         if digits == 0 {
-            return Err(self.string_error(start, "Empty \\u{} escape"));
+            return Err(self.string_error(start, msg::empty_unicode_escape()));
         }
         if !self.match_char('}') {
-            return Err(self.string_error(start, "Unclosed \\u{ escape"));
+            return Err(self.string_error(start, msg::unclosed_unicode_escape()));
         }
-        char::from_u32(codepoint).ok_or_else(|| {
-            self.string_error(start, format!("Invalid Unicode scalar: \\u{{{codepoint:X}}}"))
-        })
+        char::from_u32(codepoint)
+            .ok_or_else(|| self.string_error(start, msg::invalid_unicode_scalar(codepoint)))
     }
 
     fn char_literal(&mut self) -> Result<Token, LexError> {
@@ -641,8 +547,7 @@ impl Lexer {
             span: (start_pos, lexer.position),
             message,
         };
-        let unterminated =
-            |lexer: &Self| error(lexer, "Unterminated character literal".to_string());
+        let unterminated = |lexer: &Self| error(lexer, msg::unterminated_character().to_string());
 
         if self.is_at_end() {
             return Err(unterminated(self));
@@ -665,8 +570,7 @@ impl Lexer {
                 return Err(unterminated(self));
             }
             let escaped = self.advance();
-            Self::simple_escape(escaped)
-                .ok_or_else(|| error(self, format!("Invalid escape sequence: \\{escaped}")))?
+            Self::simple_escape(escaped).ok_or_else(|| error(self, msg::invalid_escape(escaped)))?
         } else {
             ch
         };
@@ -715,12 +619,11 @@ impl Lexer {
                 let mut digits = String::new();
                 self.digits(radix, &mut digits);
                 if digits.is_empty() {
-                    let message =
-                        format!("Invalid {name} literal: expected {name} digits after 0{prefix}");
+                    let message = msg::missing_radix_digits(name, prefix);
                     return Err(error(self, message));
                 }
                 let value = u128::from_str_radix(&digits, radix)
-                    .map_err(|_| error(self, format!("Invalid {name} number")))?;
+                    .map_err(|_| error(self, msg::invalid_number(name)))?;
                 return Ok(Token::IntLiteral(value as i128));
             }
         }
@@ -734,8 +637,7 @@ impl Lexer {
             number.push(self.advance()); // consume '.'
             self.digits(10, &mut number);
         }
-        let kind = if float { "floating point" } else { "integer" };
-        let invalid = |lexer: &Self| error(lexer, format!("Invalid {kind} number"));
+        let invalid = |lexer: &Self| error(lexer, msg::invalid_decimal_number(float));
 
         if float {
             Ok(Token::FloatLiteral(number.parse().map_err(|_| invalid(self))?))
@@ -995,19 +897,17 @@ impl fmt::Display for LexError {
                 f.write_str(&msg::non_ascii_character(*found))
             }
             LexError::UnexpectedChar { found, .. } => {
-                write!(f, "unexpected character '{}'", found)
+                f.write_str(&msg::unexpected_character(*found))
             }
-            LexError::UnexpectedEof { .. } => {
-                write!(f, "unexpected end of file")
-            }
+            LexError::UnexpectedEof { .. } => f.write_str(msg::unexpected_eof()),
             LexError::InvalidNumber { message, .. } => {
-                write!(f, "invalid number literal: {message}")
+                f.write_str(&msg::invalid_number_literal(message))
             }
             LexError::InvalidString { message, .. } => {
-                write!(f, "invalid string literal: {message}")
+                f.write_str(&msg::invalid_string_literal(message))
             }
             LexError::InvalidChar { message, .. } => {
-                write!(f, "invalid character literal: {message}")
+                f.write_str(&msg::invalid_character_literal(message))
             }
             LexError::InvalidSyntax { message, .. } => write!(f, "{message}"),
         }

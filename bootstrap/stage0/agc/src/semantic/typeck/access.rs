@@ -295,7 +295,12 @@ impl TypeChecker {
         }
         let Some(mut field_ty) = self.resolve_field_access_type(&object_ty, &field.name) else {
             let suggestion = self.field_suggestion(&object_ty, &field.name);
-            self.error(msg::unknown_field(&field.name, &object_ty, &suggestion), field.span);
+            self.unknown_name(
+                msg::unknown_field(&field.name, &object_ty, suggestion.as_deref()),
+                field.span,
+                &field.name,
+                suggestion,
+            );
             return Type::Unknown;
         };
         self.check_struct_field_visibility(&object_ty, &field.name, field.span);

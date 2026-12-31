@@ -18,7 +18,7 @@ pub(crate) use items::classify_impl_method;
 pub(crate) use patterns::HIDDEN_PREFIX;
 pub use recover::{parse_recovering, source_tokens};
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{Diagnostic, DiagnosticCode};
 use crate::lexer::{LexToken, Span, Token, lex_with_source};
 use cursor::{Names, Parser};
 
@@ -52,11 +52,14 @@ pub fn parse_published(
     let tokens = lex_with_source(source, file).map_err(|errors| {
         errors
             .into_iter()
-            .map(|error| Diagnostic::error(error.span, error.kind.to_string()))
+            .map(|error| {
+                Diagnostic::error(error.span, error.kind.to_string()).with_code(DiagnosticCode::Lex)
+            })
             .collect::<Vec<_>>()
     })?;
-    parse_with(tokens, Names::of_types(type_names))
-        .map_err(|error| vec![Diagnostic::error(error.span, error.message)])
+    parse_with(tokens, Names::of_types(type_names)).map_err(|error| {
+        vec![Diagnostic::error(error.span, error.message).with_code(DiagnosticCode::Parse)]
+    })
 }
 
 pub fn parse_tokens(tokens: Vec<LexToken>) -> Result<Program, ParseError> {

@@ -92,9 +92,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // backend only models IEEE types, and x86_f80_type is an x86-only
         // target extension. Reject with a clear error instead of crashing the
         // backend (docs/wasm-target.md).
-        if crate::codegen::abi::target_is_wasm(Some(
-            self.module.get_triple().as_str().to_str().unwrap_or(""),
-        )) && matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::F80))
+        if self.target.is_wasm()
+            && matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::F80))
         {
             return Err(CodegenError::with_span(
                 crate::diagnostics::messages::WASM_F80_UNSUPPORTED,

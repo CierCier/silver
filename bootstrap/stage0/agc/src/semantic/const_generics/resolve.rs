@@ -4,13 +4,13 @@ use super::*;
 /// Returns the const-rank argument index for `std.kernel`'s rank-indexed types
 /// (`Kernel<D>`, `Tensor<T, D>`, `Input<T, D>`, `Output<T, D>`,
 /// `Accum<T, D>`).
-fn kernel_rank_arg_index(name: &str, file: u32) -> Option<usize> {
+fn kernel_rank_arg_index(sources: &SourceMap, name: &str, file: u32) -> Option<usize> {
     let idx = match name {
         "Kernel" => 0,
         "Tensor" | "Input" | "Output" | "Accum" => 1,
         _ => return None,
     };
-    let source = crate::lexer::source_file(file)?;
+    let source = sources.file(file)?;
     let path = source.path.split('#').next().unwrap_or(&source.path).replace('\\', "/");
     (path == "std/kernel.ag" || path.ends_with("/std/kernel.ag")).then_some(idx)
 }
@@ -375,11 +375,12 @@ impl Engine {
                 } else {
                     let declaration = &self.data[&name];
                     if declaration.visibility == Visibility::Private
-                        && crate::lexer::outside_file(declaration.span.file, s.file)
+                        && self.sources.outside_file(declaration.span.file, s.file)
                     {
                         return fail(s, messages::private_item("type", &name));
                     }
-                    let kernel_rank = kernel_rank_arg_index(&name, self.data[&name].span.file);
+                    let kernel_rank =
+                        kernel_rank_arg_index(&self.sources, &name, self.data[&name].span.file);
                     // The element type is before the rank.
                     let kernel_element =
                         kernel_rank.and_then(|rank| Some(args[rank.checked_sub(1)?].span));
@@ -999,7 +1000,7 @@ impl Engine {
             return Err(last.unwrap());
         };
         if item.visibility == Visibility::Private
-            && crate::lexer::outside_file(item.span.file, func.span.file)
+            && self.sources.outside_file(item.span.file, func.span.file)
         {
             return fail(func.span, messages::private_item("function", &name));
         }

@@ -48,14 +48,10 @@ pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
 /// InstCombine folds the index/truncates it and the output is valid.
 /// `-O1`-equivalent IR is therefore the floor for wasm.
 pub(crate) fn wasm_min_opt_level<'a>(
-    target: Option<&str>,
+    target: &crate::target::TargetSpec,
     opt_level: Option<&'a str>,
 ) -> Option<&'a str> {
-    if crate::codegen::abi::target_is_wasm(target) && matches!(opt_level, None | Some("0")) {
-        Some("1")
-    } else {
-        opt_level
-    }
+    if target.is_wasm() && matches!(opt_level, None | Some("0")) { Some("1") } else { opt_level }
 }
 
 /// Run a lightweight LLVM optimization pipeline on a module before machine-code
@@ -1217,7 +1213,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Validate `@kernel_entry` definitions and emit NVPTX PTX for any
         // lowered `#[kernel]` entries before host dead-function elimination.
         self.emit_kernel_ptx_module(imported_modules)?;
-        Ok(())
+        self.finish_audits()
     }
 
     fn generate_item(&mut self, item: &ast::Item) -> CodegenResult<()> {

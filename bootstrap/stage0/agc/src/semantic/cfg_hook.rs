@@ -14,21 +14,26 @@ use crate::cfg::CfgSet;
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{VisitMut, walk_block_mut, walk_expression_mut, walk_item_mut};
+use crate::source_map::SourceMap;
 
 /// Fold every `@cfg(...)` expression in the program and collapse
 /// constant-condition ifs. Runs after the item gate and before semantic
 /// analysis, because the analyzer validates identifiers: dead branches
 /// referencing gated-out items must already be gone.
-pub fn fold_and_prune(program: &mut ast::Program, cfg: &CfgSet) {
-    let mut fold = Fold(cfg);
+pub fn fold_and_prune(program: &mut ast::Program, cfg: &CfgSet, sources: &SourceMap) {
+    let mut fold = Fold { cfg, sources };
     program.items.iter_mut().for_each(|item| fold.item(item));
 }
 
-struct Fold<'a>(&'a CfgSet);
+struct Fold<'a> {
+    cfg: &'a CfgSet,
+    sources: &'a SourceMap,
+}
 
 impl Fold<'_> {
     /// Expands the builtin macros that depend on the cfg set or on where
-    /// they are written. Other calls are left as they are.
+    /// they are written. Other calls keep their name, and their arguments
+    /// fold, since a user macro may pass one on to where nothing folds it.
     fn builtin(&mut self, expression: &mut ast::Expression) {
         let ast::ExpressionKind::MacroCall { name, args } = expression.kind.as_ref() else {
             return;
@@ -37,11 +42,11 @@ impl Fold<'_> {
         // An expansion may hold `@cfg(debug)` of its own, which folds so that
         // release builds compile an assertion away entirely.
         let (folded, again) = match name.name.as_str() {
-            "cfg" => (eval_cfg_call(self.0, args, span), false),
-            "assert" => (expand_assert(args, span), true),
-            "dbg" => (expand_dbg(args, span), true),
+            "cfg" => (eval_cfg_call(self.cfg, args, span), false),
+            "assert" => (expand_assert(self.sources, args, span), true),
+            "dbg" => (expand_dbg(self.sources, args, span), true),
             "file" if args.is_empty() => {
-                let file = ast::Literal::String(file_name(span));
+                let file = ast::Literal::String(file_name(self.sources, span));
                 (Some(literal(file, span)), false)
             }
             "line" if args.is_empty() => {
@@ -50,13 +55,16 @@ impl Fold<'_> {
             "column" if args.is_empty() => {
                 (Some(literal(ast::Literal::Integer(span.start_col as i128), span)), false)
             }
-            _ => return,
+            _ => (None, false),
         };
-        if let Some(folded) = folded {
-            *expression = folded;
-            if again {
-                self.expression(expression);
+        match folded {
+            Some(folded) => {
+                *expression = folded;
+                if again {
+                    self.expression(expression);
+                }
             }
+            None => walk_expression_mut(self, expression),
         }
     }
 }
@@ -171,8 +179,8 @@ fn variable(name: &str, span: Span) -> ast::Expression {
     expr(ast::ExpressionKind::Identifier(identifier(name, span)), span)
 }
 
-fn file_name(span: Span) -> String {
-    crate::lexer::source_file(span.file).map(|f| f.path).unwrap_or_else(|| "<unknown>".to_string())
+fn file_name(sources: &SourceMap, span: Span) -> String {
+    sources.path(span.file).unwrap_or_else(|| "<unknown>".to_string())
 }
 
 fn macro_call(name: &str, args: Vec<ast::MacroArg>, span: Span) -> ast::Expression {
@@ -195,7 +203,14 @@ fn when(condition: ast::Expression, body: ast::Expression, span: Span) -> ast::E
 /// The cfg fold then keeps the check in debug builds and prunes it in
 /// release builds (the report call is never referenced there). Returns None
 /// for malformed calls, which then fail in typeck as an unknown macro.
-fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
+/// The function a failed `@assert` calls, which `std.mem.memory` defines.
+pub(crate) const ASSERT_FAILED: &str = "__silver_assert_failed";
+
+fn expand_assert(
+    sources: &SourceMap,
+    args: &[ast::MacroArg],
+    span: Span,
+) -> Option<ast::Expression> {
     let (cond, message) = match args {
         [ast::MacroArg::Expression(cond)] => {
             (cond, literal(ast::Literal::String("assertion failed".to_string()), span))
@@ -206,11 +221,11 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
         _ => return None,
     };
     let arguments = vec![
-        literal(ast::Literal::String(file_name(span)), span),
+        literal(ast::Literal::String(file_name(sources, span)), span),
         literal(ast::Literal::Integer(span.start_line as i128), span),
         message,
     ];
-    let function = Box::new(variable("__silver_assert_failed", span));
+    let function = Box::new(variable(ASSERT_FAILED, span));
     let report = expr(ast::ExpressionKind::Call { function, arguments }, span);
     let failed = ast::ExpressionKind::Unary {
         operator: ast::UnaryOperator::Not,
@@ -220,23 +235,22 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
     Some(when(debug, when(expr(failed, span), report, span), span))
 }
 
-fn expand_dbg(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
+fn expand_dbg(sources: &SourceMap, args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
     let [ast::MacroArg::Expression(inner)] = args else {
         return None;
     };
-    let expr_text = crate::lexer::source_file(inner.span.file)
+    let expr_text = sources
+        .file(inner.span.file)
         .and_then(|f| {
             let text = f.text.get(inner.span.start..inner.span.end)?.trim();
             (!text.is_empty()).then(|| text.to_string())
         })
         .unwrap_or_else(|| "<expr>".to_string());
 
-    static DBG_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-    let var_name =
-        format!("__silver_dbg_{}", DBG_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let var_name = format!("__silver_dbg_{}", sources.expansions().next_binding());
     let format = format!(
         "[{}:{}:{}] {} = {{}}",
-        file_name(span),
+        file_name(sources, span),
         span.start_line,
         span.start_col,
         expr_text

@@ -7,14 +7,16 @@
 //! Warnings are filtered to user source files (inlined standard library files
 //! do not produce lint warnings).
 
-use crate::diagnostics::messages as msg;
-use crate::lexer::{Span, source_file};
+use crate::diagnostics::{DiagnosticCode, messages as msg};
+use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_local};
+use crate::source_map::SourceMap;
 use rustc_hash::FxHashSet;
 
 #[derive(Debug, Clone)]
 pub struct LintWarning {
+    pub code: DiagnosticCode,
     pub message: String,
     pub span: Span,
 }
@@ -96,6 +98,7 @@ struct Binding {
 }
 
 struct Linter<'a> {
+    sources: &'a SourceMap,
     config: &'a WarningConfig,
     const_reads: &'a FxHashSet<(u32, usize)>,
     warnings: Vec<LintWarning>,
@@ -122,7 +125,15 @@ impl<'a> Linter<'a> {
                 } else {
                     self.config.unused_variables.then(|| msg::unused_variable(&b.name))
                 };
-                self.warnings.extend(message.map(|message| LintWarning { message, span: b.span }));
+                self.warnings.extend(message.map(|message| LintWarning {
+                    message,
+                    span: b.span,
+                    code: if b.is_param {
+                        DiagnosticCode::UnusedParameter
+                    } else {
+                        DiagnosticCode::UnusedVariable
+                    },
+                }));
             }
         }
     }
@@ -131,10 +142,10 @@ impl<'a> Linter<'a> {
         if file_id == 0 {
             return true;
         }
-        if let Some(sf) = source_file(file_id) {
+        if let Some(sf) = self.sources.file(file_id) {
             // Windows paths use backslashes; without this, std lints reach
             // users. On Unix a backslash is a filename character.
-            let path = if cfg!(windows) { sf.path.replace('\\', "/") } else { sf.path };
+            let path = if cfg!(windows) { sf.path.replace('\\', "/") } else { sf.path.clone() };
             !path.contains("/std/") && !path.starts_with("std/")
         } else {
             true
@@ -218,6 +229,7 @@ impl<'ast> Visit<'ast> for Linter<'_> {
             if terminated && self.config.unreachable_code && !warned_unreachable {
                 if self.is_user_file(stmt.span.file) {
                     self.warnings.push(LintWarning {
+                        code: DiagnosticCode::UnreachableCode,
                         message: msg::UNREACHABLE_STATEMENT.to_string(),
                         span: stmt.span,
                     });
@@ -317,11 +329,12 @@ fn statement_terminates(stmt: &ast::Statement) -> bool {
 /// bindings that compile-time evaluation read, which count as used.
 pub(crate) fn lint_with_const_reads(
     program: &ast::Program,
+    sources: &SourceMap,
     config: &WarningConfig,
     reads: &FxHashSet<(u32, usize)>,
 ) -> Vec<LintWarning> {
     let mut linter =
-        Linter { config, const_reads: reads, warnings: Vec::new(), scopes: Vec::new() };
+        Linter { sources, config, const_reads: reads, warnings: Vec::new(), scopes: Vec::new() };
     linter.lint_program(program);
     linter.warnings
 }

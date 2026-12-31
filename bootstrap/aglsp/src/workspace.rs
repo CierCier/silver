@@ -6,8 +6,10 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use agc::frontend::Tooling;
-use agc::module_loader::{ModuleLoader, module_loader_default_dirs};
+use agc::module_loader::{ImportRoots, ModuleLoader, module_loader_default_dirs};
+use agc::package::DependencyImport;
 use agc::parser::ast::Identifier;
+use agc::vfs::{DiskFs, OverlayFs, Vfs};
 use lsp_types::Url;
 use parking_lot::{Condvar, Mutex};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -237,8 +239,12 @@ impl Snapshot {
         }
     }
 
-    /// Text the compiler reads instead of the disk: open files, and files that
-    /// vanished without the client saying so.
+    /// The files the compiler reads: the disk, with the text of open files
+    /// and of files that vanished without the client saying so.
+    pub fn vfs(&self) -> Arc<dyn Vfs> {
+        Arc::new(OverlayFs::new(self.overlay(), Arc::new(DiskFs)))
+    }
+
     fn overlay(&self) -> FxHashMap<PathBuf, String> {
         let disk = self.caches.disk.lock();
         let vanished = disk.iter().filter(|(path, _)| !path.exists());
@@ -283,29 +289,28 @@ impl Snapshot {
     /// Analyzes `content` as the text of `path`, without caching.
     pub fn analyze_text(&self, path: &Path, content: &str, tooling: Tooling) -> Analysis {
         let links = self.caches.links.lock().clone();
-        analysis::run(path, content, self.overlay(), || self.loader(path), &links, tooling)
+        let vfs = self.vfs();
+        analysis::run(path, content, || self.loader(path, vfs), &links, tooling)
     }
 
     /// Resolves imports as `agc check` does: relative to the file, then
-    /// packages, workspace folders and the sysroot.
-    pub fn loader(&self, path: &Path) -> ModuleLoader {
+    /// packages, workspace folders and the sysroot. It reads through `vfs`.
+    pub fn loader(&self, path: &Path, vfs: Arc<dyn Vfs>) -> ModuleLoader {
         let mut loader = ModuleLoader::new();
+        loader.vfs = vfs;
         loader.no_cache = true;
-        for packages in self.packages_above(path) {
-            for root in &packages.roots {
-                loader.add_search_dir(root);
-                loader.add_search_dir(root.join("src"));
-            }
-            for import in &packages.imports {
-                loader.add_package_import(&import.name, &import.source, &import.owner_root);
-            }
-        }
-        for root in self.roots.iter() {
-            loader.add_search_dir(root);
-        }
-        for directory in module_loader_default_dirs(None) {
-            loader.add_search_dir(directory);
-        }
+        let packages = self.packages_above(path);
+        let package_roots: Vec<PathBuf> =
+            packages.iter().flat_map(|packages| packages.roots.iter().cloned()).collect();
+        let package_imports: Vec<DependencyImport> =
+            packages.iter().flat_map(|packages| packages.imports.iter().cloned()).collect();
+        loader.add_import_roots(&ImportRoots {
+            dirs: &[],
+            package_roots: &package_roots,
+            include_dirs: &self.roots,
+            package_imports: &package_imports,
+            sysroot: None,
+        });
         loader
     }
 
@@ -401,24 +406,25 @@ impl Snapshot {
     }
 }
 
-/// Resolves imports of many files, with one loader per directory.
+/// Resolves imports of many files, with one loader per directory, over the
+/// snapshot's files.
 pub struct Imports<'a> {
     snapshot: &'a Snapshot,
+    vfs: Arc<dyn Vfs>,
     loaders: FxHashMap<PathBuf, ModuleLoader>,
 }
 
 impl<'a> Imports<'a> {
     pub fn new(snapshot: &'a Snapshot) -> Self {
-        // The overlay belongs to this thread until the value is dropped.
-        agc::build_record::set_overlay(snapshot.overlay());
-        Self { snapshot, loaders: FxHashMap::default() }
+        Self { snapshot, vfs: snapshot.vfs(), loaders: FxHashMap::default() }
     }
 
     /// The file that `import path` in `from` names.
     pub fn find(&mut self, from: &Path, path: &[String]) -> Option<PathBuf> {
         let directory = from.parent()?;
         if !self.loaders.contains_key(directory) {
-            self.loaders.insert(directory.to_path_buf(), self.snapshot.loader(from));
+            let loader = self.snapshot.loader(from, self.vfs.clone());
+            self.loaders.insert(directory.to_path_buf(), loader);
         }
         let segments: Vec<Identifier> = path
             .iter()
@@ -426,12 +432,6 @@ impl<'a> Imports<'a> {
             .collect();
         let found = self.loaders[directory].find_source_import(&segments, Some(directory))?;
         Some(canonical(&found.source_path))
-    }
-}
-
-impl Drop for Imports<'_> {
-    fn drop(&mut self) {
-        agc::build_record::set_overlay(FxHashMap::default());
     }
 }
 

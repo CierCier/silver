@@ -1049,7 +1049,9 @@ mod tests {
              impl Drop for Text { void drop(*self) {} }\n",
         )
         .expect("write module");
-        let module = crate::module_artifact::ModuleArtifact::from_source(&path).expect("module");
+        let module =
+            crate::module_artifact::ModuleArtifact::from_source(&path, &Default::default())
+                .expect("module");
         std::fs::remove_dir_all(&dir).ok();
         let check = |target: &str| {
             let source = format!(

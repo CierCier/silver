@@ -871,7 +871,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     fn is_symbol_accessible(&self, llvm_name: &str, usage_file: u32) -> bool {
-        self.private_symbols.get(llvm_name).is_none_or(|scope| scope.is_accessible_from(usage_file))
+        self.private_symbols
+            .get(llvm_name)
+            .is_none_or(|scope| scope.is_accessible_from(self.sources, usage_file))
     }
 
     /// Resolve the LLVM symbol for a direct call to a (non-generic) free

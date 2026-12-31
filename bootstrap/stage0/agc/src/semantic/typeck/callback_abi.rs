@@ -153,6 +153,7 @@ impl TypeChecker {
                         let ty = Self::expand_imported_type_aliases(ty, &self.callback_abi.aliases);
                         if self.c_boundary_has_unsupported_callback(&ty) {
                             self.errors.push(TypeError {
+                                code: None,
                                 message: msg::C_CALLBACK_UNSUPPORTED.to_string(),
                                 span: Span::default(),
                             });
@@ -183,6 +184,7 @@ impl TypeChecker {
                     || params.iter().any(|ty| self.c_boundary_has_unsupported_callback(ty))
                 {
                     self.errors.push(TypeError {
+                        code: None,
                         message: msg::C_CALLBACK_UNSUPPORTED.to_string(),
                         span: Span::default(),
                     });

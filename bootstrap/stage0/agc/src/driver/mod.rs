@@ -1,6 +1,7 @@
 //! The compiler driver: resolves the command line to a [`CompilePlan`] and runs
 //! the pipeline (frontend, tree shaking, codegen, link) for each input. The
-//! linker lives in `crate::link`.
+//! linker lives in `crate::link`. Nothing here ends the process: [`run`]
+//! returns the exit status, and the `agc` binary exits with it.
 
 mod cli;
 mod plan;
@@ -9,46 +10,88 @@ mod test_runner;
 
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use cli::Cli;
 use cli::EmitKind;
 pub(crate) use plan::CompilePlan;
-pub(crate) use target::is_foreign_linux;
 
-use crate::attributes::{collect_program_link_libraries, extend_unique_libs};
 use crate::build_graph::{BuildCounts, DependencyGraph};
 use crate::build_manifest::BuildManifest;
+use crate::build_record::RecordingFs;
 use crate::cache_store::{CacheKey, CacheStore};
-use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator};
+use crate::codegen::llvm_ir::{CodegenOptions, LlvmIrGenerator};
+use crate::diagnostics::Diagnostic;
+use crate::frontend::Frontend;
+use crate::link::{LinkRequest, link_exe, link_shared_module};
 use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, module_name_from_path};
-use crate::module_loader::{ModuleLoader, module_loader_default_dirs};
+use crate::module_loader::{ImportRoots, ModuleLoader};
 use crate::package;
-use crate::semantic::methods::LateMethods;
-use crate::semantic::{self};
+use crate::source_map::SourceMap;
+use crate::target::TargetSpec;
+use crate::unit::{self, ModuleUnit};
+use crate::vfs::{DiskFs, Vfs};
 use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use inkwell::targets::FileType;
 use owo_colors::OwoColorize;
 
-use crate::link::{link_exe, link_shared_module};
+/// Why a driver run failed. The exit status of a failed run is 2.
+#[derive(Debug)]
+pub enum DriverError {
+    /// The problems were printed as they were found, such as the
+    /// diagnostics of a unit.
+    Reported,
+    /// A problem without a source location, not printed yet.
+    Message(String),
+}
 
-/// Read an input source file, hinting when the path looks like a mistyped command.
-fn read_input_source(input: &Path) -> String {
-    match crate::build_record::read_to_string(input) {
-        Ok(s) => s,
-        Err(e) => {
-            report(format_args!("failed to read {}: {e}", input.display()));
-            let looks_like_command =
-                input.extension().is_none() && input.components().count() == 1 && !input.exists();
-            if looks_like_command {
-                eprintln!(
-                    "agc: hint: '{}' is not a known command and no such file exists; see `agc --help`",
-                    input.display()
-                );
-            }
-            std::process::exit(2);
+impl DriverError {
+    /// Prints what was not printed yet.
+    pub fn report(&self) {
+        if let Self::Message(message) = self {
+            report(message);
         }
     }
+}
+
+impl std::fmt::Display for DriverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reported => f.write_str("the build failed"),
+            Self::Message(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for DriverError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for DriverError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_string())
+    }
+}
+
+type Result<T, E = DriverError> = std::result::Result<T, E>;
+
+/// Read an input source file, hinting when the path looks like a mistyped command.
+fn read_input_source(input: &Path, vfs: &dyn Vfs) -> Result<String> {
+    vfs.read_to_string(input).map_err(|e| {
+        report(format_args!("failed to read {}: {e}", input.display()));
+        let looks_like_command =
+            input.extension().is_none() && input.components().count() == 1 && !input.exists();
+        if looks_like_command {
+            eprintln!(
+                "agc: hint: '{}' is not a known command and no such file exists; see `agc --help`",
+                input.display()
+            );
+        }
+        DriverError::Reported
+    })
 }
 
 /// The build cache that the plan names.
@@ -59,32 +102,20 @@ fn open_cache(plan: &CompilePlan) -> std::io::Result<CacheStore> {
     }
 }
 
-fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
+fn build_module_loader(plan: &CompilePlan, vfs: Arc<dyn Vfs>) -> ModuleLoader {
     let mut loader = ModuleLoader::new();
+    loader.vfs = vfs;
     loader.no_cache = plan.cli.no_cache;
-    loader.target = plan.cli.target.clone();
-    loader.opt_level = plan.cli.opt_level.clone();
-    loader.debug_info = plan.debug_info;
-    loader.leak_check = plan.cli.leak_check;
-    loader.sanitize_address = plan.sanitize.address;
-    loader.sanitize_leak = plan.sanitize.leak;
-    loader.cfg_flags = plan.cfg_flags.clone();
-    loader.emit_mode = format!("{:?}", plan.emit);
-    loader.tree_shake = plan.tree_shake;
-    loader.test_harness = plan.cli.test_harness;
+    loader.build = plan.fingerprint();
 
     if !plan.cli.no_cache {
         match open_cache(plan) {
             Ok(store) => {
                 loader.add_search_dir(store.agm_dir());
-                loader.cache_store = Some(std::sync::Arc::new(store));
+                loader.cache_store = Some(Arc::new(store));
             }
             Err(e) => {
-                let dir = plan
-                    .cli
-                    .cache_dir
-                    .clone()
-                    .unwrap_or_else(crate::cache_store::CacheStore::default_cache_dir);
+                let dir = plan.cli.cache_dir.clone().unwrap_or_else(CacheStore::default_cache_dir);
                 eprintln!(
                     "agc: warning: failed to initialize build cache at {} ({e}); continuing without cache",
                     dir.display()
@@ -92,34 +123,15 @@ fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
             }
         }
     }
-    // Search roots (checked after relative path and cwd): package roots,
-    // explicit --root/-I paths, then sysroot. Every package gets its own
-    // artifact directory so prebuilt dependency modules remain consumable.
-    loader.add_search_dir(&plan.package_root);
-    for package_root in &plan.package_roots {
-        loader.add_search_dir(package_root);
-        let package_src = package_root.join("src");
-        if package_src.is_dir() {
-            loader.add_search_dir(package_src);
-        }
-        let package_lib = package_root.join("lib").join("silver");
-        if package_lib.is_dir() {
-            loader.add_search_dir(package_lib);
-        }
-    }
-
-    for dir in &plan.cli.include_dirs {
-        loader.add_search_dir(dir);
-    }
-
-    for import in &plan.package_imports {
-        loader.add_package_import(&import.name, &import.source, &import.owner_root);
-    }
-
-    for dir in module_loader_default_dirs(plan.cli.sysroot.as_deref()) {
-        loader.add_search_dir(dir);
-    }
-
+    // Every package gets its own artifact directory so prebuilt dependency
+    // modules remain consumable.
+    loader.add_import_roots(&ImportRoots {
+        dirs: std::slice::from_ref(&plan.package_root),
+        package_roots: &plan.package_roots,
+        include_dirs: &plan.cli.include_dirs,
+        package_imports: &plan.package_imports,
+        sysroot: plan.cli.sysroot.as_deref(),
+    });
     loader
 }
 
@@ -133,33 +145,16 @@ fn module_path_from_source_path(plan: &CompilePlan, input: &Path) -> String {
         .join(".")
 }
 
-fn module_binary_output_path(manifest_path: &Path, shared: bool, target: Option<&str>) -> PathBuf {
-    let ext = if shared {
-        if crate::codegen::abi::target_is_wasm(target) {
-            "wasm"
-        } else if crate::codegen::abi::target_is_windows(target) {
-            "dll"
-        } else {
-            "so"
-        }
-    } else if crate::codegen::abi::target_is_wasm(target) {
-        // wasm-ld consumes wasm object files (it also accepts ELF relocatable
-        // inputs, but the LLVM wasm backend emits wasm objects).
-        "o.wasm"
-    } else if crate::codegen::abi::target_is_windows(target) {
-        "obj"
-    } else {
-        "o"
-    };
+fn module_binary_output_path(manifest_path: &Path, shared: bool, target: &TargetSpec) -> PathBuf {
+    let ext = if shared { target.shared_library_extension() } else { target.object_extension() };
     manifest_path.with_extension(ext)
 }
 
 /// Extension of an executable's object files in the temp dir. The LLVM wasm
 /// backend emits wasm object files; the .wasm extension lets wasm-ld classify
-/// them (it also accepts ELF objects, but the extension keeps the temp dir
-/// readable).
-fn exe_object_extension(target: Option<&str>) -> &'static str {
-    if crate::codegen::abi::target_is_wasm(target) { "o.wasm" } else { "o" }
+/// them. COFF links take `.o` names too.
+fn exe_object_extension(target: &TargetSpec) -> &'static str {
+    if target.is_wasm() { "o.wasm" } else { "o" }
 }
 
 /// Reports an error that has no source location.
@@ -168,20 +163,21 @@ fn report(error: impl std::fmt::Display) {
 }
 
 /// Reports an error at `span`.
-fn report_at(span: lexer::Span, message: &str) {
-    eprintln!("{}", diagnostics::render(span, message, diagnostics::Severity::Error));
+fn report_at(sources: &SourceMap, span: lexer::Span, message: &str) {
+    eprintln!("{}", diagnostics::render(sources, span, message, diagnostics::Severity::Error));
 }
 
-/// Reports `error` and ends the process.
-fn fail(error: impl std::fmt::Display) -> ! {
-    report(error);
-    std::process::exit(2);
+/// Reports a codegen error in a unit whose files `sources` holds.
+fn codegen_failed(sources: &SourceMap, error: codegen::CodegenError) -> DriverError {
+    let Some(span) = error.span else { return DriverError::Message(error.message) };
+    report_at(sources, span, &error.message);
+    DriverError::Reported
 }
 
-fn fail_codegen(error: &codegen::CodegenError) -> ! {
-    let Some(span) = error.span else { fail(&error.message) };
-    report_at(span, &error.message);
-    std::process::exit(2);
+/// Writes `bytes` to `path`.
+fn write_file(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
+    std::fs::write(path, bytes)
+        .map_err(|error| format!("failed to write {}: {error}", path.display()).into())
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -194,7 +190,7 @@ fn root_cache_key(
     plan: &CompilePlan,
     loader: &ModuleLoader,
     graph: &DependencyGraph,
-    unit: &frontend::Frontend,
+    unit: &Frontend,
     input: &Path,
 ) -> Option<CacheKey> {
     let roots: Vec<PathBuf> = plan.inputs.iter().map(|input| canonical(input)).collect();
@@ -267,16 +263,17 @@ fn module_artifact_content_hash(module: &ModuleArtifact) -> String {
 fn collect_dependency_link_artifacts(
     loader: &ModuleLoader,
     roots: &[ModuleArtifact],
-    plan: &CompilePlan,
     shared: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let closure = loader.resolve_module_closure(roots)?;
     let mut paths = Vec::new();
     for module in closure {
-        if let Some(error) = frontend::artifact_compatibility_error(&module, plan.target()) {
+        if let Some(error) = frontend::artifact_compatibility_error(&module, loader) {
             return Err(error);
         }
-        let path = if shared { module.shared_library_path() } else { module.static_library_path() };
+        let vfs = loader.vfs.as_ref();
+        let path =
+            if shared { module.shared_library_path(vfs) } else { module.static_library_path(vfs) };
         let Some(path) = path else {
             continue;
         };
@@ -291,20 +288,21 @@ fn collect_dependency_link_artifacts(
 /// the nesting of the source, which the parser limits.
 pub const STACK_BYTES: usize = 256 << 20;
 
-/// Execute the full compile pipeline for a parsed CLI.
-pub fn run(cli: Cli) {
+/// Runs what `cli` asks for. Returns the process exit status: 0, or the
+/// status of the tests or of the program that `run` executed.
+pub fn run(cli: Cli) -> Result<i32> {
     if cli.init {
-        let package = run_init(&cli).unwrap_or_else(|error| fail(error));
+        let package = run_init(&cli)?;
         println!("Created package `{}` in {}", package.name, package.root.display());
-        return;
+        return Ok(0);
     }
     if cli.test_mode {
-        test_runner::run(&cli);
+        return test_runner::run(&cli);
     }
     if cli.init_name.is_some() {
-        fail("`--name` is only valid with `init`");
+        return Err("`--name` is only valid with `init`".into());
     }
-    let plan = CompilePlan::new(cli).unwrap_or_else(|error| fail(error));
+    let plan = CompilePlan::new(cli)?;
     if plan.cli.verbose || env::var_os("AGC_VERBOSE").is_some() {
         eprintln!("{}", plan.describe());
         plan.inputs.iter().for_each(|input| eprintln!("  input: {}", input.display()));
@@ -316,45 +314,51 @@ pub fn run(cli: Cli) {
     }
     if plan.cli.dry_run || env::var_os("AGC_DRY_RUN").is_some() {
         println!("{}", plan.describe());
-        return;
+        return Ok(0);
     }
     if plan.cli.clean || plan.cli.cache_info || plan.cli.cache_prune.is_some() {
         manage_cache(&plan);
         if plan.inputs.is_empty() {
-            return;
+            return Ok(0);
         }
     }
-    if let Some(target) = plan.target()
+    if let Some(target) = plan.target.requested_triple()
         && matches!(plan.emit, EmitKind::Exe | EmitKind::Obj | EmitKind::Asm | EmitKind::LlvmIr)
     {
-        target::validate(target).unwrap_or_else(|error| fail(error));
+        target::validate(target)?;
     }
     match plan.emit {
         EmitKind::Tokens => dump(&plan, |source| {
-            let tokens = lexer::lex(source).unwrap_or_else(|errors| {
+            let tokens = lexer::lex(source).map_err(|errors| {
                 for error in errors {
-                    report_at(error.span, &format!("{:?}", error.kind));
+                    report_at(&SourceMap::new(), error.span, &format!("{:?}", error.kind));
                 }
-                fail("the input has lexer errors")
-            });
+                DriverError::from("the input has lexer errors")
+            })?;
             for token in tokens {
                 println!(
                     "{:?} [{}..{}] {}",
                     token.kind, token.span.start, token.span.end, token.text
                 );
             }
+            Ok(())
         }),
         EmitKind::Ast => dump(&plan, |source| {
-            let ast = parser::parse_source(source, 0).unwrap_or_else(|errors| {
-                errors.iter().for_each(|error| eprintln!("{}", error.render()));
-                let ast = parser::parse_recovering(source, 0);
-                if ast.items.is_empty() {
-                    std::process::exit(2);
+            let ast = match parser::parse_source(source, 0) {
+                Ok(ast) => ast,
+                Err(errors) => {
+                    let sources = SourceMap::new();
+                    errors.iter().for_each(|error| eprintln!("{}", error.render(&sources)));
+                    let ast = parser::parse_recovering(source, 0);
+                    if ast.items.is_empty() {
+                        return Err(DriverError::Reported);
+                    }
+                    eprintln!("agc: continuing with partial parse...");
+                    ast
                 }
-                eprintln!("agc: continuing with partial parse...");
-                ast
-            });
+            };
             println!("{}", wrap_debug(&format!("{ast:?}")));
+            Ok(())
         }),
         _ => compile(plan),
     }
@@ -423,13 +427,14 @@ fn wrap_debug(text: &str) -> String {
 }
 
 /// Prints one representation of every input.
-fn dump(plan: &CompilePlan, print: impl Fn(&str)) {
+fn dump(plan: &CompilePlan, print: impl Fn(&str) -> Result<()>) -> Result<i32> {
     for input in &plan.inputs {
         if plan.inputs.len() > 1 {
             println!("== {} ==", input.display());
         }
-        print(&read_input_source(input));
+        print(&read_input_source(input, &DiskFs)?)?;
     }
+    Ok(0)
 }
 
 /// `--clean`, `--cache-info` and `--cache-prune`. A cache that cannot be
@@ -499,32 +504,41 @@ struct LinkInputs {
 }
 
 impl LinkInputs {
-    fn add(&mut self, unit: &frontend::Frontend, loader: &ModuleLoader, plan: &CompilePlan) {
-        let libs = collect_program_link_libraries(&unit.program).unwrap_or_else(|error| {
-            report_at(error.span, &error.message);
-            std::process::exit(2)
-        });
-        extend_unique_libs(&mut self.native_libs, &unit.link_libs);
-        extend_unique_libs(&mut self.native_libs, &libs);
+    fn add(&mut self, unit: &Frontend, loader: &ModuleLoader, plan: &CompilePlan) -> Result<()> {
+        let libs = unit::native_libs(unit).map_err(|error| {
+            report_at(&unit.sources, error.span, &error.message);
+            DriverError::Reported
+        })?;
+        crate::attributes::extend_unique_libs(&mut self.native_libs, &libs);
         for module in &unit.imported_modules {
-            extend_unique_libs(&mut self.native_libs, &module.native_libs);
             for path in module.native_lib_paths.iter().map(PathBuf::from) {
                 if !self.lib_dirs.contains(&path) {
                     self.lib_dirs.push(path);
                 }
             }
         }
-        let artifacts = collect_dependency_link_artifacts(
-            loader,
-            &unit.imported_modules,
-            plan,
-            plan.cli.shared,
-        )
-        .unwrap_or_else(|error| fail(error));
+        let artifacts =
+            collect_dependency_link_artifacts(loader, &unit.imported_modules, plan.cli.shared)?;
         for path in artifacts {
             if !self.artifacts.contains(&path) {
                 self.artifacts.push(path);
             }
+        }
+        Ok(())
+    }
+
+    /// The link of `output` with these inputs.
+    fn request<'a>(&'a self, plan: &'a CompilePlan, output: &'a Path) -> LinkRequest<'a> {
+        LinkRequest {
+            target: &plan.target,
+            output,
+            sysroot: plan.cli.sysroot.as_deref(),
+            lib_dirs: &self.lib_dirs,
+            static_link: plan.cli.static_link,
+            debug_info: plan.debug_info,
+            sanitize: plan.sanitize,
+            dependencies: &self.artifacts,
+            native_libs: &self.native_libs,
         }
     }
 }
@@ -539,12 +553,12 @@ fn unique_suffix() -> String {
 struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(purpose: &str) -> Self {
+    fn new(purpose: &str) -> Result<Self> {
         let dir = env::temp_dir().join(format!("{purpose}-{}", unique_suffix()));
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            fail(format_args!("failed to create temp dir {}: {error}", dir.display()));
-        }
-        Self(dir)
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            DriverError::from(format!("failed to create temp dir {}: {error}", dir.display()))
+        })?;
+        Ok(Self(dir))
     }
 }
 
@@ -554,18 +568,23 @@ impl Drop for TempDir {
     }
 }
 
-fn compile(mut plan: CompilePlan) {
+fn compile(plan: CompilePlan) -> Result<i32> {
     let builds_objects = matches!(plan.emit, EmitKind::Exe | EmitKind::Obj);
     // Verbose and graph output describe frontend work that a reused build
     // skips, so those builds always run in full.
-    let may_reuse =
-        !plan.cli.no_cache && builds_objects && !plan.cli.verbose && !plan.cli.show_graph;
-    if may_reuse {
-        // Loader construction probes package import paths, so the recording
-        // starts before it.
-        crate::build_record::begin();
-    }
-    let loader = build_module_loader(&plan);
+    let may_reuse = !plan.cli.no_cache
+        && builds_objects
+        && !plan.cli.verbose
+        && !plan.cli.show_graph
+        && !crate::codegen::llvm_ir::audit::enabled();
+    // Loader construction probes package import paths, so the recording
+    // starts before it.
+    let recording = may_reuse.then(|| Arc::new(RecordingFs::new()));
+    let vfs: Arc<dyn Vfs> = match &recording {
+        Some(recording) => recording.clone(),
+        None => Arc::new(DiskFs),
+    };
+    let loader = build_module_loader(&plan, vfs);
     profiler::install(plan.cli.profile, plan.cli.profile && plan.cli.verbose);
     let manifest_key = may_reuse.then(|| plan.manifest_key(&loader)).flatten();
     let is_exe = plan.emit == EmitKind::Exe;
@@ -581,15 +600,17 @@ fn compile(mut plan: CompilePlan) {
                 })
             })
         });
-    if reused.is_some() || manifest_key.is_none() {
-        let _ = crate::build_record::finish();
+    if let Some(recording) =
+        recording.as_ref().filter(|_| reused.is_some() || manifest_key.is_none())
+    {
+        recording.finish();
     }
 
     // A reused build compiles nothing, so it needs no module graph.
     let graph = if reused.is_some() {
         DependencyGraph::default()
     } else {
-        DependencyGraph::build(&loader, &plan.inputs).unwrap_or_else(|_| std::process::exit(2))
+        DependencyGraph::build(&loader, &plan.inputs)?
     };
     if plan.cli.show_graph || plan.cli.verbose {
         graph.display_graph();
@@ -621,14 +642,14 @@ fn compile(mut plan: CompilePlan) {
             &progress,
             &plan.inputs,
         )
-        .unwrap_or_else(|errors| {
+        .map_err(|errors| {
             errors.iter().for_each(|error| eprintln!("agc: {error}"));
-            std::process::exit(2)
-        }),
+            DriverError::Reported
+        })?,
         None => BuildCounts::default(),
     };
 
-    let temp_dir = is_exe.then(|| TempDir::new("agc-exe"));
+    let temp_dir = is_exe.then(|| TempDir::new("agc-exe")).transpose()?;
     let mut link = LinkInputs {
         native_libs: plan.cli.libs.clone(),
         lib_dirs: plan.cli.lib_dirs.clone(),
@@ -641,14 +662,12 @@ fn compile(mut plan: CompilePlan) {
         for (index, object) in reused.root_objects.iter().enumerate() {
             let path = match &temp_dir {
                 Some(dir) => {
-                    dir.0.join(format!("root{index}.{}", exe_object_extension(plan.target())))
+                    dir.0.join(format!("root{index}.{}", exe_object_extension(&plan.target)))
                 }
                 // An obj build has a single root object.
                 None => plan.output.clone(),
             };
-            if let Err(error) = std::fs::write(&path, object) {
-                fail(format_args!("failed to write {}: {error}", path.display()));
-            }
+            write_file(&path, object)?;
             objects.push(path);
         }
         counts.cached += manifest.root_objects.len();
@@ -658,23 +677,24 @@ fn compile(mut plan: CompilePlan) {
             lib_dirs: manifest.lib_dirs,
         };
     } else {
-        let mut root_keys = Vec::new();
+        let mut build = RootBuild {
+            plan: &plan,
+            loader: &loader,
+            graph: &graph,
+            progress: &progress,
+            temp_dir: temp_dir.as_ref().map(|dir| dir.0.as_path()),
+            recording: recording.as_deref(),
+            link: &mut link,
+            objects: &mut objects,
+            root_keys: Vec::new(),
+            counts: &mut counts,
+        };
         for input in &plan.inputs {
-            compile_input(
-                input,
-                &plan,
-                &loader,
-                &graph,
-                &progress,
-                temp_dir.as_ref().map(|dir| dir.0.as_path()),
-                &mut link,
-                &mut objects,
-                &mut root_keys,
-                &mut counts,
-            );
+            build.compile_input(input)?;
         }
+        let root_keys = build.root_keys;
         if let (Some(key), Some(store)) = (&manifest_key, &loader.cache_store)
-            && let Some(recording) = crate::build_record::finish()
+            && let Some(recording) = recording.as_ref().and_then(|recording| recording.finish())
             && root_keys.len() == plan.inputs.len()
         {
             let manifest = BuildManifest {
@@ -693,15 +713,15 @@ fn compile(mut plan: CompilePlan) {
         }
         counts.compiled += plan.inputs.len();
     }
-    plan.cli.lib_dirs = link.lib_dirs;
 
+    let mut status = 0;
     if is_exe {
         if objects.is_empty() {
-            fail("no object files to link");
+            return Err("no object files to link".into());
         }
         progress.on_link(&plan.output);
-        profiler::phase("link", || link_exe(&plan, &objects, &link.artifacts, &link.native_libs))
-            .unwrap_or_else(|error| fail(error));
+        let request = link.request(&plan, &plan.output);
+        profiler::phase("link", || link_exe(&request, &objects))?;
         progress.on_complete(
             graph.nodes.len(),
             &graph.total_codegen_elements(),
@@ -710,220 +730,230 @@ fn compile(mut plan: CompilePlan) {
         );
         drop(temp_dir);
         if plan.cli.run_mode {
-            run_output(&plan);
+            status = run_output(&plan);
         }
     }
     profiler::print_report();
+    Ok(status)
 }
 
-/// Compiles one input to what the plan emits, up to linking.
-#[expect(clippy::too_many_arguments, reason = "the results accumulate over the inputs")]
-fn compile_input(
-    input: &Path,
-    plan: &CompilePlan,
-    loader: &ModuleLoader,
-    graph: &DependencyGraph,
-    progress: &crate::build_graph::BuildProgress,
-    temp_dir: Option<&Path>,
-    link: &mut LinkInputs,
-    exe_objects: &mut Vec<PathBuf>,
-    root_keys: &mut Vec<String>,
-    counts: &mut BuildCounts,
-) {
-    let source = profiler::phase("read source", || read_input_source(input));
-    let is_module = plan.emit == EmitKind::Module;
-    let options = frontend::FrontendOptions {
-        entry_import: !matches!(plan.package_target, Some((package::TargetKind::Lib, _)))
-            && !is_module,
-        module: is_module,
-        test_harness: plan.cli.test_harness,
-        warnings: plan.warning_config,
-        tooling: None,
-    };
-    let mut unit = frontend::analyze(input, &source, loader, &options);
-    for diagnostic in &unit.diagnostics {
-        if diagnostic.is_error() {
-            eprintln!("{}", diagnostic.render());
-        } else {
-            crate::build_record::emit_diagnostic(diagnostic.render());
-        }
-    }
-    if unit.has_errors() {
-        std::process::exit(2);
-    }
-    if plan.emit == EmitKind::Check {
-        if plan.cli.verbose {
-            eprintln!("agc: check passed for {}", input.display());
-        }
-        return;
-    }
-    link.add(&unit, loader, plan);
-    let artifact = is_module.then(|| {
-        let code = ModuleCodeArtifacts {
-            has_static_library: !plan.cli.shared,
-            has_shared_library: plan.cli.shared,
+/// The inputs of a build that compiles its roots, and what they produce.
+struct RootBuild<'a> {
+    plan: &'a CompilePlan,
+    loader: &'a ModuleLoader,
+    graph: &'a DependencyGraph,
+    progress: &'a crate::build_graph::BuildProgress,
+    /// Where an executable's objects go.
+    temp_dir: Option<&'a Path>,
+    /// The record of a build that may store a manifest.
+    recording: Option<&'a RecordingFs>,
+    link: &'a mut LinkInputs,
+    /// The objects an executable links.
+    objects: &'a mut Vec<PathBuf>,
+    /// The cache keys of the root objects.
+    root_keys: Vec<String>,
+    counts: &'a mut BuildCounts,
+}
+
+impl RootBuild<'_> {
+    /// Compiles one input to what the plan emits, up to linking.
+    fn compile_input(&mut self, input: &Path) -> Result<()> {
+        let (plan, loader) = (self.plan, self.loader);
+        let source =
+            profiler::phase("read source", || read_input_source(input, loader.vfs.as_ref()))?;
+        let is_module = plan.emit == EmitKind::Module;
+        let options = frontend::FrontendOptions {
+            entry_import: !matches!(plan.package_target, Some((package::TargetKind::Lib, _)))
+                && !is_module,
+            module: is_module,
+            test_harness: plan.cli.test_harness,
+            warnings: plan.warning_config,
+            tooling: None,
         };
-        let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
-        unit.publish(names, (input, &source), plan.target(), code, link.native_libs.clone())
-    });
-    if is_module {
-        unit.export_own_items(false);
-    }
-    // After monomorphization: instantiated generic bodies reference items no
-    // earlier scan can see (imported templates arrive bodiless).
-    if plan.tree_shake {
-        let before = unit.program.items.len();
-        let pruned = profiler::phase("tree-shake", || {
-            let file = Some(unit.file);
-            semantic::tree_shake::eliminate_dead_ast_items(
-                &mut unit.program,
-                file,
-                is_module,
-                &unit.monomorphs,
-            )
-        });
-        if plan.cli.verbose {
-            let after = unit.program.items.len();
-            eprintln!("agc: tree-shaking eliminated {pruned} unused items ({before} -> {after})");
+        let mut unit = frontend::analyze(input, &source, loader, &options);
+        for diagnostic in &unit.diagnostics {
+            self.print(&unit, diagnostic);
         }
+        if unit.has_errors() {
+            return Err(DriverError::Reported);
+        }
+        if plan.emit == EmitKind::Check {
+            if plan.cli.verbose {
+                eprintln!("agc: check passed for {}", input.display());
+            }
+            return Ok(());
+        }
+        self.link.add(&unit, loader, plan)?;
+        let options = CodegenOptions {
+            target: &plan.target,
+            opt_level: plan.cli.opt_level.as_deref(),
+            debug_info: plan.debug_info,
+            leak_check: plan.cli.leak_check,
+            sanitize: plan.sanitize,
+            emit_bt_tables: true,
+            inline_global_owner: None,
+            split: false,
+        };
+        if is_module {
+            return self.emit_module(&mut unit, (input, &source), options);
+        }
+        if plan.tree_shake {
+            let (before, after) = unit::tree_shake(&mut unit, false);
+            self.report_tree_shake(before, after);
+        }
+        let methods = unit::late_methods(&mut unit);
+        let codegen = |options| unit::codegen_input(&unit, &methods, (input, &source), options);
+        let failed = |error| codegen_failed(&unit.sources, error);
+
+        profiler::begin_phase("codegen");
+        match plan.emit {
+            EmitKind::LlvmIr => {
+                let ir = LlvmIrGenerator::generate_ir(&codegen(options)).map_err(failed)?;
+                let ir = apply_llvm_target_metadata(ir, plan.target.requested_triple());
+                if plan.output.as_os_str() == "-" {
+                    std::io::Write::write_all(&mut std::io::stdout().lock(), ir.as_bytes())
+                        .map_err(|error| format!("failed to write the IR: {error}"))?;
+                } else {
+                    write_file(&plan.output, ir)?;
+                }
+            }
+            EmitKind::Asm => {
+                LlvmIrGenerator::emit_file(&codegen(options), FileType::Assembly, &plan.output)
+                    .map_err(failed)?;
+            }
+            _ => {
+                let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("main");
+                let is_exe = plan.emit == EmitKind::Exe;
+                let object = match self.temp_dir {
+                    Some(dir) => dir.join(format!("{stem}.{}", exe_object_extension(&plan.target))),
+                    None => plan.output.clone(),
+                };
+                let elements = crate::build_graph::CodegenElements::from_program(&unit.program);
+                // A root object hit skips IR generation even without a manifest.
+                let store = loader
+                    .cache_store
+                    .as_ref()
+                    .filter(|_| !plan.cli.no_cache && !crate::codegen::llvm_ir::audit::enabled());
+                let key =
+                    store.and_then(|_| root_cache_key(plan, loader, self.graph, &unit, input));
+                let cached = store.zip(key.as_ref()).and_then(|(store, key)| {
+                    write_root_objects(&object, &cached_root_objects(store, key, is_exe)?)
+                });
+                let objects = if let Some(objects) = cached {
+                    self.counts.cached += 1;
+                    self.root_keys.extend(key.map(|key| key.hash_hex));
+                    self.progress.on_finish(stem, &elements, true, std::time::Duration::ZERO);
+                    objects
+                } else {
+                    self.progress.on_start(stem, &elements);
+                    let started = std::time::Instant::now();
+                    let input = codegen(CodegenOptions { split: is_exe, ..options });
+                    let objects = LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
+                        .map_err(|error| {
+                            self.progress.on_fail(stem);
+                            failed(error)
+                        })?;
+                    self.progress.on_finish(stem, &elements, false, started.elapsed());
+                    if let Some((store, key)) = store.zip(key)
+                        && cache_root_objects(store, &key, &objects, is_exe).is_ok()
+                    {
+                        self.root_keys.push(key.hash_hex);
+                    }
+                    self.counts.compiled += 1;
+                    objects
+                };
+                if is_exe {
+                    self.objects.extend(objects);
+                }
+            }
+        }
+        profiler::end_phase("codegen");
+        Ok(())
     }
 
-    let options = CodegenOptions {
-        target: plan.target(),
-        opt_level: plan.cli.opt_level.as_deref(),
-        debug_info: plan.debug_info,
-        leak_check: plan.cli.leak_check,
-        sanitize: plan.sanitize,
-        emit_bt_tables: true,
-        inline_global_owner: None,
-        split: false,
-    };
-    let methods = LateMethods::new(
-        &unit.program,
-        &unit.imported_templates.items,
-        std::mem::take(&mut unit.checker),
-    );
-    let codegen = |options| CodegenInput {
-        program: &unit.program,
-        imported_modules: &unit.imported_modules,
-        imported_templates: &unit.imported_templates,
-        methods: &methods,
-        ownership: &unit.init_plan,
-        source: (input, &source),
-        options,
-    };
-
-    if let Some(mut artifact) = artifact {
-        let output = module_binary_output_path(&plan.output, plan.cli.shared, plan.target());
+    /// Writes the module interface to the plan's output, with its object, or
+    /// its shared library for `--shared`.
+    fn emit_module(
+        &mut self,
+        unit: &mut Frontend,
+        source: (&Path, &str),
+        options: CodegenOptions,
+    ) -> Result<()> {
+        let plan = self.plan;
+        let input = source.0;
+        let output = module_binary_output_path(&plan.output, plan.cli.shared, &plan.target);
         let object = if plan.cli.shared {
             plan.output.with_extension("module.tmp.o")
         } else {
             output.clone()
         };
-        // Only a shared library is linked here, so only it needs the
-        // process-global backtrace tables.
-        let input = codegen(CodegenOptions { emit_bt_tables: plan.cli.shared, ..options });
-        let (_, device_bitcode, device_trap_symbols) =
-            LlvmIrGenerator::emit_module_file(&input, FileType::Object, &object)
-                .unwrap_or_else(|error| fail_codegen(&error));
-        artifact.device_bitcode = device_bitcode;
-        artifact.device_trap_symbols = device_trap_symbols;
-        let bytes = artifact.to_bytes().unwrap_or_else(|error| {
-            fail(format_args!("failed to encode module artifact: {error}"))
-        });
-        if let Err(error) = std::fs::write(&plan.output, bytes) {
-            fail(format_args!("failed to write {}: {error}", plan.output.display()));
+        let module = ModuleUnit {
+            names: (module_name_from_path(input), module_path_from_source_path(plan, input)),
+            source,
+            target: &plan.target,
+            code: ModuleCodeArtifacts {
+                has_static_library: !plan.cli.shared,
+                has_shared_library: plan.cli.shared,
+            },
+            native_libs: self.link.native_libs.clone(),
+            shares_globals: false,
+            tree_shake: plan.tree_shake,
+            // Only a shared library is linked here, so only it needs the
+            // process-global backtrace tables.
+            codegen: CodegenOptions { emit_bt_tables: plan.cli.shared, ..options },
+        };
+        let emitted = unit::emit_module(unit, module, &object)
+            .map_err(|error| codegen_failed(&unit.sources, error))?;
+        if let Some((before, after)) = emitted.shaken {
+            self.report_tree_shake(before, after);
         }
+        let bytes = emitted
+            .artifact
+            .to_bytes()
+            .map_err(|error| format!("failed to encode module artifact: {error}"))?;
+        write_file(&plan.output, bytes)?;
         if plan.cli.shared {
-            link_shared_module(
-                plan,
-                &object,
-                &output,
-                &link.artifacts,
-                &link.native_libs,
-                &link.lib_dirs,
-            )
-            .unwrap_or_else(|error| fail(error));
+            link_shared_module(&self.link.request(plan, &output), &object)?;
             let _ = std::fs::remove_file(&object);
         }
-        return;
+        Ok(())
     }
 
-    profiler::begin_phase("codegen");
-    match plan.emit {
-        EmitKind::LlvmIr => {
-            let ir = LlvmIrGenerator::generate_ir(&codegen(options))
-                .unwrap_or_else(|error| fail_codegen(&error));
-            let ir = apply_llvm_target_metadata(ir, plan.target());
-            let written = if plan.output.as_os_str() == "-" {
-                std::io::Write::write_all(&mut std::io::stdout().lock(), ir.as_bytes())
-            } else {
-                std::fs::write(&plan.output, ir)
-            };
-            if let Err(error) = written {
-                fail(format_args!("failed to write {}: {error}", plan.output.display()));
-            }
-        }
-        EmitKind::Asm => {
-            LlvmIrGenerator::emit_file(&codegen(options), FileType::Assembly, &plan.output)
-                .unwrap_or_else(|error| fail_codegen(&error));
-        }
-        _ => {
-            let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("main");
-            let is_exe = plan.emit == EmitKind::Exe;
-            let object = match temp_dir {
-                Some(dir) => dir.join(format!("{stem}.{}", exe_object_extension(plan.target()))),
-                None => plan.output.clone(),
-            };
-            let elements = crate::build_graph::CodegenElements::from_program(&unit.program);
-            let store = loader.cache_store.as_ref().filter(|_| !plan.cli.no_cache);
-            let key = store.and_then(|_| root_cache_key(plan, loader, graph, &unit, input));
-            let cached = store.zip(key.as_ref()).and_then(|(store, key)| {
-                write_root_objects(&object, &cached_root_objects(store, key, is_exe)?)
-            });
-            let objects = if let Some(objects) = cached {
-                counts.cached += 1;
-                root_keys.extend(key.map(|key| key.hash_hex));
-                progress.on_finish(stem, &elements, true, std::time::Duration::ZERO);
-                objects
-            } else {
-                progress.on_start(stem, &elements);
-                let started = std::time::Instant::now();
-                let input = codegen(CodegenOptions { split: is_exe, ..options });
-                let objects = LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
-                    .unwrap_or_else(|error| {
-                        progress.on_fail(stem);
-                        fail_codegen(&error)
-                    });
-                progress.on_finish(stem, &elements, false, started.elapsed());
-                if let Some((store, key)) = store.zip(key)
-                    && cache_root_objects(store, &key, &objects, is_exe).is_ok()
-                {
-                    root_keys.push(key.hash_hex);
-                }
-                counts.compiled += 1;
-                objects
-            };
-            if is_exe {
-                exe_objects.extend(objects);
-            }
+    /// Prints `diagnostic`. A warning of a build that may be reused goes into
+    /// its record, so the reused build prints it again.
+    fn print(&self, unit: &Frontend, diagnostic: &Diagnostic) {
+        let text = diagnostic.render(&unit.sources);
+        match self.recording {
+            Some(recording) if !diagnostic.is_error() => recording.emit_diagnostic(text),
+            _ => eprintln!("{text}"),
         }
     }
-    profiler::end_phase("codegen");
+
+    fn report_tree_shake(&self, before: usize, after: usize) {
+        if self.plan.cli.verbose {
+            let pruned = before - after;
+            eprintln!("agc: tree-shaking eliminated {pruned} unused items ({before} -> {after})");
+        }
+    }
 }
 
-/// Runs the linked executable and exits with its status.
-fn run_output(plan: &CompilePlan) -> ! {
-    let finish = |code: i32| -> ! {
-        if plan.cli.output.is_none() {
-            let _ = std::fs::remove_file(&plan.output);
+/// Runs the linked executable and returns its exit status.
+fn run_output(plan: &CompilePlan) -> i32 {
+    let status = run_linked(plan);
+    if plan.cli.output.is_none() {
+        let _ = std::fs::remove_file(&plan.output);
+    }
+    status
+}
+
+fn run_linked(plan: &CompilePlan) -> i32 {
+    let mut command = match target::run_command(&plan.output, &plan.target) {
+        Ok(command) => command,
+        Err(error) => {
+            report(error);
+            return 1;
         }
-        std::process::exit(code)
     };
-    let mut command = target::run_command(&plan.output, plan.target()).unwrap_or_else(|error| {
-        report(error);
-        finish(1)
-    });
     command.args(&plan.cli.run_args);
     let sanitized = plan.sanitize.address || plan.sanitize.leak;
     let status = if sanitized {
@@ -938,10 +968,10 @@ fn run_output(plan: &CompilePlan) -> ! {
         command.status()
     };
     match status {
-        Ok(status) => finish(status.code().unwrap_or(1)),
+        Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             report(format_args!("failed to execute {}: {error}", plan.output.display()));
-            finish(1)
+            1
         }
     }
 }

@@ -5,9 +5,10 @@
 //! `agc check` report the same errors. It never prints a diagnostic or exits.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::attributes::collect_program_link_libraries;
-use crate::diagnostics::{Diagnostic, Severity, messages as msg};
+use crate::diagnostics::{Diagnostic, DiagnosticCode, Severity, messages as msg};
 use crate::module_artifact::{
     ModuleArtifact, ModuleCodeArtifacts, TraitDefaults, hash_source_text, published_templates,
 };
@@ -25,11 +26,12 @@ use crate::semantic::{
     typeck::{self, TypeChecker},
     unsafety::{self, Unsafety},
 };
+use crate::source_map::SourceMap;
 use crate::symbol_table::CompilerSymbolTable;
+use crate::target::TargetSpec;
 use crate::template_facts::{self, TemplateFacts};
 use crate::types::{Type, TypeContext, field_offsets, parse_struct_attributes, struct_layout};
 use crate::{cfg, lexer, parser, profiler};
-use inkwell::targets::TargetMachine;
 use rustc_hash::FxHashMap;
 
 /// What the caller decides about one compilation unit. The loader carries the
@@ -124,7 +126,9 @@ fn placements(
 /// the failing one produced, and [`Frontend::has_errors`] is true.
 pub struct Frontend {
     pub program: ast::Program,
-    /// The source registry id of the unit's own file.
+    /// The unit's source files, which its spans point into.
+    pub sources: Arc<SourceMap>,
+    /// The id of the unit's own file in `sources`.
     pub file: u32,
     pub imported_modules: Vec<ModuleArtifact>,
     pub imported_templates: ImportedTemplates,
@@ -164,7 +168,7 @@ impl Frontend {
     /// `shares_globals` keeps inlined globals as they are.
     pub fn export_own_items(&mut self, shares_globals: bool) {
         for item in &mut self.program.items {
-            let visibility = if lexer::belongs_to(item.span.file, self.file) {
+            let visibility = if self.sources.belongs_to(item.span.file, self.file) {
                 ast::Visibility::Public
             } else if shares_globals && matches!(item.kind, ast::ItemKind::GlobalVariable(_)) {
                 continue;
@@ -188,7 +192,7 @@ impl Frontend {
         &mut self,
         (name, module_path): (String, String),
         (source_path, source): (&Path, &str),
-        target: Option<&str>,
+        target: &TargetSpec,
         code: ModuleCodeArtifacts,
         native_libs: Vec<String>,
     ) -> ModuleArtifact {
@@ -198,11 +202,12 @@ impl Frontend {
             source_path.display().to_string(),
             source,
             &self.program,
-            target.map_or_else(host_triple, str::to_string),
+            target.triple().to_string(),
             code,
             std::mem::take(&mut self.module_dependencies),
             std::mem::take(&mut self.transitive_module_deps),
             native_libs,
+            &self.sources,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
         artifact.generic_templates = std::mem::take(&mut self.template_spans)
@@ -211,7 +216,7 @@ impl Frontend {
                 if span.file == self.file {
                     source[span.start..span.end].to_string()
                 } else {
-                    lexer::slice_span(span).expect("published derived template is registered")
+                    self.sources.slice(span).expect("published derived template is registered")
                 }
             })
             .collect();
@@ -221,10 +226,6 @@ impl Frontend {
         artifact.record_view_flows(std::mem::take(&mut self.view_flows));
         artifact
     }
-}
-
-pub(crate) fn host_triple() -> String {
-    TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
 }
 
 /// A phase that reports errors ends the analysis: later phases assume its
@@ -243,7 +244,8 @@ pub fn analyze(
     options: &FrontendOptions,
 ) -> Frontend {
     // Imported modules register their own files.
-    let file = lexer::register_source(&input.display().to_string(), source);
+    let sources = Arc::new(SourceMap::new());
+    let file = sources.register(&input.display().to_string(), source);
     profiler::begin_phase("parse");
     let (program, syntax_errors) = match crate::parser::parse_source(source, file) {
         Ok(program) => (program, Vec::new()),
@@ -254,9 +256,10 @@ pub fn analyze(
     let mut unit = Frontend {
         program,
         file,
+        sources: sources.clone(),
         imported_modules: Vec::new(),
         imported_templates: ImportedTemplates::default(),
-        checker: TypeChecker::new(),
+        checker: TypeChecker::new().with_sources(sources),
         module_dependencies: Vec::new(),
         transitive_module_deps: Vec::new(),
         source_files: Vec::new(),
@@ -341,8 +344,9 @@ impl Facts {
 
 impl Frontend {
     fn run(&mut self, input: &Path, loader: &ModuleLoader, options: &FrontendOptions) -> Phase {
-        self.lower_imports(input, loader, options)?;
-        let cfg_set = self.configure(loader)?;
+        let cfg_set = cfg::CfgSet::of_build(&loader.build);
+        self.configure(&cfg_set)?;
+        self.lower_imports(input, loader, &cfg_set, options)?;
         let mut declaration_errors = semantic::methods::hidden_params(&self.program);
         if options.tooling.is_none() && !declaration_errors.is_empty() {
             return Err(declaration_errors);
@@ -350,10 +354,12 @@ impl Frontend {
         semantic::trait_defaults::materialize_trait_defaults(
             &mut self.program,
             &self.imported_modules,
+            &self.sources,
         );
         self.link_libs = collect_program_link_libraries(&self.program)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.expand_macros()?;
+        cfg::assert_configured(&self.program.items);
         self.select_tests(options);
         if options.entry_import {
             declaration_errors.extend(typeck::check_main(&self.program, &self.imported_modules));
@@ -361,19 +367,21 @@ impl Frontend {
                 return Err(declaration_errors);
             }
         }
-        semantic::kernels::lower(&mut self.program)
-            .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
+        semantic::kernels::lower(&mut self.program, &self.sources).map_err(|error| {
+            vec![Diagnostic::error(error.span, error.message).with_code(error.code)]
+        })?;
 
-        let pointer_size =
-            if crate::codegen::abi::target_is_wasm(loader.target.as_deref()) { 4 } else { 8 };
+        let layout = loader.build.target.layout;
         let const_generics = semantic::const_generics::lower(
             &mut self.program,
             &self.imported_modules,
-            pointer_size,
+            layout,
+            &self.sources,
             self.file,
-            &cfg_set,
         )
-        .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
+        .map_err(|error| {
+            vec![Diagnostic::error(error.span, error.message).with_code(error.code)]
+        })?;
         // A module carries its public templates; one that needs a private
         // template would fail in every importer.
         if options.module {
@@ -381,7 +389,7 @@ impl Frontend {
                 const_generics
                     .private_uses
                     .into_iter()
-                    .map(|error| Diagnostic::error(error.span, error.message))
+                    .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
                     .collect(),
             )?;
         }
@@ -395,11 +403,13 @@ impl Frontend {
                 .chain(result.err().unwrap_or_default())
                 .collect::<Vec<_>>(),
         };
-        let mut checker = TypeChecker::new().with_imported_modules(&self.imported_modules);
+        let mut checker = TypeChecker::new()
+            .with_sources(self.sources.clone())
+            .with_imported_modules(&self.imported_modules);
         checker.const_obligations = const_generics.obligations;
         checker.const_conditions = const_generics.conditions;
         checker.const_safe_type_args = const_generics.safe_type_args;
-        checker.target_triple = loader.target.clone().unwrap_or_default();
+        checker.target = loader.build.target.clone();
         let checked = self.check_types(&mut checker, options);
         if !name_errors.is_empty() {
             let overlaps = |error: &Diagnostic| {
@@ -423,22 +433,28 @@ impl Frontend {
         ensure_none(semantic::const_generics::fold_comptime(
             &mut self.program,
             &self.imported_modules,
-            pointer_size,
+            layout,
+            &self.sources,
             &mut const_reads,
         ))?;
         self.audit_types()?;
-        ensure_none(semantic::constant_division::check_program(&self.program))?;
+        ensure_none(semantic::constant_division::check_program(&self.program, &self.sources))?;
         self.check_sanitizers(&cfg_set, options);
         self.check_safety(&checker, options.module)?;
 
-        let warnings =
-            semantic::linter::lint_with_const_reads(&self.program, &options.warnings, &const_reads);
+        let warnings = semantic::linter::lint_with_const_reads(
+            &self.program,
+            &self.sources,
+            &options.warnings,
+            &const_reads,
+        );
         self.diagnostics.extend(warnings.into_iter().map(|warning| {
-            if options.warnings.warnings_as_errors {
+            let diagnostic = if options.warnings.warnings_as_errors {
                 Diagnostic::error(warning.span, warning.message)
             } else {
                 Diagnostic::warning(warning.span, warning.message)
-            }
+            };
+            diagnostic.with_code(warning.code)
         }));
         if options.warnings.unsafe_operations {
             self.report_unsafety(&options.warnings);
@@ -467,7 +483,11 @@ impl Frontend {
                 Diagnostic::warning(warning.span, warning.message)
             };
             let note = msg::note_unsafe_scope(&warning.function);
-            self.diagnostics.push(diagnostic.with_note(Some(warning.scope), Some(note)));
+            self.diagnostics.push(
+                diagnostic
+                    .with_code(DiagnosticCode::UnsafeOperation)
+                    .with_note(Some(warning.scope), Some(note)),
+            );
         }
     }
 
@@ -475,6 +495,7 @@ impl Frontend {
         &mut self,
         input: &Path,
         loader: &ModuleLoader,
+        cfg_set: &cfg::CfgSet,
         options: &FrontendOptions,
     ) -> Phase {
         let has_tests = options.tooling.is_some()
@@ -502,7 +523,7 @@ impl Frontend {
             );
         }
         profiler::begin_phase("import lowering");
-        let lowering = parser::FileImportResolverHook::new(loader)
+        let lowering = parser::FileImportResolverHook::new(loader, &self.sources, cfg_set)
             .with_entry_import(options.entry_import)
             .with_recovery(options.tooling.is_some())
             .lower_program_imports(&mut self.program, input.parent(), Some(input))?;
@@ -515,41 +536,37 @@ impl Frontend {
         match self
             .imported_modules
             .iter()
-            .find_map(|module| artifact_compatibility_error(module, loader.target.as_deref()))
+            .find_map(|module| artifact_compatibility_error(module, loader))
         {
             Some(error) => Err(vec![Diagnostic::unlocated(error)]),
             None => Ok(()),
         }
     }
 
-    /// Expands top-level `if (@cfg(...))` blocks, then folds `@cfg(...)` and
-    /// prunes dead branches, before any symbol registration or checking sees
-    /// them.
-    fn configure(&mut self, loader: &ModuleLoader) -> Phase<cfg::CfgSet> {
+    /// Configures the unit's own file before its imports are found; import
+    /// lowering configures each file it reads (see `cfg::configure_file`).
+    fn configure(&mut self, cfg_set: &cfg::CfgSet) -> Phase {
         profiler::begin_phase("cfg");
-        let mut cfg_set = cfg::CfgSet::parse(&loader.cfg_flags);
-        cfg::add_derived_cfgs(&mut cfg_set, loader.opt_level.as_deref(), loader.target.as_deref());
-        let errors = cfg::expand_cfg_blocks(&mut self.program, &cfg_set);
+        let errors = cfg::configure_file(&mut self.program, cfg_set, &self.sources);
+        profiler::end_phase("cfg");
         ensure_none(
             errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
-        )?;
-        semantic::cfg_hook::fold_and_prune(&mut self.program, &cfg_set);
-        profiler::end_phase("cfg");
-        Ok(cfg_set)
+        )
     }
 
     fn expand_macros(&mut self) -> Phase {
         profiler::begin_phase("serialize");
-        semantic::serialize::synthesize_serialization_for_program(&mut self.program);
-        let display_errors = semantic::enum_display::synthesize(&mut self.program);
+        semantic::serialize::synthesize_serialization_for_program(&mut self.program, &self.sources);
+        let display_errors = semantic::enum_display::synthesize(&mut self.program, &self.sources);
         profiler::end_phase("serialize");
         profiler::begin_phase("macro expansion");
-        let errors = semantic::macro_expand::expand_macros_in_program(&mut self.program);
+        let errors =
+            semantic::macro_expand::expand_macros_in_program(&mut self.program, &self.sources);
         profiler::end_phase("macro expansion");
         ensure_none(
             errors
                 .into_iter()
-                .map(|error| Diagnostic::error(error.span, error.message))
+                .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
                 .chain(display_errors)
                 .collect(),
         )
@@ -580,7 +597,7 @@ impl Frontend {
         self.program.items.retain(|item| {
             !matches!(&item.kind, ast::ItemKind::Function(function) if function.name.name == "main")
         });
-        let file = lexer::register_derived_source(self.file, "<test_harness>", &harness);
+        let file = self.sources.register_derived(self.file, "<test_harness>", &harness);
         // The harness is written above, so it parses.
         if let Ok(program) = crate::parser::parse_source(&harness, file) {
             self.program.items.extend(program.items);
@@ -589,12 +606,15 @@ impl Frontend {
 
     fn resolve_names(&mut self) -> Phase {
         profiler::begin_phase("semantic");
-        let mut analyzer = Analyzer::new();
+        let mut analyzer = Analyzer::new(self.sources.clone());
         analyzer.inject_imported_modules(&self.imported_modules);
         let errors = analyzer.analyze_program(&self.program);
         profiler::end_phase("semantic");
         ensure_none(
-            errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
+            errors
+                .into_iter()
+                .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
+                .collect(),
         )
     }
 
@@ -615,10 +635,11 @@ impl Frontend {
         if options.module {
             // Later phases append generic instances and lambdas, which the
             // source does not declare.
-            let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
+            let templates: Vec<&ast::Item> =
+                published_templates(&self.sources, program, self.file).collect();
             self.template_spans = templates.iter().map(|item| item.span).collect();
             let (defaults, foreign) =
-                TraitDefaults::collect(&templates, program, &self.imported_modules);
+                TraitDefaults::collect(&self.sources, &templates, program, &self.imported_modules);
             self.trait_defaults = defaults;
             self.template_facts = template_facts::collect(&templates, &foreign, checker, &rewrites);
         }
@@ -637,7 +658,10 @@ impl Frontend {
         // Request bodies were cloned before these rewrites.
         semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, program);
         ensure_none(
-            errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
+            errors
+                .into_iter()
+                .map(|error| Diagnostic::error(error.span, error.message).with_code(error.code))
+                .collect(),
         )?;
         profiler::end_phase("type check");
 
@@ -650,6 +674,7 @@ impl Frontend {
                 &program.items,
                 &self.imported_modules,
                 checker.resolved_callables(),
+                &self.sources,
                 self.file,
             );
         }
@@ -692,7 +717,7 @@ impl Frontend {
         }
         if mode == "spans" {
             for error in &errors {
-                eprintln!("{}", error.render());
+                eprintln!("{}", error.render(&self.sources));
             }
         }
         Ok(())
@@ -768,6 +793,7 @@ impl Frontend {
                 .into_iter()
                 .map(|error| {
                     Diagnostic::error(error.span, error.message)
+                        .with_code(error.code)
                         .with_note(error.note_span, error.note_message)
                 })
                 .collect(),
@@ -780,9 +806,9 @@ impl Frontend {
 /// Why a precompiled module cannot be used in this build.
 pub(crate) fn artifact_compatibility_error(
     module: &ModuleArtifact,
-    target: Option<&str>,
+    loader: &ModuleLoader,
 ) -> Option<String> {
-    let expected_target = target.map_or_else(host_triple, str::to_string);
+    let expected_target = loader.build.target.triple();
 
     if module.target_triple != "unknown" && module.target_triple != expected_target {
         return Some(format!(
@@ -806,10 +832,10 @@ pub(crate) fn artifact_compatibility_error(
     // config-timestamp check in ensure_submodule_built.
     if module.compiler_version != "foreign" {
         for candidate in module.source_candidate_paths() {
-            if !crate::build_record::is_file(&candidate) {
+            if !loader.vfs.is_file(&candidate) {
                 continue;
             }
-            let Ok(source_text) = crate::build_record::read_to_string(&candidate) else {
+            let Ok(source_text) = loader.vfs.read_to_string(&candidate) else {
                 continue;
             };
             let current_hash = hash_source_text(&source_text);
@@ -830,4 +856,120 @@ pub(crate) fn artifact_compatibility_error(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that uses each pass that generates ids: macro expansion,
+    /// `@dbg` bindings, tuple patterns and the std imports they pull in.
+    const PROGRAM: &str = "macro twice(x) { return x + x; }\n\
+         i64 total(Optional<[i64, i64]> value) {\n\
+         return match value {\n\
+         Some([a, b]) : a + b,\n\
+         None : 0,\n\
+         };\n\
+         }\n\
+         i64 run() {\n\
+         i64 n = @twice(3);\n\
+         i64 m = @twice(n);\n\
+         i64 shown = @dbg(m);\n\
+         [i64, i64] pair = [n, m];\n\
+         return total(Some(pair)) + shown;\n\
+         }\n";
+
+    #[test]
+    fn a_unit_analyzed_twice_in_one_process_is_the_same_program() {
+        let first = parser::parse_source(PROGRAM, 0).expect("the program parses");
+        let second = parser::parse_source(PROGRAM, 0).expect("the program parses");
+        assert_eq!(format!("{first:?}"), format!("{second:?}"), "--emit=ast differs");
+
+        let dir = std::env::temp_dir().join(format!("agc-repeat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("main.ag");
+        std::fs::write(&input, PROGRAM).unwrap();
+        let mut loader = ModuleLoader::new();
+        // The repository root holds `std`.
+        loader.add_search_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+        let options = FrontendOptions {
+            entry_import: false,
+            module: false,
+            test_harness: false,
+            warnings: WarningConfig::default(),
+            tooling: None,
+        };
+        let analyzed = || {
+            let unit = analyze(&input, PROGRAM, &loader, &options);
+            let errors: Vec<_> =
+                unit.diagnostics.iter().map(|error| error.render(&unit.sources)).collect();
+            assert!(!unit.has_errors(), "{errors:?}");
+            format!("{:?}", unit.program)
+        };
+        let (first, second) = (analyzed(), analyzed());
+        std::fs::remove_dir_all(&dir).unwrap();
+        for generated in ["__silver_dbg_1", ".agc.match_tuple.1.0"] {
+            assert!(first.contains(generated), "the program has no {generated}");
+        }
+        assert!(first == second, "the second analysis of the unit differs from the first");
+    }
+
+    #[test]
+    fn a_malformed_cfg_in_an_import_keeps_the_file_for_an_editor() {
+        let dir = std::env::temp_dir().join(format!("agc-import-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let imported = dir.join("bad.ag");
+        std::fs::write(
+            &imported,
+            "if (1) {\n    i64 gated() { return 1; }\n}\ni64 kept() { return 2; }\n",
+        )
+        .unwrap();
+        let input = dir.join("main.ag");
+        let program = "import bad;\ni64 run() { return kept(); }\n";
+        let analyzed = |tooling| {
+            let options = FrontendOptions {
+                entry_import: false,
+                module: false,
+                test_harness: false,
+                warnings: WarningConfig::default(),
+                tooling,
+            };
+            analyze(&input, program, &ModuleLoader::new(), &options)
+        };
+        let message = crate::diagnostics::messages::TOP_LEVEL_IF_CONDITION;
+        for tooling in [None, Some(Tooling::Diagnostics)] {
+            let unit = analyzed(tooling);
+            assert!(unit.diagnostics.iter().any(|error| error.message == message), "{tooling:?}");
+        }
+        // An editor still learns which files the analysis read, so fixing the
+        // import analyzes the importer again.
+        let unit = analyzed(Some(Tooling::Diagnostics));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(unit.source_files.contains(&imported), "{:?}", unit.source_files);
+    }
+
+    #[test]
+    fn a_cfg_passed_to_a_user_macro_folds_where_it_is_written() {
+        let program = "macro id(v) { return v; }\n\
+             bool on() { return @id(@cfg(debug)); }\n\
+             i64 line() { return @id(@line()); }\n";
+        let dir = std::env::temp_dir().join(format!("agc-macro-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("main.ag");
+        let options = FrontendOptions {
+            entry_import: false,
+            module: false,
+            test_harness: false,
+            warnings: WarningConfig::default(),
+            tooling: None,
+        };
+        let unit = analyze(&input, program, &ModuleLoader::new(), &options);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let errors: Vec<_> =
+            unit.diagnostics.iter().map(|error| error.render(&unit.sources)).collect();
+        assert!(!unit.has_errors(), "{errors:?}");
+        let text = format!("{:?}", unit.program);
+        assert!(!text.contains("name: \"cfg\""), "an unfolded @cfg is left: {text}");
+    }
 }

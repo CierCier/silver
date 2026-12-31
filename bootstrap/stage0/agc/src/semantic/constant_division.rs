@@ -12,9 +12,11 @@ use crate::parser::ast::{self, BinaryOperator as Op, ExpressionKind as E, Statem
 use crate::parser::visit::{Visit, walk_expression, walk_function, walk_local};
 use crate::semantic::const_generics::flow::pattern_names;
 use crate::semantic::typeck::TypeChecker;
+use crate::source_map::SourceMap;
 
-pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
+pub fn check_program(program: &ast::Program, sources: &SourceMap) -> Vec<Diagnostic> {
     let mut finder = Finder {
+        sources,
         constants: ProgramConsts::new(program),
         locals: Vec::new(),
         reachable: true,
@@ -25,6 +27,7 @@ pub fn check_program(program: &ast::Program) -> Vec<Diagnostic> {
 }
 
 struct Finder<'a> {
+    sources: &'a SourceMap,
     constants: ProgramConsts<'a>,
     reachable: bool,
     /// The locals in scope, innermost last, each with its value if it is a
@@ -51,7 +54,11 @@ impl<'a> Finder<'a> {
     /// const generic: the body is written for every argument, so a division
     /// that fails for one of them is left to the run-time check.
     fn value(&mut self, expr: &ast::Expression, shape: ConstIntShape) -> Option<i128> {
-        if names_const_argument(expr) { None } else { fold_const_int(self, expr, shape) }
+        if names_const_argument(self.sources, expr) {
+            None
+        } else {
+            fold_const_int(self, expr, shape)
+        }
     }
 
     fn condition(&mut self, expr: &ast::Expression) -> Option<bool> {
@@ -219,7 +226,7 @@ impl<'a> Finder<'a> {
         let reversed = if shape.unsigned { start as u128 > end as u128 } else { start > end };
         if reversed {
             let source = |bound: &ast::Expression, value: i128| {
-                crate::lexer::slice_span(bound.span).unwrap_or_else(|| value.to_string())
+                self.sources.slice(bound.span).unwrap_or_else(|| value.to_string())
             };
             let message = msg::reversed_range(
                 &source(left, start),
@@ -232,11 +239,12 @@ impl<'a> Finder<'a> {
 }
 
 /// Whether `expr` holds a number that replaced the name of a const parameter.
-fn names_const_argument(expr: &ast::Expression) -> bool {
+fn names_const_argument(sources: &SourceMap, expr: &ast::Expression) -> bool {
     let mut found = matches!(expr.kind.as_ref(), E::Literal(ast::Literal::Integer(_)))
-        && crate::lexer::slice_span(expr.span)
+        && sources
+            .slice(expr.span)
             .is_some_and(|text| text.starts_with(|c: char| c.is_alphabetic() || c == '_'));
-    expr.for_each_child(&mut |child| found |= names_const_argument(child));
+    expr.for_each_child(&mut |child| found |= names_const_argument(sources, child));
     found
 }
 

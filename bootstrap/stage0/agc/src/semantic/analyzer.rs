@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::diagnostics::messages as msg;
+use crate::diagnostics::{DiagnosticCode, messages as msg};
 use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
@@ -8,12 +8,13 @@ use crate::parser::visit::{Visit, walk_block, walk_expression, walk_item, walk_t
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticError {
+    pub code: Option<DiagnosticCode>,
     pub message: String,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SymbolKind {
+pub(crate) enum SymbolKind {
     Struct,
     Enum,
     Trait,
@@ -24,6 +25,7 @@ enum SymbolKind {
 }
 
 pub struct Analyzer {
+    sources: std::sync::Arc<crate::source_map::SourceMap>,
     errors: Vec<SemanticError>,
     symbols: HashMap<String, SymbolKind>,
     private_names: HashMap<String, u32>,
@@ -35,15 +37,11 @@ pub struct Analyzer {
     imported_traits: HashSet<String>,
 }
 
-impl Default for Analyzer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Analyzer {
-    pub fn new() -> Self {
+    /// An analyzer of a program whose files `sources` holds.
+    pub fn new(sources: std::sync::Arc<crate::source_map::SourceMap>) -> Self {
         Self {
+            sources,
             errors: Vec::new(),
             symbols: HashMap::default(),
             private_names: HashMap::default(),
@@ -91,7 +89,8 @@ impl Analyzer {
         for attr in attributes {
             if !crate::attributes::is_known_attribute(&attr.name.name) {
                 self.errors.push(SemanticError {
-                    message: format!("unknown attribute '#[{}]'", attr.name.name),
+                    code: None,
+                    message: msg::unknown_attribute(&attr.name.name),
                     span: attr.span,
                 });
             }
@@ -100,7 +99,7 @@ impl Analyzer {
 
     fn check_visibility(&mut self, name: &ast::Identifier) {
         if let Some(&file) = self.private_names.get(&name.name)
-            && crate::lexer::outside_file(file, name.span.file)
+            && self.sources.outside_file(file, name.span.file)
         {
             let kind = match self.has_symbol(&name.name) {
                 Some(SymbolKind::GlobalVariable | SymbolKind::ExternVariable) => "global",
@@ -108,6 +107,7 @@ impl Analyzer {
                 _ => "type",
             };
             self.errors.push(SemanticError {
+                code: None,
                 message: msg::private_item(kind, &name.name),
                 span: name.span,
             });
@@ -168,6 +168,7 @@ impl Analyzer {
         // `Ptr<T>` always means `T*`, so a declaration would never be used.
         if ident.name == "Ptr" {
             self.errors.push(SemanticError {
+                code: None,
                 message: msg::PTR_IS_BUILT_IN.to_string(),
                 span: ident.span,
             });
@@ -177,17 +178,9 @@ impl Analyzer {
             if matches!(existing, SymbolKind::Function) && matches!(kind, SymbolKind::Function) {
                 return;
             }
-            let kind = match existing {
-                SymbolKind::Struct => "struct",
-                SymbolKind::Enum => "enum",
-                SymbolKind::Trait => "trait",
-                SymbolKind::Function => "function",
-                SymbolKind::GlobalVariable => "global variable",
-                SymbolKind::ExternVariable => "extern variable",
-                SymbolKind::TypeAlias => "type alias",
-            };
             self.errors.push(SemanticError {
-                message: format!("duplicate {kind} '{}'", ident.name),
+                code: None,
+                message: msg::duplicate_declaration(*existing, &ident.name),
                 span: ident.span,
             });
             return;
@@ -233,7 +226,8 @@ impl Analyzer {
             if self.has_symbol(name).is_none() {
                 let suggestion = self.trait_suggestion(name);
                 self.errors.push(SemanticError {
-                    message: msg::unknown_trait(name, &suggestion),
+                    message: msg::unknown_trait(name, suggestion.as_deref()),
+                    code: Some(DiagnosticCode::UnknownName { name: name.clone(), suggestion }),
                     span: trait_ref.span,
                 });
             }
@@ -247,6 +241,7 @@ impl Analyzer {
                     && !func.parameters.is_empty()
                 {
                     self.errors.push(SemanticError {
+                        code: None,
                         message: msg::INHERENT_DROP_NOT_TRAIT_IMPL.to_string(),
                         span: func.name.span,
                     });
@@ -282,12 +277,13 @@ impl Analyzer {
             return;
         }
         let written =
-            crate::lexer::slice_span(impl_item.self_type.span).unwrap_or_else(|| "Box<T>".into());
+            self.sources.slice(impl_item.self_type.span).unwrap_or_else(|| "Box<T>".into());
         let names: Vec<&str> = undeclared.iter().map(|name| name.name.as_str()).collect();
         for name in &undeclared {
             self.errors.push(SemanticError {
                 message: msg::undeclared_impl_parameter(&name.name, &names, &written),
                 span: name.span,
+                code: None,
             });
         }
         // Read as parameters from here on, so that each is reported once.
@@ -374,12 +370,18 @@ impl Analyzer {
             {
                 continue;
             }
-            let message = match self.has_symbol(name) {
+            let (message, code) = match self.has_symbol(name) {
                 Some(SymbolKind::Trait) => continue,
-                Some(_) => msg::not_a_trait(name),
-                None => msg::unknown_trait(name, &self.trait_suggestion(name)),
+                Some(_) => (msg::not_a_trait(name), None),
+                None => {
+                    let suggestion = self.trait_suggestion(name);
+                    (
+                        msg::unknown_trait(name, suggestion.as_deref()),
+                        Some(DiagnosticCode::UnknownName { name: name.clone(), suggestion }),
+                    )
+                }
             };
-            self.errors.push(SemanticError { message, span: last.span });
+            self.errors.push(SemanticError { code, message, span: last.span });
         }
     }
 
@@ -422,7 +424,11 @@ impl Analyzer {
 
     fn bind_var(&mut self, ident: &ast::Identifier, span: Span) {
         if self.scopes.last_mut().is_some_and(|scope| !scope.insert(ident.name.clone())) {
-            self.errors.push(SemanticError { message: msg::duplicate_variable(&ident.name), span });
+            self.errors.push(SemanticError {
+                code: None,
+                message: msg::duplicate_variable(&ident.name),
+                span,
+            });
         }
     }
 
@@ -477,7 +483,8 @@ impl Analyzer {
 
         let suggestion = self.identifier_suggestion(&ident.name);
         self.errors.push(SemanticError {
-            message: msg::unknown_identifier(&ident.name, &suggestion),
+            message: msg::unknown_identifier(&ident.name, suggestion.as_deref()),
+            code: Some(DiagnosticCode::UnknownName { name: ident.name.clone(), suggestion }),
             span: ident.span,
         });
     }
@@ -495,7 +502,8 @@ impl Analyzer {
             }
             let suggestion = self.identifier_suggestion(&name);
             self.errors.push(SemanticError {
-                message: msg::unknown_identifier(&name, &suggestion),
+                message: msg::unknown_identifier(&name, suggestion.as_deref()),
+                code: Some(DiagnosticCode::UnknownName { name: name.clone(), suggestion }),
                 span: expr.span,
             });
         }
@@ -512,7 +520,7 @@ impl Analyzer {
         }
     }
 
-    fn trait_suggestion(&self, name: &str) -> String {
+    fn trait_suggestion(&self, name: &str) -> Option<String> {
         let candidates: Vec<&str> = self
             .symbols
             .iter()
@@ -520,10 +528,10 @@ impl Analyzer {
             .map(|(s, _)| s.as_str())
             .chain(self.imported_traits.iter().map(|s| s.as_str()))
             .collect();
-        crate::diagnostics::suggestion_suffix(name, candidates)
+        crate::diagnostics::find_best_match(name, candidates)
     }
 
-    fn type_suggestion(&self, name: &str) -> String {
+    fn type_suggestion(&self, name: &str) -> Option<String> {
         let candidates: Vec<&str> = self
             .symbols
             .iter()
@@ -543,17 +551,17 @@ impl Analyzer {
                 "bool", "str", "char", "void",
             ])
             .collect();
-        crate::diagnostics::suggestion_suffix(name, candidates)
+        crate::diagnostics::find_best_match(name, candidates)
     }
 
-    fn identifier_suggestion(&self, name: &str) -> String {
+    fn identifier_suggestion(&self, name: &str) -> Option<String> {
         let candidates: Vec<&str> = self
             .symbols
             .keys()
             .map(|s| s.as_str())
             .chain(self.imported_symbols.keys().map(|s| s.as_str()))
             .collect();
-        crate::diagnostics::suggestion_suffix(name, candidates)
+        crate::diagnostics::find_best_match(name, candidates)
     }
 }
 
@@ -566,10 +574,8 @@ impl<'ast> Visit<'ast> for Analyzer {
                 for field in &struct_item.fields {
                     if !seen.insert(field.name.name.as_str()) {
                         self.errors.push(SemanticError {
-                            message: format!(
-                                "duplicate field '{}' in struct '{}'",
-                                field.name.name, struct_item.name.name
-                            ),
+                            code: None,
+                            message: msg::duplicate_field(&field.name.name, &struct_item.name.name),
                             span: field.name.span,
                         });
                     }
@@ -584,9 +590,10 @@ impl<'ast> Visit<'ast> for Analyzer {
                 for variant in &enum_item.variants {
                     if !seen.insert(variant.name.name.as_str()) {
                         self.errors.push(SemanticError {
-                            message: format!(
-                                "duplicate variant '{}' in enum '{}'",
-                                variant.name.name, enum_item.name.name
+                            code: None,
+                            message: msg::duplicate_variant(
+                                &variant.name.name,
+                                &enum_item.name.name,
                             ),
                             span: variant.name.span,
                         });
@@ -650,17 +657,20 @@ impl<'ast> Visit<'ast> for Analyzer {
                     if name.name == "Ptr" {
                         match named.generics.as_deref() {
                             None => self.errors.push(SemanticError {
+                                code: None,
                                 message: msg::PTR_NEEDS_TYPE_ARG.to_string(),
                                 span: ty.span,
                             }),
                             Some([arg]) if matches!(*arg.kind, ast::TypeKind::Value(_)) => {
                                 self.errors.push(SemanticError {
+                                    code: None,
                                     message: msg::const_generics::TYPE.to_string(),
                                     span: arg.span,
                                 });
                             }
                             Some([arg]) => PrivateTypes(self).ty(arg),
                             Some(args) => self.errors.push(SemanticError {
+                                code: None,
                                 message: msg::ptr_arity(args.len()),
                                 span: ty.span,
                             }),
@@ -685,7 +695,8 @@ impl<'ast> Visit<'ast> for Analyzer {
         {
             let suggestion = self.type_suggestion(&name.name);
             self.errors.push(SemanticError {
-                message: msg::unknown_type(&name.name, &suggestion),
+                message: msg::unknown_type(&name.name, suggestion.as_deref()),
+                code: Some(DiagnosticCode::UnknownName { name: name.name.clone(), suggestion }),
                 span: name.span,
             });
         }

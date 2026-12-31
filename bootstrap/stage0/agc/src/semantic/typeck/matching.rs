@@ -16,6 +16,15 @@ enum Scrutinee {
 }
 
 impl TypeChecker {
+    fn missing_arms(owner: &str, missing: &[&str], span: Span) -> TypeError {
+        let message = msg::non_exhaustive_match(owner, missing);
+        let code = DiagnosticCode::NonExhaustiveMatch {
+            owner: owner.into(),
+            missing: missing.iter().map(|name| (*name).into()).collect(),
+        };
+        TypeError { message, span, code: Some(code) }
+    }
+
     pub(super) fn check_match(
         &mut self,
         expr: &ast::Expression,
@@ -90,7 +99,12 @@ impl TypeChecker {
                             );
                         } else {
                             let suggestion = self.type_suggestion(&path[0]);
-                            self.error(msg::unknown_enum_type(&path[0], &suggestion), expr.span);
+                            self.unknown_name(
+                                msg::unknown_enum_type(&path[0], suggestion.as_deref()),
+                                expr.span,
+                                &path[0],
+                                suggestion,
+                            );
                         }
                         return self.check_unmatched_arms(arms);
                     }
@@ -125,8 +139,7 @@ impl TypeChecker {
                     .collect();
                 if !missing.is_empty() {
                     missing.sort_unstable();
-                    let message = msg::non_exhaustive_match(name, &missing);
-                    self.error(message, expr.span);
+                    self.errors.push(Self::missing_arms(name, &missing, expr.span));
                 }
             }
             Scrutinee::Tuple if self.type_has_drop_impl(&scrutinee_ty.to_ast()) => {
@@ -153,7 +166,7 @@ impl TypeChecker {
                     .map(|(_, name)| name)
                     .collect();
                 if !missing.is_empty() {
-                    self.error(msg::non_exhaustive_match("bool", &missing), expr.span);
+                    self.errors.push(Self::missing_arms("bool", &missing, expr.span));
                 }
             }
             Scrutinee::Value(_) | Scrutinee::Tuple if !catches_all && string_pattern.is_none() => {
