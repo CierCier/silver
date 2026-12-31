@@ -1,5 +1,6 @@
 // safety: run-pass
 enum Tag { First = -2; Last = 8; }
+enum Call { Low = 1; Restart = 128; }
 T zero<T>() { return T(0); }
 i32 main() {
     u8 small = u8(200);
@@ -25,5 +26,7 @@ i32 main() {
     let checked = u8(number);
     i64 inferred = number;
     if (checked.unwrap() != 200 || inferred != 200) { return 12; }
+    Call call = Call.Restart;
+    if (i64(call) != 128 || i32(Call.Restart) != 128) { return 13; }
     return 0;
 }
