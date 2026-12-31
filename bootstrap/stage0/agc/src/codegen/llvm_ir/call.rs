@@ -343,21 +343,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let llvm_name = match explicit_generics {
             Some(generics) if !generics.is_empty() => {
                 let type_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
-                let arg_keys = type_args
-                    .iter()
-                    .map(|ty| crate::mangling::sanitize_type_key(&ty.canonical_key()))
-                    .collect::<Vec<_>>();
-                let base_prefix = format!("{fn_name}__{}_{}__", arg_keys.len(), arg_keys.join("_"));
-                let param_prefix = format!("{base_prefix}{}_", arguments.len());
+                let prefix =
+                    crate::mangling::generic_instance_prefix(&fn_name, &type_args, arguments.len());
                 let mangled = self
                     .function_name_to_symbol
                     .keys()
-                    .filter(|name| name.starts_with(&param_prefix))
+                    .filter(|name| name.starts_with(&prefix))
                     .min_by_key(|name| name.len())
                     .cloned()
-                    .unwrap_or_else(|| {
-                        crate::semantic::monomorph::mangle_name(&fn_name, &type_args)
-                    });
+                    .unwrap_or_else(|| crate::mangling::type_instance(&fn_name, &type_args));
                 self.linked_symbol(mangled)
             }
             Some(_) => self.linked_symbol(fn_name.clone()),

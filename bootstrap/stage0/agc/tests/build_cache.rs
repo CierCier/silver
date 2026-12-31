@@ -2758,10 +2758,11 @@ i32 main() {
     let late = run("SILVER_LATE_AUDIT", "count");
     assert_success(&late, "count instances");
     let report = text(&late.stderr);
-    assert_eq!(report.matches("Drop Holder__i32__drop").count(), 1, "{report}");
+    let instance = format!("Holder__i32_{}__drop", agc::mangling::signature_hash("i32"));
+    assert_eq!(report.matches(&format!("Drop {instance}")).count(), 1, "{report}");
     assert!(report.contains("late audit: 1 instance (methods=0, free=0, Drop=1)"), "{report}");
     for (key, detail) in
-        [("SILVER_LAYOUT_AUDIT", "Plain end offset"), ("SILVER_LATE_AUDIT", "Holder__i32__drop")]
+        [("SILVER_LAYOUT_AUDIT", "Plain end offset"), ("SILVER_LATE_AUDIT", instance.as_str())]
     {
         let output = run(key, "error");
         assert!(!output.status.success() && text(&output.stderr).contains(detail), "{output:?}");
