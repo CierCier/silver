@@ -192,7 +192,11 @@ pub fn compiler_identity() -> Option<&'static str> {
     static IDENTITY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     IDENTITY
         .get_or_init(|| {
-            let meta = fs::metadata(std::env::current_exe().ok()?).ok()?;
+            // The path can name another build by now, or nothing. On Linux this
+            // link stays with the file that runs.
+            let meta = fs::metadata("/proc/self/exe")
+                .or_else(|_| fs::metadata(std::env::current_exe()?))
+                .ok()?;
             let modified =
                 meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
             Some(format!("{}+exe:{}:{modified}", compiler_cache_version(), meta.len()))
