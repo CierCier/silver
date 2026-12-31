@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
 use crate::target::TargetSpec;
+use crate::vfs::{DiskFs, Vfs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSourceImport {
@@ -30,8 +31,9 @@ use crate::cache_store::{CacheKey, CacheKeyBuilder, CacheStore, CachedModule};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-#[derive(Debug)]
 pub struct ModuleLoader {
+    /// What every read and path probe of the unit goes through.
+    pub vfs: Arc<dyn Vfs>,
     pub search_dirs: Vec<PathBuf>,
     package_imports: Vec<PackageImport>,
     pub cwd: Option<PathBuf>,
@@ -61,6 +63,7 @@ impl Default for ModuleLoader {
 impl ModuleLoader {
     pub fn new() -> Self {
         Self {
+            vfs: Arc::new(DiskFs),
             search_dirs: Vec::new(),
             package_imports: Vec::new(),
             cwd: std::env::current_dir().ok(),
@@ -97,7 +100,7 @@ impl ModuleLoader {
     ) -> Option<CacheKey> {
         let canonical = canonical_or_self(source_path);
         let mut builder = CacheKeyBuilder::new(canonical.display().to_string());
-        if builder.add_file(&canonical).is_err() {
+        if builder.add_file(&canonical, self.vfs.as_ref()).is_err() {
             return None;
         }
         // Without a binary identity, objects from another compiler build at the
@@ -156,7 +159,7 @@ impl ModuleLoader {
                 (source_path, ResolvedSourceImportKind::Module)
             } else {
                 let artifact_path = source_path.with_extension("agm");
-                if crate::build_record::is_file(&artifact_path) {
+                if self.vfs.is_file(&artifact_path) {
                     (artifact_path, ResolvedSourceImportKind::Module)
                 } else {
                     (source_path, ResolvedSourceImportKind::File)
@@ -192,7 +195,7 @@ impl ModuleLoader {
         });
         let artifact_path =
             artifact_path.ok_or_else(|| format!("module `{module_path}` not found"))?;
-        let result = ModuleArtifact::from_path(&artifact_path);
+        let result = ModuleArtifact::from_path(&artifact_path, self.vfs.as_ref());
         cache.insert(module_path.to_string(), result.clone());
         result
     }
@@ -209,12 +212,12 @@ impl ModuleLoader {
                 candidate.push(segment);
             }
             candidate.set_extension("agm");
-            if crate::build_record::is_file(&candidate) {
+            if self.vfs.is_file(&candidate) {
                 return Some(candidate);
             }
             let submodule_config = candidate.with_extension("submodule.toml");
-            if crate::build_record::is_file(&submodule_config) {
-                match ensure_submodule_built(&submodule_config, &candidate) {
+            if self.vfs.is_file(&submodule_config) {
+                match ensure_submodule_built(self.vfs.as_ref(), &submodule_config, &candidate) {
                     Ok(compiled) => return Some(compiled),
                     Err(err) => {
                         eprintln!("agc: {err}");
@@ -283,7 +286,8 @@ impl ModuleLoader {
         };
         let from_import = |import: &PackageImport| found(import.source_path.clone(), import.kind);
         let in_root = |root: &Path| {
-            resolve_source_in_root(root, &segments).map(|(path, kind)| found(path, kind))
+            resolve_source_in_root(self.vfs.as_ref(), root, &segments)
+                .map(|(path, kind)| found(path, kind))
         };
 
         // Priority 1: relative to the currently compiled file. Priority 2: the
@@ -348,10 +352,14 @@ fn find_agsm_binary() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn ensure_submodule_built(submodule_config: &Path, output_path: &Path) -> Result<PathBuf, String> {
+fn ensure_submodule_built(
+    vfs: &dyn Vfs,
+    submodule_config: &Path,
+    output_path: &Path,
+) -> Result<PathBuf, String> {
     // agsm decides staleness from timestamps and may rebuild the module, so
     // a manifest cannot prove such a build current.
-    crate::build_record::mark_unreplayable();
+    vfs.mark_unreplayable();
     let modified = |path: &Path| std::fs::metadata(path).map(|meta| meta.modified());
     let stale = !output_path.is_file()
         || match (modified(submodule_config), modified(output_path)) {
@@ -388,6 +396,7 @@ fn ensure_submodule_built(submodule_config: &Path, output_path: &Path) -> Result
 }
 
 fn resolve_source_in_root(
+    vfs: &dyn Vfs,
     root: &Path,
     segments: &[&str],
 ) -> Option<(PathBuf, ResolvedSourceImportKind)> {
@@ -401,15 +410,15 @@ fn resolve_source_in_root(
         [("ag", ResolvedSourceImportKind::File), ("agm", ResolvedSourceImportKind::Module)]
     {
         let path = joined.with_extension(extension);
-        if crate::build_record::is_file(&path) {
+        if vfs.is_file(&path) {
             return Some((path, kind));
         }
     }
 
     // On-demand build from submodule configuration (.submodule.toml)
     let submodule_config = joined.with_extension("submodule.toml");
-    if crate::build_record::is_file(&submodule_config) {
-        match ensure_submodule_built(&submodule_config, &joined.with_extension("agm")) {
+    if vfs.is_file(&submodule_config) {
+        match ensure_submodule_built(vfs, &submodule_config, &joined.with_extension("agm")) {
             Ok(compiled) => return Some((compiled, ResolvedSourceImportKind::Module)),
             Err(err) => {
                 eprintln!("agc: {err}");

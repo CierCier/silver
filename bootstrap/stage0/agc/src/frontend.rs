@@ -511,7 +511,7 @@ impl Frontend {
         match self
             .imported_modules
             .iter()
-            .find_map(|module| artifact_compatibility_error(module, &loader.target))
+            .find_map(|module| artifact_compatibility_error(module, loader))
         {
             Some(error) => Err(vec![Diagnostic::unlocated(error)]),
             None => Ok(()),
@@ -777,9 +777,9 @@ impl Frontend {
 /// Why a precompiled module cannot be used in this build.
 pub(crate) fn artifact_compatibility_error(
     module: &ModuleArtifact,
-    target: &TargetSpec,
+    loader: &ModuleLoader,
 ) -> Option<String> {
-    let expected_target = target.triple();
+    let expected_target = loader.target.triple();
 
     if module.target_triple != "unknown" && module.target_triple != expected_target {
         return Some(format!(
@@ -803,10 +803,10 @@ pub(crate) fn artifact_compatibility_error(
     // config-timestamp check in ensure_submodule_built.
     if module.compiler_version != "foreign" {
         for candidate in module.source_candidate_paths() {
-            if !crate::build_record::is_file(&candidate) {
+            if !loader.vfs.is_file(&candidate) {
                 continue;
             }
-            let Ok(source_text) = crate::build_record::read_to_string(&candidate) else {
+            let Ok(source_text) = loader.vfs.read_to_string(&candidate) else {
                 continue;
             };
             let current_hash = hash_source_text(&source_text);

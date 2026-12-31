@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use agc::frontend::Tooling;
 use agc::module_loader::module_loader_default_dirs;
+use agc::vfs::DiskFs;
 use lsp_types::TextEdit;
 use rustc_hash::FxHashSet;
 
@@ -96,7 +97,7 @@ impl<'a> Search<'a> {
     fn new(resolver: &'a Resolver<'a>) -> Self {
         let from = &resolver.file.path;
         let mut roots: Vec<PathBuf> = from.parent().map(Path::to_path_buf).into_iter().collect();
-        roots.extend(resolver.snapshot.loader(from).search_dirs);
+        roots.extend(resolver.snapshot.loader(from, Arc::new(DiskFs)).search_dirs);
         Self { resolver, imports: Imports::new(resolver.snapshot), roots, imported: Vec::new() }
     }
 

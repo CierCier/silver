@@ -29,12 +29,15 @@ use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use inkwell::targets::FileType;
 use owo_colors::OwoColorize;
 
+use crate::build_record::RecordingFs;
 use crate::link::{LinkRequest, link_exe, link_shared_module};
 use crate::target::TargetSpec;
+use crate::vfs::{DiskFs, Vfs};
+use std::sync::Arc;
 
 /// Read an input source file, hinting when the path looks like a mistyped command.
-fn read_input_source(input: &Path) -> String {
-    match crate::build_record::read_to_string(input) {
+fn read_input_source(input: &Path, vfs: &dyn Vfs) -> String {
+    match vfs.read_to_string(input) {
         Ok(s) => s,
         Err(e) => {
             report(format_args!("failed to read {}: {e}", input.display()));
@@ -59,8 +62,9 @@ fn open_cache(plan: &CompilePlan) -> std::io::Result<CacheStore> {
     }
 }
 
-fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
+fn build_module_loader(plan: &CompilePlan, vfs: Arc<dyn Vfs>) -> ModuleLoader {
     let mut loader = ModuleLoader::new();
+    loader.vfs = vfs;
     loader.no_cache = plan.cli.no_cache;
     loader.target = plan.target.clone();
     loader.opt_level = plan.cli.opt_level.clone();
@@ -250,16 +254,17 @@ fn module_artifact_content_hash(module: &ModuleArtifact) -> String {
 fn collect_dependency_link_artifacts(
     loader: &ModuleLoader,
     roots: &[ModuleArtifact],
-    plan: &CompilePlan,
     shared: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let closure = loader.resolve_module_closure(roots)?;
     let mut paths = Vec::new();
     for module in closure {
-        if let Some(error) = frontend::artifact_compatibility_error(&module, &plan.target) {
+        if let Some(error) = frontend::artifact_compatibility_error(&module, loader) {
             return Err(error);
         }
-        let path = if shared { module.shared_library_path() } else { module.static_library_path() };
+        let vfs = loader.vfs.as_ref();
+        let path =
+            if shared { module.shared_library_path(vfs) } else { module.static_library_path(vfs) };
         let Some(path) = path else {
             continue;
         };
@@ -411,7 +416,7 @@ fn dump(plan: &CompilePlan, print: impl Fn(&str)) {
         if plan.inputs.len() > 1 {
             println!("== {} ==", input.display());
         }
-        print(&read_input_source(input));
+        print(&read_input_source(input, &DiskFs));
     }
 }
 
@@ -497,13 +502,9 @@ impl LinkInputs {
                 }
             }
         }
-        let artifacts = collect_dependency_link_artifacts(
-            loader,
-            &unit.imported_modules,
-            plan,
-            plan.cli.shared,
-        )
-        .unwrap_or_else(|error| fail(error));
+        let artifacts =
+            collect_dependency_link_artifacts(loader, &unit.imported_modules, plan.cli.shared)
+                .unwrap_or_else(|error| fail(error));
         for path in artifacts {
             if !self.artifacts.contains(&path) {
                 self.artifacts.push(path);
@@ -543,12 +544,14 @@ fn compile(mut plan: CompilePlan) {
     // skips, so those builds always run in full.
     let may_reuse =
         !plan.cli.no_cache && builds_objects && !plan.cli.verbose && !plan.cli.show_graph;
-    if may_reuse {
-        // Loader construction probes package import paths, so the recording
-        // starts before it.
-        crate::build_record::begin();
-    }
-    let loader = build_module_loader(&plan);
+    // Loader construction probes package import paths, so the recording
+    // starts before it.
+    let recording = may_reuse.then(|| Arc::new(RecordingFs::new()));
+    let vfs: Arc<dyn Vfs> = match &recording {
+        Some(recording) => recording.clone(),
+        None => Arc::new(DiskFs),
+    };
+    let loader = build_module_loader(&plan, vfs);
     profiler::install(plan.cli.profile, plan.cli.profile && plan.cli.verbose);
     let manifest_key = may_reuse.then(|| plan.manifest_key(&loader)).flatten();
     let is_exe = plan.emit == EmitKind::Exe;
@@ -565,7 +568,7 @@ fn compile(mut plan: CompilePlan) {
             })
         });
     if reused.is_some() || manifest_key.is_none() {
-        let _ = crate::build_record::finish();
+        recording.as_ref().map(|recording| recording.finish());
     }
 
     // A reused build compiles nothing, so it needs no module graph.
@@ -654,10 +657,11 @@ fn compile(mut plan: CompilePlan) {
                 &mut objects,
                 &mut root_keys,
                 &mut counts,
+                recording.as_deref(),
             );
         }
         if let (Some(key), Some(store)) = (&manifest_key, &loader.cache_store)
-            && let Some(recording) = crate::build_record::finish()
+            && let Some(recording) = recording.as_ref().and_then(|recording| recording.finish())
             && root_keys.len() == plan.inputs.len()
         {
             let manifest = BuildManifest {
@@ -723,8 +727,9 @@ fn compile_input(
     exe_objects: &mut Vec<PathBuf>,
     root_keys: &mut Vec<String>,
     counts: &mut BuildCounts,
+    recording: Option<&RecordingFs>,
 ) {
-    let source = profiler::phase("read source", || read_input_source(input));
+    let source = profiler::phase("read source", || read_input_source(input, loader.vfs.as_ref()));
     let is_module = plan.emit == EmitKind::Module;
     let options = frontend::FrontendOptions {
         entry_import: !matches!(plan.package_target, Some((package::TargetKind::Lib, _)))
@@ -739,7 +744,10 @@ fn compile_input(
         if diagnostic.is_error() {
             eprintln!("{}", diagnostic.render());
         } else {
-            crate::build_record::emit_diagnostic(diagnostic.render());
+            match recording {
+                Some(recording) => recording.emit_diagnostic(diagnostic.render()),
+                None => eprintln!("{}", diagnostic.render()),
+            }
         }
     }
     if unit.has_errors() {

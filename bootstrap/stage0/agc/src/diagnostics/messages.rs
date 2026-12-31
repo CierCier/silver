@@ -1433,6 +1433,11 @@ pub fn unresolved_import(module: &str) -> String {
     format!("import `{module}` could not be resolved")
 }
 
+/// A selective import's `name as alias` names nothing the module exports.
+pub fn unknown_import_alias(alias: &str, name: &str) -> String {
+    format!("selective import alias `{alias}` names no export `{name}`; ignored")
+}
+
 /// `error` is why the interface at `path` cannot be read.
 pub fn invalid_module_interface(path: impl std::fmt::Display, error: &str) -> String {
     format!("cannot import `{path}`: {error}; rebuild the module with this compiler")

@@ -620,6 +620,26 @@ fn reused_build_replays_warnings_and_matches_fresh_output() {
 }
 
 #[test]
+fn an_unknown_import_alias_warns_at_the_alias_and_on_reuse() {
+    // `helper` reaches a cached build as an artifact, whose exports the
+    // selection is checked against.
+    let project = Project::new("alias-warning");
+    project.write(
+        "main.ag",
+        "import helper { helper_value as value, missing as other };\n\n\
+         i32 main() {\n    return value();\n}\n",
+    );
+    let first = project.cached(&[]);
+    assert!(first.success, "{}", first.stderr);
+    let warning = "selective import alias `other` names no export `missing`";
+    assert!(first.diagnostics().contains(warning), "{}", first.stderr);
+    assert!(first.diagnostics().contains("main.ag:1:"), "{}", first.stderr);
+    let reused = project.cached(&[]);
+    assert!(reused.reused(), "{}", reused.stderr);
+    assert_eq!(reused.diagnostics(), first.diagnostics());
+}
+
+#[test]
 fn imported_file_edit_invalidates() {
     let project = Project::new("import-edit");
     project.warm(&[]);

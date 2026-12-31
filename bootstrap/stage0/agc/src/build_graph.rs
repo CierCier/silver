@@ -243,7 +243,7 @@ impl DependencyGraph {
             }
             return Ok(module_path);
         }
-        let Ok(src) = crate::build_record::read_to_string(source_path) else {
+        let Ok(src) = loader.vfs.read_to_string(source_path) else {
             return Ok(None);
         };
         let file_id = crate::lexer::register_source(&source_path.display().to_string(), &src);
@@ -924,7 +924,9 @@ fn compile_module(
     key: &CacheKey,
 ) -> Result<CachedModule, String> {
     let path = &node.source_path;
-    let src = crate::build_record::read_to_string(path)
+    let src = loader
+        .vfs
+        .read_to_string(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     // Warnings belong to the build that has the module as its input.
     let warnings = WarningConfig {

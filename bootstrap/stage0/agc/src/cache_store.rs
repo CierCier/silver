@@ -5,7 +5,7 @@
 //! native object code (`.o`).
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -214,23 +214,12 @@ impl CacheKeyBuilder {
         self
     }
 
-    pub fn add_file(&mut self, path: &Path) -> io::Result<&mut Self> {
-        let mut file = fs::File::open(path)?;
-        let mut buffer = [0u8; 8192];
-        let mut total: u64 = 0;
-        let mut content_hasher = Sha256::new();
-        loop {
-            let n = file.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            content_hasher.update(&buffer[..n]);
-            total += n as u64;
-        }
-        let digest = content_hasher.finalize();
-        crate::build_record::record_file_digest(path, digest);
+    /// Adds the path and content of a file read through `vfs`.
+    pub fn add_file(&mut self, path: &Path, vfs: &dyn crate::vfs::Vfs) -> io::Result<&mut Self> {
+        let bytes = vfs.read(path)?;
+        let digest = Sha256::digest(&bytes);
         self.add_str(path.to_str().unwrap_or_default());
-        self.hasher.update(&total.to_be_bytes());
+        self.hasher.update(&(bytes.len() as u64).to_be_bytes());
         self.hasher.update(&digest);
         Ok(self)
     }

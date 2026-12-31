@@ -41,12 +41,11 @@ pub struct Analysis {
     pub placements: FxHashMap<Location, Placement>,
 }
 
-/// Analyzes `path` with `overlay` in place of the files on disk. A compiler
-/// panic leaves the server running and the file without facts.
+/// Analyzes `path` with the files `loader` reads. A compiler panic leaves the
+/// server running and the file without facts.
 pub fn run(
     path: &Path,
     text: &str,
-    overlay: FxHashMap<PathBuf, String>,
     loader: impl FnOnce() -> ModuleLoader + Send,
     links: &FxHashMap<PathBuf, PathBuf>,
     tooling: Tooling,
@@ -55,10 +54,7 @@ pub fn run(
         std::thread::Builder::new()
             .name("analysis".to_string())
             .stack_size(agc::driver::STACK_BYTES)
-            .spawn_scoped(scope, || {
-                agc::build_record::set_overlay(overlay);
-                analyze(path, text, &loader(), links, tooling)
-            })
+            .spawn_scoped(scope, || analyze(path, text, &loader(), links, tooling))
             .ok()
             .and_then(|thread| thread.join().ok())
             .unwrap_or_default()

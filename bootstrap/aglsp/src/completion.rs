@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use agc::frontend::Tooling;
 use agc::lexer::Token;
+use agc::vfs::DiskFs;
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionTextEdit,
     Documentation, InsertTextFormat, ParameterInformation, ParameterLabel, SignatureHelp,
@@ -706,7 +707,7 @@ fn entries(directory: &std::path::Path) -> Vec<(String, std::path::PathBuf, bool
 }
 
 fn modules(snapshot: &Snapshot, file: &Arc<SourceFile>, path: &[String], items: &mut Items) {
-    let loader = snapshot.loader(&file.path);
+    let loader = snapshot.loader(&file.path, Arc::new(DiskFs));
     let mut roots: Vec<PathBuf> = file.path.parent().map(Path::to_path_buf).into_iter().collect();
     roots.extend(loader.cwd);
     roots.extend(loader.search_dirs);

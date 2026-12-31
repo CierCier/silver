@@ -16,6 +16,7 @@ use crate::template_facts::{self, ChosenCalls, TemplateFacts};
 use crate::types::{
     Type, TypeContext, choose_enum_backing_type, parse_struct_attributes, struct_layout,
 };
+use crate::vfs::Vfs;
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
@@ -647,9 +648,9 @@ impl ModuleArtifact {
         })
     }
 
-    pub fn from_path(path: &Path) -> Result<Self, String> {
-        let bytes = crate::build_record::read(path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    pub fn from_path(path: &Path, vfs: &dyn Vfs) -> Result<Self, String> {
+        let bytes =
+            vfs.read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let mut artifact = Self::from_bytes(&bytes)
             .map_err(|error| msg::invalid_module_interface(path.display(), &error))?;
         artifact.artifact_path = Some(path.to_path_buf());
@@ -689,8 +690,8 @@ impl ModuleArtifact {
     }
 
     /// The first of `candidates` that exists, or the first.
-    fn existing(candidates: Vec<PathBuf>) -> Option<PathBuf> {
-        let found = candidates.iter().find(|path| crate::build_record::exists(path)).cloned();
+    fn existing(vfs: &dyn Vfs, candidates: Vec<PathBuf>) -> Option<PathBuf> {
+        let found = candidates.iter().find(|path| vfs.exists(path)).cloned();
         found.or_else(|| candidates.into_iter().next())
     }
 
@@ -707,7 +708,7 @@ impl ModuleArtifact {
             .collect()
     }
 
-    pub fn static_library_path(&self) -> Option<PathBuf> {
+    pub fn static_library_path(&self, vfs: &dyn Vfs) -> Option<PathBuf> {
         let mut paths = self.library_paths(self.code_artifacts.has_static_library, ["o", "obj"]);
         // A build tree keeps `agm/x.agm` beside `obj/x.o`.
         if let Some(object) =
@@ -717,11 +718,12 @@ impl ModuleArtifact {
         {
             paths.push(dir.with_file_name("obj").join(file));
         }
-        Self::existing(paths)
+        Self::existing(vfs, paths)
     }
 
-    pub fn shared_library_path(&self) -> Option<PathBuf> {
-        Self::existing(self.library_paths(self.code_artifacts.has_shared_library, ["so", "dll"]))
+    pub fn shared_library_path(&self, vfs: &dyn Vfs) -> Option<PathBuf> {
+        let paths = self.library_paths(self.code_artifacts.has_shared_library, ["so", "dll"]);
+        Self::existing(vfs, paths)
     }
 
     pub fn source_candidate_paths(&self) -> Vec<PathBuf> {
@@ -1288,20 +1290,24 @@ mod reference_abi_tests {
             ("x86_64-unknown-linux-gnu", "agm/cstub.o", "agm/cstub.obj", "agm/cstub.so"),
         ] {
             module.target_triple = target.into();
-            assert_eq!(module.static_library_path(), Some(root.join(own)));
-            assert_eq!(module.shared_library_path(), Some(root.join(shared)));
+            assert_eq!(module.static_library_path(&crate::vfs::DiskFs), Some(root.join(own)));
+            assert_eq!(module.shared_library_path(&crate::vfs::DiskFs), Some(root.join(shared)));
             // Each file written here takes precedence over the ones before.
             for path in ["obj/cstub.o", other, own] {
                 std::fs::write(root.join(path), "").unwrap();
-                assert_eq!(module.static_library_path(), Some(root.join(path)), "{target}");
+                assert_eq!(
+                    module.static_library_path(&crate::vfs::DiskFs),
+                    Some(root.join(path)),
+                    "{target}"
+                );
             }
             for path in ["obj/cstub.o", other, own] {
                 std::fs::remove_file(root.join(path)).unwrap();
             }
         }
         module.code_artifacts = ModuleCodeArtifacts::default();
-        assert_eq!(module.static_library_path(), None);
-        assert_eq!(module.shared_library_path(), None);
+        assert_eq!(module.static_library_path(&crate::vfs::DiskFs), None);
+        assert_eq!(module.shared_library_path(&crate::vfs::DiskFs), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 

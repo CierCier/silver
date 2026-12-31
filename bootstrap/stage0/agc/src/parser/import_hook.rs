@@ -256,6 +256,7 @@ impl<'a> FileImportResolverHook<'a> {
             std::mem::take(&mut self.pending_selections),
             self.module_imports.as_mut_slice(),
             program,
+            &mut self.diagnostics,
         );
         validate_import_conflicts(
             self.module_imports.iter().map(|(module_path, module)| (module_path.as_str(), module)),
@@ -469,7 +470,8 @@ impl<'a> FileImportResolverHook<'a> {
                         crate::build_graph::is_inlined_source_module(&resolved.source_path);
                     if !is_inlined_module
                         && let Some(cached) = self.loader.get_cached_module(&resolved.source_path)
-                        && let Ok(artifact) = ModuleArtifact::from_path(&cached.agm_path)
+                        && let Ok(artifact) =
+                            ModuleArtifact::from_path(&cached.agm_path, self.loader.vfs.as_ref())
                     {
                         if crate::profiler::verbose() {
                             crate::profiler::skip_phase(&format!(
@@ -497,7 +499,7 @@ impl<'a> FileImportResolverHook<'a> {
                     }
 
                     let (mut imported_program, errors) =
-                        parse_program_from_file(&resolved.source_path)?;
+                        parse_program_from_file(self.loader, &resolved.source_path)?;
                     self.skip_or_fail(errors)?;
                     self.lower_program_recursive(
                         &mut imported_program,
@@ -511,8 +513,9 @@ impl<'a> FileImportResolverHook<'a> {
                     }
                 }
                 ResolvedSourceImportKind::Module => {
-                    let artifact = ModuleArtifact::from_path(&resolved.source_path)
-                        .map_err(|error| vec![import_error(&import_item.path, error)])?;
+                    let artifact =
+                        ModuleArtifact::from_path(&resolved.source_path, self.loader.vfs.as_ref())
+                            .map_err(|error| vec![import_error(&import_item.path, error)])?;
                     self.import_module(&import_item.path, resolved.module_path, artifact);
                 }
             }
@@ -590,6 +593,7 @@ fn in_module(error: Diagnostic, module: &str, import: Option<lexer::Span>) -> Di
 /// The program of `path` and its syntax errors. With errors, the program holds
 /// what a recovering parse could read.
 fn parse_program_from_file(
+    loader: &ModuleLoader,
     path: &Path,
 ) -> Result<(ast::Program, Vec<Diagnostic>), Vec<Diagnostic>> {
     let label = import_label(path);
@@ -597,7 +601,7 @@ fn parse_program_from_file(
     if verbose {
         crate::profiler::begin_phase(&format!("read {label}"));
     }
-    let src = crate::build_record::read_to_string(path).map_err(|e| {
+    let src = loader.vfs.read_to_string(path).map_err(|e| {
         vec![Diagnostic::unlocated(format!("failed to read {}: {e}", path.display()))]
     })?;
     if verbose {
@@ -625,7 +629,11 @@ fn parse_program_from_file(
 /// rename (calls through the alias jump straight to the original symbol).
 /// Selections never REMOVE exports (non-restrictive semantics); an alias
 /// naming an unknown export warns and is skipped.
-fn apply_selection_to_artifact(artifact: &mut ModuleArtifact, selection: &mut [ast::ImportedName]) {
+fn apply_selection_to_artifact(
+    artifact: &mut ModuleArtifact,
+    selection: &mut [ast::ImportedName],
+    warnings: &mut Vec<Diagnostic>,
+) {
     for selected in selection.iter_mut() {
         if selected.local_name.name == selected.name.name {
             continue;
@@ -645,12 +653,10 @@ fn apply_selection_to_artifact(artifact: &mut ModuleArtifact, selection: &mut [a
                 // Done via the artifact; no body clone needed.
                 selected.local_name = selected.name.clone();
             }
-            None => {
-                crate::build_record::emit_diagnostic(format!(
-                    "agc: warning: selective import alias '{}' names no export '{}'; ignored",
-                    selected.local_name.name, selected.name.name
-                ));
-            }
+            None => warnings.push(Diagnostic::warning(
+                selected.local_name.span,
+                msg::unknown_import_alias(&selected.local_name.name, &selected.name.name),
+            )),
         }
     }
 }
@@ -697,11 +703,12 @@ fn apply_all_pending_selections(
     pending: Vec<(String, Vec<ast::ImportedName>)>,
     module_imports: &mut [(String, ModuleArtifact)],
     program: &mut ast::Program,
+    warnings: &mut Vec<Diagnostic>,
 ) {
     let mut pending = pending;
     for (module_path, selection) in pending.iter_mut() {
         if let Some((_, artifact)) = module_imports.iter_mut().find(|(p, _)| p == module_path) {
-            apply_selection_to_artifact(artifact, selection);
+            apply_selection_to_artifact(artifact, selection, warnings);
             // Selections materialized through the artifact are done; the
             // rest fall through to the source route.
             selection.retain(|sel| sel.local_name.name == sel.name.name);
