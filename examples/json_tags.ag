@@ -19,8 +19,8 @@ struct UserProfile {
     bool is_admin "json:is_admin";
 }
 
-/// Server configuration struct with multi-format metadata tags and extensible #[serialize(json, yaml)].
-#[serialize(json, yaml)]
+/// Server configuration struct with multi-format metadata tags and #[serialize(json)].
+#[serialize(json)]
 struct ServerConfig {
     str host "json:host yaml:Host";
     i32 port "json:port yaml:Port";

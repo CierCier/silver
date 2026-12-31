@@ -1921,8 +1921,8 @@ class NativeLsp(unittest.TestCase):
                   'struct T { Wrap<i64> value; }\nstruct Wrap<T> { T value; }\n'
                   'struct Ref<T> { Wrap<T*> field; }\n' + valid, []),
                  # Defaults come from the cfg-active trait of that name.
-                 ('#[cfg(os.windows)]\ntrait Reset { void other(*self) { } }\n'
-                  '#[cfg(os.linux)]\ntrait Reset { void reset(*self) { } }\n'
+                 ('if (@cfg(os.windows)) {\n trait Reset { void other(*self) { } }\n'
+                  '} else if (@cfg(os.linux)) {\n trait Reset { void reset(*self) { } }\n}\n'
                   'impl Reset for Counter { }\n'
                   + valid.replace("c.bump(1)", "c.reset()"), []),
                  (valid.replace("return c.n;", "return;"),
@@ -2460,7 +2460,7 @@ class NativeLsp(unittest.TestCase):
         type_uri = self.open(type_text, "type-keywords.ag")
         types = self.session.completions(type_uri, type_text, type_text.index("{ ") + 2)
         by_label = {item["label"]: item for item in types}
-        for name in ("c32", "c64", "c80", "Vec", "Optional"):
+        for name in ("f80", "u128", "Vec", "Optional"):
             self.assertIn(name, by_label)
             self.assertEqual(by_label[name]["kind"], 7)
             self.assertEqual(by_label[name]["insertTextFormat"], 1)
@@ -2485,7 +2485,7 @@ class NativeLsp(unittest.TestCase):
         type_uri = self.uri("snippet-types.ag")
         snippets.open(type_uri, type_text)
         snippet_types = snippets.completions(type_uri, type_text, type_text.index("{ ") + 2)
-        for name in ("c32", "c64", "c80", "Vec", "Optional"):
+        for name in ("f80", "u128", "Vec", "Optional"):
             self.assertIn(name, {item["label"] for item in snippet_types}, snippet_types)
             self.assertEqual(next(item for item in snippet_types if item["label"] == name)["insertTextFormat"], 1)
 
@@ -3256,7 +3256,7 @@ class NativeLsp(unittest.TestCase):
         local.write_text('i32 answer(i32 value) { return value; }')
         self.open('i32 value() { return 1; }', "fresh.ag")
         text = ('// 😀 module links\r\nimport helper { answer as read };\r\nimport fresh;\r\n'
-                '#[cfg(windows)] import missing_windows;\r\nimport missing;\r\ni32 main() { return read(1); }\r\n')
+                'if (@cfg(os.windows)) { import missing_windows; }\r\nimport missing;\r\ni32 main() { return read(1); }\r\n')
         uri = self.open(text, "sub/main.ag")
         links = self.session.query("documentLink", uri)
         self.assertEqual(links, [{"range": location(text, "helper"), "target": local.as_uri(), "tooltip": "Open module helper"},
@@ -5047,7 +5047,7 @@ class NativeLsp(unittest.TestCase):
         model = ('trait Eq {}\nimpl Eq for i32 {}\nstruct Text { i64 len; }\nstruct Box<T> { T item; }\n'
                  'impl Text {\n Text make() { Text value; return value; }\n i64 len(&self) { return self.len; }\n'
                  ' i64 count<U{Eq}>(&self, U value) { return 0; }\n}\n'
-                 'impl Box<T> { T get(&self) { return self.item; }\n Box<T> wrap(T item) { Box<T> b; return b; } }\n'
+                 'impl<T> Box<T> { T get(&self) { return self.item; }\n Box<T> wrap(T item) { Box<T> b; return b; } }\n'
                  'struct Holder { Text text; Box<Text> boxed; }\n')
         calls = ('i64 read(Holder* holder, Text value) {\n'
                  ' return value.len() + value.len + holder.text.len() + Text.make().len() + holder.boxed.get().len()'
@@ -5191,7 +5191,7 @@ class NativeLsp(unittest.TestCase):
         # internal `T: A + B`.
         text = ("trait Named { i64 id(&self); }\ntrait Aged { i64 age(&self); }\n"
                 "trait Source<X> { X get(&self); }\n"
-                "i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>} {\n"
+                "i64 both<T{Named, Aged}, U{Source<i64>}>(&T value, U other) {\n"
                 " return value.id() + other.get();\n}\n"
                 "struct Holder<T{Named}> { T value; }\n"
                 "struct Pair<T{Named, Aged}, U> { T first; U second; }\n"
@@ -5199,7 +5199,7 @@ class NativeLsp(unittest.TestCase):
                 "i64 demo() { return both(0, 0); }\n")
         uri = self.open(text, "bound-set-hover.ag")
         hover = self.session.result("textDocument/hover", self.at(uri, text, "both"))["contents"]["value"]
-        self.assertIn("i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>}", hover)
+        self.assertIn("i64 both<T{Named, Aged}, U{Source<i64>}>(&T value, U other)", hover)
         holder = self.session.result("textDocument/hover", self.at(uri, text, "Holder"))["contents"]["value"]
         self.assertIn("Holder<T{Named}>", holder)
         # A comma inside a bound set does not split the parameter list, so
@@ -5209,7 +5209,7 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("bool second", second["contents"]["value"])
         call = text.index("0, 0)")
         signature = self.session.query("signatureHelp", uri, position=position(text, call))
-        self.assertIn("both<T{Named, Aged}, U>", signature["signatures"][0]["label"])
+        self.assertIn("both<T{Named, Aged}, U{Source<i64>}>", signature["signatures"][0]["label"])
 
     def test_macro_completion_and_builtin_macro_hover(self):
         text = ('macro twice(i32 v) { return v + v; }\n'

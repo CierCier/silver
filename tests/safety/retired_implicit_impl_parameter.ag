@@ -1,0 +1,30 @@
+// safety: compile-fail
+// error: `T` is not a type; an impl declares its type parameters after `impl`: `impl<T> Box<T>`
+// error: `K` is not a type; an impl declares its type parameters after `impl`: `impl<K, V> Pair<K, V>`
+// error: `V` is not a type; an impl declares its type parameters after `impl`: `impl<K, V> Pair<K, V>`
+//
+// An impl names the parameters of its type in a list (`generic.impl-params`).
+// A name that is neither a type nor in the list is an error, even where the
+// impl would have read it as a parameter.
+struct Item { i64 v; }
+struct Box<T> { T value; }
+struct Pair<K, V> { K key; V value; }
+
+impl Box<T> {
+    i64 raw(&self) { return 10; }
+}
+
+impl Pair<K, V> {
+    i64 one(&self) { return 1; }
+}
+
+// A declared type is an argument, not a parameter.
+impl Box<Item> {
+    i64 item(&self) { return self.value.v; }
+}
+
+i32 main() {
+    Item it = { .v = 32 };
+    Box<Item> b = { .value = it };
+    return (i32)(b.raw() + b.item() - 42);
+}

@@ -1,0 +1,9 @@
+// safety: compile-fail
+// syntax-error
+// error: a loop yields no value, so `break` takes none
+//
+// `break` leaves a loop and carries nothing (`stmt.loop`).
+i32 main() {
+    while (true) { break 5; }
+    return 0;
+}

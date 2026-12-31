@@ -1,6 +1,6 @@
 //! Point-of-use constant propagation over structured Silver control flow.
 use super::*;
-use ast::{BinaryOperator as B, StatementKind as S, UnaryOperator as U};
+use ast::{BinaryOperator as B, StatementKind as S};
 
 fn root(e: &Expression) -> Option<&str> {
     match e.kind.as_ref() {
@@ -18,8 +18,6 @@ pub(in crate::semantic) fn assignment(op: &B) -> Option<B> {
 fn written(e: &Expression) -> Option<&str> {
     root(match e.kind.as_ref() {
         E::Binary { left, operator, .. } if assignment(operator).is_some() => left,
-        E::Postfix { operand, .. }
-        | E::Unary { operand, operator: U::Increment | U::Decrement } => operand,
         E::Reference { is_mutable: true, expression } => expression,
         E::MethodCall { receiver, .. } => receiver,
         _ => return None,
@@ -293,13 +291,13 @@ impl Engine {
             S::Expression(x) => {
                 self.expression(x, env)?;
             }
-            S::Return(x) | S::Break(x) => {
+            S::Return(x) => {
                 if let Some(e) = x {
                     self.expression(e, env)?;
                 }
                 env.diverges = true;
             }
-            S::Continue => env.diverges = true,
+            S::Break | S::Continue => env.diverges = true,
             S::Defer(st) => {
                 let mut later = env.clone();
                 later.values.retain(|n, _| later.constants.contains(n));
@@ -445,7 +443,6 @@ impl Engine {
                         K::Reference(ReferenceType {
                             inner: Box::new(inner),
                             is_mutable: *is_mutable,
-                            lifetime: None,
                         }),
                         s,
                     )
@@ -516,10 +513,7 @@ impl Engine {
                     }
                 }
             }
-            E::Unary { operand, operator } | E::Postfix { operand, operator } => {
-                if matches!(operator, U::Increment | U::Decrement) {
-                    env.invalidate(operand)?;
-                }
+            E::Unary { operand, .. } => {
                 self.expression(operand, env)?;
             }
             E::FieldAccess { object, field } => {
@@ -542,9 +536,9 @@ impl Engine {
                     return Ok(Some(*a.element_type.clone()));
                 }
             }
-            E::Slice { object, start, end, step } => {
+            E::Slice { object, start, end } => {
                 self.expression(object, env)?;
-                for e in [start, end, step].into_iter().flatten() {
+                for e in [start, end].into_iter().flatten() {
                     self.expression(e, env)?;
                 }
             }

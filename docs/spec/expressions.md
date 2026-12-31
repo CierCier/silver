@@ -26,8 +26,8 @@ one does not decide the result. `c ? a : b` evaluates one of `a` and `b`.
 
 | Level | Operators | Groups |
 | --- | --- | --- |
-| 1 | `f(x)` `a[i]` `a.b` `x++` `x--` | Left |
-| 2 | `-x` `+x` `!x` `~x` `*x` `&x` `&mut x` `++x` `--x` `(T)x` `move` `launch` `wait` `comptime` | Right |
+| 1 | `f(x)` `a[i]` `a.b` | Left |
+| 2 | `-x` `+x` `!x` `~x` `*x` `&x` `&mut x` `(T)x` `move` `launch` `wait` `comptime` | Right |
 | 3 | `*` `/` `%` | Left |
 | 4 | `+` `-` | Left |
 | 5 | `<<` `>>` | Left |
@@ -213,6 +213,16 @@ String b = (a = String.from_str("two"));
 
 Tests: `assigned_value_*`, `compound_assign_unsigned_widen_ok`
 
+**`expr.step`** Silver has no `++` or `--`. Each one, before or after its operand,
+is an error that names `x += 1` or `x -= 1`, so `--x` never means `-(-x)`.
+
+```silver error="was removed: write"
+i32 n = 0;
+n++;
+```
+
+Tests: `retired_increment`, `retired_decrement`
+
 **`expr.index`** `a[i]` reads or writes an element and `i` is any integer. For an
 array, `Vec` or `Slice`, an index outside the bounds traps, in every build. For a
 raw pointer it is not checked (`safe.ops`).
@@ -226,7 +236,8 @@ i32 bad = cells[i];
 **`expr.slice`** `a[from:to]` views the elements from `from` up to but not including
 `to`. Either can be left out. A negative bound counts from the end, so `a[:-1]`
 leaves out the last element. Bounds outside the sequence then move to its nearest
-end, and if `to` is before `from` the view is empty.
+end, and if `to` is before `from` the view is empty. A slice has no step:
+`a[from:to:step]` is an error that names `.iter().step_by(n)`.
 
 ```silver prints="2 0"
 import std.slice;
@@ -235,6 +246,8 @@ i32 cells[4] = { 1, 2, 3, 4 };
 [i32] none = cells[3:1];
 @println("{} {}", tail.len(), none.len());
 ```
+
+Tests: `retired_slice_step`
 
 **`expr.fallback`** `value ? other` takes the value out of an `Optional` or `Result`,
 or gives `other` if there is none. `other` is evaluated only then. A pointer on
@@ -447,7 +460,10 @@ Tests: `if_let_*`
 
 **`stmt.loop`** `while (condition) { ... }`, and `for (T i = a; condition; step) { ... }`,
 whose first part must declare a variable. `break;` leaves the innermost loop and
-`continue;` starts its next turn. Loops have no labels.
+`continue;` starts its next turn. Loops have no labels and yield no value, so
+`break value;` is an error.
+
+Tests: `retired_break_value`
 
 **`stmt.for-in`** `for x in e { ... }` calls `into_iter` on `e`, then `next` until it
 gives `None`. `a..b` counts over an integer type or `char` from `a` up to but
@@ -460,7 +476,8 @@ bounds with `a > b` run zero times. Outside a direct `for` header, `a..b` and
 `std.range` (imported automatically) with `.reverse()`, `.contains(v)`,
 `.is_empty()`, and `Iterator` methods. An array, or a tuple with elements of
 one type, gives its elements. `for [a, b] in e` takes each element apart.
-`for const x in e` makes `x` constant.
+`for const x in e` makes `x` constant. `for x in &e` borrows the items;
+`for *x in e` and `for const *x in e` are errors that say so.
 
 ```silver prints="0 1 2 0 1 2 3 3 2 1 a1 b2"
 for i in 0..3 { @print("{} ", i); }
@@ -477,7 +494,7 @@ i32 main() {
 }
 ```
 
-Tests: `iterate_*`, `range_for_*`, `range_user_type`
+Tests: `iterate_*`, `range_for_*`, `range_user_type`, `retired_pointer_binding`
 
 **`stmt.defer`** `defer s;` or `defer { ... }` runs when the enclosing block is left, by
 any route. Several run in reverse order. `return e;` evaluates `e` first. A

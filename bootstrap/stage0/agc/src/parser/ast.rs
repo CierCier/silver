@@ -135,7 +135,6 @@ pub struct GlobalVariableItem {
     pub var_type: Type,
     pub initializer: Option<Expression>,
     pub is_mutable: bool,
-    pub is_static: bool,
     pub is_volatile: bool,
 }
 
@@ -174,14 +173,6 @@ pub struct ImplItem {
     pub trait_ref: Option<TraitRef>,
     pub self_type: Type,
     pub items: Vec<ImplItemKind>,
-    /// Bare identifiers in `self_type` that this impl intends as generic
-    /// parameters, decided at PARSE time from file-local type knowledge
-    /// (`impl Result<T, E>` records `[T, E]`; `impl Wrapper<MyStruct>`
-    /// records nothing for `MyStruct`). Typeck must use this list instead
-    /// of re-inferring against the global type registry, where a user
-    /// struct named like a parameter would otherwise win the collision —
-    /// generic parameters shadow global types inside their context.
-    pub implicit_type_params: Vec<String>,
 }
 
 /// Import statement.
@@ -262,8 +253,6 @@ pub struct Attribute {
 pub enum AttributeArg {
     Identifier(Identifier),
     Literal(Literal),
-    /// Dotted path, e.g. `cpu.sse41` in `#[cfg(cpu.sse41)]`.
-    Path(Vec<Identifier>),
 }
 
 /// Identifiers
@@ -284,7 +273,6 @@ pub struct Generics {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GenericParam {
     Type(TypeParam),
-    Lifetime(LifetimeParam),
     /// `const Type name`: binds one typed compile-time value.
     Const {
         name: Identifier,
@@ -301,22 +289,16 @@ pub struct TypeParam {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct LifetimeParam {
-    pub name: Identifier,
-    pub bounds: Vec<Lifetime>,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct WhereClause {
     pub predicates: Vec<WherePredicate>,
     pub span: Span,
 }
 
+/// `T{A, B}` in a `where` clause.
 #[derive(Debug, Clone, PartialEq)]
-pub enum WherePredicate {
-    Type { bounded_type: Type, bounds: Vec<TraitBound> },
-    Lifetime { lifetime: Lifetime, bounds: Vec<Lifetime> },
+pub struct WherePredicate {
+    pub bounded_type: Type,
+    pub bounds: Vec<TraitBound>,
 }
 
 /// Function parameters
@@ -340,7 +322,6 @@ pub struct LambdaParameter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LambdaParameterMode {
     Value,
-    Move,
     Shared,
     Mutable,
 }
@@ -406,10 +387,6 @@ pub enum PrimitiveType {
     F32,
     F64,
     F80,
-    // Complex numbers
-    C32,
-    C64,
-    C80,
     // Other primitives
     Bool,
     Str,
@@ -434,9 +411,6 @@ impl PrimitiveType {
             Token::F32 => Self::F32,
             Token::F64 => Self::F64,
             Token::F80 => Self::F80,
-            Token::C32 => Self::C32,
-            Token::C64 => Self::C64,
-            Token::C80 => Self::C80,
             Token::Bool => Self::Bool,
             Token::Str => Self::Str,
             Token::Char => Self::Char,
@@ -461,7 +435,6 @@ pub struct GenericType {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceType {
     pub is_mutable: bool,
-    pub lifetime: Option<Lifetime>,
     pub inner: Box<Type>,
 }
 
@@ -491,13 +464,6 @@ pub struct ArrayType {
 pub struct FunctionType {
     pub parameters: Vec<Type>,
     pub return_type: Box<Type>,
-}
-
-/// Lifetime annotations
-#[derive(Debug, Clone, PartialEq)]
-pub struct Lifetime {
-    pub name: String,
-    pub span: Span,
 }
 
 /// Trait references and bounds
@@ -665,7 +631,7 @@ pub struct ImplFunction {
     pub visibility: Visibility,
     pub return_type: Option<Type>,
     pub body: Block,
-    /// Per-method attributes (e.g. `#[inline(always)]`, `#[cfg(...)]`).
+    /// Per-method attributes (e.g. `#[inline(always)]`).
     pub attributes: Vec<Attribute>,
     /// Bounds the body may rely on that callers never prove: a trait
     /// default's `where Item{Numeric}` once `Item` maps to the impl's own
@@ -718,7 +684,7 @@ pub enum StatementKind {
     Expression(Expression),
     Let(LetStatement),
     Return(Option<Expression>),
-    Break(Option<Expression>),
+    Break,
     Continue,
     Defer(Box<Statement>),
 }
@@ -995,13 +961,6 @@ impl PartialEq for MethodSlot {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IterAccessMode {
-    ByValue,
-    ByPtr,
-    ByConstPtr,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExpressionKind {
     Lambda {
@@ -1017,10 +976,6 @@ pub enum ExpressionKind {
         right: Box<Expression>,
     },
     Unary {
-        operator: UnaryOperator,
-        operand: Box<Expression>,
-    },
-    Postfix {
         operator: UnaryOperator,
         operand: Box<Expression>,
     },
@@ -1045,7 +1000,6 @@ pub enum ExpressionKind {
         object: Box<Expression>,
         start: Option<Box<Expression>>,
         end: Option<Box<Expression>>,
-        step: Option<Box<Expression>>,
     },
     If {
         condition: Box<Expression>,
@@ -1075,7 +1029,6 @@ pub enum ExpressionKind {
         iterable: Box<Expression>,
         body: Block,
         item_type: Option<Box<Type>>,
-        mode: IterAccessMode,
         iterator_type: Option<Box<Type>>,
     },
     For {
@@ -1137,7 +1090,6 @@ pub enum ExpressionKind {
 pub enum Literal {
     Integer(i128),
     Float(f64),
-    Complex(f64, f64),
     String(String),
     Char(char),
     Bool(bool),
@@ -1221,15 +1173,6 @@ pub enum UnaryOperator {
     Dereference,
     Not,
     BitwiseNot,
-    Increment,
-    Decrement,
-}
-
-impl UnaryOperator {
-    /// Whether it writes its operand: `++` or `--`.
-    pub fn is_step(&self) -> bool {
-        matches!(self, Self::Increment | Self::Decrement)
-    }
 }
 
 /// Match arms

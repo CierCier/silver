@@ -41,12 +41,12 @@ macro indexed(k, i) { i64 s = 0; for j in 0..k { s += j; } return s + i; }
 macro applied(v) { let f = (i64 x) => { i64 t = x; return t + v; }; return f(1); }
 macro total(i64... xs) { i64 s = 0; for x in xs { i64 t = x * 2; s += t; } return s; }
 
-static i64 GROWN = @grow(3);
-static i64 EARLY = @early(4);
-static u8 WRAPPED = @wrapped(100);
-static u32 UNSIGNED = @unsigned(7);
-static char LETTER = @letter(3);
-static i64 TOTAL = @total(1, 2);
+private i64 GROWN = @grow(3);
+private i64 EARLY = @early(4);
+private u8 WRAPPED = @wrapped(100);
+private u32 UNSIGNED = @unsigned(7);
+private char LETTER = @letter(3);
+private i64 TOTAL = @total(1, 2);
 
 i64 g_noted = 0;
 void note(i64 v) { g_noted = g_noted * 10 + v; }

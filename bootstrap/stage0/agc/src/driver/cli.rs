@@ -209,7 +209,7 @@ pub struct Cli {
     pub(super) sanitize_ops: Vec<(bool, String)>,
 
     /// Enable compile-time cfgs: --cfg "key=value,key2=value2" (repeatable).
-    /// Drives #[cfg(key)] item gating and @cfg(key) folding; cpu.* keys also
+    /// Drives top-level `if (@cfg(key))` item selection and @cfg(key) folding; cpu.* keys also
     /// gate on the runtime CPU probe (see std/cpu.ag).
     #[arg(long = "cfg", value_name = "KEY=VALUE,...", action = ArgAction::Append, help_heading = "Diagnostics")]
     pub(crate) cfg_flags: Vec<String>,

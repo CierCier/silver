@@ -33,9 +33,7 @@ pub fn untyped_expressions(program: &ast::Program) -> Vec<Untyped> {
             ast::ItemKind::Function(function) if function.generics.is_none() => {
                 audit_block(&function.body, &declared, &mut out);
             }
-            ast::ItemKind::Impl(impl_item)
-                if impl_item.generics.is_none() && impl_item.implicit_type_params.is_empty() =>
-            {
+            ast::ItemKind::Impl(impl_item) if impl_item.generics.is_none() => {
                 for member in &impl_item.items {
                     if let ast::ImplItemKind::Function(function) = member
                         && function.generics.is_none()
@@ -93,7 +91,6 @@ fn kind_name(kind: &ast::ExpressionKind) -> &'static str {
         K::TypeName(_) => "type name",
         K::Binary { .. } => "binary",
         K::Unary { .. } => "unary",
-        K::Postfix { .. } => "postfix",
         K::Call { .. } => "call",
         K::MethodCall { .. } => "method call",
         K::FieldAccess { .. } => "field access",

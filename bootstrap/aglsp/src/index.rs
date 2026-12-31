@@ -726,7 +726,6 @@ impl Walker<'_> {
         });
         self.enter(end);
         self.generics(implementation.generics.as_ref());
-        self.implicit_parameters(&implementation.self_type, &implementation.implicit_type_params);
         if let Some(trait_ref) = &implementation.trait_ref {
             self.trait_ref(trait_ref);
         }
@@ -776,31 +775,6 @@ impl Walker<'_> {
             }
         }
         self.leave();
-    }
-
-    /// `T` of `impl Vec<T>`, which has no generics list, is declared by its
-    /// first use.
-    fn implicit_parameters(&mut self, ty: &ast::Type, names: &[String]) {
-        let arguments = match ty.kind.as_ref() {
-            TypeKind::Named(named) => named.generics.as_deref().unwrap_or_default(),
-            TypeKind::Generic(generic) => &generic.args,
-            TypeKind::Reference(reference) => {
-                return self.implicit_parameters(&reference.inner, names);
-            }
-            TypeKind::Pointer(pointer) => return self.implicit_parameters(&pointer.inner, names),
-            _ => return,
-        };
-        for argument in arguments {
-            if let TypeKind::Named(named) = argument.kind.as_ref()
-                && let [name] = named.path.as_slice()
-                && names.contains(&name.name)
-                && self.lookup(&name.name).is_none()
-            {
-                self.local(name, DeclKind::TypeParameter, name.span.start, None);
-            } else {
-                self.implicit_parameters(argument, names);
-            }
-        }
     }
 
     fn import(&mut self, import: &ast::ImportItem, span: Bytes) {
@@ -908,7 +882,6 @@ impl Walker<'_> {
                     self.local(name, DeclKind::TypeParameter, name.span.start, Some(ty));
                     self.ty(ty);
                 }
-                ast::GenericParam::Lifetime(_) => {}
             }
         }
         for parameter in &generics.params {
@@ -918,10 +891,8 @@ impl Walker<'_> {
             }
         }
         for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
-            if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
-                self.ty(bounded_type);
-                bounds.iter().for_each(|bound| self.trait_ref(&bound.trait_ref));
-            }
+            self.ty(&predicate.bounded_type);
+            predicate.bounds.iter().for_each(|bound| self.trait_ref(&bound.trait_ref));
         }
     }
 
@@ -982,10 +953,10 @@ impl Walker<'_> {
             StatementKind::Block(block) => self.block(block),
             StatementKind::Expression(expression) => self.expression(expression),
             StatementKind::Let(binding) => self.binding(binding, statement.span.end),
-            StatementKind::Return(value) | StatementKind::Break(value) => {
+            StatementKind::Return(value) => {
                 value.iter().for_each(|value| self.expression(value));
             }
-            StatementKind::Continue => {}
+            StatementKind::Break | StatementKind::Continue => {}
             StatementKind::Defer(inner) => self.statement(inner),
         }
     }
@@ -1284,7 +1255,6 @@ impl Walker<'_> {
             ExpressionKind::Literal(_)
             | ExpressionKind::Binary { .. }
             | ExpressionKind::Unary { .. }
-            | ExpressionKind::Postfix { .. }
             | ExpressionKind::Index { .. }
             | ExpressionKind::Slice { .. }
             | ExpressionKind::UnwrapOr { .. }

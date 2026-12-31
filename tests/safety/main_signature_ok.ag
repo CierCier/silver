@@ -1,7 +1,8 @@
 // safety: run-pass
 
-#[cfg(disabled)]
-void main() {}
+if (@cfg(disabled)) {
+    void main() {}
+}
 
 struct Counter { i32 value; }
 impl Counter {

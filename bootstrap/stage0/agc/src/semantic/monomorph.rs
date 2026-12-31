@@ -459,7 +459,7 @@ pub fn append_monomorphs(
     let mut instance_impls = Vec::new();
     for item in imported_generic_items {
         if let ast::ItemKind::Impl(impl_item) = &item.kind {
-            if impl_item.generics.is_none() && impl_item.implicit_type_params.is_empty() {
+            if impl_item.generics.is_none() {
                 if is_generic_self_type(&impl_item.self_type) {
                     instance_impls.push(impl_item.clone());
                 }
@@ -637,14 +637,13 @@ pub fn append_monomorphs(
     Ok(all_new_items)
 }
 
-/// The default of each type parameter. Lifetimes are erased at use sites, so
-/// they take no slot: `StringView<'a>` is written plain `StringView`.
+/// The default of each type parameter.
 fn type_param_defaults(generics: Option<&ast::Generics>) -> Vec<Option<ast::Type>> {
     let params = generics.into_iter().flat_map(|generics| &generics.params);
     params
         .filter_map(|param| match param {
             ast::GenericParam::Type(param) => Some(param.default.clone()),
-            ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+            ast::GenericParam::Const { .. } => None,
         })
         .collect()
 }
@@ -990,14 +989,7 @@ impl<'ast> Visit<'ast> for ConcreteTypes<'_> {
         ) {
             return;
         }
-        let mut scope = item_type_params(item);
-        if let ast::ItemKind::Impl(item) = &item.kind
-            && scope.is_empty()
-            && !is_impl_instance(item)
-        {
-            collect_implicit_type_params(&item.self_type, &mut scope);
-        }
-        self.scopes.push(scope);
+        self.scopes.push(item_type_params(item));
         match &item.kind {
             ast::ItemKind::Function(f) => {
                 walk_function(self, &f.parameters, f.return_type.as_ref(), Some(&f.body))
@@ -1114,14 +1106,7 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
         ) {
             return;
         }
-        let mut scope = item_type_params(item);
-        if let ast::ItemKind::Impl(item) = &item.kind
-            && scope.is_empty()
-            && !is_impl_instance(item)
-        {
-            collect_implicit_type_params(&item.self_type, &mut scope);
-        }
-        self.scopes.push(scope);
+        self.scopes.push(item_type_params(item));
         // A function's own generics are already the item's scope.
         match &item.kind {
             ast::ItemKind::Function(f) => {
@@ -1243,7 +1228,6 @@ fn instantiate_impls(
             };
             let mut new_impl = impl_item.clone();
             new_impl.generics = None;
-            new_impl.implicit_type_params = Vec::new();
             new_impl.self_type = substitute_ast_type(&impl_item.self_type, &mapping);
             new_impl.items.retain(|member| {
                 !matches!(member, ast::ImplItemKind::Function(method) if !checker.default_applies(method, &mapping))
@@ -1590,7 +1574,6 @@ fn instantiate_methods(
         substitute_block_types(&mut method.body, &mapping);
         let mut new_impl = impl_item.clone();
         new_impl.generics = None;
-        new_impl.implicit_type_params = Vec::new();
         new_impl.self_type = substitute_ast_type(&impl_item.self_type, &mapping);
         new_impl.items = vec![ast::ImplItemKind::Function(Box::new(method))];
         items.push(ast::Item {
@@ -1993,7 +1976,6 @@ fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
         }),
         Type::Reference { is_mutable, inner } => ast::TypeKind::Reference(ast::ReferenceType {
             is_mutable: *is_mutable,
-            lifetime: None,
             inner: Box::new(type_to_ast(inner, span)),
         }),
         Type::Pointer { is_mutable, is_volatile, inner } => {
@@ -2070,46 +2052,6 @@ pub(crate) fn is_impl_instance(item: &ast::ImplItem) -> bool {
     })
 }
 
-fn collect_implicit_type_params(ty: &ast::Type, params: &mut HashSet<String>) {
-    match ty.kind.as_ref() {
-        ast::TypeKind::Value(_) => {}
-        ast::TypeKind::Named(named) => {
-            if let Some(generics) = &named.generics {
-                for arg in generics {
-                    collect_implicit_type_params(arg, params);
-                }
-            } else if named.path.len() == 1 {
-                params.insert(named.path[0].name.clone());
-            }
-        }
-        ast::TypeKind::Generic(generic) => {
-            params.insert(generic.name.name.clone());
-            for arg in &generic.args {
-                collect_implicit_type_params(arg, params);
-            }
-        }
-        ast::TypeKind::Reference(reference) => {
-            collect_implicit_type_params(&reference.inner, params)
-        }
-        ast::TypeKind::Pointer(pointer) => collect_implicit_type_params(&pointer.inner, params),
-        ast::TypeKind::Slice(slice) => collect_implicit_type_params(&slice.element_type, params),
-        ast::TypeKind::Array(array) => collect_implicit_type_params(&array.element_type, params),
-        ast::TypeKind::Optional(inner) => collect_implicit_type_params(inner, params),
-        ast::TypeKind::Tuple(items) => {
-            for item in items {
-                collect_implicit_type_params(item, params);
-            }
-        }
-        ast::TypeKind::Function(func) => {
-            for param in &func.parameters {
-                collect_implicit_type_params(param, params);
-            }
-            collect_implicit_type_params(&func.return_type, params)
-        }
-        ast::TypeKind::Primitive(_) => {}
-    }
-}
-
 fn concrete_named_type(
     ty: &ast::Type,
     scopes: &Vec<HashSet<String>>,
@@ -2154,11 +2096,7 @@ fn build_mapping_from_generics(
 ) -> HashMap<String, Type> {
     let mut mapping = HashMap::default();
     if let Some(generics) = generics {
-        // A written type leaves lifetimes out, so they take no argument.
-        let is_lifetime =
-            |param: &&ast::GenericParam| matches!(param, ast::GenericParam::Lifetime(_));
-        let params = generics.params.iter().filter(|param| !is_lifetime(param));
-        for (param, arg) in params.zip(args.iter()) {
+        for (param, arg) in generics.params.iter().zip(args.iter()) {
             if let ast::GenericParam::Type(type_param) = param {
                 mapping.insert(type_param.name.name.clone(), arg.clone());
             }
@@ -2196,17 +2134,13 @@ pub(crate) fn impl_arguments(
 }
 
 pub(crate) fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
-    let mut params = impl_item.implicit_type_params.clone();
-    if let Some(generics) = &impl_item.generics {
-        for param in &generics.params {
-            if let ast::GenericParam::Type(type_param) = param
-                && !params.contains(&type_param.name.name)
-            {
-                params.push(type_param.name.name.clone());
-            }
-        }
-    }
+    let params = impl_item.generics.iter().flat_map(|generics| &generics.params);
     params
+        .filter_map(|param| match param {
+            ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
+            ast::GenericParam::Const { .. } => None,
+        })
+        .collect()
 }
 
 fn is_generic_self_type(ty: &ast::Type) -> bool {

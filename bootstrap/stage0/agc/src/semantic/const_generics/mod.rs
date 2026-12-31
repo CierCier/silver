@@ -59,11 +59,7 @@ fn bare(t: &Type) -> Option<&str> {
     }
 }
 fn params(g: &Option<Generics>) -> Vec<G> {
-    g.iter()
-        .flat_map(|g| g.params.iter())
-        .filter(|p| !matches!(p, G::Lifetime(_)))
-        .cloned()
-        .collect()
+    g.iter().flat_map(|g| g.params.iter()).cloned().collect()
 }
 fn has_const(g: &Option<Generics>) -> bool {
     g.as_ref().is_some_and(|g| g.params.iter().any(|p| matches!(p, G::Const { .. })))
@@ -436,11 +432,9 @@ impl Engine {
             }
         }
         for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
-            if let WherePredicate::Type { bounded_type, bounds } = w {
-                types.push(bounded_type);
-                for b in bounds {
-                    types.extend(b.trait_ref.generics.iter_mut().flatten());
-                }
+            types.push(&mut w.bounded_type);
+            for b in &mut w.bounds {
+                types.extend(b.trait_ref.generics.iter_mut().flatten());
             }
         }
         for t in types {
@@ -598,7 +592,6 @@ impl Engine {
                             var_type: resolved.to_ast(),
                             initializer: Some(initializer),
                             is_mutable: false,
-                            is_static: true,
                             is_volatile: false,
                         },
                         visibility,
@@ -887,7 +880,6 @@ impl Engine {
             ItemKind::Struct(d) => d.generics.as_ref(),
             ItemKind::Enum(d) => d.generics.as_ref(),
             ItemKind::Impl(d) => {
-                env.open.extend(d.implicit_type_params.iter().cloned());
                 env.open.extend(d.items.iter().filter_map(|it| match it {
                     ImplItemKind::AssociatedType(a) => Some(a.name.name.clone()),
                     _ => None,
@@ -1193,7 +1185,6 @@ pub fn lower(
                         trait_ref: d.trait_ref.clone(),
                         self_type: d.self_type.clone(),
                         items: d.items.split_off(start),
-                        implicit_type_params: vec![],
                     }),
                     span: item.span,
                     visibility: item.visibility.clone(),

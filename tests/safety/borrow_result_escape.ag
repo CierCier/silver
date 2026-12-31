@@ -1,7 +1,9 @@
 // safety: compile-fail
 // error: returned reference does not outlive the function
-
-&i32 same<'a>(&'a i32 x) { return x; }
+//
+// A reference that a call returns borrows its argument (`borrow.result`), so
+// returning it returns a borrow of the local.
+&i32 same(&i32 x) { return x; }
 
 &i32 leak() {
     i32 local = 7;

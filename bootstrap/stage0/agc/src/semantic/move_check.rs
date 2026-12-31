@@ -854,7 +854,7 @@ fn type_parameters(generics: Option<&ast::Generics>) -> Vec<String> {
         .iter()
         .filter_map(|param| match param {
             ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-            ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+            ast::GenericParam::Const { .. } => None,
         })
         .collect()
 }
@@ -891,7 +891,7 @@ fn never_returns(expr: &ast::Expression, locals: &FxHashMap<String, ast::Type>) 
 fn statement_terminates(stmt: &ast::Statement, locals: &FxHashMap<String, ast::Type>) -> bool {
     match &stmt.kind {
         ast::StatementKind::Return(_)
-        | ast::StatementKind::Break(_)
+        | ast::StatementKind::Break
         | ast::StatementKind::Continue => true,
         ast::StatementKind::Block(block) => block_terminates(block, locals),
         ast::StatementKind::Expression(expr) => expression_terminates(expr, locals),
@@ -2206,9 +2206,9 @@ impl MoveChecker {
                 self.check_place_operands(object, state, scopes, var_types);
                 self.check_expr(index, state, scopes, var_types);
             }
-            ast::ExpressionKind::Slice { object, start, end, step } => {
+            ast::ExpressionKind::Slice { object, start, end } => {
                 self.check_place_operands(object, state, scopes, var_types);
-                for bound in [start, end, step].into_iter().flatten() {
+                for bound in [start, end].into_iter().flatten() {
                     self.check_expr(bound, state, scopes, var_types);
                 }
             }
@@ -3015,10 +3015,7 @@ impl MoveChecker {
                 self.check_exit_defers(0, state, scopes, var_types);
                 self.require_refilled(0, state, scopes, var_types);
             }
-            ast::StatementKind::Break(value) => {
-                if let Some(value) = value {
-                    self.check_expr(value, state, scopes, var_types);
-                }
+            ast::StatementKind::Break => {
                 self.leave_loop(true, state, scopes, var_types);
             }
             ast::StatementKind::Continue => {
@@ -3415,12 +3412,12 @@ impl MoveChecker {
                     self.check_expr(index, state, scopes, var_types);
                 }
             }
-            ast::ExpressionKind::Slice { object, start, end, step } => {
+            ast::ExpressionKind::Slice { object, start, end } => {
                 if self.is_array(object, var_types) {
                     self.assign_through(object, state, var_types);
                 }
                 self.check_expr(object, state, scopes, var_types);
-                for bound in [start, end, step].into_iter().flatten() {
+                for bound in [start, end].into_iter().flatten() {
                     self.check_expr(bound, state, scopes, var_types);
                 }
             }
@@ -3549,12 +3546,8 @@ impl MoveChecker {
             {
                 self.consume_operand(operand, state, scopes, var_types);
             }
-            ast::ExpressionKind::Unary { operand, operator }
-            | ast::ExpressionKind::Postfix { operand, operator } => {
+            ast::ExpressionKind::Unary { operand, .. } => {
                 self.check_expr(operand, state, scopes, var_types);
-                if operator.is_step() {
-                    self.write_index(operand, state, scopes);
-                }
             }
             ast::ExpressionKind::Comptime(operand) => {
                 self.check_expr(operand, state, scopes, var_types);
@@ -4624,12 +4617,6 @@ impl<'ast> Visit<'ast> for UnstableIndexes<'_> {
                 if self.in_closure && operator.is_assignment() =>
             {
                 self.add(left);
-            }
-            ast::ExpressionKind::Unary { operand, operator }
-            | ast::ExpressionKind::Postfix { operand, operator }
-                if self.in_closure && operator.is_step() =>
-            {
-                self.add(operand);
             }
             ast::ExpressionKind::Lambda { .. } => {
                 let outer = std::mem::replace(&mut self.in_closure, true);

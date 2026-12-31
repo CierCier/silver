@@ -1,8 +1,9 @@
 //! Compile-time configuration (CFG) machinery.
 //!
-//! `--cfg "key=value,key2=value2"` flags populate a [`CfgSet`]. Items marked
-//! `#[cfg(key)]` (or `#[cfg(cpu.feature)]`, `#[cfg("key")]`) are kept only
-//! when the key is present; multiple cfg arguments AND-compose.
+//! `--cfg "key=value,key2=value2"` flags populate a [`CfgSet`]. A top-level
+//! `if (@cfg(key)) { items } else { items }` keeps the items of the branch
+//! that holds. It expands before imports resolve, so the items and imports of
+//! the other branch never register or type-check.
 //!
 //! The `@cfg(key)` expression form folds too (see `semantic::cfg_hook`):
 //! absent keys become `false` (dead branches pruned), custom keys become
@@ -12,9 +13,8 @@
 //!
 //! [`configure_file`] does all of it once for each file, right after the
 //! file is parsed: before its imports are found or its macros expand. No
-//! later pass sees a top-level `if (@cfg(...))`, a `#[cfg]` attribute or a
-//! well-formed `@cfg` call; [`assert_configured`] checks that in debug
-//! builds.
+//! later pass sees a top-level `if (@cfg(...))` or a well-formed `@cfg` call;
+//! [`assert_configured`] checks that in debug builds.
 
 use crate::cache_store::CacheFingerprint;
 use crate::lexer::Span;
@@ -95,9 +95,8 @@ pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: &Targ
 
     // Native builds (no explicit --target) advertise the host CPU features
     // as cpu.* keys. `@cfg(cpu.x)` then folds to the runtime probe global
-    // (g_has_x), so dispatch stays correct on any machine; `#[cfg(cpu.x)]`
-    // items compile in when the build host supports the feature. Only keys
-    // whose probe globals std/cpu.ag defines are derived.
+    // (g_has_x), so dispatch stays correct on any machine. Only keys whose
+    // probe globals std/cpu.ag defines are derived.
     if target.is_native() {
         #[cfg(target_arch = "x86_64")]
         {
@@ -126,132 +125,28 @@ pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: &Targ
     }
 }
 
-/// A malformed `#[cfg(...)]` attribute.
+/// A top-level `if` whose condition is no compile-time `@cfg(...)`.
 pub struct CfgError {
     pub message: String,
     pub span: Span,
 }
 
-/// Normalize a cfg attribute argument to its key string.
-fn cfg_arg_key(arg: &ast::AttributeArg) -> Option<String> {
-    match arg {
-        ast::AttributeArg::Identifier(id) => Some(id.name.clone()),
-        ast::AttributeArg::Path(path) => {
-            Some(path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join("."))
-        }
-        ast::AttributeArg::Literal(ast::Literal::String(value)) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn cfg_arg_span(arg: &ast::AttributeArg) -> Span {
-    match arg {
-        ast::AttributeArg::Identifier(id) => id.span,
-        ast::AttributeArg::Path(path) => {
-            let first = &path[0];
-            let last = &path[path.len() - 1];
-            first.span.with_end(last.span.end)
-        }
-        ast::AttributeArg::Literal(ast::Literal::String(_)) => Span::default(),
-        _ => Span::default(),
-    }
-}
-
-/// Evaluate the `#[cfg(...)]` attributes on one item or method against the
-/// set. Returns `None` (keep) when there are no cfg attributes; otherwise the
-/// keep decision plus any malformed-attribute errors. All cfg arguments must
-/// match (AND); multiple `#[cfg]` attributes also AND-compose.
-pub(crate) fn eval_cfg_attrs(
-    attributes: &[ast::Attribute],
-    cfg: &CfgSet,
-    errors: &mut Vec<CfgError>,
-) -> Option<bool> {
-    let cfg_attrs: Vec<&ast::Attribute> =
-        attributes.iter().filter(|attr| attr.name.name == "cfg").collect();
-    if cfg_attrs.is_empty() {
-        return None;
-    }
-    let mut keep = true;
-    for attr in cfg_attrs {
-        if attr.args.is_empty() {
-            errors.push(CfgError {
-                message: crate::diagnostics::messages::CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT
-                    .to_string(),
-                span: attr.span,
-            });
-            keep = false;
-            continue;
-        }
-        for arg in &attr.args {
-            match cfg_arg_key(arg) {
-                Some(key) => {
-                    if !cfg.contains(&key) {
-                        keep = false;
-                    }
-                }
-                None => {
-                    errors.push(CfgError {
-                        message: "invalid #[cfg] argument: expected a name, string, or dotted path"
-                            .to_string(),
-                        span: cfg_arg_span(arg),
-                    });
-                    keep = false;
-                }
-            }
-        }
-    }
-    Some(keep)
-}
-
 /// Configures one parsed file: expands its top-level `if (@cfg(...))`
-/// blocks, drops the items and impl methods that `#[cfg(...)]` rejects, and
-/// folds `@cfg(...)` with the builtins that depend on the set. Returns the
-/// malformed conditions and attributes.
+/// blocks, then folds `@cfg(...)` with the builtins that depend on the set.
+/// Returns the malformed conditions.
 pub fn configure_file(
     program: &mut ast::Program,
     cfg: &CfgSet,
     sources: &SourceMap,
 ) -> Vec<CfgError> {
-    let mut errors = expand_cfg_blocks(program, cfg);
-    errors.extend(gate_items(program, cfg));
+    let errors = expand_cfg_blocks(program, cfg);
     crate::semantic::cfg_hook::fold_and_prune(program, cfg, sources);
     errors
 }
 
-/// Drop items whose `#[cfg(...)]` attributes do not match `cfg` (and the same
-/// for impl methods, which now carry attributes too). Items without cfg
-/// attributes are always kept, and the kept ones lose theirs: nothing after
-/// the gate evaluates them again. Malformed attributes are reported as
-/// errors.
-pub fn gate_items(program: &mut ast::Program, cfg: &CfgSet) -> Vec<CfgError> {
-    let mut errors = Vec::new();
-    let is_cfg = |attr: &ast::Attribute| attr.name.name == "cfg";
-    // Filter impl methods first (needs &mut access per item).
-    for item in &mut program.items {
-        if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
-            impl_item.items.retain_mut(|member| {
-                let ast::ImplItemKind::Function(func) = member else {
-                    return true;
-                };
-                let keep = eval_cfg_attrs(&func.attributes, cfg, &mut errors).unwrap_or(true);
-                func.attributes.retain(|attr| !is_cfg(attr));
-                keep
-            });
-        }
-    }
-    // Then filter top-level items.
-    program.items.retain_mut(|item| {
-        let keep = eval_cfg_attrs(&item.attributes, cfg, &mut errors).unwrap_or(true);
-        item.attributes.retain(|attr| !is_cfg(attr));
-        keep
-    });
-    errors
-}
-
 /// Panics, in a debug build, when `items` hold what [`configure_file`]
-/// resolves: a top-level `if (@cfg(...))`, a `#[cfg]` attribute on an item or
-/// impl method, or a `@cfg` call that names a key. A malformed `@cfg` stays
-/// for the type checker to report.
+/// resolves: a top-level `if (@cfg(...))` or a `@cfg` call that names a key. A
+/// malformed `@cfg` stays for the type checker to report.
 pub fn assert_configured(items: &[ast::Item]) {
     if !cfg!(debug_assertions) {
         return;
@@ -268,18 +163,11 @@ pub fn assert_configured(items: &[ast::Item]) {
             walk_expression(self, expression);
         }
     }
-    let has_cfg = |attributes: &[ast::Attribute]| attributes.iter().any(|a| a.name.name == "cfg");
     let mut unresolved = Unresolved(None);
     for item in items {
-        let methods = match &item.kind {
-            ast::ItemKind::CfgIf(_) => panic!("an unexpanded `if (@cfg(...))` at {:?}", item.span),
-            ast::ItemKind::Impl(impl_item) => impl_item.items.as_slice(),
-            _ => &[],
-        };
-        let gated = methods.iter().any(|member| {
-            matches!(member, ast::ImplItemKind::Function(func) if has_cfg(&func.attributes))
-        });
-        assert!(!gated && !has_cfg(&item.attributes), "an ungated `#[cfg]` at {:?}", item.span);
+        if matches!(item.kind, ast::ItemKind::CfgIf(_)) {
+            panic!("an unexpanded `if (@cfg(...))` at {:?}", item.span);
+        }
         unresolved.item(item);
         if let Some(span) = unresolved.0 {
             panic!("an unfolded `@cfg` at {span:?}");
@@ -367,8 +255,7 @@ fn cfg_call_key(expr: &ast::Expression) -> Option<String> {
 
 /// Expand top-level `if (@cfg(...)) { items } [else { items }]` blocks.
 ///
-/// Runs before `gate_items`, so inner `#[cfg]` attributes are still honored,
-/// and before the file's imports are found, so dead-branch imports are never
+/// Runs before the file's imports are found, so dead-branch imports are never
 /// resolved.
 /// `else if` chains appear as a single nested `CfgIf` inside `else_items`
 /// and are handled recursively. Non-compile-time conditions (e.g. `cpu.*` or
@@ -388,26 +275,20 @@ fn expand_item_list(
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         match item.kind {
-            ast::ItemKind::CfgIf(cfg_if) => {
-                // An outer #[cfg] on the `if` itself gates the whole block.
-                if !eval_cfg_attrs(&item.attributes, cfg, errors).unwrap_or(true) {
-                    continue;
+            ast::ItemKind::CfgIf(cfg_if) => match eval_cfg_expr_to_bool(&cfg_if.condition, cfg) {
+                Some(true) => {
+                    out.extend(expand_item_list(cfg_if.then_items, cfg, errors));
                 }
-                match eval_cfg_expr_to_bool(&cfg_if.condition, cfg) {
-                    Some(true) => {
-                        out.extend(expand_item_list(cfg_if.then_items, cfg, errors));
-                    }
-                    Some(false) => {
-                        out.extend(expand_item_list(cfg_if.else_items, cfg, errors));
-                    }
-                    None => {
-                        errors.push(CfgError {
-                            message: "top-level if condition must be a compile-time @cfg(...) expression (cpu.* is runtime-only and cannot gate items)".to_string(),
-                            span: cfg_if.condition.span,
-                        });
-                    }
+                Some(false) => {
+                    out.extend(expand_item_list(cfg_if.else_items, cfg, errors));
                 }
-            }
+                None => {
+                    errors.push(CfgError {
+                        message: crate::diagnostics::messages::TOP_LEVEL_IF_CONDITION.to_string(),
+                        span: cfg_if.condition.span,
+                    });
+                }
+            },
             _ => out.push(item),
         }
     }

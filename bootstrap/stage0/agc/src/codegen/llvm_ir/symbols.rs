@@ -159,7 +159,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Reference(reference) => {
                 Box::new(ast::TypeKind::Reference(ast::ReferenceType {
                     is_mutable: reference.is_mutable,
-                    lifetime: reference.lifetime.clone(),
                     inner: Box::new(Self::substitute_generic_type(&reference.inner, substitutions)),
                 }))
             }
@@ -1775,7 +1774,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 kind: Box::new(ast::TypeKind::Reference(ast::ReferenceType {
                     inner: pointer.inner.clone(),
                     is_mutable: *is_mutable,
-                    lifetime: None,
                 })),
                 span: ty.span,
             },
@@ -2009,7 +2007,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     match val_ty.kind.as_ref() {
                         ast::TypeKind::Optional(inner) => return Some((**inner).clone()),
                         ast::TypeKind::Named(named)
-                            if let Some("Optional" | "Result" | "SysResult") =
+                            if let Some("Optional" | "Result") =
                                 named.path.last().map(|s| s.name.as_str())
                                 && let Some(args) = &named.generics =>
                         {
@@ -2296,11 +2294,7 @@ fn reference_to(inner: ast::Type, is_mutable: bool, slot: bool, span: Span) -> a
         return inner;
     }
     type_of(
-        ast::TypeKind::Reference(ast::ReferenceType {
-            inner: Box::new(inner),
-            is_mutable,
-            lifetime: None,
-        }),
+        ast::TypeKind::Reference(ast::ReferenceType { inner: Box::new(inner), is_mutable }),
         span,
     )
 }
@@ -2309,7 +2303,6 @@ fn literal_type(literal: &ast::Literal, span: Span) -> Option<ast::Type> {
     let primitive = match literal {
         ast::Literal::Integer(_) => ast::PrimitiveType::I32,
         ast::Literal::Float(_) => ast::PrimitiveType::F64,
-        ast::Literal::Complex(_, _) => ast::PrimitiveType::C64,
         ast::Literal::String(_) => ast::PrimitiveType::Str,
         ast::Literal::Char(_) => ast::PrimitiveType::Char,
         ast::Literal::Bool(_) => ast::PrimitiveType::Bool,

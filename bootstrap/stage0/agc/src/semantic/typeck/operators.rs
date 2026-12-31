@@ -71,12 +71,6 @@ impl TypeChecker {
                     }
                 };
             }
-            Op::Increment | Op::Decrement => {
-                if !self.is_incdec_type(&ty) {
-                    self.error("increment/decrement requires numeric or pointer operand", span);
-                }
-                return ty;
-            }
         };
         if builtin {
             return result;
@@ -104,26 +98,6 @@ impl TypeChecker {
         };
         self.error(format!("{requirement}, found {ty}"), span);
         result
-    }
-
-    pub(super) fn check_postfix(
-        &mut self,
-        operator: &ast::UnaryOperator,
-        operand: &ast::Expression,
-        span: Span,
-    ) -> Type {
-        let ty = self.check_expr(operand, None);
-        if !matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement) {
-            self.error(msg::INVALID_POSTFIX_OPERATOR, span);
-            return Type::Unknown;
-        }
-        if !self.is_incdec_type(&ty) {
-            self.error(
-                format!("increment/decrement requires numeric or pointer operand, found {ty}"),
-                span,
-            );
-        }
-        ty
     }
 
     pub(super) fn check_binary(&mut self, expr: &ast::Expression, expected: Option<&Type>) -> Type {
@@ -649,7 +623,7 @@ impl TypeChecker {
             Type::Optional { inner } => Some((**inner).clone()),
             Type::Named { path, generics } => path
                 .last()
-                .filter(|name| matches!(name.as_str(), "Optional" | "Result" | "SysResult"))
+                .filter(|name| matches!(name.as_str(), "Optional" | "Result"))
                 .and_then(|_| generics.first().cloned()),
             Type::Pointer { .. } => Some(value_ty.clone()),
             _ => None,
@@ -790,10 +764,6 @@ impl TypeChecker {
         }
     }
 
-    pub(super) fn is_incdec_type(&self, ty: &Type) -> bool {
-        is_numeric(ty) || matches!(ty, Type::Pointer { .. })
-    }
-
     pub(super) fn numeric_rank(p: &ast::PrimitiveType) -> u32 {
         match p {
             ast::PrimitiveType::Bool => 1,
@@ -811,9 +781,6 @@ impl TypeChecker {
             ast::PrimitiveType::F32 => 60,
             ast::PrimitiveType::F64 => 70,
             ast::PrimitiveType::F80 => 80,
-            ast::PrimitiveType::C32 => 90,
-            ast::PrimitiveType::C64 => 100,
-            ast::PrimitiveType::C80 => 110,
             _ => 0,
         }
     }

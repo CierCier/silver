@@ -1122,7 +1122,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .module
             .get_global(&item.name.name)
             .unwrap_or_else(|| self.module.add_global(llvm_ty, None, &item.name.name));
-        let internal = Self::is_private(visibility) || item.is_static;
+        let internal = Self::is_private(visibility);
         let owns_definition = self.inline_global_owner.as_ref().is_none_or(|owner| {
             self.sources.file(item.name.span.file).is_none_or(|source| {
                 let source_path = std::path::Path::new(&source.path);
@@ -1132,7 +1132,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             })
         });
-        let kept = attributes.iter().any(|attr| attr.name.name == "volatile");
+        let kept = attributes.iter().any(|attr| attr.name.name == "used");
         // Another object defines a constant that this module does not own. Its
         // value is still visible here, for the optimizer and for device code,
         // which cannot link to a host object.
@@ -1161,7 +1161,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.volatile_globals.insert(item.name.name.clone());
         }
         if kept {
-            // #[volatile] — never dead-strip this global: listed in
+            // #[used] — never dead-strip this global: listed in
             // @llvm.used so globaldce keeps it even when internal and
             // unreferenced.
             self.keep_items.push(item.name.name.clone());
@@ -1547,9 +1547,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Unary { operator, operand } => {
                 self.emit_unary_expression(operator, operand, expr)
             }
-            ast::ExpressionKind::Postfix { operator, operand } => {
-                self.emit_postfix_expression(operator, operand, expr)
-            }
             ast::ExpressionKind::Call { function, arguments } => {
                 let value = self.emit_call_expression(function, arguments, false, &expr.span)?;
                 value.ok_or_else(|| {
@@ -1679,7 +1676,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let is_result = if let Some(ty) = &val_ty {
                         if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
                             named.path.last().map(|s| s.name.as_str()) == Some("Result")
-                                || named.path.last().map(|s| s.name.as_str()) == Some("SysResult")
                         } else {
                             false
                         }
@@ -1837,7 +1833,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 result
                     .ok_or_else(|| CodegenError::with_span("__index_get returned void", expr.span))
             }
-            ast::ExpressionKind::Slice { object, start, end, step: _ } => {
+            ast::ExpressionKind::Slice { object, start, end } => {
                 let object_ty = self.resolve_receiver_type(object);
                 let i64_ty = self.context.i64_type();
 

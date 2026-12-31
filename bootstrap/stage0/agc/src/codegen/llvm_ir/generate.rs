@@ -611,7 +611,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut original_linkages: rustc_hash::FxHashMap<String, inkwell::module::Linkage> =
             rustc_hash::FxHashMap::default();
 
-        // #[volatile] items: list them in `@llvm.used` so `globaldce`
+        // #[used] items: list them in `@llvm.used` so `globaldce`
         // treats them as roots. This is what keeps private (internal
         // linkage) functions and globals alive even when nothing in the
         // module references them — the same mechanism C's
@@ -721,7 +721,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Whether only the instances of an impl have code. Its declaration says so:
     /// a type of the program can have the name of a type parameter.
     pub(crate) fn is_template_impl(impl_item: &ast::ImplItem) -> bool {
-        impl_item.generics.is_some() || !impl_item.implicit_type_params.is_empty()
+        impl_item.generics.is_some()
     }
 
     /// Keeps an impl with type parameters for the methods that are instantiated
@@ -816,7 +816,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
 
-        let keep_item = attributes.iter().any(|attr| attr.name.name == "volatile");
+        let keep_item = attributes.iter().any(|attr| attr.name.name == "used");
         let link_name = function_link_name(attributes);
         let symbol_name = self.function_item_symbol(func, link_name);
         let llvm_name = link_name.unwrap_or(&symbol_name);
@@ -827,7 +827,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.register_source_function_symbol(&func.name.name, &symbol_name);
 
         if keep_item {
-            // #[volatile] — never dead-strip this item. root_symbols keeps
+            // #[used] — never dead-strip this item. root_symbols keeps
             // it out of the globaldce internalization pass; keep_items also
             // lists it in @llvm.used so private (internal-linkage) instances
             // survive even when nothing references them.
@@ -1275,7 +1275,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .iter()
                 .filter_map(|param| match param {
                     ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                    ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+                    ast::GenericParam::Const { .. } => None,
                 })
                 .collect::<Vec<_>>();
             if !params.is_empty() {
@@ -1640,7 +1640,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     iterable,
                     body,
                     item_type,
-                    mode,
                     iterator_type,
                 } => self.emit_for_in_statement(
                     binding,
@@ -1649,7 +1648,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     body,
                     item_type.as_deref(),
                     iterator_type.as_deref(),
-                    *mode,
                     &expr.methods,
                     &statement.span,
                 ),
@@ -1707,11 +1705,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .build_return(saved_value.as_ref().map(|value| value as &dyn BasicValue))?;
                 Ok(())
             }
-            ast::StatementKind::Break(_) | ast::StatementKind::Continue => {
+            ast::StatementKind::Break | ast::StatementKind::Continue => {
                 let loop_base = self.loop_defers_base.last().copied().unwrap_or(0);
                 let levels = self.defers.len().saturating_sub(loop_base);
                 self.emit_defers(levels)?;
-                let breaks = matches!(statement.kind, ast::StatementKind::Break(_));
+                let breaks = matches!(statement.kind, ast::StatementKind::Break);
                 let Some((break_block, continue_block)) = self.loop_stack.last().copied() else {
                     let keyword = if breaks { "break" } else { "continue" };
                     return Err(CodegenError::with_span(

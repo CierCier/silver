@@ -15,7 +15,7 @@ struct Vec<T> {
     i64 cap;
 }
 
-impl Vec<T> {
+impl<T> Vec<T> {
     /// Empty vector — no allocation.
     Vec<T> new() {
         Vec<T> v;

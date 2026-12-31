@@ -1,0 +1,12 @@
+// safety: compile-fail
+// syntax-error
+// error: lifetime names were removed: write `&T`, not `&'a T`
+//
+// Silver has no lifetime names (`borrow.lifetime`); `borrow.result` decides
+// what a returned reference borrows.
+&i32 same<'a>(&'a i32 x) { return x; }
+
+i32 main() {
+    i32 a = 0;
+    return *same(&a);
+}

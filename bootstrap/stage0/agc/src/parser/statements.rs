@@ -162,16 +162,12 @@ impl<'t> Parser<'t> {
             Some(Token::For) if self.nth(1) == Some(&Token::LeftParen) => self.for_statement()?,
             Some(Token::For) => self.for_in_statement()?,
             Some(Token::Break) => {
-                self.through_semicolon(msg::missing_semicolon_after_break(), |p| {
-                    p.pos += 1;
-                    let value = if p.eof() { None } else { Some(p.whole_expression()?) };
-                    statements.push(statement(
-                        StatementKind::Break(value),
-                        p.tokens[start].span.extend_to(&p.here()),
-                    ));
-                    Ok(())
-                })?;
-                return Ok(());
+                self.pos += 1;
+                if !self.at(&Token::Semicolon) && self.terminator().is_some() {
+                    return self.retired_break_value();
+                }
+                self.expect(&Token::Semicolon, msg::missing_semicolon_after_break())?;
+                statement(StatementKind::Break, self.span_from(start))
             }
             Some(Token::Continue) => {
                 self.pos += 1;
@@ -197,10 +193,7 @@ impl<'t> Parser<'t> {
                 let span = value.span;
                 statement(StatementKind::Expression(value), span)
             }
-            _ => {
-                statements.extend(self.simple_statement()?);
-                return Ok(());
-            }
+            _ => self.simple_statement()?,
         };
         statements.push(parsed);
         Ok(())
@@ -223,9 +216,8 @@ impl<'t> Parser<'t> {
         ) && !self.is_declaration()
     }
 
-    /// `return`, `let`, a declaration (several statements when grouped) or an
-    /// expression, through its `;`.
-    fn simple_statement(&mut self) -> Result<Vec<Statement>, ParseError> {
+    /// `return`, `let`, a declaration or an expression, through its `;`.
+    fn simple_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         let missing = msg::missing_semicolon_for_statement();
         if self.eat(&Token::Return) {
@@ -234,12 +226,12 @@ impl<'t> Parser<'t> {
             } else {
                 Some(self.through_semicolon(missing, Self::whole_expression)?)
             };
-            return Ok(vec![statement(StatementKind::Return(value), self.span_from(start))]);
+            return Ok(statement(StatementKind::Return(value), self.span_from(start)));
         }
         if self.at(&Token::Let) {
             let (pattern, initializer) = self.through_semicolon(missing, Self::let_parts)?;
             let kind = StatementKind::Let(let_statement(pattern, initializer));
-            return Ok(vec![statement(kind, self.span_from(start))]);
+            return Ok(statement(kind, self.span_from(start)));
         }
         let Some(qualifiers) = self.qualifiers() else {
             return self.error_at(self.tokens[start].span, msg::duplicate_declaration_qualifier());
@@ -247,63 +239,37 @@ impl<'t> Parser<'t> {
         if !self.is_declaration() {
             self.pos = start;
             let value = self.through_semicolon(missing, Self::whole_expression)?;
-            return Ok(vec![statement(StatementKind::Expression(value), self.span_from(start))]);
+            return Ok(statement(StatementKind::Expression(value), self.span_from(start)));
         }
-        let declarators = self.through_semicolon(missing, |p| p.declarators(true, false))?;
+        let mut declarator = self.through_semicolon(missing, |p| p.declarator(true, false))?;
         let end = self.prev().end;
-        Ok(declarators
-            .into_iter()
-            .map(|mut declarator| {
-                let is_volatile = volatile_binding(&mut declarator.ty, qualifiers.is_volatile);
-                let is_const = qualifiers.is_const && !const_pointee(&mut declarator.ty);
-                let name_span = declarator.name.span;
-                let binding = ast::LetStatement {
-                    pattern: ast::Pattern {
-                        kind: PatternKind::Identifier(declarator.name),
-                        span: name_span,
-                    },
-                    type_annotation: Some(declarator.ty),
-                    initializer: declarator.initializer,
-                    is_mutable: !is_const,
-                    is_static: qualifiers.is_static,
-                    is_volatile,
-                };
-                statement(StatementKind::Let(binding), declarator.span.with_end(end))
-            })
-            .collect())
+        let is_volatile = volatile_binding(&mut declarator.ty, qualifiers.is_volatile);
+        let is_const = qualifiers.is_const && !const_pointee(&mut declarator.ty);
+        let name_span = declarator.name.span;
+        let binding = ast::LetStatement {
+            pattern: ast::Pattern {
+                kind: PatternKind::Identifier(declarator.name),
+                span: name_span,
+            },
+            type_annotation: Some(declarator.ty),
+            initializer: declarator.initializer,
+            is_mutable: !is_const,
+            is_static: qualifiers.is_static,
+            is_volatile,
+        };
+        Ok(statement(StatementKind::Let(binding), declarator.span.with_end(end)))
     }
 
-    fn one_statement(&mut self) -> Result<Statement, ParseError> {
-        let start = self.pos;
-        let mut statements = self.simple_statement()?;
-        match statements.pop() {
-            Some(only) if statements.is_empty() => Ok(only),
-            _ => self.error_at(self.span_from(start), msg::grouped_declaration_disallowed()),
-        }
-    }
-
-    /// `let name`, `let [a, b]` or `let a, b`, with an optional initializer. The
-    /// type checker derives the types.
+    /// `let name` or `let [a, b]`, with an optional initializer. The type
+    /// checker derives the types.
     fn let_parts(&mut self) -> Result<(ast::Pattern, Option<ast::Expression>), ParseError> {
         self.pos += 1;
-        let start = self.pos;
         let pattern = if self.at(&Token::LeftBracket) {
             self.tuple_pattern()?
         } else if matches!(self.peek(), Some(Token::Identifier(_)))
             && self.nth(1) == Some(&Token::Comma)
         {
-            let mut names = Vec::new();
-            while !self.eof() && !self.at(&Token::Assign) {
-                let name = self.ident(msg::expected_identifier_in_let_pattern())?;
-                names.push(match name.name.as_str() {
-                    "_" => ast::Pattern { kind: PatternKind::Wildcard, span: name.span },
-                    _ => binding(&name.name, name.span),
-                });
-                if !self.eat(&Token::Comma) && !self.eof() && !self.at(&Token::Assign) {
-                    return self.error(msg::expected_comma_or_equals_in_let_pattern());
-                }
-            }
-            ast::Pattern { kind: PatternKind::Tuple(names), span: self.span_from(start) }
+            return self.retired_let_list();
         } else {
             let name = self.ident(msg::expected_let_binding_name())?;
             match name.name.as_str() {
@@ -340,7 +306,7 @@ impl<'t> Parser<'t> {
                     msg::missing_semicolon_after_defer_statement(),
                 );
             }
-            self.one_statement()?
+            self.simple_statement()?
         };
         Ok(statement(StatementKind::Defer(Box::new(deferred)), self.span_from(start)))
     }
@@ -479,7 +445,7 @@ impl<'t> Parser<'t> {
         Ok(pattern)
     }
 
-    /// `for (T i = 0; c; i++) {..}`.
+    /// `for (T i = 0; c; i += 1) {..}`.
     fn for_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         let keyword = self.tokens[start].span;
@@ -489,7 +455,7 @@ impl<'t> Parser<'t> {
             let Some(first) = p.terminator() else {
                 return p.error_at(keyword, msg::missing_first_semicolon_in_for_header());
             };
-            let init = p.within(first + 1, Self::one_statement)?;
+            let init = p.within(first + 1, Self::simple_statement)?;
             let StatementKind::Let(init_binding) = init.kind else {
                 return p.error_at(init.span, msg::for_init_needs_declaration());
             };
@@ -518,13 +484,11 @@ impl<'t> Parser<'t> {
         Ok(expression_statement(kind, self.span_from(start)))
     }
 
-    /// `for x in e {..}`, `for const x`, `for * x`, `for const * x` or
-    /// `for [a, b]`.
+    /// `for x in e {..}`, `for const x` or `for [a, b]`.
     fn for_in_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         let keyword = self.tokens[start].span;
         self.pos += 1;
-        let mut mode = ast::IterAccessMode::ByValue;
         let mut is_mutable = true;
         // `for [a, b]` binds each item to a hidden name and moves it apart at
         // the top of the body, so its elements are not dropped twice.
@@ -534,13 +498,11 @@ impl<'t> Parser<'t> {
             let close = self.prev();
             ident(format!("__silver_for_item_{}_{}", close.file, close.start), close)
         } else {
-            if self.eat(&Token::Star) {
-                mode = ast::IterAccessMode::ByPtr;
-            } else if self.eat(&Token::Const) {
+            if self.eat(&Token::Const) {
                 is_mutable = false;
-                if self.eat(&Token::Star) {
-                    mode = ast::IterAccessMode::ByConstPtr;
-                }
+            }
+            if self.at(&Token::Star) {
+                return self.retired_pointer_binding();
             }
             let name = match self.peek() {
                 Some(Token::Identifier(name)) => name.as_str(),
@@ -578,7 +540,6 @@ impl<'t> Parser<'t> {
             iterable,
             body,
             item_type: None,
-            mode,
             iterator_type: None,
         };
         Ok(expression_statement(kind, self.span_from(start)))

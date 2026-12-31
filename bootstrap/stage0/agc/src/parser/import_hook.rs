@@ -39,7 +39,7 @@ const MACRO_MODULES: [(&[&str], &[&str]); 5] = [
     (&["hash"], &["std", "hash"]),
     // A malformed `@assert`, which configuration leaves for the checker.
     (&["assert"], &["std", "mem", "memory"]),
-    // Also wanted by `#[serialize]` / `#[serialise]`.
+    // Also wanted by `#[serialize]`.
     (&["json", "from_json"], &["std", "json"]),
     (&["vec"], &["std", "mem", "vec"]),
 ];
@@ -901,11 +901,7 @@ fn uses(items: &[ast::Item], names: &[&str], types: bool, hit: Hit) -> bool {
 }
 
 fn uses_json_or_serialize(items: &[ast::Item]) -> bool {
-    items.iter().any(|item| {
-        item.attributes
-            .iter()
-            .any(|attr| attr.name.name == "serialize" || attr.name.name == "serialise")
-    })
+    items.iter().any(|item| item.attributes.iter().any(|attr| attr.name.name == "serialize"))
 }
 
 #[cfg(test)]
@@ -958,17 +954,6 @@ mod tests {
         ] {
             assert!(!uses_range(&items(source)), "{source}");
         }
-        let gated = |flag: &str| {
-            let mut program =
-                crate::parser::parse_source("#[cfg(os.windows)] struct Range { i32 v; }", 1)
-                    .expect("probe should parse");
-            let cfg = crate::cfg::CfgSet::parse(&[flag.to_string()]);
-            let errors = crate::cfg::configure_file(&mut program, &cfg, &SourceMap::new());
-            assert!(errors.is_empty());
-            program.items
-        };
-        assert!(!defines_type(&gated("os.linux"), "Range"));
-        assert!(defines_type(&gated("os.windows"), "Range"));
     }
 
     #[test]

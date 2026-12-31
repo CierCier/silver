@@ -139,11 +139,11 @@ macro_rules! visitor {
             match & $($mut)? statement.kind {
                 StatementKind::Block(block) => v.block(block),
                 StatementKind::Let(local) => v.local(local),
-                StatementKind::Expression(value)
-                | StatementKind::Return(Some(value))
-                | StatementKind::Break(Some(value)) => v.expression(value),
+                StatementKind::Expression(value) | StatementKind::Return(Some(value)) => {
+                    v.expression(value)
+                }
                 StatementKind::Defer(inner) => v.statement(inner),
-                StatementKind::Return(None) | StatementKind::Break(None) | StatementKind::Continue => {}
+                StatementKind::Return(None) | StatementKind::Break | StatementKind::Continue => {}
             }
         }
 
@@ -174,7 +174,6 @@ macro_rules! visitor {
                     v.expression(right);
                 }
                 ExpressionKind::Unary { operand, .. }
-                | ExpressionKind::Postfix { operand, .. }
                 | ExpressionKind::Move(operand)
                 | ExpressionKind::Comptime(operand)
                 | ExpressionKind::Launch(operand)
@@ -197,9 +196,9 @@ macro_rules! visitor {
                     v.expression(object);
                     v.expression(index);
                 }
-                ExpressionKind::Slice { object, start, end, step } => {
+                ExpressionKind::Slice { object, start, end } => {
                     v.expression(object);
-                    for bound in [start, end, step].into_iter().flatten() {
+                    for bound in [start, end].into_iter().flatten() {
                         v.expression(bound);
                     }
                 }
@@ -349,10 +348,8 @@ fn walk_bounds(v: &mut (impl VisitMut + ?Sized), bounds: &mut [TraitBound]) {
 }
 
 fn walk_predicate(v: &mut (impl VisitMut + ?Sized), predicate: &mut WherePredicate) {
-    if let WherePredicate::Type { bounded_type, bounds } = predicate {
-        v.ty(bounded_type);
-        walk_bounds(v, bounds);
-    }
+    v.ty(&mut predicate.bounded_type);
+    walk_bounds(v, &mut predicate.bounds);
 }
 
 /// The types in generic parameters: bounds, defaults, const types and the
@@ -366,7 +363,6 @@ pub fn walk_generics(v: &mut (impl VisitMut + ?Sized), generics: Option<&mut Gen
                 param.default.iter_mut().for_each(|ty| v.ty(ty));
             }
             GenericParam::Const { ty, .. } => v.ty(ty),
-            GenericParam::Lifetime(_) => {}
         }
     }
     if let Some(clause) = &mut generics.where_clause {

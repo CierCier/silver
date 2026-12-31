@@ -210,11 +210,7 @@ fn is_kept_method(
 
 fn has_keep_attribute(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|attr| {
-        attr.name.name == "volatile"
-            || attr.name.name == "link_name"
-            || attr.name.name == "export"
-            || attr.name.name == "test"
-            || attr.name.name == "used"
+        attr.name.name == "used" || attr.name.name == "link_name" || attr.name.name == "test"
     })
 }
 
@@ -478,7 +474,6 @@ impl<'ast> Visit<'ast> for NameCollector {
             ExpressionKind::Literal(literal) => self.add(match literal {
                 Literal::Integer(_) => "i32",
                 Literal::Float(_) => "f64",
-                Literal::Complex(_, _) => "c64",
                 Literal::String(_) => "str",
                 Literal::Char(_) => "char",
                 Literal::Bool(_) => "bool",
@@ -487,7 +482,7 @@ impl<'ast> Visit<'ast> for NameCollector {
             ExpressionKind::Binary { operator, .. } => {
                 self.add_all(binary_operator_methods(operator))
             }
-            ExpressionKind::Unary { operator, .. } | ExpressionKind::Postfix { operator, .. } => {
+            ExpressionKind::Unary { operator, .. } => {
                 self.add_all(match operator {
                     UnaryOperator::Minus => &["__neg"],
                     UnaryOperator::Not => &["__not"],

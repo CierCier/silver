@@ -1,8 +1,7 @@
 // safety: compile-pass
 //
 // Methods on a type parameter resolve through its bound set, including
-// methods a bound inherits from its supertraits and bounds written in a
-// `where` clause (#179).
+// methods a bound inherits from its supertraits (#179).
 trait Parent<X> { X give(&self, X x); }
 trait Child<Y> = Parent<Y> { i64 tag(&self); }
 trait Named { i64 id(&self); }
@@ -11,9 +10,9 @@ impl Parent<i64> for S { i64 give(&self, i64 x) { return x + self.n; } }
 impl Child<i64> for S { i64 tag(&self) { return 7; } }
 impl Named for S { i64 id(&self) { return self.n; } }
 i64 via_parent<T{Child<i64>}>(T t) { return t.give(5) + t.tag(); }
-i64 via_where<T>(T t) where T{Named} { return t.id(); }
+i64 via_named<T{Named}>(T t) { return t.id(); }
 i32 main() {
     S s = { .n = 1 };
-    @println("{} {}", via_parent(s), via_where(s));
+    @println("{} {}", via_parent(s), via_named(s));
     return 0;
 }

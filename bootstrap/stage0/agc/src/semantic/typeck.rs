@@ -495,14 +495,11 @@ impl FunctionSig {
 }
 
 fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
-    let type_bound = |predicate: &ast::WherePredicate| match predicate {
-        ast::WherePredicate::Type { bounded_type, bounds } => Some(TypeBoundPredicate {
-            bounded: Type::from_ast(bounded_type),
-            bounds: bounds.clone(),
-        }),
-        ast::WherePredicate::Lifetime { .. } => None,
+    let type_bound = |predicate: &ast::WherePredicate| TypeBoundPredicate {
+        bounded: Type::from_ast(&predicate.bounded_type),
+        bounds: predicate.bounds.clone(),
     };
-    predicates.iter().filter_map(type_bound).collect()
+    predicates.iter().map(type_bound).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -809,9 +806,8 @@ impl TypeChecker {
                 if self.is_inapplicable(impl_item, &self_ty) {
                     continue;
                 }
-                let mut type_params: HashSet<String> =
+                let type_params: HashSet<String> =
                     Self::type_param_names(impl_item.generics.as_ref()).collect();
-                type_params.extend(impl_item.implicit_type_params.iter().cloned());
                 self.current_impl_generics = impl_item.generics.clone();
                 self.check_super_traits(impl_item, &self_ty, &type_params);
                 for impl_member in &impl_item.items {
@@ -1009,7 +1005,6 @@ impl TypeChecker {
                 }),
                 self_type: owner_ty.to_ast(),
                 items: Vec::new(),
-                implicit_type_params: Vec::new(),
             }),
             source_method: Rc::new(ast::ImplFunction {
                 name: synthetic_identifier(method_name.to_string()),
@@ -1402,21 +1397,20 @@ impl TypeChecker {
         });
     }
 
-    /// Lifetime parameters occupy no type-argument slot (erased at use sites).
+    /// The default of each type parameter; const parameters take no type slot.
     fn type_param_defaults(generics: Option<&ast::Generics>) -> Vec<Option<ast::Type>> {
         generics
             .into_iter()
             .flat_map(|generics| &generics.params)
             .filter_map(|param| match param {
                 ast::GenericParam::Type(param) => Some(param.default.clone()),
-                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+                ast::GenericParam::Const { .. } => None,
             })
             .collect()
     }
 
     fn impl_type_parameters(impl_item: &ast::ImplItem) -> Vec<String> {
-        let explicit: Vec<_> = Self::type_param_names(impl_item.generics.as_ref()).collect();
-        if explicit.is_empty() { impl_item.implicit_type_params.clone() } else { explicit }
+        Self::type_param_names(impl_item.generics.as_ref()).collect()
     }
 
     /// True if `ty` owns resources (base implements Drop). TODO(Phase 5): centralize via `type_properties::{is_copy,needs_drop}`.
@@ -1590,7 +1584,7 @@ impl TypeChecker {
     fn stmt_diverges(stmt: &ast::Statement) -> bool {
         match &stmt.kind {
             ast::StatementKind::Return(_)
-            | ast::StatementKind::Break(_)
+            | ast::StatementKind::Break
             | ast::StatementKind::Continue => true,
             ast::StatementKind::Block(block) => Self::block_diverges(block),
             ast::StatementKind::Expression(expr) => match expr.kind.as_ref() {
@@ -1681,7 +1675,7 @@ impl TypeChecker {
             }
             // Diverging statements — control flow never reaches the merge point.
             ast::StatementKind::Return(_)
-            | ast::StatementKind::Break(_)
+            | ast::StatementKind::Break
             | ast::StatementKind::Continue => {
                 self.check_statement(last);
                 Type::Never
@@ -1888,16 +1882,8 @@ impl TypeChecker {
                     }
                 }
             }
-            ast::StatementKind::Break(value) => {
+            ast::StatementKind::Break => {
                 self.check_loop_control("break", stmt.span);
-                if let Some(expr) = value {
-                    self.check_expr(expr, None);
-                    self.error(
-                        "break cannot take a value; loops in Silver do not produce values"
-                            .to_string(),
-                        expr.span,
-                    );
-                }
             }
             ast::StatementKind::Continue => {
                 self.check_loop_control("continue", stmt.span);
@@ -2151,9 +2137,6 @@ impl TypeChecker {
             ast::ExpressionKind::Unary { operator, operand } => {
                 self.check_unary(operator, operand, expr, expected)
             }
-            ast::ExpressionKind::Postfix { operator, operand } => {
-                self.check_postfix(operator, operand, expr.span)
-            }
             ast::ExpressionKind::Binary { .. } => self.check_binary(expr, expected),
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
                 let ty = self.check_ternary(expr, condition, then_expr, else_expr, expected);
@@ -2303,9 +2286,8 @@ impl TypeChecker {
                 self.check_method_call(expr, receiver, method, arguments, expected)
             }
             ast::ExpressionKind::Index { object, index } => self.check_index(expr, object, index),
-            ast::ExpressionKind::Slice { object, start, end, step } => {
-                let bounds = [start.as_deref(), end.as_deref(), step.as_deref()];
-                self.check_slice(expr, object, bounds, expected)
+            ast::ExpressionKind::Slice { object, start, end } => {
+                self.check_slice(expr, object, [start.as_deref(), end.as_deref()], expected)
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
                 self.check_field_access(object, field, expected)
@@ -2372,7 +2354,7 @@ impl TypeChecker {
                     }
                 }
             }
-            ast::ExpressionKind::ForIn { binding, is_mutable, iterable, body, mode, .. } => {
+            ast::ExpressionKind::ForIn { binding, is_mutable, iterable, body, .. } => {
                 self.push_scope();
                 let item_ty = match iterable.kind.as_ref() {
                     ast::ExpressionKind::Binary { left, operator, right }
@@ -2385,11 +2367,7 @@ impl TypeChecker {
                         element
                     }
                     _ => {
-                        let method_name = match mode {
-                            ast::IterAccessMode::ByValue => "into_iter",
-                            ast::IterAccessMode::ByPtr => "into_iter_ptr",
-                            ast::IterAccessMode::ByConstPtr => "into_iter_const_ptr",
-                        };
+                        let method_name = "into_iter";
                         let iterable_ty = self.check_expr(iterable, None);
                         let sequence_problem = if self.is_unaligned_sequence(iterable, &iterable_ty)
                         {
@@ -2858,7 +2836,6 @@ impl TypeChecker {
         match literal {
             ast::Literal::Integer(_) | ast::Literal::Null => unreachable!("handled above"),
             ast::Literal::Float(_) => Type::Primitive(ast::PrimitiveType::F64),
-            ast::Literal::Complex(_, _) => Type::Primitive(ast::PrimitiveType::C64),
             ast::Literal::String(_) => Type::Primitive(ast::PrimitiveType::Str),
             ast::Literal::Char(_) => Type::Primitive(ast::PrimitiveType::Char),
             ast::Literal::Bool(_) => Type::Primitive(ast::PrimitiveType::Bool),
@@ -3488,12 +3465,6 @@ impl TypeChecker {
                 expected,
                 Type::Primitive(
                     ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
-                )
-            ),
-            ast::Literal::Complex(_, _) => matches!(
-                expected,
-                Type::Primitive(
-                    ast::PrimitiveType::C32 | ast::PrimitiveType::C64 | ast::PrimitiveType::C80
                 )
             ),
             ast::Literal::String(_) => {
@@ -5241,17 +5212,13 @@ impl TypeChecker {
         })
     }
 
-    /// Mantissa bits (including the implicit bit) of a real or complex
-    /// float primitive, used to decide which integers it holds exactly.
+    /// Mantissa bits (including the implicit bit) of a float primitive, used to decide which integers it holds exactly.
     pub(crate) fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
         use ast::PrimitiveType as P;
         Some(match p {
             P::F32 => (24, false),
             P::F64 => (53, false),
             P::F80 => (64, false),
-            P::C32 => (24, true),
-            P::C64 => (53, true),
-            P::C80 => (64, true),
             _ => return None,
         })
     }
@@ -5724,15 +5691,12 @@ impl TypeChecker {
         }
     }
 
-    /// WebAssembly has no 80-bit float type: reject `f80`/`c80` anywhere they
+    /// WebAssembly has no 80-bit float type: reject `f80` anywhere it
     /// enter through source-level types so `agc check` reports a
     /// target-specific message instead of an LLVM lowering failure.
     fn reject_wasm_extended_float(&mut self, ty: &Type, span: Span) {
         if self.target.is_wasm() && ty.contains_extended_float() {
-            self.error(
-                "`f80`/`c80` are not supported on WebAssembly targets: wasm has no 80-bit float type (use `f64`/`c64`)",
-                span,
-            );
+            self.error(msg::WASM_F80_UNSUPPORTED, span);
         }
     }
 
@@ -5795,9 +5759,7 @@ impl TypeChecker {
 
     fn contains_float_literal(expr: &ast::Expression) -> bool {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Literal(ast::Literal::Float(_) | ast::Literal::Complex(..)) => {
-                true
-            }
+            ast::ExpressionKind::Literal(ast::Literal::Float(_)) => true,
             ast::ExpressionKind::Unary { operand, .. } => Self::contains_float_literal(operand),
             ast::ExpressionKind::Binary { left, right, .. } => {
                 Self::contains_float_literal(left) || Self::contains_float_literal(right)
@@ -7805,24 +7767,6 @@ mod tests {
         assert!(errors[0].message.len() < 600, "{}", errors[0].message);
     }
 
-    /// The type an impl is for is no type parameter of it, also when another
-    /// file declares that type.
-    #[test]
-    fn an_impls_own_type_is_not_a_type_parameter() {
-        let program = parsed(
-            "impl Elsewhere<T> { i64 one() { return 1; } }\nimpl Other { i64 one() { return 1; } }\n",
-        );
-        let params: Vec<_> = program
-            .items
-            .iter()
-            .filter_map(|item| match &item.kind {
-                ast::ItemKind::Impl(item) => Some(item.implicit_type_params.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(params, [vec!["T".to_string()], vec![]]);
-    }
-
     /// A bound call whose argument type grows each round (`W<V>` passed on
     /// as `V`) is reported once the chain exceeds its bound, rather
     /// than expanding until the checker runs out of stack.
@@ -8081,7 +8025,7 @@ mod tests {
         assert!(shadowed.is_empty(), "{shadowed:?}");
         // A later bound's arguments reach the supertrait edge, whatever
         // the order the bounds are written in.
-        let merged = check("i64 f<T{Child}>(T t) where T{Child<i64>} { return t.give(5); }");
+        let merged = check("i64 f<T{Child, Child<i64>}>(T t) { return t.give(5); }");
         assert!(merged.is_empty(), "{merged:?}");
         // The child's argument can also arrive through another bound's
         // supertrait, in either order.

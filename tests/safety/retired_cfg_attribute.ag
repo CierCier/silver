@@ -1,0 +1,9 @@
+// safety: compile-fail
+// syntax-error
+// error: conditional compilation is written `if (@cfg(os.linux) && @cfg(debug)) { ... }` around the items, not `#[cfg(os.linux, debug)]`
+//
+// `if (@cfg(...))` is the one conditional compilation form (`decl.cfg`).
+#[cfg(os.linux, debug)]
+i64 only_on_linux() { return 1; }
+
+i32 main() { return 0; }

@@ -1,0 +1,9 @@
+// safety: compile-fail
+// syntax-error
+// error: an item that nothing references is kept with `#[used]`, not `#[volatile]`
+//
+// `#[used]` is the one attribute that keeps an unreferenced item (`decl.attribute`).
+#[volatile]
+i32 shim() { return 0; }
+
+i32 main() { return 0; }

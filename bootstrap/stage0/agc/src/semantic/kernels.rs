@@ -713,18 +713,10 @@ impl VisitMut for IndexSugar<'_> {
                 }
                 *expr = accessor_call(view, "get", vec![index], span);
             }
-            ExpressionKind::Unary {
-                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
-                operand,
-            }
-            | ExpressionKind::Postfix { operand, .. } => {
-                self.reject_input_write(operand);
-                self.place(operand);
-            }
             ExpressionKind::Reference { expression, .. } => self.place(expression),
-            ExpressionKind::Slice { object, start, end, step } => {
+            ExpressionKind::Slice { object, start, end } => {
                 self.place(object);
-                [start, end, step].into_iter().flatten().for_each(|bound| self.expression(bound));
+                [start, end].into_iter().flatten().for_each(|bound| self.expression(bound));
             }
             ExpressionKind::MethodCall { receiver, method, arguments } => {
                 self.place(receiver);
@@ -1004,11 +996,6 @@ impl BodyCheck<'_> {
             ExpressionKind::Binary { left, operator, .. } if assignment(operator).is_some() => {
                 Some(left)
             }
-            ExpressionKind::Unary {
-                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
-                operand,
-            }
-            | ExpressionKind::Postfix { operand, .. } => Some(operand),
             _ => None,
         };
         if let Some(target) = modified
@@ -1309,12 +1296,11 @@ fn generic_arg_types(
     let args: Vec<Type> = g
         .params
         .iter()
-        .filter_map(|p| match p {
-            GenericParam::Type(t) => Some(named_type(&t.name.name, None, syn_span(sources, base))),
+        .map(|p| match p {
+            GenericParam::Type(t) => named_type(&t.name.name, None, syn_span(sources, base)),
             GenericParam::Const { name, .. } => {
-                Some(named_type(&name.name, None, syn_span(sources, base)))
+                named_type(&name.name, None, syn_span(sources, base))
             }
-            GenericParam::Lifetime(_) => None,
         })
         .collect();
     if args.is_empty() { None } else { Some(args) }
@@ -1367,11 +1353,7 @@ fn ptr_type(inner: Type, span: Span) -> Type {
 
 fn ref_type(inner: Type, is_mutable: bool, span: Span) -> Type {
     Type {
-        kind: Box::new(TypeKind::Reference(ReferenceType {
-            is_mutable,
-            lifetime: None,
-            inner: Box::new(inner),
-        })),
+        kind: Box::new(TypeKind::Reference(ReferenceType { is_mutable, inner: Box::new(inner) })),
         span,
     }
 }

@@ -16,7 +16,7 @@ pub(super) struct Qualifiers {
     pub is_const: bool,
 }
 
-/// One name of `T a = 1, *b;`.
+/// The name of `T a = 1;`.
 pub(super) struct Declarator {
     pub name: ast::Identifier,
     pub ty: ast::Type,
@@ -127,6 +127,7 @@ impl<'t> Parser<'t> {
 
     /// Every item. The program has no comments: the lexer's caller keeps them.
     pub(super) fn program(&mut self) -> Result<ast::Program, ParseError> {
+        super::legacy::retired_tokens(self.tokens)?;
         self.names.seed(self.tokens);
         let mut attributes = Vec::new();
         let mut items = Vec::new();
@@ -142,9 +143,7 @@ impl<'t> Parser<'t> {
             else {
                 break;
             };
-            if matches!(item.kind, ast::ItemKind::CfgIf(_))
-                || item.attributes.iter().any(|attr| attr.name.name == "cfg")
-            {
+            if matches!(item.kind, ast::ItemKind::CfgIf(_)) {
                 let mut item = item;
                 item.attributes.extend(program_attributes);
                 items.push(item);
@@ -189,6 +188,7 @@ impl<'t> Parser<'t> {
 
     /// A function or a global variable.
     fn declaration_item(&mut self) -> Result<ast::ItemKind, ParseError> {
+        self.retired_static_item()?;
         let start = self.pos;
         let declares = match self.peek() {
             Some(Token::Identifier(_)) => self.names_a_type(),
@@ -203,7 +203,6 @@ impl<'t> Parser<'t> {
             return Ok(ast::ItemKind::GlobalVariable(self.global()?));
         }
         match self.tokens[start].kind {
-            Token::Static => self.error(msg::static_functions_are_not_supported()),
             Token::Volatile => self.error(msg::volatile_functions_are_not_supported()),
             _ => Ok(ast::ItemKind::Function(self.function()?)),
         }
@@ -258,13 +257,14 @@ impl<'t> Parser<'t> {
             let close = self.bracket(&Token::LeftBracket, msg::unterminated_attribute_list())?;
             self.inside(close, |p| {
                 while !p.eof() {
-                    // `#[volatile]` is spelled with the qualifier keyword.
+                    // The retired `#[volatile]` is spelled with the qualifier keyword.
                     let name = match p.peek() {
                         Some(Token::Identifier(name)) => name.clone(),
                         Some(Token::Volatile) => "volatile".to_string(),
                         _ => return p.error(msg::expected_attribute_name()),
                     };
                     let span = p.here();
+                    p.retired_attribute(&name)?;
                     p.pos += 1;
                     let mut args = Vec::new();
                     if p.at(&Token::LeftParen) {
@@ -291,17 +291,7 @@ impl<'t> Parser<'t> {
         while let Some(token) = self.peek() {
             args.push(match token {
                 Token::Identifier(_) => {
-                    // Dotted path: `cpu.sse41`.
-                    let mut path = vec![self.ident(msg::expected_identifier())?];
-                    while self.eat(&Token::Dot) {
-                        path.push(
-                            self.ident(msg::expected_identifier_after_dot_in_attribute_path())?,
-                        );
-                    }
-                    match <[_; 1]>::try_from(path) {
-                        Ok([name]) => ast::AttributeArg::Identifier(name),
-                        Err(path) => ast::AttributeArg::Path(path),
-                    }
+                    ast::AttributeArg::Identifier(self.ident(msg::expected_identifier())?)
                 }
                 _ => match Self::literal(token) {
                     Some(
@@ -538,15 +528,14 @@ impl<'t> Parser<'t> {
                 let Some(semicolon) = semicolon else {
                     return p.error(msg::expected_semicolon_after_struct_field());
                 };
-                for field in p.within(semicolon, |p| p.declarators(false, true))? {
-                    fields.push(ast::Field {
-                        name: field.name,
-                        field_type: field.ty,
-                        visibility: visibility.clone(),
-                        tags: field.tags,
-                        span: field.span,
-                    });
-                }
+                let field = p.within(semicolon, |p| p.declarator(false, true))?;
+                fields.push(ast::Field {
+                    name: field.name,
+                    field_type: field.ty,
+                    visibility,
+                    tags: field.tags,
+                    span: field.span,
+                });
                 p.pos = semicolon + 1;
             }
             Ok(())
@@ -576,52 +565,44 @@ impl<'t> Parser<'t> {
         Ok(tags)
     }
 
-    /// `T a = 1, b[2], c`, reading to the current bound.
-    pub(super) fn declarators(
+    /// `T a = 1` or `T b[2]`, filling the current bound.
+    pub(super) fn declarator(
         &mut self,
         allow_initializers: bool,
         allow_tags: bool,
-    ) -> Result<Vec<Declarator>, ParseError> {
+    ) -> Result<Declarator, ParseError> {
         if self.at(&Token::Mut) {
             return self.error(msg::mut_qualifier());
         }
+        let type_start = self.pos;
         let base = self.require_ty(msg::expected_declaration_type())?;
         let height = self.type_height;
-        let mut declarators = Vec::new();
-        loop {
-            let name = self.ident(msg::expected_declaration_name())?;
-            let ty = self.declared_array(base.clone(), height)?;
-            let tags = if allow_tags { self.tags()? } else { Default::default() };
-            let mut end = self.prev().end;
-            let mut initializer = None;
-            if self.at(&Token::Assign) {
-                if !allow_initializers {
-                    return self.error(msg::initializer_is_not_allowed_in_this_declaration());
-                }
-                let assign = self.here();
-                self.pos += 1;
-                if self.eof() || self.at(&Token::Comma) {
-                    return self.error_at(assign, msg::expected_initializer_expression());
-                }
-                let value = self.expression()?;
-                end = value.span.end;
-                initializer = Some(value);
+        let type_end = self.pos;
+        let name = self.ident(msg::expected_declaration_name())?;
+        let ty = self.declared_array(base.clone(), height)?;
+        let tags = if allow_tags { self.tags()? } else { Default::default() };
+        let mut end = self.prev().end;
+        let mut initializer = None;
+        if self.at(&Token::Assign) {
+            if !allow_initializers {
+                return self.error(msg::initializer_is_not_allowed_in_this_declaration());
             }
-            declarators.push(Declarator {
-                name,
-                ty,
-                initializer,
-                tags,
-                span: base.span.with_end(end),
-            });
-            if self.eof() {
-                return Ok(declarators);
+            let assign = self.here();
+            self.pos += 1;
+            if self.eof() || self.at(&Token::Comma) {
+                return self.error_at(assign, msg::expected_initializer_expression());
             }
-            self.expect(&Token::Comma, msg::expected_comma_or_end_of_declaration())?;
-            if self.eof() {
-                return self.error_at(self.prev(), msg::expected_declaration_name_after_comma());
-            }
+            let value = self.expression()?;
+            end = value.span.end;
+            initializer = Some(value);
         }
+        if self.at(&Token::Comma) {
+            return self.retired_declarator_list(type_start..type_end);
+        }
+        if !self.eof() {
+            return self.error(msg::expected_semicolon_after_declaration());
+        }
+        Ok(Declarator { name, ty, initializer, tags, span: base.span.with_end(end) })
     }
 
     fn global(&mut self) -> Result<ast::GlobalVariableItem, ParseError> {
@@ -655,7 +636,6 @@ impl<'t> Parser<'t> {
                 var_type,
                 initializer,
                 is_mutable: !qualifiers.is_const,
-                is_static: qualifiers.is_static,
                 is_volatile,
             })
         })
@@ -1063,7 +1043,6 @@ impl<'t> Parser<'t> {
             let kind = if reference {
                 ast::TypeKind::Reference(ast::ReferenceType {
                     is_mutable,
-                    lifetime: None,
                     inner: Box::new(self_type),
                 })
             } else if pointer {
@@ -1142,19 +1121,10 @@ impl<'t> Parser<'t> {
             return self.error(msg::unexpected_tokens_before_impl_body());
         }
         let close = self.bracket(&Token::LeftBrace, msg::unterminated_impl_body())?;
-        // Implicit parameters are decided now, from this file's types: a type
-        // declared elsewhere must not steal a parameter's name.
-        let mut implicit_type_params = Vec::new();
-        if generics.as_ref().is_none_or(|g| g.params.is_empty()) {
-            implicit_params(&self_type, &self.names, &mut implicit_type_params);
-        }
-        let params = type_params(generics.as_ref())
-            .into_iter()
-            .chain(implicit_type_params.clone())
-            .collect();
-        let items =
-            self.with_type_params(params, |p| p.members(close, |p| p.impl_member(&self_type)))?;
-        Ok(ast::ImplItem { generics, trait_ref, self_type, items, implicit_type_params })
+        let items = self.with_type_params(type_params(generics.as_ref()), |p| {
+            p.members(close, |p| p.impl_member(&self_type))
+        })?;
+        Ok(ast::ImplItem { generics, trait_ref, self_type, items })
     }
 
     fn impl_member(&mut self, self_type: &ast::Type) -> Result<ast::ImplItemKind, ParseError> {
@@ -1274,39 +1244,6 @@ fn type_params(generics: Option<&ast::Generics>) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// The bare names in an impl's self type that no type in this file declares.
-fn implicit_params(ty: &ast::Type, names: &Names, params: &mut Vec<String>) {
-    let mut add = |name: &str| {
-        if !names.declared.contains(name) && !params.iter().any(|param| param == name) {
-            params.push(name.to_string());
-        }
-    };
-    let inner: Vec<&ast::Type> = match ty.kind.as_ref() {
-        ast::TypeKind::Named(named) => {
-            if let [name] = &named.path[..] {
-                add(&name.name);
-            }
-            named.generics.iter().flatten().collect()
-        }
-        ast::TypeKind::Generic(generic) => {
-            add(&generic.name.name);
-            generic.args.iter().collect()
-        }
-        ast::TypeKind::Reference(reference) => vec![&reference.inner],
-        ast::TypeKind::Pointer(pointer) => vec![&pointer.inner],
-        ast::TypeKind::Slice(slice) => vec![&slice.element_type],
-        ast::TypeKind::Array(array) => vec![&array.element_type],
-        ast::TypeKind::Optional(inner) => vec![inner],
-        ast::TypeKind::Function(function) => {
-            function.parameters.iter().chain([&*function.return_type]).collect()
-        }
-        _ => return,
-    };
-    for ty in inner {
-        implicit_params(ty, names, params);
-    }
 }
 
 /// How a method receives `self`, judged by its first parameter.

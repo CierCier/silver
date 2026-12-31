@@ -315,16 +315,6 @@ impl TypeChecker {
             E::Binary { left, operator, .. } if operator.is_assignment() => {
                 self.demand_capture(left, CaptureMode::Mutable)
             }
-            E::Unary {
-                operator: ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement,
-                operand,
-            }
-            | E::Postfix {
-                operator: ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement,
-                operand,
-            } => {
-                self.demand_capture(operand, CaptureMode::Mutable);
-            }
             E::MethodCall { receiver, .. } => {
                 self.lambdas
                     .method_receivers
@@ -686,7 +676,6 @@ impl TypeChecker {
             trait_ref: None,
             self_type: closure_type.to_ast(),
             items: vec![ast::ImplItemKind::Function(Box::new(method.clone()))],
-            implicit_type_params: Vec::new(),
         };
         let definition = ast::StructItem { name: identifier(&name, span), generics: None, fields };
         self.known_types.insert(name.clone());

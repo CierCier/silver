@@ -26,9 +26,9 @@ pub enum Token {
     // Literals
     IntLiteral(i128),
     FloatLiteral(f64),
-    ComplexLiteral(f64, f64), // (real, imaginary)
     StringLiteral(String),
     CharLiteral(char),
+    /// `'a`, which the parser rejects: Silver has no lifetime names.
     Lifetime(String),
     BoolLiteral(bool),
 
@@ -90,11 +90,6 @@ pub enum Token {
     F64,
     F80,
 
-    // Complex Types
-    C32,
-    C64,
-    C80, // Complex32, Complex64, Complex80
-
     // Other Types
     Bool,
     Str,
@@ -133,6 +128,7 @@ pub enum Token {
     BitwiseOr,
     BitwiseXor,
     BitwiseNot,
+    /// `++` and `--`, which the parser rejects: Silver writes `x += 1`.
     Increment,
     Decrement,
 
@@ -561,7 +557,7 @@ impl Lexer {
         // UTF-8 bytes (`'é'`, `'€'`), so read the body as a whole char.
         let ch = self.advance_utf8_char();
         if (ch.is_ascii_alphabetic() || ch == '_') && (self.is_at_end() || self.peek() != '\'') {
-            // Lifetime names are ASCII, matching the grammar lexer.
+            // A retired lifetime name; ASCII, as in the grammar lexer.
             let mut name = String::from(ch);
             while !self.is_at_end() && (self.peek().is_ascii_alphanumeric() || self.peek() == '_') {
                 name.push(self.advance());
@@ -605,10 +601,17 @@ impl Lexer {
         // Full u128 range: values above i128::MAX wrap to their bit pattern;
         // the type checker reinterprets the literal against the target type.
         if first_digit == '0' && !self.is_at_end() {
+            if let upper @ ('X' | 'B' | 'O') = self.peek() {
+                self.advance();
+                return Err(LexError::InvalidSyntax {
+                    span: (start_pos, self.position),
+                    message: msg::retired::uppercase_radix(upper),
+                });
+            }
             let prefixed = match self.peek() {
-                'x' | 'X' => Some((16, "hex", 'x')),
-                'b' | 'B' => Some((2, "binary", 'b')),
-                'o' | 'O' => Some((8, "octal", 'o')),
+                'x' => Some((16, "hex", 'x')),
+                'b' => Some((2, "binary", 'b')),
+                'o' => Some((8, "octal", 'o')),
                 _ => None,
             };
             if let Some((radix, name, prefix)) = prefixed {
@@ -636,11 +639,7 @@ impl Lexer {
         }
         let invalid = |lexer: &Self| error(lexer, msg::invalid_decimal_number(float));
 
-        // Complex number suffix 'i'
-        if self.match_char('i') {
-            let imaginary = number.parse::<f64>().map_err(|_| invalid(self))?;
-            Ok(Token::ComplexLiteral(0.0, imaginary))
-        } else if float {
+        if float {
             Ok(Token::FloatLiteral(number.parse().map_err(|_| invalid(self))?))
         } else {
             let value = number.parse::<u128>().map_err(|_| invalid(self))?;
@@ -711,11 +710,6 @@ impl Lexer {
             "f32" => Token::F32,
             "f64" => Token::F64,
             "f80" => Token::F80,
-
-            // Complex types
-            "c32" => Token::C32,
-            "c64" => Token::C64,
-            "c80" => Token::C80,
 
             // Other types
             "bool" => Token::Bool,
@@ -869,9 +863,6 @@ impl Token {
             Token::F32 => Some("f32"),
             Token::F64 => Some("f64"),
             Token::F80 => Some("f80"),
-            Token::C32 => Some("c32"),
-            Token::C64 => Some("c64"),
-            Token::C80 => Some("c80"),
             Token::Bool => Some("bool"),
             Token::Str => Some("str"),
             Token::Char => Some("char"),
@@ -888,7 +879,6 @@ impl fmt::Display for Token {
         match self {
             Token::IntLiteral(n) => write!(f, "{}", n),
             Token::FloatLiteral(n) => write!(f, "{}", n),
-            Token::ComplexLiteral(r, i) => write!(f, "{}+{}i", r, i),
             Token::StringLiteral(s) => write!(f, "\"{}\"", s),
             Token::CharLiteral(c) => write!(f, "'{}'", c),
             Token::Lifetime(l) => write!(f, "'{}", l),
@@ -942,5 +932,18 @@ mod tests {
             }
         }
         assert!(matches!(&lex("_aZ9").unwrap()[0].kind, Token::Identifier(name) if name == "_aZ9"));
+    }
+
+    #[test]
+    fn radix_prefixes_are_lowercase() {
+        for (source, upper) in [("0X1F", 'X'), ("0B101", 'B'), ("0O17", 'O')] {
+            let errors = lex(source).expect_err(source);
+            let expected = msg::retired::uppercase_radix(upper);
+            assert!(
+                matches!(&errors[0].kind, LexError::InvalidSyntax { message, span: (0, 2) } if *message == expected),
+                "{source}: {errors:?}"
+            );
+        }
+        assert!(matches!(lex("0x1F").unwrap()[0].kind, Token::IntLiteral(31)));
     }
 }

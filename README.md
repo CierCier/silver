@@ -170,7 +170,7 @@ What this means in practice:
 - **A broad standard library.** Collections, strings, JSON, files, processes,
   terminals, sockets, TLS, HTTP/1.1 and HTTP/2, and WebSocket.
 - **Interop and low-level control.** Call C, call into Rust, write inline
-  assembly, and select code with `#[cfg]`.
+  assembly, and select code with `if (@cfg(...))`.
 - **Editor support.** A language server, a tree-sitter grammar, and Zed and
   VS Code extensions.
 
@@ -187,8 +187,8 @@ What this means in practice:
   not a supported release target.
 - **Small ecosystem.** The package manifest takes local-path and Git
   dependencies. The repository documents no package registry.
-- **Known gaps.** A process can have at most 64 live tasks, lambdas are not
-  allowed inside generic functions, and the complex number types are incomplete.
+- **Known gaps.** A process can have at most 64 live tasks, and lambdas are
+  not allowed inside generic functions.
 - **Heavy to build from source.** It needs LLVM 22 and a Rust toolchain that
   supports edition 2024.
 

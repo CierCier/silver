@@ -104,8 +104,7 @@ import std.sys.raw.process;
 // --- Result<i64, Error> syscall helpers ---
 //
 // Ok(value) carries the successful syscall return; Err(Error) carries a
-// typed error whose `code` is the positive errno. These helpers keep the
-// pre-enum SysResult API.
+// typed error whose `code` is the positive errno.
 
 impl Result<i64, Error> {
     /// Decode a raw syscall return value (-4095..-1 => error).

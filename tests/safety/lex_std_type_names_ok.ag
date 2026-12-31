@@ -32,7 +32,7 @@ i32 variables() {
 i32 loops() {
     i32 sum = 0;
     for Vec in 0..4 { sum += Vec; }
-    for (i32 Optional = 0; Optional < 3; Optional++) { sum += Optional; }
+    for (i32 Optional = 0; Optional < 3; Optional += 1) { sum += Optional; }
     let Vec = sum;
     return Vec - 9;
 }

@@ -44,7 +44,15 @@ outer one. A variable can put the dimension after its name: `i32 a[3];`.
 be a constant.
 
 **`type.slice`** `[T]` is the same type as `Slice<T>` from `std.slice`: a pointer
-and a length that view elements stored elsewhere.
+and a length that view elements stored elsewhere. A view of a string's bytes is a
+`[u8]`; `&str` as a declared type is an error that names it.
+
+```silver error="is not a type: write"
+u8 first(&str text) { return text[0]; }
+i32 main() { return 0; }
+```
+
+Tests: `retired_str_view`
 
 **`type.reference`** `&T` is a shared reference and `&mut T` a mutable one. Both
 always refer to a live value ([`borrow.live`](ownership.md)). A reference to a

@@ -19,7 +19,7 @@ struct BinaryHeap<T> {
     i64 cap;
 }
 
-impl BinaryHeap<T> {
+impl<T> BinaryHeap<T> {
     /// Empty heap — no allocation.
     BinaryHeap<T> new() {
         BinaryHeap<T> h;

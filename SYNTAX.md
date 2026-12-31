@@ -91,7 +91,7 @@ These are hard keywords — they cannot be used as identifiers:
 | `struct` | Struct definition | `enum` | Enum definition |
 | `impl` | Implementation block | `trait` | Trait definition |
 | `mut` | Mutable modifier | `const` | Constant declaration (enforced immutability) |
-| `static` | Static local / internal-linkage global | `volatile` | Volatile load/store qualifier |
+| `static` | Local that keeps its value between calls | `volatile` | Volatile load/store qualifier |
 | `if` | Conditional branch | `else` | Alternative branch |
 | `while` | Condition loop | `for` | Counter or iterator loop |
 | `in` | Iterator element | `break` | Loop termination |
@@ -147,8 +147,9 @@ str missing = null;
 ```
 
 Underscores may separate digits in integer and floating-point literals. Binary
-(`0b` or `0B`), octal (`0o` or `0O`), and hexadecimal (`0x` or `0X`) prefixes
-select the integer radix.
+(`0b`), octal (`0o`), and hexadecimal (`0x`) prefixes select the integer radix.
+The prefix is lowercase; `0X1F` is an error that names `0x`. Hexadecimal digits
+may be either case.
 
 String escapes include newline, carriage return, tab, NUL, backslash, quotation
 mark, apostrophe, two-digit hexadecimal bytes (`\xNN`), and Unicode scalar
@@ -170,7 +171,6 @@ generics, and algebraic data types.
 | Signed Integers | `i8`, `i16`, `i32`, `i64`, `i128` | 2's complement |
 | Unsigned Integers | `u8`, `u16`, `u32`, `u64`, `u128` | Unsigned |
 | IEEE-754 Floats | `f32`, `f64`, `f80` | Single, double, extended precision |
-| Complex Numbers | `c32`, `c64`, `c80` | Reserved; no program can use them yet |
 | String & Character | `str`, `char` | NUL-terminated byte pointer, 32-bit codepoint |
 | Boolean & Void | `bool`, `void` | `true`/`false`, unit return |
 
@@ -208,11 +208,12 @@ void keep() {
 }
 ```
 
-A lifetime name documents a borrow. Callers omit it, and the same escape
-checks apply as for a plain reference.
+Silver has no lifetime names. A returned reference borrows from every
+reference argument, so `same` below needs none, and `&'a i32` is an error that
+says so.
 
 ```silver
-&i32 same<'a>(&'a i32 x) { return x; }
+&i32 same(&i32 x) { return x; }
 i32 read(&i32 a) { return *same(a); }
 &i32 bad() { i32 a = 7; return same(&a); }  // error: a dies with bad
 ```
@@ -578,8 +579,8 @@ and returns the program's exit status. Replace `void main() {}` with
 `i32 main() { return 0; }` for a successful exit.
 
 ```silver
-// Standard function with generics and where clause
-T max<T>(T a, T b) where T{Lt<T>} {
+// Standard function with a bounded generic parameter
+T max<T{Lt<T>}>(T a, T b) {
     if (a < b) { return b; }
     return a;
 }
@@ -596,8 +597,11 @@ private void log_message(str msg) {
 extern "C" i32 printf(const u8* fmt, ...);
 ```
 
-A bound set `T{A, B}` (or `where T{A}`) lists the traits a type argument must
-implement, and each call is checked against it. A concrete type argument
+A bound set `T{A, B}` lists the traits a type argument must implement, and
+each call is checked against it. A parameter takes its bounds in the list that
+declares it: `f<T>(T x) where T{A}` is an error that names `f<T{A}>`. `where`
+bounds the other names, such as a trait's associated types (`where Item{Numeric}`
+below). A concrete type argument
 needs an impl of each trait (for a trait alias, of each of the alias's
 traits). A caller's own type parameter needs a bound that is the trait or has
 it as a supertrait:
@@ -796,6 +800,18 @@ impl Display for Vector2 {
 }
 ```
 
+An impl over a generic type declares its type parameters after `impl`. A name in
+the impl's type that is neither a type nor declared there is an error that shows
+the list to write:
+
+```silver
+struct Box<T> { T value; }
+impl<T> Box<T> { T get(&self) { return self.value; } }
+impl Box<i64> { i64 doubled(&self) { return self.value * 2; } }   // a concrete instance
+// impl Box<T> { ... }   error: `T` is not a type; an impl declares its type
+//                       parameters after `impl`: `impl<T> Box<T>`
+```
+
 A bound on an impl's parameters limits where its methods apply. A call to one
 of them on a type that misses the bound is rejected at the call site. The
 built-in bound `Copy` holds for the Copy types of §8.1 and needs no impl:
@@ -854,23 +870,24 @@ this C-boundary restriction. This is a checked subset, not general C ABI parity.
 #[link_name("native_c_pow")]
 extern "C" f64 c_pow(f64 base, f64 exp);
 
-#[volatile]           // never dead-code-eliminated (globaldce root)
+#[used]               // never dead-code-eliminated (globaldce root)
 i32 runtime_shim() { return 0; }
 
 #[no_sanitize("address")] // skip AddressSanitizer instrumentation on this function
 i32 low_level_helper() { return 0; }
 ```
 
-`#[volatile]` on a top-level function or global keeps the item alive even
+`#[used]` on a top-level function or global keeps the item alive even
 when nothing references it: it survives dead-code elimination at `-O2+`
 (the standard-library `memcmp`/`bcmp` shims use it, because LLVM introduces
-calls to them only after DCE has run). It is unrelated to the `volatile`
-type qualifier, which makes loads/stores LLVM-volatile.
+calls to them only after DCE has run). `#[volatile]` and `#[export]` are
+rejected with a message naming `#[used]`; the `volatile` type qualifier makes
+loads/stores LLVM-volatile.
 
 `@attr(...)` is **not** attribute syntax — `@` is for expression macro calls
 (`@println`, `@size`, etc.).
 
-### Conditional Compilation (`#[cfg]` / `@cfg` / top-level `if`)
+### Conditional Compilation (`@cfg` / top-level `if`)
 
 Platform and build configuration gate through one key space:
 
@@ -880,8 +897,9 @@ Platform and build configuration gate through one key space:
 - Custom: `--cfg "key=val,..."` (repeatable, AND-composed).
 
 ```silver
-#[cfg(os.linux)]
-i32 linux_only() { return 1; }
+if (@cfg(os.linux)) {
+    i32 linux_only() { return 1; }
+}
 
 i32 v() {
     if (@cfg(os.linux)) { return 1; } else { return 2; }
@@ -890,8 +908,11 @@ i32 v() {
 }
 ```
 
-Top-level `if (@cfg(...))` blocks compose per-platform files. They expand
-before import lowering, so dead-branch imports are never resolved:
+Top-level `if (@cfg(...))` blocks select items and compose per-platform files.
+They expand before import lowering, so dead-branch imports are never resolved.
+A block holds whole items; a method for one platform goes in its own `impl`
+inside the block. `#[cfg(...)]` is rejected with a message that shows the `if`
+to write:
 
 ```silver
 if (@cfg(os.linux)) {
@@ -904,8 +925,7 @@ if (@cfg(os.linux)) {
 ```
 
 Conditions support `!`, `&&`, `||`. `cpu.*` is runtime-only and cannot
-gate items (top-level use is an error). `#[cfg(...)]` on an `import`
-likewise skips resolution when rejected.
+gate items (top-level use is an error).
 
 ### Macro Definitions
 
@@ -1085,7 +1105,7 @@ Numeric literal operands can take their type from context. For example,
 `value << 1` works with a `u64 value`. Use `(Type)expression`
 when an explicit numeric conversion is needed.
 
-### Unary & Postfix Expressions
+### Unary Expressions
 
 ```silver
 +val;       // unary plus
@@ -1094,11 +1114,11 @@ when an explicit numeric conversion is needed.
 ~mask;      // bitwise NOT
 &var;       // address-of
 *ptr;       // pointer dereference
-++i;        // prefix increment
---i;        // prefix decrement
-i++;        // postfix increment
-i--;        // postfix decrement
+i += 1;     // step a value with a compound assignment
 ```
+
+Silver has no `++` or `--`. Either one is an error that names `x += 1` or
+`x -= 1`, so `--x` never reads as `-(-x)`.
 
 ### Ownership & Move Expressions
 
@@ -1340,14 +1360,15 @@ let answer = () => 42;
 ```
 
 Parameters use type-before-name order. `&T` and `&mut T` parameters borrow;
-`move T name` explicitly declares a by-value parameter with Silver's usual
-copy or move behavior. An expected function type can supply omitted parameter
-types, including an unambiguous non-generic named callback parameter:
+`T name` takes its argument by value with Silver's usual copy or move behavior,
+and the caller writes `move` for an owned argument. `(move T name) =>` is an
+error that names `(T name) =>`. An expected function type can supply omitted
+parameter types, including an unambiguous non-generic named callback parameter:
 
 ```silver
 i32(i32, i32) multiply = (a, b) => a * b;
 let length = (&String value) => value.len();
-let consume = (move String value) => value.len();
+let consume = (String value) => value.len();
 ```
 
 A lambda passed to a method takes its untyped parameters from that method's
@@ -1641,8 +1662,8 @@ The order is C's:
 
 | Priority | Operators | Associativity |
 |---|---|---|
-| 1 (highest) | `()` `[]` `.` `++` `--` (postfix) | Left-to-Right |
-| 2 | `+` `-` `!` `~` `*` `&` `++` `--` `move` `launch` `wait` `comptime` `(Type)` | Right-to-Left |
+| 1 (highest) | `()` `[]` `.` | Left-to-Right |
+| 2 | `+` `-` `!` `~` `*` `&` `move` `launch` `wait` `comptime` `(Type)` | Right-to-Left |
 | 3 | `*` `/` `%` | Left-to-Right |
 | 4 | `+` `-` | Left-to-Right |
 | 5 | `<<` `>>` | Left-to-Right |
@@ -2325,8 +2346,7 @@ methods before extracting a value. There is no exception mechanism.
 | `TypeResult` | `std.rt.types` | `bool ok`, `TypeId id`, `i32 err`, `String msg` |
 
 Typed syscall wrappers in `std.sys.result` return `Result<i64, Error>`.
-Their error codes are positive errno values. The former `SysResult` type is
-no longer used.
+Their error codes are positive errno values.
 
 `Optional.is_some()` / `is_none()` and `Result.is_ok()` / `is_err()` borrow the
 container. `unwrap()`, `unwrap_err()`, and `unwrap_or(fallback)` consume it and

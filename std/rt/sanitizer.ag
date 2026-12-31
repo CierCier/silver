@@ -19,7 +19,7 @@ extern "C" {
 /// `allocator_may_return_null=1` lets `try_alloc`/`try_realloc` see null on OOM
 /// instead of aborting. This must stay the only definition of the symbol.
 #[no_sanitize("address")]
-#[volatile]
+#[used]
 #[link_name("__asan_default_options")]
 str __silver_asan_default_options() {
     if (@cfg(sanitize.leak)) {

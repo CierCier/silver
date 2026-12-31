@@ -23,7 +23,7 @@ enum Result<T, E> {
     Err(E);
 }
 
-impl Result<T, E> {
+impl<T, E> Result<T, E> {
     /// Wraps a success value.
     Result<T, E> ok(T value) {
         return Result.Ok(move value);

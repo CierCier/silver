@@ -93,14 +93,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // target extension. Reject with a clear error instead of crashing the
         // backend (docs/wasm-target.md).
         if self.target.is_wasm()
-            && matches!(
-                ty.kind.as_ref(),
-                ast::TypeKind::Primitive(ast::PrimitiveType::F80)
-                    | ast::TypeKind::Primitive(ast::PrimitiveType::C80)
-            )
+            && matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(ast::PrimitiveType::F80))
         {
             return Err(CodegenError::with_span(
-                "type `f80`/`c80` (x87 80-bit float) is not supported on WebAssembly targets: LLVM has no wasm representation for x87 types — use `f64` instead",
+                crate::diagnostics::messages::WASM_F80_UNSUPPORTED,
                 ty.span,
             ));
         }
@@ -129,36 +125,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::PrimitiveType::F32 => self.context.f32_type().as_basic_type_enum(),
                     ast::PrimitiveType::F64 => self.context.f64_type().as_basic_type_enum(),
                     ast::PrimitiveType::F80 => self.context.x86_f80_type().as_basic_type_enum(),
-                    ast::PrimitiveType::C32 => self
-                        .context
-                        .struct_type(
-                            &[
-                                self.context.f32_type().as_basic_type_enum(),
-                                self.context.f32_type().as_basic_type_enum(),
-                            ],
-                            false,
-                        )
-                        .as_basic_type_enum(),
-                    ast::PrimitiveType::C64 => self
-                        .context
-                        .struct_type(
-                            &[
-                                self.context.f64_type().as_basic_type_enum(),
-                                self.context.f64_type().as_basic_type_enum(),
-                            ],
-                            false,
-                        )
-                        .as_basic_type_enum(),
-                    ast::PrimitiveType::C80 => self
-                        .context
-                        .struct_type(
-                            &[
-                                self.context.x86_f80_type().as_basic_type_enum(),
-                                self.context.x86_f80_type().as_basic_type_enum(),
-                            ],
-                            false,
-                        )
-                        .as_basic_type_enum(),
                     ast::PrimitiveType::Bool => self.context.bool_type().as_basic_type_enum(),
                     ast::PrimitiveType::Char => self.context.i32_type().as_basic_type_enum(),
                     ast::PrimitiveType::Str => {

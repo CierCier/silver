@@ -195,9 +195,8 @@ impl TraitDefaults {
     }
 
     /// Adds the copies to the impls in `templates`, each parsed from its text
-    /// as the traits in `foreign` are. A template that the importer's cfg
-    /// removed takes no copy. Gives the index of an impl whose copy the trait
-    /// does not have, or of a template that does not exist.
+    /// as the traits in `foreign` are. Gives the index of an impl whose copy the
+    /// trait does not have, or of a template that does not exist.
     fn copy_into(
         &self,
         sources: &SourceMap,
@@ -207,9 +206,6 @@ impl TraitDefaults {
         for copy in &self.copies {
             let CopiedDefault { template, source, start } = *copy;
             let Some(target) = templates.get_mut(template) else { return Err(template) };
-            if target.items.is_empty() {
-                continue;
-            }
             let mut items = std::mem::take(&mut target.items);
             let declared =
                 templates.get(source).or_else(|| foreign.get(source.checked_sub(templates.len())?));
@@ -640,16 +636,6 @@ impl ModuleArtifact {
                 vec![Diagnostic::unlocated(msg::const_generics::IMPORT.to_string())]
             })?;
             consts.push(program);
-        }
-        // Each was parsed without the module's other declarations, so it took
-        // their names for type parameters.
-        let is_type = |name: &String| {
-            self.link_exports().any(|export| export.is_type() && export.name == *name)
-        };
-        for item in programs.iter_mut().flat_map(|program| &mut program.items) {
-            if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
-                impl_item.implicit_type_params.retain(|name| !is_type(name));
-            }
         }
         self.trait_defaults.copy_into(sources, &mut programs, &foreign).map_err(|template| {
             vec![Diagnostic::unlocated(msg::invalid_copied_default(template))]
@@ -1202,8 +1188,6 @@ fn method_exports(
         .flatten()
         .map(type_key)
         .collect();
-    let mut owner_params = Vec::new();
-    collect_implicit_type_params(&impl_item.self_type, &mut owner_params);
     for member in impl_item.items.iter().filter(|member| !has_type_params(member)) {
         let (name, parameters, return_type, is_public) = match member {
             ast::ImplItemKind::Function(func) => (
@@ -1249,7 +1233,6 @@ fn method_exports(
         );
         let target = if is_public { &mut *exports } else { &mut *internal_exports };
         target.push(ModuleExport {
-            type_params: owner_params.clone(),
             link_name: Some(link_name),
             abi: Some(ModuleAbi::Silver),
             is_variadic,
@@ -1284,30 +1267,6 @@ fn is_type_or_named_generic(ty: &ast::Type) -> bool {
         ast::TypeKind::Optional(inner) => is_type_or_named_generic(inner),
         ast::TypeKind::Array(arr) => is_type_or_named_generic(&arr.element_type),
         _ => false,
-    }
-}
-
-fn collect_implicit_type_params(ty: &ast::Type, params: &mut Vec<String>) {
-    match ty.kind.as_ref() {
-        ast::TypeKind::Named(named) => {
-            if let Some(generics) = &named.generics {
-                for g in generics {
-                    if let ast::TypeKind::Named(g_named) = g.kind.as_ref()
-                        && g_named.generics.is_none()
-                        && g_named.path.len() == 1
-                    {
-                        let name = g_named.path[0].name.clone();
-                        if !params.contains(&name) {
-                            params.push(name);
-                        }
-                    }
-                }
-            }
-        }
-        ast::TypeKind::Pointer(ptr) => collect_implicit_type_params(&ptr.inner, params),
-        ast::TypeKind::Optional(inner) => collect_implicit_type_params(inner, params),
-        ast::TypeKind::Array(arr) => collect_implicit_type_params(&arr.element_type, params),
-        _ => {}
     }
 }
 

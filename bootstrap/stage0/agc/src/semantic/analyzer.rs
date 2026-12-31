@@ -212,19 +212,11 @@ impl Analyzer {
     }
 
     fn check_impl(&mut self, impl_item: &ast::ImplItem) {
-        let mut implicit = HashSet::default();
-        if !impl_item.generics.as_ref().is_some_and(|generics| {
-            generics.params.iter().any(|param| matches!(param, ast::GenericParam::Type(_)))
-        }) {
-            let mut collector =
-                ImplicitTypeParams { symbols: &self.symbols, params: &mut implicit };
-            collector.ty(&impl_item.self_type);
-        }
         self.push_type_params(impl_item.generics.as_ref());
         if let Some(scope) = self.type_params.last_mut() {
-            scope.extend(implicit);
             scope.insert("Self".to_string());
         }
+        self.check_impl_arguments(impl_item);
         self.check_generics_bounds(impl_item.generics.as_ref());
         if let Some(trait_ref) = &impl_item.trait_ref
             && trait_ref.path.len() == 1
@@ -273,6 +265,36 @@ impl Analyzer {
             }
         }
         self.pop_type_params();
+    }
+
+    /// A name in the arguments of an impl's type that names no type: the impl
+    /// meant a parameter, which it must declare (`impl<T> Box<T>`).
+    fn check_impl_arguments(&mut self, impl_item: &ast::ImplItem) {
+        let mut undeclared = Vec::new();
+        UndeclaredArguments { analyzer: self, names: &mut undeclared }
+            .arguments(&impl_item.self_type);
+        if undeclared.is_empty() {
+            return;
+        }
+        let written =
+            self.sources.slice(impl_item.self_type.span).unwrap_or_else(|| "Box<T>".into());
+        let names: Vec<&str> = undeclared.iter().map(|name| name.name.as_str()).collect();
+        for name in &undeclared {
+            self.errors.push(SemanticError {
+                message: msg::undeclared_impl_parameter(&name.name, &names, &written),
+                span: name.span,
+                code: None,
+            });
+        }
+        // Read as parameters from here on, so that each is reported once.
+        if let Some(scope) = self.type_params.last_mut() {
+            scope.extend(undeclared.into_iter().map(|name| name.name));
+        }
+    }
+
+    /// Whether `name` is a type that a declaration or an import defines.
+    fn is_type_name(&self, name: &str) -> bool {
+        self.has_symbol(name).is_some() || self.imported_types.contains(name)
     }
 
     fn check_trait(&mut self, trait_item: &ast::TraitItem) {
@@ -329,13 +351,8 @@ impl Analyzer {
         }
         if let Some(where_clause) = &generics.where_clause {
             for predicate in &where_clause.predicates {
-                match predicate {
-                    ast::WherePredicate::Type { bounded_type, bounds } => {
-                        self.ty(bounded_type);
-                        self.check_trait_bounds(bounds);
-                    }
-                    ast::WherePredicate::Lifetime { .. } => {}
-                }
+                self.ty(&predicate.bounded_type);
+                self.check_trait_bounds(&predicate.bounds);
             }
         }
     }
@@ -674,8 +691,7 @@ impl<'ast> Visit<'ast> for Analyzer {
             self.check_visibility(name);
         }
         if let Some(name) = name
-            && self.has_symbol(&name.name).is_none()
-            && !self.imported_types.contains(&name.name)
+            && !self.is_type_name(&name.name)
         {
             let suggestion = self.type_suggestion(&name.name);
             self.errors.push(SemanticError {
@@ -706,14 +722,6 @@ impl<'ast> Visit<'ast> for Analyzer {
             ast::ExpressionKind::Binary { left, operator, .. } => {
                 if *operator == ast::BinaryOperator::Assign || operator.is_compound_assignment() {
                     self.mark_mutated(left);
-                }
-                walk_expression(self, expr);
-            }
-            ast::ExpressionKind::Unary { operator, operand }
-            | ast::ExpressionKind::Postfix { operator, operand } => {
-                if matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement)
-                {
-                    self.mark_mutated(operand);
                 }
                 walk_expression(self, expr);
             }
@@ -801,21 +809,38 @@ impl<'ast> Visit<'ast> for PrivateTypes<'_> {
     }
 }
 
-/// The names in an impl's self type that no declaration defines.
-struct ImplicitTypeParams<'a> {
-    symbols: &'a HashMap<String, SymbolKind>,
-    params: &'a mut HashSet<String>,
+/// The bare names in the type arguments of an impl's type that are neither a
+/// declared type nor a parameter in scope.
+struct UndeclaredArguments<'a, 'n> {
+    analyzer: &'a Analyzer,
+    names: &'n mut Vec<ast::Identifier>,
 }
 
-impl<'ast> Visit<'ast> for ImplicitTypeParams<'_> {
-    fn ty(&mut self, ty: &'ast ast::Type) {
-        let name = match ty.kind.as_ref() {
-            ast::TypeKind::Named(named) if named.path.len() == 1 => Some(&named.path[0].name),
-            ast::TypeKind::Generic(generic) => Some(&generic.name.name),
-            _ => None,
+impl UndeclaredArguments<'_, '_> {
+    fn arguments(&mut self, ty: &ast::Type) {
+        let arguments: &[ast::Type] = match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => named.generics.as_deref().unwrap_or_default(),
+            ast::TypeKind::Generic(generic) => &generic.args,
+            ast::TypeKind::Reference(reference) => return self.arguments(&reference.inner),
+            ast::TypeKind::Pointer(pointer) => return self.arguments(&pointer.inner),
+            _ => return,
         };
-        if let Some(name) = name.filter(|name| !self.symbols.contains_key(*name)) {
-            self.params.insert(name.clone());
+        for argument in arguments {
+            self.ty(argument);
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for UndeclaredArguments<'_, '_> {
+    fn ty(&mut self, ty: &'ast ast::Type) {
+        if let ast::TypeKind::Named(named) = ty.kind.as_ref()
+            && let [name] = named.path.as_slice()
+            && name.name != "Task"
+            && !self.analyzer.is_type_name(&name.name)
+            && !self.analyzer.is_type_param(&name.name)
+            && !self.names.iter().any(|seen| seen.name == name.name)
+        {
+            self.names.push(name.clone());
         }
         walk_type(self, ty);
     }

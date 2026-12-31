@@ -18,7 +18,8 @@ fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 /// A command for `compiler` run from `project`.
 fn agc(project: &Project, args: &[&str]) -> Command {
     let mut command = Command::new(&project.compiler);
-    command.current_dir(&project.root).args(args);
+    // Without it, a Silver installed on this machine supplies `std`.
+    command.env("SILVER_SYSROOT", checkout()).current_dir(&project.root).args(args);
     command
 }
 
@@ -673,25 +674,27 @@ fn a_dependency_module_can_assert_in_debug_and_release() {
 }
 
 #[test]
-fn a_cfg_gated_impl_with_copied_defaults_is_dropped_by_the_importer() {
-    // The module is built with `feature`, so its gated impl takes the trait's
-    // default method. An importer without `feature` drops the impl as it
-    // parses the template, and with it the recorded copy.
+fn a_module_publishes_the_gated_impls_its_own_build_kept() {
+    // The flags of the module's build decide, not those of its importer.
     let p = Project::new("cfg-copied-default");
     p.write(
         "tell.ag",
         "trait Tell { i64 tell(&self); i64 twice(&self) { return self.tell() * 2; } }\n\
          struct Q<T> { T a; }\n\
-         #[cfg(feature)]\nimpl<T> Tell for Q<T> { i64 tell(&self) { return 1; } }\n\
-         i64 plain() { return 3; }\n",
+         if (@cfg(feature)) {\n\
+             impl<T> Tell for Q<T> { i64 tell(&self) { return 1; } }\n\
+         } else {\n\
+             impl<T> Tell for Q<T> { i64 tell(&self) { return 5; } }\n\
+         }\n",
     );
     let emit =
         ["build", "tell.ag", "--emit=module", "--no-cache", "--cfg", "feature", "-o", "tell.agm"];
     assert_success(&agc(&p, &emit).output().unwrap(), "module");
     std::fs::remove_file(p.path("tell.ag")).unwrap();
-    let interface = text(&std::fs::read(p.path("tell.agm")).unwrap()).into_owned();
-    assert!(interface.contains("#[cfg(feature)]"), "the gated impl is not published");
-    p.write("main.ag", "import tell;\ni32 main() { return (i32)plain(); }\n");
+    p.write(
+        "main.ag",
+        "import tell;\ni32 main() { Q<i64> q = { .a = 1 }; return i32.low_bits(q.twice()); }\n",
+    );
     for cfg in [&[][..], &["--cfg", "feature"][..]] {
         let output = agc(&p, &[&["check", "main.ag", "--no-cache"], cfg].concat())
             .arg("-I")
@@ -700,6 +703,8 @@ fn a_cfg_gated_impl_with_copied_defaults_is_dropped_by_the_importer() {
             .unwrap();
         assert_success(&output, &format!("{cfg:?}"));
     }
+    let interface = text(&std::fs::read(p.path("tell.agm")).unwrap()).into_owned();
+    assert!(interface.contains("return 1;") && !interface.contains("return 5;"), "{interface}");
 }
 
 #[test]
@@ -758,8 +763,7 @@ fn a_cfg_rejected_import_is_never_read() {
     project.write("broken_branch.ag", "i32 broken_branch( {\n");
     project.write(
         "main.ag",
-        "#[cfg(never_set)]\nimport broken;\n\
-         if (@cfg(never_set)) {\n    import broken_branch;\n}\n\
+        "if (@cfg(never_set)) {\n    import broken;\n} else if (@cfg(never_set)) {\n    import broken_branch;\n}\n\
          i32 main() {\n    return 3;\n}\n",
     );
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"][..]] {
@@ -770,7 +774,7 @@ fn a_cfg_rejected_import_is_never_read() {
     }
     let (build, _) =
         project.link(&["--no-progress", "--no-cache", "--cfg", "never_set"], "program");
-    assert!(!build.status.success(), "the enabled imports name files that do not parse");
+    assert!(!build.status.success(), "the enabled import names a file that does not parse");
 }
 
 #[test]
@@ -1160,39 +1164,6 @@ fn compiled_modules_link_private_template_helpers_and_overloads() {
 }
 
 #[test]
-fn lifetime_only_exports_link_without_the_module_source() {
-    let p = Project::new("lifetime-exports");
-    p.write(
-        "helper.ag",
-        r#"&i32 same<'a>(&'a i32 x) { return x; }
-&i64 same(&i64 x) { return x; }
-struct View<'a> { &'a i32 value; }
-impl<'a> View {
-    i32 plus<'b>(&self, &'b i32 n) { return *self.value + *n; }
-}
-"#,
-    );
-    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
-    assert_success(&agc(&p, &emit).output().unwrap(), "emit module");
-    std::fs::remove_file(p.path("helper.ag")).unwrap();
-    p.write(
-        "main.ag",
-        r#"import helper;
-i32 main() {
-    i32 n = 7;
-    i64 m = 8;
-    View v = { .value = same(&n) };
-    return v.plus(&n) == 14 && *same(&m) == 8 ? 0 : 1;
-}
-"#,
-    );
-    p.warm(&[]);
-    let (build, bin) = p.link(&["--no-cache"], "consumer");
-    assert_success(&build, "link module");
-    assert_exit(&bin, 0, "lifetime-only exports");
-}
-
-#[test]
 fn merged_private_extern_declarations_stay_accessible_in_each_file() {
     let p = Project::new("merged-private-extern");
     p.write(
@@ -1456,8 +1427,8 @@ impl Step {
 }
 i64 two<T>(T _value) { return 2; }
 struct Wrap<T> { T value; i64 n; }
-impl Wrap<T> { i64 count(&self) { return self.n; } }
-impl Wrap<T> {
+impl<T> Wrap<T> { i64 count(&self) { return self.n; } }
+impl<T> Wrap<T> {
     cast Wrap<T>(Wrap<T> self) { return { .value = self.value, .n = self.n + 1 }; }
     cast i64(Wrap<T> self) { T value = self.value; return self.count() * two(value); }
     cast T(Wrap<T> self) { return self.value; }

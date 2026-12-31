@@ -12,9 +12,9 @@ import std.io.file { println as print_line };
 /* outer /* inner */ still comment */
 //                    ^^^^^^^^^^^^^ comment.block.silver
 
-#[cfg(os.linux)]
+#[packed]
 // <-- meta.attribute.silver
-//^^^ entity.other.attribute-name.silver
+//^^^^^^ entity.other.attribute-name.silver
 
 private struct Point<T> { i32 x; }
 // <------- storage.modifier.silver
@@ -55,9 +55,6 @@ i32 add(i32 left, &Point right) {
 //                         ^^^^ constant.language.boolean.silver
 //                                        ^^^^ keyword.other.silver
 }
-
-struct Ref<'a> { &'a str text; }
-//         ^^ storage.modifier.lifetime.silver
 
 void flow() {
     if (y) { } else if (x) { return twice(3); }

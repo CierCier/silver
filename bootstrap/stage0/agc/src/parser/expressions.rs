@@ -160,8 +160,6 @@ impl<'t> Parser<'t> {
             Token::Star => prefix(U::Dereference),
             Token::Not => prefix(U::Not),
             Token::BitwiseNot => prefix(U::BitwiseNot),
-            Token::Increment => prefix(U::Increment),
-            Token::Decrement => prefix(U::Decrement),
             Token::BitwiseAnd | Token::And => {
                 let is_mutable = self.nth(1) == Some(&Token::Mut);
                 self.pos += usize::from(is_mutable);
@@ -186,14 +184,7 @@ impl<'t> Parser<'t> {
     fn postfix(&mut self) -> Result<Expression, ParseError> {
         let mut value = self.primary()?;
         loop {
-            let Some(
-                Token::LeftParen
-                | Token::Dot
-                | Token::LeftBracket
-                | Token::Increment
-                | Token::Decrement,
-            ) = self.peek()
-            else {
+            let Some(Token::LeftParen | Token::Dot | Token::LeftBracket) = self.peek() else {
                 return Ok(value);
             };
             self.wrap(1)?;
@@ -245,17 +236,6 @@ impl<'t> Parser<'t> {
                     self.pos += 1;
                     self.index(value, token)?
                 }
-                Some(next @ (Token::Increment | Token::Decrement)) => {
-                    self.pos += 1;
-                    let operator = match next {
-                        Token::Increment => ast::UnaryOperator::Increment,
-                        _ => ast::UnaryOperator::Decrement,
-                    };
-                    expr(
-                        E::Postfix { operator, operand: Box::new(value) },
-                        start.with_end(token.end),
-                    )
-                }
                 _ => return Ok(value),
             };
         }
@@ -279,7 +259,7 @@ impl<'t> Parser<'t> {
         Ok(arguments)
     }
 
-    /// `[i]` or `[start:end:step]`, after the `[` at `open`.
+    /// `[i]` or `[start:end]`, after the `[` at `open`.
     fn index(
         &mut self,
         object: Expression,
@@ -296,18 +276,17 @@ impl<'t> Parser<'t> {
             return Ok(expr(E::Index { object, index }, span.extend_to(&self.prev())));
         }
         let mut end = None;
-        let mut step = None;
         if !matches!(self.peek(), Some(Token::Colon | Token::RightBracket)) {
             end = Some(Box::new(self.expression()?));
         }
-        if self.eat(&Token::Colon) && !self.at(&Token::RightBracket) {
-            step = Some(Box::new(self.expression()?));
+        if self.at(&Token::Colon) {
+            return self.retired_slice_step();
         }
         if !self.eat(&Token::RightBracket) {
             let message = msg::expected_close_bracket_in_slice_expression();
             return if self.eof() { self.error_at(open, message) } else { self.error(message) };
         }
-        Ok(expr(E::Slice { object, start: first, end, step }, span.extend_to(&self.prev())))
+        Ok(expr(E::Slice { object, start: first, end }, span.extend_to(&self.prev())))
     }
 
     fn primary(&mut self) -> Result<Expression, ParseError> {
@@ -518,7 +497,7 @@ impl<'t> Parser<'t> {
         Ok(ast::MatchArm { pattern, guard, body, span })
     }
 
-    /// `(T x, move y, &mut z) => body`.
+    /// `(T x, y, &mut z) => body`.
     fn lambda(&mut self) -> Result<Expression, ParseError> {
         let open = self.tokens[self.pos].span;
         let Some(close) = self.close_of(self.pos) else {
@@ -544,9 +523,10 @@ impl<'t> Parser<'t> {
     fn lambda_parameter(&mut self) -> Result<ast::LambdaParameter, ParseError> {
         use ast::LambdaParameterMode as Mode;
         let start = self.tokens[self.pos].span;
-        let mode = if self.eat(&Token::Move) {
-            Mode::Move
-        } else if self.eat(&Token::BitwiseAnd) {
+        if self.at(&Token::Move) {
+            return self.retired_move_parameter();
+        }
+        let mode = if self.eat(&Token::BitwiseAnd) {
             if self.eat(&Token::Mut) { Mode::Mutable } else { Mode::Shared }
         } else {
             Mode::Value

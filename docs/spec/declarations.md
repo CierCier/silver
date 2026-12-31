@@ -67,7 +67,15 @@ Tests: `extern_call_result`, `cast_c_*`
 **`decl.var`** `T name = value;` declares a variable, and `let name = value;` takes
 the type from the value. Variables can change. There is no `mut` on a variable.
 `let _ = value;` keeps the value until the block ends but gives it no name, so one
-block can have several.
+block can have several. A declaration, a field or a `let` names one variable, or
+destructures with `let [a, b] = value;`. `T a = 1, b;` and `let a, b = value;` are
+errors that show the separate declarations or the brackets to write.
+
+```silver error="a declaration names one variable"
+i32 low = 1, high = 2;
+```
+
+Tests: `retired_declarator_list`, `retired_let_list`
 
 **`decl.const`** A `const` variable cannot change after it is initialized, directly
 or through a `&mut` borrow. On a pointer, `const` applies to the value pointed
@@ -86,7 +94,8 @@ but not in a cycle.
 
 **`decl.static`** A `static` local keeps its value between calls. Without an
 initializer, it starts zero-initialized when its type has a zero value
-(`init.no-zero`).
+(`init.no-zero`). Only a local can be `static`: a top-level declaration is hidden
+from other modules with `private`, and `static` there is an error that says so.
 
 ```silver prints="1 2"
 i32 next() {
@@ -99,6 +108,13 @@ i32 main() {
     return 0;
 }
 ```
+
+```silver error="hidden from other modules with"
+static i64 counter = 0;
+i32 main() { return 0; }
+```
+
+Tests: `retired_static_item`
 
 ## Structs and enums
 
@@ -237,9 +253,20 @@ struct Pair<T, const i64 T> { T value; }
 i32 main() { return 0; }
 ```
 
+**`generic.impl-params`** An `impl` declares the type parameters of its type in a
+list after `impl`: `impl<T> Box<T>`. A name in the arguments of the impl's type that
+is neither a type nor in the list is an error that shows the list.
+
+```silver error="an impl declares its type parameters after"
+struct Box<T> { T value; }
+impl Box<T> { T get(&self) { return self.value; } }
+i32 main() { return 0; }
+```
+
+Tests: `retired_implicit_impl_parameter`, `impl_param_bound_*`
+
 **`generic.hidden`** A method's type or constant parameter cannot have the name of
-one of its `impl` or trait, also of one that the `impl`'s type introduces without
-a list (`impl Box<T>`). Another type can have the name: inside the generic it
+one of its `impl` or trait. Another type can have the name: inside the generic it
 means the parameter.
 
 ```silver error="hides the one of its impl"
@@ -250,9 +277,19 @@ i32 main() { return 0; }
 
 Tests: `generic_hidden_parameter`, `trait_default_parameter_names_ok`
 
-**`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. `where T{A}` after
-the signature says the same. Each call checks that the type arguments implement
-the bounds.
+**`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. Each call checks
+that the type arguments implement the bounds. A parameter takes its bounds in the
+list that declares it. A `where` clause bounds the other names, such as a trait's
+associated types, and `where T{A}` for a `T` of the same list is an error that
+names `<T{A}>`.
+
+```silver error="is a parameter of this list, so its bound goes there"
+trait Named { i64 id(&self); }
+i64 show<T>(&T value) where T{Named} { return value.id(); }
+i32 main() { return 0; }
+```
+
+Tests: `retired_own_parameter_where`
 
 **`generic.checked-once`** A generic body is checked where it is written, not where
 it is used. It can call a method or use an operator on a `T` only if a bound of
@@ -339,17 +376,33 @@ Tests: `generic_default_arguments_ok`
 ## Attributes and configuration
 
 **`decl.attribute`** `#[name]` or `#[name(args)]` before an item changes how it is
-compiled. The attributes are `align`, `cfg`, `export`, `inline(always)`,
-`kernel`, `link`, `link_module`, `link_name`, `no_sanitize`, `noreturn`,
-`packed`, `repr(C)`, `safe`, `serialize`, `target_feature`, `test`, `used` and
-`volatile`.
+compiled. The attributes are `align`, `inline(always)`, `kernel`, `link`,
+`link_module`, `link_name`, `no_sanitize`, `noreturn`, `packed`, `repr(C)`,
+`safe`, `serialize`, `target_feature`, `test` and `used`. `#[cfg]`, `#[export]`,
+`#[serialise]` and `#[volatile]` are errors that name their replacement
+(`decl.cfg`, `#[used]`, `#[serialize]`), and so is a `#[serialize]` format other
+than `json`.
 
-**`decl.cfg`** `#[cfg(key)]` and a top-level `if (@cfg(key)) { ... } else { ... }`
-keep or drop items before their names and imports are looked up. A key that is
-not set is false. `cpu.*` keys are tested when the program runs, so they cannot
-select items.
+```silver error="is kept with"
+#[volatile]
+i32 shim() { return 0; }
+i32 main() { return 0; }
+```
 
-Tests: `cfg_else_if_branch`
+Tests: `retired_keep_attribute`
+
+**`decl.cfg`** A top-level `if (@cfg(key)) { ... } else { ... }` keeps or drops
+items before their names and imports are looked up. A key that is not set is
+false. `cpu.*` keys are tested when the program runs, so they cannot select items.
+`#[cfg(key)]` is an error that names the `if` to write.
+
+```silver error="conditional compilation is written"
+#[cfg(os.linux)]
+i64 only_on_linux() { return 1; }
+i32 main() { return 0; }
+```
+
+Tests: `cfg_else_if_branch`, `retired_cfg_attribute`
 
 **`decl.macro`** `macro` defines a macro and `@name(...)` calls it. A macro
 substitutes expressions, so an argument runs as many times as the macro uses it.

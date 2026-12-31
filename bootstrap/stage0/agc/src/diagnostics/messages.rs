@@ -9,6 +9,76 @@ use crate::semantic::monomorph::GrowthLimit;
 use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
 
+/// Forms Silver no longer accepts. Each message names the replacement (`C4` in
+/// docs/spec/changing-silver.md).
+pub mod retired {
+    pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; a returned reference borrows from every reference argument (`borrow.result`)";
+
+    pub const STATIC_ITEM: &str = "a top-level declaration is hidden from other modules with `private`, not `static`; `static` is for locals that keep their value between calls";
+    pub const POINTER_BINDING: &str = "a `for` loop binds its items by name: write `for x in &v` to borrow them, not `for *x in v`";
+    /// `0X1F`: a radix prefix is lowercase.
+    pub fn uppercase_radix(prefix: char) -> String {
+        let lower = prefix.to_ascii_lowercase();
+        format!("a radix prefix is lowercase: write `0{lower}`, not `0{prefix}`")
+    }
+
+    pub const MOVE_PARAMETER: &str = "a lambda parameter takes its argument by value as written: `(T x) =>`, not `(move T x) =>`; the caller writes `move`";
+    pub const STR_VIEW: &str =
+        "`&str` is not a type: write `[u8]` for a view of the bytes, or `str`";
+    pub const SLICE_STEP: &str = "a slice takes a start and an end, `a[start:end]`, and no step: use `.iter().step_by(n)` to skip elements";
+    pub const BREAK_VALUE: &str = "a loop yields no value, so `break` takes none: assign the value to a variable declared before the loop, then `break;`";
+    pub const INCREMENT: &str = "`++` was removed: write `x += 1`";
+    pub const DECREMENT: &str = "`--` was removed: write `x -= 1`";
+
+    pub const SERIALISE: &str = "the attribute is spelled `#[serialize]`, not `#[serialise]`";
+
+    /// `#[volatile]` or `#[export]` on an item, which `#[used]` keeps.
+    pub fn keep_attribute(name: &str) -> String {
+        format!(
+            "an item that nothing references is kept with `#[used]`, not `#[{name}]`; the `volatile` qualifier is for memory accesses"
+        )
+    }
+
+    /// `#[serialize(yaml)]`: a format that generates nothing.
+    pub fn serialize_format(format: &str) -> String {
+        format!(
+            "`#[serialize]` generates JSON only: remove `{format}`, and write `#[serialize]` or `#[serialize(json)]`"
+        )
+    }
+
+    /// `T a = 1, b;` with `ty` as written.
+    pub fn declarator_list(ty: &str) -> String {
+        format!(
+            "a declaration names one variable: write `{ty} a = 1; {ty} b;`, not `{ty} a = 1, b;`"
+        )
+    }
+
+    /// `let a, b = ...`, with `names` as written.
+    pub fn let_list(names: &str) -> String {
+        format!(
+            "`let` destructures with brackets: write `let [{names}] = ...`, not `let {names} = ...`"
+        )
+    }
+
+    /// `#[cfg(a, b)]`, with `keys` as written.
+    pub fn cfg_attribute(keys: &[String]) -> String {
+        let keys = if keys.is_empty() { vec!["key".to_string()] } else { keys.to_vec() };
+        let condition: Vec<String> = keys.iter().map(|key| format!("@cfg({key})")).collect();
+        format!(
+            "conditional compilation is written `if ({}) {{ ... }}` around the items, not `#[cfg({})]`",
+            condition.join(" && "),
+            keys.join(", ")
+        )
+    }
+
+    /// `f<T>(T x) where T{A}`: `bound` is the predicate as written.
+    pub fn own_parameter_where(name: &str, bound: &str) -> String {
+        format!(
+            "`{name}` is a parameter of this list, so its bound goes there: write `<{bound}>`, not `where {bound}`; `where` bounds other names, such as associated types"
+        )
+    }
+}
+
 pub mod const_generics {
     pub const UNKNOWN: &str = "value is unknown at this use";
     pub const UNSUPPORTED: &str = "expression cannot be evaluated at compile time";
@@ -868,7 +938,6 @@ pub fn macro_expected_format_args(name: &str, expected: usize, got: usize) -> St
     format!("`@{name}` expected {expected} format argument(s), got {got}")
 }
 
-pub const INVALID_POSTFIX_OPERATOR: &str = "invalid postfix operator";
 pub fn implicit_guard_missing(symbol: &str, left: &impl Display, right: &impl Display) -> String {
     format!(
         "generic call requires '{left} {symbol} {right}', but no overload exists for that operator"
@@ -997,19 +1066,24 @@ pub fn format_string_must_be_literal() -> &'static str {
 // Attributes, Config & Parser Messages
 // =========================================================================
 
-pub const CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT: &str = "#[cfg] requires at least one argument";
 pub const WHERE_CLAUSE_REQUIRES_PREDICATE: &str = "where clause requires at least one predicate";
 pub const WHERE_BEFORE_IMPL_TYPE: &str =
     "an impl's `where` clause follows its type: `impl<T> Named for Box<T> where T{Named} { ... }`";
 pub const EMPTY_GENERIC_PARAM_LIST: &str = "generic parameter list cannot be empty";
 pub const EMPTY_TRAIT_GENERIC_ARGS: &str = "trait generic argument list cannot be empty";
 pub const EXPECTED_GENERIC_PARAM_SEPARATOR: &str = "expected ',' or '>' after generic parameter";
-pub const EXPECTED_LIFETIME_BOUND: &str = "expected lifetime bound after ':'";
-pub const EXPECTED_LIFETIME_BOUND_AFTER_PLUS: &str = "expected lifetime bound after '+'";
 pub const SELF_GENERIC_PARAM_NOT_ALLOWED: &str =
     "'Self' is reserved and cannot be used as a generic parameter name";
 pub const TRAIT_SELF_PARAM_IMPLICIT: &str =
     "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list";
+
+/// `impl Box<T>` without `<T>`: an impl declares its type parameters.
+pub fn undeclared_impl_parameter(name: &str, names: &[&str], written: &str) -> String {
+    format!(
+        "`{name}` is not a type; an impl declares its type parameters after `impl`: `impl<{}> {written}`",
+        names.join(", ")
+    )
+}
 
 pub fn duplicate_generic_parameter(name: &str) -> String {
     format!("duplicate generic parameter '{name}'")
@@ -1021,9 +1095,6 @@ pub fn hidden_generic_parameter(name: &str, method: &str, owner: &str) -> String
     )
 }
 
-pub fn duplicate_lifetime_parameter(name: &str) -> String {
-    format!("duplicate lifetime parameter `'{name}`")
-}
 pub const INLINE_ONLY_ALWAYS: &str = "#[inline] takes no argument or `always`";
 pub const LINK_NAME_EXPECTS_ONE: &str = "#[link_name] expects exactly one argument";
 
@@ -1059,10 +1130,14 @@ pub fn bitwise_assignment_requires_integers(left: &impl Display, right: &impl Di
     format!("bitwise assignment requires integer types, found {left} and {right}")
 }
 
+pub const TOP_LEVEL_IF_CONDITION: &str = "top-level if condition must be a compile-time @cfg(...) expression (cpu.* is runtime-only and cannot gate items)";
+
 pub const FILE_EXPECTS_ZERO: &str = "@file() takes 0 arguments";
 pub const LINE_EXPECTS_ZERO: &str = "@line() takes 0 arguments";
 pub const COLUMN_EXPECTS_ZERO: &str = "@column() takes 0 arguments";
 pub const DBG_EXPECTS_ONE: &str = "@dbg expects exactly 1 argument";
+pub const WASM_F80_UNSUPPORTED: &str =
+    "`f80` is not supported on WebAssembly targets: wasm has no 80-bit float type (use `f64`)";
 pub const C_CALLBACK_UNSUPPORTED: &str = "unsupported C callback signature: use ABI-compatible scalars (not bool, narrow/128-bit integers, or f80), or pointers to aggregates";
 pub const C_FUNCTION_VALUE_UNSUPPORTED: &str = "cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers";
 pub fn owner_init_plan_error(detail: &str) -> String {
@@ -1884,14 +1959,12 @@ parser_messages! {
     move_tuple => "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`",
     missing_if_let => "expected `if let Pattern = expression { ... }`",
     expected_declaration => "expected a declaration",
-    static_functions_are_not_supported => "static functions are not supported",
     volatile_functions_are_not_supported => "volatile functions are not supported",
     expected_open_bracket_after_hash => "expected '[' after '#'",
     unterminated_attribute_list => "unterminated attribute list",
     expected_attribute_name => "expected attribute name",
     unterminated_attribute_arguments => "unterminated attribute arguments",
     expected_identifier => "expected identifier",
-    expected_identifier_after_dot_in_attribute_path => "expected identifier after '.' in attribute path",
     invalid_attribute_argument => "invalid attribute argument",
     expected_comma_between_attribute_arguments => "expected ',' between attribute arguments",
     expected_top_level_if_paren => "expected '(' after top-level 'if'",
@@ -1925,8 +1998,7 @@ parser_messages! {
     expected_declaration_name => "expected declaration name",
     initializer_is_not_allowed_in_this_declaration => "initializer is not allowed in this declaration",
     expected_initializer_expression => "expected initializer expression",
-    expected_comma_or_end_of_declaration => "expected ',' or end of declaration",
-    expected_declaration_name_after_comma => "expected declaration name after ','",
+    expected_semicolon_after_declaration => "expected ';' after declaration",
     duplicate_declaration_qualifier => "duplicate declaration qualifier",
     expected_function_or_global => "expected a function, or a global variable ending in ';'",
     expected_global_variable_type => "expected global variable type",
@@ -2007,9 +2079,6 @@ parser_messages! {
     missing_semicolon_after_continue => "missing ';' after continue",
     unterminated_nested_block => "unterminated nested block",
     missing_semicolon_for_statement => "missing ';' for statement",
-    grouped_declaration_disallowed => "grouped declaration is not allowed in this context",
-    expected_identifier_in_let_pattern => "expected identifier in let pattern",
-    expected_comma_or_equals_in_let_pattern => "expected ',' or '=' in let pattern",
     expected_let_binding_name => "expected a binding name after 'let'",
     expected_initializer_after_equals => "expected an initializer expression after '='",
     expected_semicolon_after_let_binding => "expected ';' after let binding",
@@ -2083,16 +2152,12 @@ parser_messages! {
     expected_array_size_expression => "expected array size expression",
     unterminated_generic_parameter_list => "unterminated generic parameter list",
     generic_defaults_must_trail => "generic parameters with defaults must be trailing",
-    lifetime_parameters_cannot_have_defaults => "lifetime parameters cannot have defaults",
     expected_type_after_const_in_generic_parameter => "expected type after 'const' in generic parameter",
     expected_const_generic_parameter_name => "expected const generic parameter name",
     const_generic_parameters_cannot_have_defaults => "const generic parameters cannot have defaults",
     expected_const_parameter_separator => "expected ',' or '>' after const generic parameter",
     expected_generic_parameter_name => "expected generic parameter name",
     expected_type_after_generic_parameter_default => "expected type after generic parameter default",
-    expected_where_lifetime_colon => "expected ':' after lifetime in where-clause predicate",
-    missing_where_lifetime_bound => "where-clause lifetime predicate must include at least one lifetime bound",
-    invalid_where_lifetime_bound => "where-clause lifetime predicate bounds must be lifetimes",
     expected_where_clause_type => "expected where-clause type",
     missing_where_trait_bound => "where-clause predicate must include at least one trait bound",
     expected_trait_name => "expected trait name",

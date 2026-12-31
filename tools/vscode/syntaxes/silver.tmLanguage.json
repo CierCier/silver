@@ -114,18 +114,14 @@
           "captures": {
             "1": { "patterns": [{ "include": "#escapes" }] }
           }
-        },
-        {
-          "name": "storage.modifier.lifetime.silver",
-          "match": "'[A-Za-z_][A-Za-z0-9_]*\\b(?!')"
         }
       ]
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.hex.silver", "match": "\\b0[xX][0-9A-Fa-f_]+\\b" },
-        { "name": "constant.numeric.binary.silver", "match": "\\b0[bB][01_]+\\b" },
-        { "name": "constant.numeric.octal.silver", "match": "\\b0[oO][0-7_]+\\b" },
+        { "name": "constant.numeric.hex.silver", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.binary.silver", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.octal.silver", "match": "\\b0o[0-7_]+\\b" },
         {
           "name": "constant.numeric.decimal.silver",
           "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?i?\\b"
@@ -240,7 +236,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.silver",
-          "match": "\\b(i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64|f80|c32|c64|c80|bool|str|char|void)\\b"
+          "match": "\\b(i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64|f80|bool|str|char|void)\\b"
         },
         {
           "name": "storage.type.self.silver",

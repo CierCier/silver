@@ -142,7 +142,7 @@ struct HashSet<K> {
     i64 len;
 }
 
-impl HashSet<K> {
+impl<K> HashSet<K> {
     /// Empty set — no allocation until first insert.
     HashSet<K> new() {
         HashSet<K> s;

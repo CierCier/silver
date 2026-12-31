@@ -1055,8 +1055,7 @@ pub(super) fn callable_bounds(generics: &[Option<&ast::Generics>]) -> Vec<(Strin
             collect(&parameter.name.name, &parameter.bounds);
         }
         for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
-            let ast::WherePredicate::Type { bounded_type, bounds } = predicate else { continue };
-            collect(&Type::from_ast(bounded_type).canonical_key(), bounds);
+            collect(&Type::from_ast(&predicate.bounded_type).canonical_key(), &predicate.bounds);
         }
     }
     found

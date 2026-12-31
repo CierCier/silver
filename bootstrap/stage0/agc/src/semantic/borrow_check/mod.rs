@@ -1545,24 +1545,16 @@ impl<'a> Walker<'a> {
             E::Reference { expression, is_mutable } => {
                 self.borrow(state, expr, expression, *is_mutable, false, out);
             }
-            E::Unary {
-                operator: ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement,
-                operand,
-            }
-            | E::Postfix { operand, .. } => {
-                self.subscripts(state, operand);
-                self.check_writable(state, operand, expr.span);
-            }
             E::Unary { operand, .. } => {
                 self.eval_part(state, expr, operand, out);
             }
-            E::Slice { object, start, end, step } => {
+            E::Slice { object, start, end } => {
                 if is_place(object) {
                     self.subscripts(state, object);
                 } else {
                     self.eval(state, object, out);
                 }
-                for bound in [start, end, step].into_iter().flatten() {
+                for bound in [start, end].into_iter().flatten() {
                     self.effects(state, bound);
                 }
                 let ty = self.ty(object);
@@ -2895,7 +2887,7 @@ impl<'a> Walker<'a> {
                 self.exit_scopes(state, 0);
                 state.reachable = false;
             }
-            ast::StatementKind::Break(_) | ast::StatementKind::Continue => {
+            ast::StatementKind::Break | ast::StatementKind::Continue => {
                 if let Some(depth) = self.loops.last().map(|frame| frame.depth) {
                     self.exit_scopes(state, depth);
                     if let Some(frame) = self.loops.last_mut() {

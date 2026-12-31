@@ -63,7 +63,7 @@ i32 main() {
     all.push(numbers.get_ref(0));
     all.push(numbers.get_ref(1));
     Vec<&i64> kept = Vec<&i64>.new();
-    for (i64 i = 0; i < 2; i++) {
+    for (i64 i = 0; i < 2; i += 1) {
         i64 limit = 5;
         all.iter().for_each((x) => { if (*x > limit) { kept.push(x); } });
     }

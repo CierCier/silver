@@ -16,9 +16,9 @@ fn program(source: &str) -> ast::Program {
 fn comparisons_and_shifts_do_not_end_an_initializer() {
     for source in [
         "i32 n = f(x > y, 7);",
-        "i32 n = f(x < y, 7), m = f(1, x >> 2);",
-        "i32 n = a << (b), m = a < b, k = a > b;",
-        "i32 n = g<i32, Vec<Vec<i64>>>(a >> 1, b), m = match (x) { 1 : a >> 1, _ : b };",
+        "i32 n = f(x < y, 7); i32 m = f(1, x >> 2);",
+        "i32 n = a << (b); i32 m = a < b; i32 k = a > b;",
+        "i32 n = g<i32, Vec<Vec<i64>>>(a >> 1, b); i32 m = match (x) { 1 : a >> 1, _ : b };",
     ] {
         let source = format!("i32 main() {{ {source} }}");
         assert!(parse(&source).is_ok(), "{source}: {:?}", parse(&source).err());
@@ -172,7 +172,6 @@ fn generic_params(generics: &Option<ast::Generics>) -> Vec<String> {
         .flat_map(|generics| &generics.params)
         .map(|param| match param {
             ast::GenericParam::Type(param) => param.name.name.clone(),
-            ast::GenericParam::Lifetime(param) => format!("'{}", param.name.name),
             ast::GenericParam::Const { name, ty } => {
                 format!("const {} {}", render_type(ty), name.name)
             }
@@ -249,7 +248,7 @@ fn declarations_take_const_parameters() {
          enum Tag<const u8 K> { A; B; }\n\
          trait AsSlice<T> { i64 len(&self); }\n\
          impl<T, const i64 N> AsSlice<T> for Array<T, N> { i64 len(&self) { return N; } }\n\
-         i64 length<'a, T, const i64 N>(&'a Block<T, N> _block) { return N; }\n\
+         i64 length<T, const i64 N>(&Block<T, N> _block) { return N; }\n\
          i64 dot<const i64 N>(&i32[N] a, &Array<i32, N> b, &i32[3] c, &mut f64[N * 2] d) { return 0; }\n\
          Array<f64, N> reverse<const i64 N>(&Array<f64, N> values) { return *values; }\n\
          i64 extent<const i64 N>() { return N; }\n",
@@ -266,10 +265,9 @@ fn declarations_take_const_parameters() {
     let imp = find(&program, |kind| if let K::Impl(item) = kind { Some(item) } else { None });
     assert_eq!(generic_params(&imp.generics), ["T", "const i64 N"]);
     assert_eq!(render_type(&imp.self_type), "Array<T, N>");
-    assert!(imp.implicit_type_params.is_empty(), "{:?}", imp.implicit_type_params);
 
     let length = function(&program, "length");
-    assert_eq!(generic_params(&length.generics), ["'a", "T", "const i64 N"]);
+    assert_eq!(generic_params(&length.generics), ["T", "const i64 N"]);
 
     let dot = function(&program, "dot");
     let params: Vec<_> = dot.parameters.iter().map(|p| render_type(&p.param_type)).collect();
@@ -491,7 +489,6 @@ fn bad_generic_syntax_is_reported() {
         ("struct S<const i64 N, const i64 N> { i64 x; }", "duplicate generic parameter 'N'", "N"),
         ("struct S<T, const i64 T> { T x; }", "duplicate generic parameter 'T'", "T"),
         ("struct S<const i64 N, N> { N x; }", "duplicate generic parameter 'N'", "N"),
-        ("struct S<'a, 'a> { i32 x; }", "duplicate lifetime parameter `'a`", "'a"),
         ("i32 f<T, const i64 T>(T x) { return 0; }", "duplicate generic parameter 'T'", "T"),
         ("enum E<T, T> { A(T); }", "duplicate generic parameter 'T'", "T"),
         ("trait Tr<T, T> { }", "duplicate generic parameter 'T'", "T"),
@@ -499,8 +496,6 @@ fn bad_generic_syntax_is_reported() {
         ("macro [T, T] m(T x) { return x; }", "duplicate generic parameter 'T'", "T"),
         // Missing delimiters and trailing tokens in generic parameter lists.
         ("struct S<T U> { T x; U y; }", "expected ',' or '>' after generic parameter", "U"),
-        ("struct S<'a 'b> { i32 x; }", "expected ',' or '>' after generic parameter", "'b"),
-        ("struct S<'a T> { &'a T x; }", "expected ',' or '>' after generic parameter", "T"),
         ("struct S<T{A} U{A}> { T x; U y; }", "expected ',' or '>' after generic parameter", "U"),
         (
             "struct S<T = i32 U = i64> { T x; U y; }",
@@ -512,10 +507,6 @@ fn bad_generic_syntax_is_reported() {
             "expected ',' or '>' after generic parameter",
             "const",
         ),
-        // Malformed lifetime bounds in generic parameter lists.
-        ("struct S<'a:> { i32 x; }", "expected lifetime bound after ':'", ">"),
-        ("struct S<'b, 'a: 'b +> { i32 x; }", "expected lifetime bound after '+'", ">"),
-        ("struct S<'a: 'b 'c> { i32 x; }", "expected ',' or '>' after generic parameter", "'c"),
         // Reserved `Self` generic parameter name.
         (
             "struct S<Self> { Self x; }",
@@ -564,7 +555,6 @@ fn a_type_parameter_is_a_type_in_its_own_declaration_only() {
                    impl<n> Box<n> { i64 get(&self) { n*[2] p; return 0; } }";
     program(&format!("{product}\n{generic}"));
     program(&format!("{generic}\n{product}"));
-    program("impl Box<n> { i64 get(&self) { n*[2] p; return 0; } }\nstruct Box<T> { T value; }");
     program(
         "struct Box<T> { T value; }\nimpl<T> Box<T> { i64 f<n>(&self) { n*[2] p; return 0; } }",
     );
@@ -575,14 +565,13 @@ fn a_type_parameter_is_a_type_in_its_own_declaration_only() {
 }
 
 #[test]
-fn valid_implicit_impl_and_generic_headers_still_parse() {
+fn valid_generic_headers_parse() {
     let parsed = program(
         "trait A { i32 a(&self); }\n\
          struct Box<T> { T v; }\n\
-         impl Box<T> { T get(&self) { return self.v; } }\n\
-         impl Box<T> where T{A} { i32 check(&self) { return 0; } }\n\
-         impl<'a> Box<&'a T> { &'a T get(&self) { return self.v; } }\n\
-         struct SameLetter<'a, a> { &'a a v; }\n\
+         impl<T> Box<T> { T get(&self) { return self.v; } }\n\
+         impl<T> Box<T> where Box<T>{A} { i32 check(&self) { return 0; } }\n\
+         struct SameLetter<a> { &a v; }\n\
          struct Trailing<T,> { T v; }\n\
          struct TrailingBound<T{A,}> { T v; }\n\
          struct NestedDefault<T = Box<i32>> { T v; }\n\
@@ -599,11 +588,8 @@ fn valid_implicit_impl_and_generic_headers_still_parse() {
             _ => None,
         })
         .collect();
-    assert_eq!(impls.len(), 5);
-    assert_eq!(impls[0].implicit_type_params, ["T"]);
-    assert_eq!(impls[1].implicit_type_params, ["T"]);
+    assert_eq!(impls.len(), 4);
     assert!(impls[1].generics.as_ref().and_then(|g| g.where_clause.as_ref()).is_some());
-    assert_eq!(impls[2].implicit_type_params, ["T"]);
 }
 
 /// An item named `where` is not a where clause: the item after it must still
@@ -616,15 +602,89 @@ fn an_item_named_where_keeps_the_next_item() {
             "struct Box<T> { T v; }\nBox<i64> where(Box<i64> b) { return b; }\nstruct Next { i64 m; }\n",
             3,
         ),
-        ("struct S<'a, 'b> where 'a: 'b { i64 n; }\nstruct Next { i64 m; }\n", 2),
         (
-            "trait A { i64 id(&self); }\ni64 f<'a, T>(&'a T t) where &'a T{A} { return 0; }\nstruct Next { i64 m; }\n",
+            "trait A { i64 id(&self); }\ni64 f<T>(&T t) where &T{A} { return 0; }\nstruct Next { i64 m; }\n",
             3,
         ),
         ("trait A { i64 a(&self); }\ntrait B = A;\nstruct Next { i64 m; }\n", 3),
         ("macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n", 2),
     ] {
         assert_eq!(program(source).items.len(), items, "{source}");
+    }
+}
+
+/// A retired form is an error at its first token that names the replacement.
+#[test]
+fn retired_forms_name_their_replacement() {
+    use msg::retired;
+    for (source, message, at) in [
+        ("&i32 same<'a>(&'a i32 x) { return x; }", retired::LIFETIME.to_string(), "'a"),
+        ("struct View { &'a i32 value; }", retired::LIFETIME.to_string(), "'a"),
+        ("i64 f<T>(&T a) where 'a: 'a, T{A} { return 0; }", retired::LIFETIME.to_string(), "'a"),
+        (
+            "i64 f<T>(T x) where T{A, B} { return 0; }",
+            retired::own_parameter_where("T", "T{A, B}"),
+            "T{A, B}",
+        ),
+        (
+            "trait A { i64 a(&self); }\nimpl<T> A for Box<T> where Box<T>{A}, T{A} { }",
+            retired::own_parameter_where("T", "T{A}"),
+            "T{A}",
+        ),
+        (
+            "struct S<K, V> where V{Hash<K>} { K k; }",
+            retired::own_parameter_where("V", "V{Hash<K>}"),
+            "V{Hash<K>}",
+        ),
+        (
+            "trait It { type Item; i64 f<U>(&self, U u) where Item{A}, U{A} { return 0; } }",
+            retired::own_parameter_where("U", "U{A}"),
+            "U{A}",
+        ),
+        (
+            "struct C { i64 n; }\nimpl C {\n    #[cfg(os.linux)]\n    i64 f(&self) { return 1; }\n}",
+            retired::cfg_attribute(&["os.linux".to_string()]),
+            "cfg",
+        ),
+        ("#[cfg]\nimport std.io;", retired::cfg_attribute(&[]), "cfg"),
+        ("#[serialise]\nstruct S { i64 n; }", retired::SERIALISE.to_string(), "serialise"),
+        (
+            "#[serialize(json, yaml)]\nstruct S { i64 n; }",
+            retired::serialize_format("yaml"),
+            "serialize",
+        ),
+        ("#[export]\ni32 shim() { return 0; }", retired::keep_attribute("export"), "export"),
+        ("#[volatile]\ni32 shim() { return 0; }", retired::keep_attribute("volatile"), "volatile"),
+        ("void f() { i32 a = 1, b; }", retired::declarator_list("i32"), ","),
+        ("struct P { Vec<i64> x, y; }", retired::declarator_list("Vec<i64>"), ","),
+        (
+            "void f() { for (i64 i = 0, j = 0; i < 1; i += 1) {} }",
+            retired::declarator_list("i64"),
+            ",",
+        ),
+        ("void f() { let a, b = g(); }", retired::let_list("a, b"), "a"),
+        ("void f() { while (true) { break 1 + 2; } }", retired::BREAK_VALUE.to_string(), "1"),
+        ("void f(i32[2] v) { for *x in v {} }", retired::POINTER_BINDING.to_string(), "*"),
+        ("void f(i32[2] v) { for const *x in v {} }", retired::POINTER_BINDING.to_string(), "*"),
+        ("void f(i32[4] v) { let s = v[0:4:2]; }", retired::SLICE_STEP.to_string(), ":"),
+        (
+            "void f() { let g = (move i64 a, b) => a + b; }",
+            retired::MOVE_PARAMETER.to_string(),
+            "move",
+        ),
+        ("u8 f(&str s) { return s[0]; }", retired::STR_VIEW.to_string(), "&str"),
+        ("void f(str s) { &str held = &s; }", retired::STR_VIEW.to_string(), "&str"),
+        ("static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
+        ("const static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
+        ("static i64 f() { return 0; }", retired::STATIC_ITEM.to_string(), "static"),
+        ("void f(i32 n) { n++; }", retired::INCREMENT.to_string(), "++"),
+        ("void f(i32 n) { ++n; }", retired::INCREMENT.to_string(), "++"),
+        ("i32 f(i32 n) { return --n; }", retired::DECREMENT.to_string(), "--"),
+        ("void f(i32 n) { for (i32 i = 0; i < n; i--) {} }", retired::DECREMENT.to_string(), "--"),
+    ] {
+        let error = parse(source).expect_err(source);
+        assert_eq!(error.message, message, "{source}");
+        assert_eq!(&source[error.span.start..error.span.end], at, "{source}");
     }
 }
 

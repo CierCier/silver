@@ -139,7 +139,7 @@ i64 trailing_zeros(i64 mask) {
     ", [mask], []);
 }
 
-impl HashMap<K, V> {
+impl<K, V> HashMap<K, V> {
     /// Create empty HashMap (no allocation until first insert).
     HashMap<K, V> new() {
         HashMap<K, V> m;

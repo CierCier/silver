@@ -1,12 +1,12 @@
 // safety: compile-fail
-// error: slice step is not supported on built-in arrays, slices, or str
-// error: break cannot take a value; loops in Silver do not produce values
+// syntax-error
+// error: a slice takes a start and an end, `a[start:end]`, and no step
 //
+// A slice has no step (`expr.slice`); `.iter().step_by(n)` skips elements.
 import std.slice;
 
 i32 main() {
     i32 cells[4] = { 1, 2, 3, 4 };
     [i32] every_other = cells[0:4:2];
-    while (true) { break 5; }
     return i32.low_bits(every_other.len());
 }

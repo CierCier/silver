@@ -1,0 +1,9 @@
+// safety: compile-fail
+// syntax-error
+// error: `let` destructures with brackets: write `let [low, high] = ...`, not `let low, high = ...`
+//
+// A tuple binding is written `let [a, b] = ...` (`decl.var`).
+i32 main() {
+    let low, high = [1, 2];
+    return high - low - 1;
+}

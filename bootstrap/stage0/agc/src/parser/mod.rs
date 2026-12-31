@@ -3,6 +3,7 @@ mod cursor;
 mod expressions;
 pub mod import_hook;
 mod items;
+mod legacy;
 mod patterns;
 mod recover;
 mod statements;

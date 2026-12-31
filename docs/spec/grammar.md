@@ -20,12 +20,12 @@ function    = type NAME [ generics ] "(" [ params ] ")" [ where ] block .
 params      = param { "," param } [ "," "..." ] .
 param       = type [ "..." ] NAME | receiver .
 receiver    = "self" | "&" "self" | "&" "mut" "self" | "*" "self" .
-global      = [ "static" ] [ "volatile" ] [ "const" ] type NAME { "[" expr "]" } [ "=" expr ] ";" .
+global      = [ "volatile" ] [ "const" ] type NAME { "[" expr "]" } [ "=" expr ] ";" .
 alias       = "type" NAME "=" type ";" .
 extern      = "extern" [ STRING ] ( prototype | "{" { prototype } "}" ) .
 prototype   = type NAME [ "(" [ type [ NAME ] { "," ... } ] [ "..." ] ")" ] ";" .
 
-struct      = "struct" NAME [ generics ] [ where ] "{" { [ "private" ] declarators ";" } "}" .
+struct      = "struct" NAME [ generics ] [ where ] "{" { [ "private" ] declarator ";" } "}" .
 enum        = "enum" NAME [ generics ] [ where ] "{" { variant } "}" .
 variant     = NAME [ "(" type { "," type } ")" | "{" { type NAME ";" } "}" ] [ "=" [ "-" ] INT ] [ STRING ] ";" .
 trait       = "trait" NAME [ generics ] [ "=" bound { "+" bound } ] [ where ] ( ";" | "{" { member } "}" ) .
@@ -34,7 +34,7 @@ impl        = "impl" [ generics ] [ bound "for" ] type [ where ] "{" { impl_memb
 impl_member = [ "private" ] function | "type" NAME "=" type ";" | "cast" type "(" type NAME ")" block .
 
 generics    = "<" generic { "," generic } ">" .
-generic     = LIFETIME | "const" type NAME | NAME [ bounds ] [ "=" type ] .
+generic     = "const" type NAME | NAME [ bounds ] [ "=" type ] .
 bounds      = "{" bound { "," bound } "}" .
 bound       = NAME [ "<" generic_args ">" ] | type "(" [ type { "," type } ] ")" .
 where       = "where" type bounds { "," type bounds } .
@@ -43,7 +43,7 @@ where       = "where" type bounds { "," type bounds } .
 ## Types
 
 ```text
-type        = "&" [ LIFETIME ] [ "mut" ] type
+type        = "&" [ "mut" ] type
             | { "const" | "volatile" | "shared" } base [ "(" [ type { "," type } ] ")" ] { "*" | "[" expr "]" } .
 base        = PRIMITIVE | "Self" | NAME [ "<" generic_args ">" ]
             | "Ptr" "<" [ "const" | "volatile" ] type ">"
@@ -59,7 +59,7 @@ generic_args = ( type | expr | "_" ) { "," ( type | expr | "_" ) } .
 ```text
 block       = "{" { statement } "}" .
 statement   = declaration ";" | expr ";" | ";" | block
-            | "let" ( NAME | tuple_pattern | NAME { "," NAME } ) "=" expr ";"
+            | "let" ( NAME | tuple_pattern ) "=" expr ";"
             | "if" "(" expr ")" block [ "else" ( if | block ) ]
             | "if" "let" pattern "=" expr block [ "else" ( if | block ) ]
             | "while" "(" expr ")" block
@@ -69,8 +69,8 @@ statement   = declaration ";" | expr ";" | ";" | block
             | "lock" place [ "as" NAME ] block
             | "defer" ( statement | block )
             | "return" [ expr ] ";" | "break" ";" | "continue" ";" .
-declaration = [ "static" ] [ "volatile" ] [ "const" | "shared" ] declarators .
-declarators = type NAME { "[" expr "]" } [ "=" expr ] { "," NAME { "[" expr "]" } [ "=" expr ] } .
+declaration = [ "static" ] [ "volatile" ] [ "const" | "shared" ] declarator .
+declarator  = type NAME { "[" expr "]" } [ "=" expr ] .
 ```
 
 A statement that starts with `Type name` is a declaration. In `a * b;`, where
@@ -87,10 +87,10 @@ tuple       = "[" expr { "," expr } "]" .
 initializer = "{" [ init { "," init } ] "}" .
 init        = expr | "." NAME "=" expr | "[" expr "]" "=" expr .
 postfix     = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "[" [ expr ] ":" [ expr ] "]"
-            | "." NAME [ "(" ... ")" ] | "++" | "--" } .
+            | "." NAME [ "(" ... ")" ] } .
 ptr_cast    = "Ptr" "<" [ "const" | "volatile" ] type ">" "(" expr ")" .
 lambda      = "(" [ lambda_param { "," lambda_param } ] ")" "=>" ( expr | block ) .
-lambda_param = [ "move" | "&" [ "mut" ] ] [ type ] NAME .
+lambda_param = [ "&" [ "mut" ] ] [ type ] NAME .
 macro_call  = "@" NAME [ "<" type { "," type } ">" ] [ "(" [ expr { "," expr } ] ")" ] .
 asm         = "asm" "(" STRING { STRING } [ "," "[" [ expr { "," expr } ] "]" [ "," "[" STRING { "," STRING } "]" ] ] ")" .
 

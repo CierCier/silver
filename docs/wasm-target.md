@@ -2,7 +2,7 @@
 
 `agc --target wasm32-wasip1` builds a WASI preview 1 module, and `agc run` with that
 target runs it under Node. The CI job `wasi-wasm32` runs the standard library suite
-this way. Threads, sockets, processes, `f80` and `c80` are not available.
+this way. Threads, sockets, processes and `f80` are not available.
 
 ```sh
 agc --target wasm32-wasip1 -o hello.wasm hello.ag

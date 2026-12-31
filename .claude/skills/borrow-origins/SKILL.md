@@ -259,8 +259,8 @@ accepted, build it with `--sanitize=address` before calling it a memory error.
 rules above are needed by every path that keeps references and moves:
 
 - **Path A** (lifetimes) also needs origins in types: a region per reference
-  parameter, `where 'a: 'b`, and roots that belong to a type argument. Then
-  `borrow.lifetime` becomes a checked rule.
+  parameter, `where 'a: 'b`, and roots that belong to a type argument. Lifetime
+  names, which `borrow.lifetime` now rejects, would return as checked syntax.
 - **Path B1** (second-class references) needs rules 1 to 10 inside a function. It
   drops origins in types, because no type outlives the call.
 - **Path B2** (garbage collection) removes dangling references, not exclusivity.

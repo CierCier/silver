@@ -8,16 +8,15 @@ import std.sys.errno;
 import std.sys.result;
 
 // Platform-portable null device path.
-#[cfg(os.linux)]
-str null_device() { return "/dev/null"; }
-#[cfg(os.windows)]
-str null_device() { return "NUL"; }
-// Zero-fill device: only Linux has one (NUL reads EOF on Windows, so the
-// zero-fill asserts are @cfg(os.linux)-gated).
-#[cfg(os.linux)]
-str zero_device() { return "/dev/zero"; }
-#[cfg(os.windows)]
-str zero_device() { return "NUL"; }
+if (@cfg(os.linux)) {
+    str null_device() { return "/dev/null"; }
+    // Zero-fill device: only Linux has one (NUL reads EOF on Windows, so the
+    // zero-fill asserts are @cfg(os.linux)-gated).
+    str zero_device() { return "/dev/zero"; }
+} else if (@cfg(os.windows)) {
+    str null_device() { return "NUL"; }
+    str zero_device() { return "NUL"; }
+}
 i32 main() {
     STDOUT.write_str("=== errno / Result<i64, Error> Tests ===\n\n");
 

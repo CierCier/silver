@@ -64,7 +64,7 @@ i32 f_assigned(i32 i) {
 i32 f_stepped(i32 i) {
     Owner stepped[2] = { make(1), make(2) };
     eat(move stepped[i]);
-    i++;
+    i += 1;
     stepped[i] = make(3);
     return stepped[i].id;
 }

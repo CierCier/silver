@@ -74,13 +74,11 @@ impl Type {
         }
     }
 
-    /// True when the type mentions 80-bit floats (`f80`/`c80`) anywhere,
+    /// True when the type mentions 80-bit floats (`f80`) anywhere,
     /// including nested positions (`Vec<f80>`, `f80*`, `f80` return types).
     /// Used by the WebAssembly target gate: wasm has no 80-bit float type.
     pub fn contains_extended_float(&self) -> bool {
-        self.any(&|ty| {
-            matches!(ty, Type::Primitive(ast::PrimitiveType::F80 | ast::PrimitiveType::C80))
-        })
+        self.any(&|ty| matches!(ty, Type::Primitive(ast::PrimitiveType::F80)))
     }
 
     /// True when `null` may adopt this type (raw pointer, function pointer, or `str`).
@@ -255,14 +253,12 @@ pub fn parse_struct_attributes(
                 }
                 out.align = Some(align);
             }
-            "serialize" | "serialise" => {
+            "serialize" => {
                 if let Err(message) = crate::semantic::serialize::check_serialize_attribute(attr) {
                     return fail(&message);
                 }
             }
-            // cfg survives gating on items whose predicate matched; it has no
-            // layout meaning here.
-            "link" | "cfg" => {}
+            "link" => {}
             crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR if attr.span.file == 0 => {}
             name => return fail(&format!("unknown struct attribute '{name}'")),
         }
@@ -440,7 +436,6 @@ impl Type {
                 Type::Reference { is_mutable, inner } => {
                     ast::TypeKind::Reference(ast::ReferenceType {
                         is_mutable: *is_mutable,
-                        lifetime: None,
                         inner: Box::new(inner.to_ast()),
                     })
                 }
@@ -930,9 +925,6 @@ pub(crate) fn parse_primitive_name(name: &str) -> Option<ast::PrimitiveType> {
         "f32" => Some(ast::PrimitiveType::F32),
         "f64" => Some(ast::PrimitiveType::F64),
         "f80" => Some(ast::PrimitiveType::F80),
-        "c32" => Some(ast::PrimitiveType::C32),
-        "c64" => Some(ast::PrimitiveType::C64),
-        "c80" => Some(ast::PrimitiveType::C80),
         "bool" => Some(ast::PrimitiveType::Bool),
         "str" => Some(ast::PrimitiveType::Str),
         "char" => Some(ast::PrimitiveType::Char),
@@ -943,8 +935,7 @@ pub(crate) fn parse_primitive_name(name: &str) -> Option<ast::PrimitiveType> {
 
 pub fn is_numeric(ty: &Type) -> bool {
     use ast::PrimitiveType as P;
-    matches!(ty, Type::Primitive(P::F32 | P::F64 | P::F80 | P::C32 | P::C64 | P::C80))
-        || is_integer(ty)
+    matches!(ty, Type::Primitive(P::F32 | P::F64 | P::F80)) || is_integer(ty)
 }
 
 pub fn is_integer(ty: &Type) -> bool {

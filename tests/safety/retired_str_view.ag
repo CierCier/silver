@@ -1,0 +1,8 @@
+// safety: compile-fail
+// syntax-error
+// error: `&str` is not a type: write `[u8]` for a view of the bytes, or `str`
+//
+// A view of a string's bytes is a `[u8]` (`type.slice`).
+u8 first_byte(&str text) { return text[0]; }
+
+i32 main() { return (i32)first_byte("a") - 97; }

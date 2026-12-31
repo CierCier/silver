@@ -360,7 +360,6 @@ impl VisitMut for MacroContext<'_> {
                 self.expect(right, target);
             }
             ExpressionKind::Unary { operand, .. }
-            | ExpressionKind::Postfix { operand, .. }
             | ExpressionKind::Move(operand)
             | ExpressionKind::Launch(operand)
             | ExpressionKind::Wait(operand)
@@ -843,7 +842,7 @@ impl<'a> Visit<'a> for Exits {
     fn statement(&mut self, statement: &'a Statement) {
         match &statement.kind {
             StatementKind::Return(_) => self.returns = self.returns.or(Some(statement.span)),
-            StatementKind::Break(_) | StatementKind::Continue => {
+            StatementKind::Break | StatementKind::Continue => {
                 self.leaves_loop = self.leaves_loop.or(Some(statement.span));
             }
             _ => {}
@@ -1137,7 +1136,6 @@ fn field_type(
 fn param_name(param: &ast::GenericParam) -> String {
     match param {
         ast::GenericParam::Type(param) => param.name.name.clone(),
-        ast::GenericParam::Lifetime(param) => param.name.name.clone(),
         ast::GenericParam::Const { name, .. } => name.name.clone(),
     }
 }
@@ -1237,7 +1235,7 @@ fn infer_type_from_expr(expr: &Expression) -> Option<ast::Type> {
                 Literal::String(_) => ast::PrimitiveType::Str,
                 Literal::Char(_) => ast::PrimitiveType::Char,
                 Literal::Bool(_) => ast::PrimitiveType::Bool,
-                Literal::Complex(..) | Literal::Null => return None,
+                Literal::Null => return None,
             };
             let kind = Box::new(ast::TypeKind::Primitive(primitive));
             Some(ast::Type { kind, span: expr.span })

@@ -26,7 +26,7 @@ as asm break cast comptime const continue defer else enum extern false for if
 impl import in launch let macro match move mut null private return Self static
 struct trait true type volatile wait while
 bool char str void  i8 i16 i32 i64 i128  u8 u16 u32 u64 u128
-f32 f64 f80  c32 c64 c80
+f32 f64 f80
 ```
 
 The names of standard library types, such as `Vec` and `Optional`, are not
@@ -46,8 +46,9 @@ New syntax uses contextual words, so that it does not take a name away from
 existing programs (`C3` in [Changing Silver](changing-silver.md)).
 
 **`lex.int`** An integer literal is decimal, or hexadecimal after `0x`, octal
-after `0o`, binary after `0b`. `_` may separate digits. There are no type
-suffixes. The largest literal is 2^128 - 1.
+after `0o`, binary after `0b`. The prefix is lowercase: `0X`, `0O` and `0B` are
+errors that name it. `_` may separate digits. There are no type suffixes. The
+largest literal is 2^128 - 1.
 
 **`lex.float`** A floating-point literal has digits on both sides of a `.`.
 There is no exponent form.
@@ -60,6 +61,12 @@ i32 grouped = 1_000_000;
 f64 half = 0.5;
 @println("{} {} {} {} {}", hex, octal, binary, grouped, half);
 ```
+
+```silver error="a radix prefix is lowercase"
+i32 hex = 0XFF;
+```
+
+Tests: `retired_uppercase_radix`
 
 **`lex.string`** A string literal is in double quotes and has type `str`. Its
 bytes must be valid UTF-8. Adjacent string literals join into one.

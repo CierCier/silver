@@ -347,8 +347,7 @@ impl Frontend {
         let cfg_set = cfg::CfgSet::of_build(&loader.build);
         self.configure(&cfg_set)?;
         self.lower_imports(input, loader, &cfg_set, options)?;
-        let mut declaration_errors =
-            semantic::methods::hidden_params(&self.program, &self.imported_modules);
+        let mut declaration_errors = semantic::methods::hidden_params(&self.program);
         if options.tooling.is_none() && !declaration_errors.is_empty() {
             return Err(declaration_errors);
         }
@@ -923,7 +922,7 @@ mod tests {
         let imported = dir.join("bad.ag");
         std::fs::write(
             &imported,
-            "#[cfg()]\ni64 gated() { return 1; }\ni64 kept() { return 2; }\n",
+            "if (1) {\n    i64 gated() { return 1; }\n}\ni64 kept() { return 2; }\n",
         )
         .unwrap();
         let input = dir.join("main.ag");
@@ -938,7 +937,7 @@ mod tests {
             };
             analyze(&input, program, &ModuleLoader::new(), &options)
         };
-        let message = crate::diagnostics::messages::CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT;
+        let message = crate::diagnostics::messages::TOP_LEVEL_IF_CONDITION;
         for tooling in [None, Some(Tooling::Diagnostics)] {
             let unit = analyzed(tooling);
             assert!(unit.diagnostics.iter().any(|error| error.message == message), "{tooling:?}");

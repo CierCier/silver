@@ -61,9 +61,6 @@ impl DataLayout {
             PrimitiveType::Char => (4, 4),
             PrimitiveType::I64 | PrimitiveType::U64 | PrimitiveType::F64 => (8, 8),
             PrimitiveType::I128 | PrimitiveType::U128 | PrimitiveType::F80 => (16, 16),
-            PrimitiveType::C32 => (8, 4),
-            PrimitiveType::C64 => (16, 8),
-            PrimitiveType::C80 => (32, 16),
             PrimitiveType::Str => (self.pointer_size, self.pointer_align),
             PrimitiveType::Void => (0, 1),
         }

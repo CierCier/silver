@@ -52,10 +52,9 @@ fn aliases_visible_in(item: &ast::Item, aliases: &Aliases) -> Option<Aliases> {
     let hidden: Vec<&str> = generics
         .params
         .iter()
-        .filter_map(|param| match param {
-            ast::GenericParam::Type(t) => Some(t.name.name.as_str()),
-            ast::GenericParam::Const { name, .. } => Some(name.name.as_str()),
-            ast::GenericParam::Lifetime(_) => None,
+        .map(|param| match param {
+            ast::GenericParam::Type(t) => t.name.name.as_str(),
+            ast::GenericParam::Const { name, .. } => name.name.as_str(),
         })
         .filter(|name| aliases.contains_key(*name))
         .collect();
@@ -110,24 +109,7 @@ fn expand_program(program: &mut ast::Program, aliases: &Aliases) {
         let mut expand =
             Expand { aliases: visible.as_ref().unwrap_or(aliases), visiting: HashSet::default() };
         expand.item(item);
-        if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
-            keep_mentioned_params(impl_item);
-        }
     }
-}
-
-/// The parser takes every name in an impl's type that its file does not declare
-/// for a type parameter. The type itself (`Vec` in `impl Vec<T>`) and an alias
-/// that is spelled out by now are none, and nothing could ever bind them.
-fn keep_mentioned_params(impl_item: &mut ast::ImplItem) {
-    let mut owner = Type::from_ast(&impl_item.self_type);
-    while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = owner {
-        owner = *inner;
-    }
-    let is_param = |name: &String| {
-        owner.any(&|part| !std::ptr::eq(part, &owner) && part.bare_name() == Some(name.as_str()))
-    };
-    impl_item.implicit_type_params.retain(is_param);
 }
 
 impl TypeChecker {

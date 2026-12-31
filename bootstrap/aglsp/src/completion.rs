@@ -37,7 +37,7 @@ const KEYWORDS: [&str; 37] = [
     "match", "move", "mut", "null", "private", "return", "shared", "static", "struct", "trait",
     "true", "type", "wait", "where", "while",
 ];
-const TYPES: [&str; 26] = [
+const TYPES: [&str; 23] = [
     "Optional",
     "Ptr",
     "Range",
@@ -45,9 +45,6 @@ const TYPES: [&str; 26] = [
     "Result",
     "Vec",
     "bool",
-    "c32",
-    "c64",
-    "c80",
     "char",
     "f32",
     "f64",

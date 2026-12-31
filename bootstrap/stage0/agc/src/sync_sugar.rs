@@ -79,9 +79,6 @@ fn is_type_keyword(kind: &Token) -> bool {
             | Token::F32
             | Token::F64
             | Token::F80
-            | Token::C32
-            | Token::C64
-            | Token::C80
             | Token::Bool
             | Token::Str
             | Token::Char

@@ -1292,7 +1292,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     object: Box::new(receiver.clone()),
                     start: None,
                     end: None,
-                    step: None,
                 }),
                 span: receiver.span,
                 ty: Default::default(),

@@ -23,7 +23,7 @@ enum Optional<T> {
     Some(T);
 }
 
-impl Optional<T> {
+impl<T> Optional<T> {
     /// Construct a present value.
     Optional<T> some(T thing) {
         // The by-value param owns `thing`; hand it to the enum so the
