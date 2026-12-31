@@ -2621,3 +2621,72 @@ i32 main() {
         assert_exit(&program, 0, &format!("{args:?}"));
     }
 }
+
+#[test]
+fn codegen_audits_run_even_on_a_warm_build() {
+    let project = Project::new("audit-gates");
+    project.write(
+        "main.ag",
+        "
+import std.mem.drop;
+enum Shape { Round(f64); Flat; }
+struct Plain { u8 tag; Shape shape; u8 end; }
+void cleanup<T>(T* _item) {}
+struct Holder<T> { T item; }
+impl<T> Holder<T> {
+    void release(*self) { cleanup<T>(&self.item); }
+}
+impl<T> Drop for Holder<T> {
+    void drop(*self) { self.release(); }
+}
+i32 main() {
+    Plain p = { .tag = 1, .shape = Shape.Flat, .end = 5 };
+    Holder<i32> first = { .item = 1 };
+    Holder<i32> second = { .item = 2 };
+    return first.item + second.item + i32(p.end);
+}
+",
+    );
+    project.warm(&[]);
+    let run = |key: &str, mode: &str| {
+        let mut command = agc(
+            &project,
+            &[
+                "build",
+                "main.ag",
+                "-c",
+                "-o",
+                "out.o",
+                "--no-progress",
+                "--cache-dir",
+                "cache",
+                "-I",
+            ],
+        );
+        command.arg(checkout()).env(key, mode).output().unwrap()
+    };
+    let layout = run("SILVER_LAYOUT_AUDIT", "warn");
+    assert_success(&layout, "layout warning");
+    let report = text(&layout.stderr);
+    // TypeContext currently registers only the backing integer of a payload enum.
+    for difference in [
+        "Shape size: semantic=1, LLVM=16",
+        "Shape alignment: semantic=1, LLVM=8",
+        "Plain end offset: semantic=2, LLVM=24",
+    ] {
+        assert!(report.contains(difference), "{report}");
+    }
+    let late = run("SILVER_LATE_AUDIT", "count");
+    assert_success(&late, "count instances");
+    let report = text(&late.stderr);
+    assert_eq!(report.matches("Drop Holder__i32__drop").count(), 1, "{report}");
+    assert!(report.contains("late audit: 1 instance (methods=0, free=0, Drop=1)"), "{report}");
+    for (key, detail) in
+        [("SILVER_LAYOUT_AUDIT", "Plain end offset"), ("SILVER_LATE_AUDIT", "Holder__i32__drop")]
+    {
+        let output = run(key, "error");
+        assert!(!output.status.success() && text(&output.stderr).contains(detail), "{output:?}");
+    }
+    let normal = project.cached(&[]);
+    assert!(normal.reused() && !normal.stderr.contains("audit:"), "{}", normal.stderr);
+}

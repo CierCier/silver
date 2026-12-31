@@ -1723,3 +1723,27 @@ pub fn checked_math_shift_count(method: &str, found: &impl Display) -> String {
 pub fn built_in_method_conflict(method: &str, ty: &impl Display) -> String {
     format!("`{method}` is a built-in method of `{ty}`; give this method another name")
 }
+
+pub fn late_summary(total: usize, [methods, free, drops]: [usize; 3]) -> String {
+    let noun = if total == 1 { "instance" } else { "instances" };
+    format!("late audit: {total} {noun} (methods={methods}, free={free}, Drop={drops})")
+}
+
+pub fn layout_summary(checked: usize, differences: usize) -> String {
+    format!("layout audit: {checked} types, {differences} differences")
+}
+
+pub fn layout_difference(
+    name: &str,
+    part: &str,
+    semantic: Option<usize>,
+    llvm: Option<u64>,
+) -> String {
+    let semantic = semantic.map_or_else(|| "unknown".into(), |n| n.to_string());
+    let llvm = llvm.map_or_else(|| "unknown".into(), |n| n.to_string());
+    format!("layout audit: {name} {part}: semantic={semantic}, LLVM={llvm} (bytes)")
+}
+
+pub fn layout_unavailable(name: &str) -> String {
+    format!("layout audit: no sized LLVM type for {name}")
+}

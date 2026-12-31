@@ -404,6 +404,28 @@ leak-check: leak ptr=0x... size=64 allocated at create_user (test.ag:15)
 
 ---
 
+## 7.4 Code generation audits
+
+After building the workspace, run both checks on a single compilation unit with
+
+```sh
+SILVER_LAYOUT_AUDIT=warn SILVER_LATE_AUDIT=count \
+  target/debug/agc build tests/collection_drop_glue_test.ag --no-cache -o /tmp/silver-glue
+```
+
+- `SILVER_LAYOUT_AUDIT=warn` compares semantic sizes, alignments and field
+  offsets with LLVM target data for concrete structs and enums. Differences
+  include both byte values. An unknown layout is a finding. In particular, the
+  checker currently registers a payload enum by its backing integer, which
+  can also affect the layout of enclosing types.
+- `SILVER_LATE_AUDIT=count` lists symbols instantiated during IR generation
+  and totals for methods, free functions and generic destructors. Reusing a
+  previously emitted function adds nothing. Use `warn` to flag a nonzero total.
+- Either variable accepts `error` to fail the build on findings. Both are
+  off by default. Audited builds bypass whole-build and root object reuse.
+  Reports cover each unit that generates IR. Use `--no-cache` to include
+  source dependencies in the same unit.
+
 ## 8. Testing Expectations
 
 ### Standard-library contracts
