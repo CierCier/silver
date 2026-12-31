@@ -1,9 +1,5 @@
-// Tests for std/rt/casts.ag — port of the cast cases from
-// silver_runtime/src/runtime/tests.rs (builtin_numeric_casts_work,
-// missing_cast_reports_error), the CastKind classification rules from
-// silver_runtime/src/types/cast.rs, an exhaustive sweep over all 156
-// prepopulated numeric pairs, and boundary spot-checks for Rust-`as`
-// wrapping semantics.
+// Tests for std/rt/casts.ag: classification, all 156 numeric pairs, wrapping at
+// the boundaries and the error for a missing cast.
 import std.test;
 import std.rt.casts;
 import std.rt.type_info;
@@ -78,7 +74,7 @@ void assert_f64_near(f64 a, f64 b, f64 eps, str msg) {
 i32 main() {
     STDOUT.write_str("=== CastRegistry / CastKind Tests ===\n\n");
 
-    // --- builtin_numeric_casts_work (port of runtime/tests.rs) -----------
+    // --- builtin_numeric_casts_work -----------------------------------
     STDOUT.write_str("--- builtin_numeric_casts_work (Rust port) ---\n");
     {
         CastRegistry casts = CastRegistry.with_builtin_casts();
@@ -116,7 +112,7 @@ i32 main() {
         casts.drop();
     }
 
-    // --- missing_cast_reports_error (port of runtime/tests.rs) -----------
+    // --- missing_cast_reports_error -----------------------------------
     // The Rust test casts a heap string to i32 and expects CastNotFound.
     // STRING (raw 14) is never registered by install_builtin_casts, so a
     // cast from it hits the same error path.
@@ -324,7 +320,7 @@ i32 main() {
         casts.drop();
     }
 
-    // --- CastKind classification (types/cast.rs rules) ----------------------
+    // --- CastKind classification --------------------------------------------
     STDOUT.write_str("--- classify_cast / can_cast ---\n");
     {
         TypeRegistry reg = TypeRegistry.new();
@@ -366,7 +362,7 @@ i32 main() {
         reg.drop();
     }
 
-    // --- rt_cast_value (types/cast.rs rule-based entry point) -------------
+    // --- rt_cast_value (rule-based entry point) -------------
     STDOUT.write_str("--- rt_cast_value (rule-based) ---\n");
     {
         TypeRegistry reg = TypeRegistry.new();
@@ -427,8 +423,7 @@ i32 main() {
     }
 
     // --- rule path agrees with registry path on the shared numeric grid ---
-    // (bool pairs excluded: the rule-based classifier says NONE for bool,
-    // exactly like the Rust types/cast.rs match which has no Bool arm.)
+    // (bool pairs excluded: the rule-based classifier says NONE for bool.)
     STDOUT.write_str("--- rule path vs registry path agreement ---\n");
     {
         TypeRegistry reg = TypeRegistry.new();

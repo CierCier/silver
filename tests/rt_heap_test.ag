@@ -1,5 +1,4 @@
 // Test suite for std.rt.heap — generational mark-sweep GC heap.
-// Ports the heap/GC cases from silver_runtime/src/runtime/tests.rs.
 import std.test;
 import std.rt.heap;
 import std.string;

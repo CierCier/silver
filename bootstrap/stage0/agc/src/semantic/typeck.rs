@@ -1413,7 +1413,7 @@ impl TypeChecker {
         Self::type_param_names(impl_item.generics.as_ref()).collect()
     }
 
-    /// True if `ty` owns resources (base implements Drop). TODO(Phase 5): centralize via `type_properties::{is_copy,needs_drop}`.
+    /// True if `ty` owns resources (base implements Drop).
     fn type_has_drop_impl(&self, ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Named(named) => {

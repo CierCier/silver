@@ -1013,14 +1013,9 @@ impl<K, V> HashMapEntryRef<K, V> {
     }
 }
 
-// -- Borrowed-content lookup for String-keyed maps (STD-002) ----------------
-// Concrete `HashMap<String, u32>` free functions: hashing the `str` content
-// directly avoids cloning a lookup key. Concrete (not `<V>` generic) because
-// the Silver backend skips generic free functions instead of monomorphizing
-// them, so a generic version would never be emitted (stage2 needs these
-// symbols; see P0-002). Generalize once FE-001 lands. A method on the generic
-// impl cannot do this either — stage0 checks method bodies per instantiation
-// and `K == str` fails for non-String K (e.g. map_test's `HashMap<i64, _>`).
+// -- Borrowed-content lookup for String-keyed maps --------------------------
+// Hashing the `str` content directly avoids cloning a lookup key. Free functions,
+// because a method of the generic impl has no `str` to compare with every `K`.
 /// Returns the bucket index of `key` in `m`, or -1, hashing the `str`
 /// content directly so no `String` key needs to be built.
 i64 map_find_slot_str_u32(HashMap<String, u32>* m, str key) {

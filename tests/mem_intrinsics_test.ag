@@ -1,7 +1,7 @@
 // tests/mem_intrinsics_test.ag — SIMD memory intrinsics.
 //
 // strlen (SSE2 pcmpeqb), memcmp (16-byte blocks), memmove (forward and
-// backward SIMD overlap copies) and memcpy/memset. run_tests.sh compiles
+// backward SIMD overlap copies) and memcpy/memset. run_tests.py compiles
 // every test with the cpu.* cfg flags, so the SIMD paths are live here;
 // buffers are heap-allocated (above 4GB) to exercise full-width pointers.
 

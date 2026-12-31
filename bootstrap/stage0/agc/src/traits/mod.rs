@@ -952,7 +952,7 @@ pub fn validate_traits_with_imports(
     errors
 }
 
-// STD-001 (plan S2-2a): missing-method/assoc-type errors are discovered by
+// Missing-method/assoc-type errors are discovered by
 // iterating FxHashMap (`methods.values()` etc.), whose order is arbitrary.
 // Sort by (file, start, end, message) so the output is deterministic.
 fn sort_trait_errors(errors: &mut [TraitError]) {

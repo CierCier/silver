@@ -1,9 +1,8 @@
 // std/rt/casts.ag — the Silver runtime numeric cast system.
 //
-// Port of silver_runtime/src/types/cast.rs (rule-based CastKind
-// classification + wrapping numeric execution with Rust-`as` semantics) and
-// silver_runtime/src/runtime/casts.rs (CastRegistry: a (from, to) -> cast
-// table prepopulated with the 156 numeric pairs).
+// Classifies a cast by rule and executes it with wrapping semantics.
+// `CastRegistry` maps (from, to) to a cast and starts with the 156 numeric
+// pairs.
 //
 // Each (from, to) pair maps to an integer opcode executed by
 // cast_exec_opcode, so the registry stays static instead of building a
@@ -12,12 +11,9 @@
 //   opcode = 0               -> BOOL source,   to_index = target type 1..13
 //   opcode = (t - 1) * 12    -> non-BOOL source of numeric index t (2..13),
 //                               to_index = target type skipping the source
-//                               itself (identity pairs are never registered,
-//                               exactly like the Rust `if from == to
-//                               { continue; }` guard)
+//                               itself (identity pairs are never registered)
 //
-// 13 numeric types x 12 non-identity targets = 156 registered pairs, the
-// same count install_builtin_casts() produces in Rust.
+// 13 numeric types x 12 non-identity targets = 156 registered pairs.
 //
 // KEY ENCODING
 // ────────────
@@ -25,29 +21,16 @@
 // std.map HashMap hashes values by raw bytes, so any POD key works; a
 // single u64 avoids a nested map and keeps lookups O(1).
 //
-// SEMANTIC NOTES (verified against Silver codegen, which lowers `(T)x` to
-// the same LLVM trunc/sext/zext/sitofp/fptosi/fptoui ops Rust `as` uses):
-// - bool -> int/uint/float is computed as an explicit 1/0 (Rust writes the
-//   branch out; a naive Silver `(i128)bool` cast sign-extends the i1 and
-//   would produce -1).
-// - Rust float->int `as` saturates since 1.45; float->u8/u16/u32/u64/u128
-//   here routes through fptoui exactly like Rust.  Float->i8/i16/i32/i64/
-//   i128 routes through fptosi.  Both agree on in-range values and on the
-//   boundary spot-checks in tests/rt_casts_test.ag.
-// - i128/u128 payloads are kept at full width (Silver i128/u128 codegen is
-//   exercised by the test suite and matches Rust wrapping semantics).
+// SEMANTIC NOTES
+// - bool -> int/uint/float is computed as an explicit 1/0.
+// - float->u8/u16/u32/u64/u128 lowers to fptoui, float->i8/i16/i32/i64/i128 to
+//   fptosi.
+// - i128/u128 payloads are kept at full width.
 //
-// DEVIATIONS FROM THE RUST API (documented):
-// - The registry is keyed by RAW u32 type ids (not the TypeId newtype) so
-//   it can be used without a TypeRegistry; convenience TypeId overloads are
-//   provided (register_ids/lookup_ids/cast_ids).
-// - Errors are reported as a `CastResult` tagged struct (ok flag +
-//   CAST_ERR discriminant + owned message String mirroring the Rust
-//   RuntimeError/ValueError Display text) instead of Result<_, _>.
-// - cast_value on an unregistered pair reports CAST_NOT_FOUND with the raw
-//   ids in the message (the Rust code formats type names; it has a registry
-//   handy and this port's CastRegistry deliberately does not — use
-//   cast_with_registry() to get name-formatted errors).
+// The registry is keyed by raw u32 type ids, so it works without a
+// TypeRegistry; register_ids/lookup_ids/cast_ids take a TypeId. cast_value on an
+// unregistered pair reports CAST_NOT_FOUND with the raw ids in the message;
+// cast_with_registry() names the types.
 
 import std.io.file;
 import std.map;
@@ -57,8 +40,7 @@ import std.rt.types;
 import std.string;
 
 // ---------------------------------------------------------------------------
-// CAST_KIND — mirrors silver_runtime's CastKind enum (payload flattened to
-// parallel fields on CastKindInfo, same layout idiom as std/rt/type_info.ag)
+// CAST_KIND — its payload is flattened to parallel fields on CastKindInfo
 // ---------------------------------------------------------------------------
 
 /// Classification of a cast between two runtime types; `NONE` means the pair
@@ -96,10 +78,8 @@ impl CastKindInfo {
     }
 }
 
-/// Rule-based classification, ported from TypeRegistry::cast_kind in
-/// silver_runtime/src/types/cast.rs.  Unknown type ids classify as NONE
-/// (Rust surfaces TypeError::UnknownTypeId; callers here can pre-check with
-/// registry.get() if they need to distinguish).
+/// Rule-based classification. Unknown type ids classify as NONE; check with
+/// registry.get() to distinguish them.
 CastKindInfo classify_cast(TypeRegistry* reg, TypeId from, TypeId to) {
     if (from.eq(to)) {
         CastKindInfo k = CastKindInfo.none();
@@ -243,9 +223,8 @@ enum CAST_ERR {
     CANNOT_CAST = 3;      // ValueError::CannotCast
 }
 
-/// Fallible cast result (Silver has no payload enums): ok flag, the cast
-/// value (zero value when !ok), a CAST_ERR discriminant, and an owned
-/// message String whose text mirrors the Rust Display strings.
+/// Fallible cast result: ok flag, the cast value (zero value when !ok), a
+/// CAST_ERR discriminant, and an owned message String.
 struct CastResult {
     bool ok;
     CastValue value;
@@ -291,8 +270,7 @@ impl Drop for CastResult {
 }
 
 // ---------------------------------------------------------------------------
-// Numeric type predicates (runtime/casts.rs is_int_type/is_uint_type/
-// is_float_type), plus bits/signed tables over raw builtin ids
+// Numeric type predicates, plus bits/signed tables over raw builtin ids
 // ---------------------------------------------------------------------------
 
 /// Returns true for a builtin signed integer type id (i8..i128).
@@ -342,9 +320,7 @@ str rt_cast_type_name(u32 ty) {
 }
 
 // ---------------------------------------------------------------------------
-// Wrapping primitive helpers — types/cast.rs cast_*_bits / normalize_float.
-// Silver `(T)x` lowers to the same LLVM ops as Rust `as`, so these are
-// one-line chains; they exist so the executor reads like the Rust source.
+// Wrapping primitive helpers.
 // ---------------------------------------------------------------------------
 
 /// normalize_float: round an f64 through f32 when bits == 32.
@@ -410,9 +386,7 @@ u128 rt_cast_f64_to_unsigned(f64 v, u16 bits) {
 }
 
 // ---------------------------------------------------------------------------
-// Opcode executor — the single dispatcher replacing the Rust closure table.
-// Executes `value` -> `to` with the exact semantics of runtime/casts.rs
-// cast_numeric (bool special-cased to 1/0; float->int via fptosi/fptoui;
+// Opcode executor — the single dispatcher. Executes `value` -> `to` (bool special-cased to 1/0; float->int via fptosi/fptoui;
 // int width wrapping through the rt_cast_* helpers above).
 // ---------------------------------------------------------------------------
 
@@ -524,7 +498,7 @@ CastValue rt_cast_exec_opcode(i32 opcode, u32 from, CastValue value) {
 }
 
 // ---------------------------------------------------------------------------
-// CastRegistry — port of runtime/casts.rs CastRegistry
+// CastRegistry
 // ---------------------------------------------------------------------------
 
 /// The registered numeric cast table, keyed by (from, to) type ids.
@@ -650,8 +624,7 @@ impl Drop for CastRegistry {
 }
 
 // ---------------------------------------------------------------------------
-// TypeRegistry::cast_value — the types/cast.rs (unregistered, rule-based)
-// entry point.  Classifies via the registry's type metadata and executes
+// The unregistered, rule-based entry point.  Classifies via the registry's type metadata and executes
 // with the same wrapping helpers; CANNOT_CAST for non-numeric pairs
 // (Rust: Ok(None) -> ValueError::CannotCast), TYPE_MISMATCH when the
 // payload kind disagrees with the classification.

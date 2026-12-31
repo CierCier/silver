@@ -1,4 +1,4 @@
-// std/rt/i128.ag — compiler-rt compatible 128-bit builtins, in pure Silver.
+// std/rt/builtins.ag — compiler-rt compatible 128-bit builtins, in pure Silver.
 //
 // LLVM lowers 128-bit division/remainder (`sdiv`/`srem`/`udiv`/`urem i128`)
 // and i128 <-> f64 conversions (`fptosi`/`sitofp`) to calls into these

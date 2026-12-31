@@ -1,8 +1,4 @@
 // tests/rt_methods_test.ag — tests for std/rt/methods.ag and std/rt/value.ag
-//
-// Port of silver_runtime/src/runtime/methods.rs tests (builtin method
-// dispatch, arity checks, method resolution order) and silver_runtime's
-// Value constructors/accessors/display.
 import std.fmt;
 import std.test;
 import std.mem.vec;

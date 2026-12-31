@@ -236,7 +236,7 @@ fn use_of_empty_value(var: &VarState, emptied: Emptied, name: &str) -> String {
     }
 }
 
-/// String root+path splitter for legacy `moved_fields` keys. TODO(Place Phase 1): replace with `Place::from_expr`.
+/// The root variable of a field access and the path of fields below it.
 fn expr_root_and_path(expr: &ast::Expression) -> Option<(String, String)> {
     let mut path = Vec::new();
     let mut curr = expr;
@@ -401,7 +401,7 @@ type ScopeEntry = (
     Option<ast::Type>,
     bool,
 );
-/// Facts for move classification. TODO(Phase 5): centralize via `type_properties::{is_copy,needs_drop}`.
+/// Facts for move classification.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Facts {
     opaque_owners: FxHashSet<String>,
@@ -805,7 +805,7 @@ impl Facts {
         }
     }
 
-    /// Tracked if Drop-owned (or `Task` handle). TODO(Phase 5): `type_properties::{is_copy,needs_drop}`.
+    /// Tracked if Drop-owned (or `Task` handle).
     pub(super) fn is_tracked(&self, ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Array(arr) => self.is_tracked(&arr.element_type),

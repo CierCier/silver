@@ -1,5 +1,4 @@
-// Tests for std/rt/types.ag — port of the registry cases from
-// silver_runtime/src/types/tests.rs.
+// Tests for std/rt/types.ag.
 import std.test;
 import std.rt.types;
 i32 main() {

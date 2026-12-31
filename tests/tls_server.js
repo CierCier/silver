@@ -2,7 +2,7 @@
 //
 // Serves the committed self-signed certificate (tests/certs/server.pem,
 // SANs localhost + 127.0.0.1) on 127.0.0.1:18443. The Silver client
-// verifies it against tests/certs/ca.pem. Used by run_tests.sh only when
+// verifies it against tests/certs/ca.pem. Used by run_tests.py only when
 // node is available.
 const https = require('https');
 const fs = require('fs');
