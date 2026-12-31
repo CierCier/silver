@@ -102,10 +102,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::PrimitiveType::Char => ("char", 32, crate::debug_info::ate::UNSIGNED_CHAR),
                     ast::PrimitiveType::Void
                     | ast::PrimitiveType::Str
-                    | ast::PrimitiveType::F80
-                    | ast::PrimitiveType::C32
-                    | ast::PrimitiveType::C64
-                    | ast::PrimitiveType::C80 => return None,
+                    | ast::PrimitiveType::F80 => return None,
                 };
                 self.debug.as_mut()?.create_basic_type(name, bits, enc).ok()?.as_type()
             }

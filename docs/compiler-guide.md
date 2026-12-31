@@ -136,7 +136,7 @@ flowchart TD
 
 #### 1. Lexer (`lexer.rs`)
 - Scans raw text into a flat vector of `LexToken` containing the enum token type, exact character spans, and lexed text.
-- Supports multi-character tokens, complex numbers (e.g. `3.5i`), escape sequences, and keyword mapping.
+- Supports multi-character tokens, escape sequences, and keyword mapping.
 
 #### 2. Parser (`parser/`)
 - A hand-written recursive-descent parser over one token cursor (`cursor.rs`), with precedence climbing for binary operators.

@@ -467,7 +467,6 @@ impl<'ast> Visit<'ast> for NameCollector {
             ExpressionKind::Literal(literal) => self.add(match literal {
                 Literal::Integer(_) => "i32",
                 Literal::Float(_) => "f64",
-                Literal::Complex(_, _) => "c64",
                 Literal::String(_) => "str",
                 Literal::Char(_) => "char",
                 Literal::Bool(_) => "bool",

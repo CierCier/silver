@@ -187,8 +187,8 @@ What this means in practice:
   not a supported release target.
 - **Small ecosystem.** The package manifest takes local-path and Git
   dependencies. The repository documents no package registry.
-- **Known gaps.** A process can have at most 64 live tasks, lambdas are not
-  allowed inside generic functions, and the complex number types are incomplete.
+- **Known gaps.** A process can have at most 64 live tasks, and lambdas are
+  not allowed inside generic functions.
 - **Heavy to build from source.** It needs LLVM 22 and a Rust toolchain that
   supports edition 2024.
 

@@ -328,7 +328,6 @@ impl<'t> Parser<'t> {
         Some(match token {
             Token::IntLiteral(value) => ast::Literal::Integer(*value),
             Token::FloatLiteral(value) => ast::Literal::Float(*value),
-            Token::ComplexLiteral(real, imaginary) => ast::Literal::Complex(*real, *imaginary),
             Token::StringLiteral(value) => ast::Literal::String(value.clone()),
             Token::CharLiteral(value) => ast::Literal::Char(*value),
             Token::True => ast::Literal::Bool(true),

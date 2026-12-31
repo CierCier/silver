@@ -2822,7 +2822,6 @@ impl TypeChecker {
         match literal {
             ast::Literal::Integer(_) | ast::Literal::Null => unreachable!("handled above"),
             ast::Literal::Float(_) => Type::Primitive(ast::PrimitiveType::F64),
-            ast::Literal::Complex(_, _) => Type::Primitive(ast::PrimitiveType::C64),
             ast::Literal::String(_) => Type::Primitive(ast::PrimitiveType::Str),
             ast::Literal::Char(_) => Type::Primitive(ast::PrimitiveType::Char),
             ast::Literal::Bool(_) => Type::Primitive(ast::PrimitiveType::Bool),
@@ -3452,12 +3451,6 @@ impl TypeChecker {
                 expected,
                 Type::Primitive(
                     ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
-                )
-            ),
-            ast::Literal::Complex(_, _) => matches!(
-                expected,
-                Type::Primitive(
-                    ast::PrimitiveType::C32 | ast::PrimitiveType::C64 | ast::PrimitiveType::C80
                 )
             ),
             ast::Literal::String(_) => {
@@ -5205,17 +5198,13 @@ impl TypeChecker {
         })
     }
 
-    /// Mantissa bits (including the implicit bit) of a real or complex
-    /// float primitive, used to decide which integers it holds exactly.
+    /// Mantissa bits (including the implicit bit) of a float primitive, used to decide which integers it holds exactly.
     pub(crate) fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
         use ast::PrimitiveType as P;
         Some(match p {
             P::F32 => (24, false),
             P::F64 => (53, false),
             P::F80 => (64, false),
-            P::C32 => (24, true),
-            P::C64 => (53, true),
-            P::C80 => (64, true),
             _ => return None,
         })
     }
@@ -5688,17 +5677,14 @@ impl TypeChecker {
         }
     }
 
-    /// WebAssembly has no 80-bit float type: reject `f80`/`c80` anywhere they
+    /// WebAssembly has no 80-bit float type: reject `f80` anywhere it
     /// enter through source-level types so `agc check` reports a
     /// target-specific message instead of an LLVM lowering failure.
     fn reject_wasm_extended_float(&mut self, ty: &Type, span: Span) {
         if crate::codegen::abi::target_is_wasm(Some(&self.target_triple))
             && ty.contains_extended_float()
         {
-            self.error(
-                "`f80`/`c80` are not supported on WebAssembly targets: wasm has no 80-bit float type (use `f64`/`c64`)",
-                span,
-            );
+            self.error(msg::WASM_F80_UNSUPPORTED, span);
         }
     }
 
@@ -5761,9 +5747,7 @@ impl TypeChecker {
 
     fn contains_float_literal(expr: &ast::Expression) -> bool {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Literal(ast::Literal::Float(_) | ast::Literal::Complex(..)) => {
-                true
-            }
+            ast::ExpressionKind::Literal(ast::Literal::Float(_)) => true,
             ast::ExpressionKind::Unary { operand, .. } => Self::contains_float_literal(operand),
             ast::ExpressionKind::Binary { left, right, .. } => {
                 Self::contains_float_literal(left) || Self::contains_float_literal(right)

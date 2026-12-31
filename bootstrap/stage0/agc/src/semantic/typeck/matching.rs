@@ -102,9 +102,9 @@ impl TypeChecker {
             _ => None,
         };
         use ast::PrimitiveType as P;
-        let Some(scrutinee) = scrutinee.filter(|kind| {
-            !matches!(kind, Scrutinee::Value(P::F80 | P::C32 | P::C64 | P::C80 | P::Void))
-        }) else {
+        let Some(scrutinee) =
+            scrutinee.filter(|kind| !matches!(kind, Scrutinee::Value(P::F80 | P::Void)))
+        else {
             self.error("match expression requires an enum type or a primitive int/float/bool/char/str value", expr.span);
             return self.check_unmatched_arms(arms);
         };

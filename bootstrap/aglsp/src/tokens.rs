@@ -78,9 +78,7 @@ fn lexical_type(token: &Token) -> Option<SemanticTokenType> {
     Some(match token {
         Token::Comment { .. } => SemanticTokenType::COMMENT,
         Token::StringLiteral(_) | Token::CharLiteral(_) => SemanticTokenType::STRING,
-        Token::IntLiteral(_) | Token::FloatLiteral(_) | Token::ComplexLiteral(..) => {
-            SemanticTokenType::NUMBER
-        }
+        Token::IntLiteral(_) | Token::FloatLiteral(_) => SemanticTokenType::NUMBER,
         Token::I8
         | Token::I16
         | Token::I32
@@ -94,9 +92,6 @@ fn lexical_type(token: &Token) -> Option<SemanticTokenType> {
         | Token::F32
         | Token::F64
         | Token::F80
-        | Token::C32
-        | Token::C64
-        | Token::C80
         | Token::Bool
         | Token::Str
         | Token::Char

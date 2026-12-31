@@ -33,7 +33,6 @@ impl Value {
         let payload = match &self.data {
             Data::Symbol(name) => format!("symbol({name})"),
             Data::Scalar(L::Float(n)) => format!("f{:016x}", n.to_bits()),
-            Data::Scalar(L::Complex(r, i)) => format!("c{:016x}{:016x}", r.to_bits(), i.to_bits()),
             Data::Scalar(lit) => format!("{lit:?}"),
             Data::Fields(items) => {
                 format!("{:?}", items.iter().map(|(n, v)| (n, v.key())).collect::<Vec<_>>())
@@ -87,7 +86,7 @@ impl Value {
                     }
                     _ => with_ty(expr(E::Literal(lit.clone()), span), &self.ty),
                 };
-                if matches!(lit, L::Integer(_) | L::Float(_) | L::Complex(..)) {
+                if matches!(lit, L::Integer(_) | L::Float(_)) {
                     E::Cast {
                         expression: Box::new(literal),
                         target_type: Box::new(self.ty.clone()),
@@ -228,10 +227,6 @@ impl Value {
                 *n = shape.wrap(*n);
             }
             (Data::Scalar(L::Float(n)), K::Primitive(P::F32)) => *n = (*n as f32) as f64,
-            (Data::Scalar(L::Complex(r, i)), K::Primitive(P::C32)) => {
-                *r = (*r as f32) as f64;
-                *i = (*i as f32) as f64;
-            }
             _ => {}
         }
         Ok(self)
@@ -295,9 +290,6 @@ fn literal(lit: &L, span: Span, hint: Option<&Type>) -> Result<Value> {
         }
         L::Float(_) => {
             context.filter(|p| matches!(p, P::F32 | P::F64 | P::F80)).cloned().unwrap_or(P::F64)
-        }
-        L::Complex(..) => {
-            context.filter(|p| matches!(p, P::C32 | P::C64 | P::C80)).cloned().unwrap_or(P::C64)
         }
         L::String(_) => P::Str,
         L::Char(_) => P::Char,

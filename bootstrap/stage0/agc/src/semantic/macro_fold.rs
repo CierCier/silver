@@ -331,7 +331,6 @@ fn unary(operator: &UnaryOperator, operand: Constant) -> Option<Constant> {
             Literal::Integer(shape.wrap(!value))
         }
         (UnaryOperator::Minus, Literal::Float(value), _) => Literal::Float(-value),
-        (UnaryOperator::Minus, Literal::Complex(re, im), _) => Literal::Complex(-re, -im),
         _ => return None,
     };
     Some(Constant::new(value, operand.kind))
@@ -435,13 +434,6 @@ pub(super) fn eval_binary_op(
         (Literal::Float(l), Op::Equal | Op::NotEqual, Literal::Float(r)) => {
             let eq = (l == r) || (l.is_nan() && r.is_nan());
             Literal::Bool(eq == (*op == Op::Equal))
-        }
-        (Literal::Complex(a, b), Op::Add, Literal::Complex(c, d)) => Literal::Complex(a + c, b + d),
-        (Literal::Complex(a, b), Op::Subtract, Literal::Complex(c, d)) => {
-            Literal::Complex(a - c, b - d)
-        }
-        (Literal::Complex(a, b), Op::Multiply, Literal::Complex(c, d)) => {
-            Literal::Complex(a * c - b * d, a * d + b * c)
         }
         (Literal::Bool(l), Op::LogicalAnd, Literal::Bool(r)) => Literal::Bool(*l && *r),
         (Literal::Bool(l), Op::LogicalOr, Literal::Bool(r)) => Literal::Bool(*l || *r),

@@ -173,9 +173,6 @@ fn is_copy_primitive(p: &ast::PrimitiveType) -> bool {
             | ast::PrimitiveType::F32
             | ast::PrimitiveType::F64
             | ast::PrimitiveType::F80
-            | ast::PrimitiveType::C32
-            | ast::PrimitiveType::C64
-            | ast::PrimitiveType::C80
             | ast::PrimitiveType::Char
             | ast::PrimitiveType::Str
     )

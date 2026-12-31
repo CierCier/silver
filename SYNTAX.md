@@ -170,7 +170,6 @@ generics, and algebraic data types.
 | Signed Integers | `i8`, `i16`, `i32`, `i64`, `i128` | 2's complement |
 | Unsigned Integers | `u8`, `u16`, `u32`, `u64`, `u128` | Unsigned |
 | IEEE-754 Floats | `f32`, `f64`, `f80` | Single, double, extended precision |
-| Complex Numbers | `c32`, `c64`, `c80` | Reserved; no program can use them yet |
 | String & Character | `str`, `char` | NUL-terminated byte pointer, 32-bit codepoint |
 | Boolean & Void | `bool`, `void` | `true`/`false`, unit return |
 

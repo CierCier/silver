@@ -36,10 +36,30 @@ const KEYWORDS: [&str; 37] = [
     "match", "move", "mut", "null", "private", "return", "shared", "static", "struct", "trait",
     "true", "type", "wait", "where", "while",
 ];
-const TYPES: [&str; 26] = [
-    "Optional", "Ptr", "Range", "RangeInclusive", "Result", "Vec", "bool", "c32", "c64", "c80",
-    "char", "f32", "f64", "f80", "i128", "i16", "i32", "i64", "i8", "str", "u128", "u16", "u32",
-    "u64", "u8", "void",
+const TYPES: [&str; 23] = [
+    "Optional",
+    "Ptr",
+    "Range",
+    "RangeInclusive",
+    "Result",
+    "Vec",
+    "bool",
+    "char",
+    "f32",
+    "f64",
+    "f80",
+    "i128",
+    "i16",
+    "i32",
+    "i64",
+    "i8",
+    "str",
+    "u128",
+    "u16",
+    "u32",
+    "u64",
+    "u8",
+    "void",
 ];
 
 /// What the text before the cursor asks for.

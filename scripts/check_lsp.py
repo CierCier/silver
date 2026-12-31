@@ -2457,7 +2457,7 @@ class NativeLsp(unittest.TestCase):
         type_uri = self.open(type_text, "type-keywords.ag")
         types = self.session.completions(type_uri, type_text, type_text.index("{ ") + 2)
         by_label = {item["label"]: item for item in types}
-        for name in ("c32", "c64", "c80", "Vec", "Optional"):
+        for name in ("f80", "u128", "Vec", "Optional"):
             self.assertIn(name, by_label)
             self.assertEqual(by_label[name]["kind"], 7)
             self.assertEqual(by_label[name]["insertTextFormat"], 1)
@@ -2482,7 +2482,7 @@ class NativeLsp(unittest.TestCase):
         type_uri = self.uri("snippet-types.ag")
         snippets.open(type_uri, type_text)
         snippet_types = snippets.completions(type_uri, type_text, type_text.index("{ ") + 2)
-        for name in ("c32", "c64", "c80", "Vec", "Optional"):
+        for name in ("f80", "u128", "Vec", "Optional"):
             self.assertIn(name, {item["label"] for item in snippet_types}, snippet_types)
             self.assertEqual(next(item for item in snippet_types if item["label"] == name)["insertTextFormat"], 1)
 

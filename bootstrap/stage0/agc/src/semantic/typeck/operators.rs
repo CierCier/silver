@@ -811,9 +811,6 @@ impl TypeChecker {
             ast::PrimitiveType::F32 => 60,
             ast::PrimitiveType::F64 => 70,
             ast::PrimitiveType::F80 => 80,
-            ast::PrimitiveType::C32 => 90,
-            ast::PrimitiveType::C64 => 100,
-            ast::PrimitiveType::C80 => 110,
             _ => 0,
         }
     }

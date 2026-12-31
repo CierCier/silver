@@ -405,10 +405,6 @@ pub enum PrimitiveType {
     F32,
     F64,
     F80,
-    // Complex numbers
-    C32,
-    C64,
-    C80,
     // Other primitives
     Bool,
     Str,
@@ -433,9 +429,6 @@ impl PrimitiveType {
             Token::F32 => Self::F32,
             Token::F64 => Self::F64,
             Token::F80 => Self::F80,
-            Token::C32 => Self::C32,
-            Token::C64 => Self::C64,
-            Token::C80 => Self::C80,
             Token::Bool => Self::Bool,
             Token::Str => Self::Str,
             Token::Char => Self::Char,
@@ -1145,7 +1138,6 @@ pub enum ExpressionKind {
 pub enum Literal {
     Integer(i128),
     Float(f64),
-    Complex(f64, f64),
     String(String),
     Char(char),
     Bool(bool),

@@ -73,13 +73,11 @@ impl Type {
         }
     }
 
-    /// True when the type mentions 80-bit floats (`f80`/`c80`) anywhere,
+    /// True when the type mentions 80-bit floats (`f80`) anywhere,
     /// including nested positions (`Vec<f80>`, `f80*`, `f80` return types).
     /// Used by the WebAssembly target gate: wasm has no 80-bit float type.
     pub fn contains_extended_float(&self) -> bool {
-        self.any(&|ty| {
-            matches!(ty, Type::Primitive(ast::PrimitiveType::F80 | ast::PrimitiveType::C80))
-        })
+        self.any(&|ty| matches!(ty, Type::Primitive(ast::PrimitiveType::F80)))
     }
 
     /// True when `null` may adopt this type (raw pointer, function pointer, or `str`).
@@ -903,9 +901,6 @@ pub(crate) fn parse_primitive_name(name: &str) -> Option<ast::PrimitiveType> {
         "f32" => Some(ast::PrimitiveType::F32),
         "f64" => Some(ast::PrimitiveType::F64),
         "f80" => Some(ast::PrimitiveType::F80),
-        "c32" => Some(ast::PrimitiveType::C32),
-        "c64" => Some(ast::PrimitiveType::C64),
-        "c80" => Some(ast::PrimitiveType::C80),
         "bool" => Some(ast::PrimitiveType::Bool),
         "str" => Some(ast::PrimitiveType::Str),
         "char" => Some(ast::PrimitiveType::Char),
@@ -916,8 +911,7 @@ pub(crate) fn parse_primitive_name(name: &str) -> Option<ast::PrimitiveType> {
 
 pub fn is_numeric(ty: &Type) -> bool {
     use ast::PrimitiveType as P;
-    matches!(ty, Type::Primitive(P::F32 | P::F64 | P::F80 | P::C32 | P::C64 | P::C80))
-        || is_integer(ty)
+    matches!(ty, Type::Primitive(P::F32 | P::F64 | P::F80)) || is_integer(ty)
 }
 
 pub fn is_integer(ty: &Type) -> bool {
@@ -991,9 +985,6 @@ fn primitive_layout(primitive: &ast::PrimitiveType, pointer_size: usize) -> Type
         ast::PrimitiveType::F32 => TypeLayout::known(4, 4),
         ast::PrimitiveType::F64 => TypeLayout::known(8, 8),
         ast::PrimitiveType::F80 => TypeLayout::known(16, 16),
-        ast::PrimitiveType::C32 => TypeLayout::known(8, 4),
-        ast::PrimitiveType::C64 => TypeLayout::known(16, 8),
-        ast::PrimitiveType::C80 => TypeLayout::known(32, 16),
         ast::PrimitiveType::Bool => TypeLayout::known(1, 1),
         ast::PrimitiveType::Char => TypeLayout::known(4, 4),
         ast::PrimitiveType::Str => TypeLayout::known(pointer_size, pointer_size),

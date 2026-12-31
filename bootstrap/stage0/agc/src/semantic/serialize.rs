@@ -57,12 +57,7 @@ fn type_to_source(ty: &ast::Type) -> String {
 /// Canonicalizes a type into a simple name string.
 fn type_to_canonical_name(ty: &ast::Type) -> String {
     match ty.kind.as_ref() {
-        ast::TypeKind::Primitive(p) => match p {
-            ast::PrimitiveType::C32 | ast::PrimitiveType::C64 | ast::PrimitiveType::C80 => {
-                "unknown".to_string()
-            }
-            _ => format!("{p:?}").to_lowercase(),
-        },
+        ast::TypeKind::Primitive(p) => format!("{p:?}").to_lowercase(),
         ast::TypeKind::Named(named) => {
             named.path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join("::")
         }

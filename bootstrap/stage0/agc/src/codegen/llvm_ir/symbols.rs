@@ -2302,7 +2302,6 @@ fn literal_type(literal: &ast::Literal, span: Span) -> Option<ast::Type> {
     let primitive = match literal {
         ast::Literal::Integer(_) => ast::PrimitiveType::I32,
         ast::Literal::Float(_) => ast::PrimitiveType::F64,
-        ast::Literal::Complex(_, _) => ast::PrimitiveType::C64,
         ast::Literal::String(_) => ast::PrimitiveType::Str,
         ast::Literal::Char(_) => ast::PrimitiveType::Char,
         ast::Literal::Bool(_) => ast::PrimitiveType::Bool,

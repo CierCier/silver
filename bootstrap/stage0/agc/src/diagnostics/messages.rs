@@ -1052,6 +1052,8 @@ pub const FILE_EXPECTS_ZERO: &str = "@file() takes 0 arguments";
 pub const LINE_EXPECTS_ZERO: &str = "@line() takes 0 arguments";
 pub const COLUMN_EXPECTS_ZERO: &str = "@column() takes 0 arguments";
 pub const DBG_EXPECTS_ONE: &str = "@dbg expects exactly 1 argument";
+pub const WASM_F80_UNSUPPORTED: &str =
+    "`f80` is not supported on WebAssembly targets: wasm has no 80-bit float type (use `f64`)";
 pub const C_CALLBACK_UNSUPPORTED: &str = "unsupported C callback signature: use ABI-compatible scalars (not bool, narrow/128-bit integers, or f80), or pointers to aggregates";
 pub const C_FUNCTION_VALUE_UNSUPPORTED: &str = "cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers";
 pub fn owner_init_plan_error(detail: &str) -> String {

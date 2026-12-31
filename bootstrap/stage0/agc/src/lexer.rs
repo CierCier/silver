@@ -26,7 +26,6 @@ pub enum Token {
     // Literals
     IntLiteral(i128),
     FloatLiteral(f64),
-    ComplexLiteral(f64, f64), // (real, imaginary)
     StringLiteral(String),
     CharLiteral(char),
     Lifetime(String),
@@ -89,11 +88,6 @@ pub enum Token {
     F32,
     F64,
     F80,
-
-    // Complex Types
-    C32,
-    C64,
-    C80, // Complex32, Complex64, Complex80
 
     // Other Types
     Bool,
@@ -734,11 +728,7 @@ impl Lexer {
         let kind = if float { "floating point" } else { "integer" };
         let invalid = |lexer: &Self| error(lexer, format!("Invalid {kind} number"));
 
-        // Complex number suffix 'i'
-        if self.match_char('i') {
-            let imaginary = number.parse::<f64>().map_err(|_| invalid(self))?;
-            Ok(Token::ComplexLiteral(0.0, imaginary))
-        } else if float {
+        if float {
             Ok(Token::FloatLiteral(number.parse().map_err(|_| invalid(self))?))
         } else {
             let value = number.parse::<u128>().map_err(|_| invalid(self))?;
@@ -809,11 +799,6 @@ impl Lexer {
             "f32" => Token::F32,
             "f64" => Token::F64,
             "f80" => Token::F80,
-
-            // Complex types
-            "c32" => Token::C32,
-            "c64" => Token::C64,
-            "c80" => Token::C80,
 
             // Other types
             "bool" => Token::Bool,
@@ -967,9 +952,6 @@ impl Token {
             Token::F32 => Some("f32"),
             Token::F64 => Some("f64"),
             Token::F80 => Some("f80"),
-            Token::C32 => Some("c32"),
-            Token::C64 => Some("c64"),
-            Token::C80 => Some("c80"),
             Token::Bool => Some("bool"),
             Token::Str => Some("str"),
             Token::Char => Some("char"),
@@ -986,7 +968,6 @@ impl fmt::Display for Token {
         match self {
             Token::IntLiteral(n) => write!(f, "{}", n),
             Token::FloatLiteral(n) => write!(f, "{}", n),
-            Token::ComplexLiteral(r, i) => write!(f, "{}+{}i", r, i),
             Token::StringLiteral(s) => write!(f, "\"{}\"", s),
             Token::CharLiteral(c) => write!(f, "'{}'", c),
             Token::Lifetime(l) => write!(f, "'{}", l),
