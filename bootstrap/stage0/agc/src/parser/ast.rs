@@ -253,8 +253,6 @@ pub struct Attribute {
 pub enum AttributeArg {
     Identifier(Identifier),
     Literal(Literal),
-    /// Dotted path, e.g. `cpu.sse41` in `#[cfg(cpu.sse41)]`.
-    Path(Vec<Identifier>),
 }
 
 /// Identifiers

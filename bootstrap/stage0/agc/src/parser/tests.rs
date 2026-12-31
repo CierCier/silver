@@ -641,6 +641,12 @@ fn retired_forms_name_their_replacement() {
             retired::own_parameter_where("U", "U{A}"),
             "U{A}",
         ),
+        (
+            "struct C { i64 n; }\nimpl C {\n    #[cfg(os.linux)]\n    i64 f(&self) { return 1; }\n}",
+            retired::cfg_attribute(&["os.linux".to_string()]),
+            "cfg",
+        ),
+        ("#[cfg]\nimport std.io;", retired::cfg_attribute(&[]), "cfg"),
     ] {
         let error = parse(source).expect_err(source);
         assert_eq!(error.message, message, "{source}");

@@ -253,9 +253,7 @@ pub fn parse_struct_attributes(
                     return fail(&message);
                 }
             }
-            // cfg survives gating on items whose predicate matched; it has no
-            // layout meaning here.
-            "link" | "cfg" => {}
+            "link" => {}
             crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR if attr.span.file == 0 => {}
             name => return fail(&format!("unknown struct attribute '{name}'")),
         }

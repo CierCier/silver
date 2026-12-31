@@ -885,7 +885,7 @@ type qualifier, which makes loads/stores LLVM-volatile.
 `@attr(...)` is **not** attribute syntax — `@` is for expression macro calls
 (`@println`, `@size`, etc.).
 
-### Conditional Compilation (`#[cfg]` / `@cfg` / top-level `if`)
+### Conditional Compilation (`@cfg` / top-level `if`)
 
 Platform and build configuration gate through one key space:
 
@@ -895,8 +895,9 @@ Platform and build configuration gate through one key space:
 - Custom: `--cfg "key=val,..."` (repeatable, AND-composed).
 
 ```silver
-#[cfg(os.linux)]
-i32 linux_only() { return 1; }
+if (@cfg(os.linux)) {
+    i32 linux_only() { return 1; }
+}
 
 i32 v() {
     if (@cfg(os.linux)) { return 1; } else { return 2; }
@@ -905,8 +906,11 @@ i32 v() {
 }
 ```
 
-Top-level `if (@cfg(...))` blocks compose per-platform files. They expand
-before import lowering, so dead-branch imports are never resolved:
+Top-level `if (@cfg(...))` blocks select items and compose per-platform files.
+They expand before import lowering, so dead-branch imports are never resolved.
+A block holds whole items; a method for one platform goes in its own `impl`
+inside the block. `#[cfg(...)]` is rejected with a message that shows the `if`
+to write:
 
 ```silver
 if (@cfg(os.linux)) {
@@ -919,8 +923,7 @@ if (@cfg(os.linux)) {
 ```
 
 Conditions support `!`, `&&`, `||`. `cpu.*` is runtime-only and cannot
-gate items (top-level use is an error). `#[cfg(...)]` on an `import`
-likewise skips resolution when rejected.
+gate items (top-level use is an error).
 
 ### Macro Definitions
 

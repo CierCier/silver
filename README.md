@@ -170,7 +170,7 @@ What this means in practice:
 - **A broad standard library.** Collections, strings, JSON, files, processes,
   terminals, sockets, TLS, HTTP/1.1 and HTTP/2, and WebSocket.
 - **Interop and low-level control.** Call C, call into Rust, write inline
-  assembly, and select code with `#[cfg]`.
+  assembly, and select code with `if (@cfg(...))`.
 - **Editor support.** A language server, a tree-sitter grammar, and Zed and
   VS Code extensions.
 

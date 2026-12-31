@@ -1919,8 +1919,8 @@ class NativeLsp(unittest.TestCase):
                   'struct T { Wrap<i64> value; }\nstruct Wrap<T> { T value; }\n'
                   'struct Ref<T> { Wrap<T*> field; }\n' + valid, []),
                  # Defaults come from the cfg-active trait of that name.
-                 ('#[cfg(os.windows)]\ntrait Reset { void other(*self) { } }\n'
-                  '#[cfg(os.linux)]\ntrait Reset { void reset(*self) { } }\n'
+                 ('if (@cfg(os.windows)) {\n trait Reset { void other(*self) { } }\n'
+                  '} else if (@cfg(os.linux)) {\n trait Reset { void reset(*self) { } }\n}\n'
                   'impl Reset for Counter { }\n'
                   + valid.replace("c.bump(1)", "c.reset()"), []),
                  (valid.replace("return c.n;", "return;"),

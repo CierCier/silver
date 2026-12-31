@@ -12,6 +12,17 @@ use std::fmt::Display;
 pub mod retired {
     pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; a returned reference borrows from every reference argument (`borrow.result`)";
 
+    /// `#[cfg(a, b)]`, with `keys` as written.
+    pub fn cfg_attribute(keys: &[String]) -> String {
+        let keys = if keys.is_empty() { vec!["key".to_string()] } else { keys.to_vec() };
+        let condition: Vec<String> = keys.iter().map(|key| format!("@cfg({key})")).collect();
+        format!(
+            "conditional compilation is written `if ({}) {{ ... }}` around the items, not `#[cfg({})]`",
+            condition.join(" && "),
+            keys.join(", ")
+        )
+    }
+
     /// `f<T>(T x) where T{A}`: `bound` is the predicate as written.
     pub fn own_parameter_where(name: &str, bound: &str) -> String {
         format!(
@@ -999,7 +1010,6 @@ pub fn format_string_must_be_literal() -> &'static str {
 // Attributes, Config & Parser Messages
 // =========================================================================
 
-pub const CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT: &str = "#[cfg] requires at least one argument";
 pub const WHERE_CLAUSE_REQUIRES_PREDICATE: &str = "where clause requires at least one predicate";
 pub const WHERE_BEFORE_IMPL_TYPE: &str =
     "an impl's `where` clause follows its type: `impl<T> Named for Box<T> where T{Named} { ... }`";

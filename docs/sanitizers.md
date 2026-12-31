@@ -54,7 +54,7 @@ sanitize = "address,leak"
 
 ## Compile-time gating and opt-out attributes
 
-### `@cfg` and `#[cfg]`
+### `@cfg`
 
 Enabling sanitizers defines these derived cfg keys:
 

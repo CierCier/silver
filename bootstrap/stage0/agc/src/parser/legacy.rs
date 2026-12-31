@@ -34,6 +34,29 @@ fn spelled(tokens: &[LexToken]) -> String {
 }
 
 impl Parser<'_> {
+    /// The attribute named `name`, at the cursor, when only a retired form
+    /// spells it.
+    pub(super) fn retired_attribute(&self, name: &str) -> Result<(), ParseError> {
+        let message = match name {
+            "cfg" => {
+                let arguments = match self.close_of(self.pos + 1) {
+                    Some(close) if self.nth(1) == Some(&Token::LeftParen) => {
+                        &self.tokens[self.pos + 2..close]
+                    }
+                    _ => &[],
+                };
+                let keys: Vec<String> = arguments
+                    .split(|token| token.kind == Token::Comma)
+                    .filter(|key| !key.is_empty())
+                    .map(spelled)
+                    .collect();
+                retired::cfg_attribute(&keys)
+            }
+            _ => return Ok(()),
+        };
+        Err(ParseError { message, span: self.here() })
+    }
+
     /// `where T{A}` for a `T` of the same parameter list, which takes the bound
     /// itself: `<T{A}>`. A `where` clause bounds other names, such as an
     /// associated type.

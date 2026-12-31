@@ -522,15 +522,14 @@ impl Frontend {
         }
     }
 
-    /// Expands top-level `if (@cfg(...))` blocks, drops items a `#[cfg(...)]`
-    /// rejects, then folds `@cfg(...)` and prunes dead branches, before any
-    /// symbol registration or checking sees them.
+    /// Expands top-level `if (@cfg(...))` blocks, then folds `@cfg(...)` and
+    /// prunes dead branches, before any symbol registration or checking sees
+    /// them.
     fn configure(&mut self, loader: &ModuleLoader) -> Phase<cfg::CfgSet> {
         profiler::begin_phase("cfg");
         let mut cfg_set = cfg::CfgSet::parse(&loader.cfg_flags);
         cfg::add_derived_cfgs(&mut cfg_set, loader.opt_level.as_deref(), loader.target.as_deref());
-        let mut errors = cfg::expand_cfg_blocks(&mut self.program, &cfg_set);
-        errors.extend(cfg::gate_items(&mut self.program, &cfg_set));
+        let errors = cfg::expand_cfg_blocks(&mut self.program, &cfg_set);
         ensure_none(
             errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
         )?;

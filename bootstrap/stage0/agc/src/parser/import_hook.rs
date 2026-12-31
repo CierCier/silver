@@ -159,10 +159,9 @@ impl<'a> FileImportResolverHook<'a> {
         self.lower_program_recursive(program, base_dir)?;
 
         // Before the casts below, so that they see what `std.range` uses.
-        let cfg_set = self.cfg_set();
-        let defines_range = RANGE_TYPES.iter().any(|name| {
-            defines_type(&program.items, name, Some(&cfg_set)) || self.module_defines_type(name)
-        });
+        let defines_range = RANGE_TYPES
+            .iter()
+            .any(|name| defines_type(&program.items, name) || self.module_defines_type(name));
         if !defines_range && uses_range(&program.items) {
             let lowered =
                 self.lower_synthesized_import(synthesized_import(&["std", "range"]), base_dir)?;
@@ -220,7 +219,7 @@ impl<'a> FileImportResolverHook<'a> {
                 || (casts && matches!(*enum_name, "Result" | "CastError"))
                 || (checked_math && matches!(*enum_name, "Result" | "MathError")))
                 && !imports_define_it
-                && !defines_type(&program.items, enum_name, Some(&cfg_set))
+                && !defines_type(&program.items, enum_name)
                 && !self.seen_modules.contains(&module.join("."))
             {
                 post_auto_modules.push(module);
@@ -392,37 +391,14 @@ impl<'a> FileImportResolverHook<'a> {
             return Err(cfg_diagnostics(cfg_block_errors));
         }
         // The `impl Display` written for `display` tags names the trait.
-        let is_enabled = |item: &ast::Item| {
-            // Malformed attributes are reported below.
-            crate::cfg::eval_cfg_attrs(&item.attributes, &cfg_set, &mut Vec::new()) != Some(false)
-        };
-        if program
-            .items
-            .iter()
-            .any(|item| crate::semantic::enum_display::has_display_tag(item) && is_enabled(item))
-        {
+        if program.items.iter().any(crate::semantic::enum_display::has_display_tag) {
             program.items.insert(0, synthesized_import(&["std", "display"]));
         }
         let mut original_items = Vec::new();
         let mut lowered_program_attributes = std::mem::take(&mut program.attributes);
 
-        // Malformed #[cfg] on imports is reported here (imports vanish after
-        // lowering, so the post-lowering gate would never see them).
-        let mut cfg_attr_errors: Vec<crate::cfg::CfgError> = Vec::new();
         for item in std::mem::take(&mut program.items) {
             let ast::Item { kind, span, visibility, attributes } = item;
-
-            // Gate imports BEFORE resolving: a cfg-rejected import must not
-            // inline its file. Non-import items stay for the post-lowering
-            // `gate_items` pass (which also handles impl methods).
-            if let ast::ItemKind::Import(_) = &kind
-                && let Some(keep) =
-                    crate::cfg::eval_cfg_attrs(&attributes, &cfg_set, &mut cfg_attr_errors)
-                && !keep
-            {
-                continue;
-            }
-
             let ast::ItemKind::Import(import_item) = kind else {
                 original_items.push(ast::Item { kind, span, visibility, attributes });
                 continue;
@@ -516,9 +492,6 @@ impl<'a> FileImportResolverHook<'a> {
                     self.import_module(&import_item.path, resolved.module_path, artifact);
                 }
             }
-        }
-        if !cfg_attr_errors.is_empty() {
-            return Err(cfg_diagnostics(cfg_attr_errors));
         }
         program.items = original_items;
         program.attributes = lowered_program_attributes;
@@ -729,19 +702,12 @@ fn import_label(path: &Path) -> String {
     parts.join(".")
 }
 
-fn defines_type(items: &[ast::Item], name: &str, cfg_set: Option<&crate::cfg::CfgSet>) -> bool {
-    items.iter().any(|item| {
-        if let Some(cfg) = cfg_set
-            && crate::cfg::eval_cfg_attrs(&item.attributes, cfg, &mut Vec::new()) == Some(false)
-        {
-            return false;
-        }
-        match &item.kind {
-            ast::ItemKind::Struct(s) => s.name.name == name,
-            ast::ItemKind::Enum(e) => e.name.name == name,
-            ast::ItemKind::TypeAlias(t) => t.name.name == name,
-            _ => false,
-        }
+fn defines_type(items: &[ast::Item], name: &str) -> bool {
+    items.iter().any(|item| match &item.kind {
+        ast::ItemKind::Struct(s) => s.name.name == name,
+        ast::ItemKind::Enum(e) => e.name.name == name,
+        ast::ItemKind::TypeAlias(t) => t.name.name == name,
+        _ => false,
     })
 }
 
@@ -947,11 +913,6 @@ mod tests {
         ] {
             assert!(!uses_range(&items(source)), "{source}");
         }
-        let disabled = items("#[cfg(os.windows)] struct Range { i32 v; }");
-        let linux_cfg = crate::cfg::CfgSet::parse(&["os.linux".to_string()]);
-        assert!(!defines_type(&disabled, "Range", Some(&linux_cfg)));
-        let win_cfg = crate::cfg::CfgSet::parse(&["os.windows".to_string()]);
-        assert!(defines_type(&disabled, "Range", Some(&win_cfg)));
     }
 
     #[test]

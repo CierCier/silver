@@ -108,7 +108,6 @@ pub fn is_known_attribute(name: &str) -> bool {
     matches!(
         name,
         "align"
-            | "cfg"
             | "export"
             | "inline"
             | "kernel"

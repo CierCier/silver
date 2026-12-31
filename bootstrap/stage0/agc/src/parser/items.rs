@@ -145,9 +145,7 @@ impl<'t> Parser<'t> {
             else {
                 break;
             };
-            if matches!(item.kind, ast::ItemKind::CfgIf(_))
-                || item.attributes.iter().any(|attr| attr.name.name == "cfg")
-            {
+            if matches!(item.kind, ast::ItemKind::CfgIf(_)) {
                 let mut item = item;
                 item.attributes.extend(program_attributes);
                 items.push(item);
@@ -268,6 +266,7 @@ impl<'t> Parser<'t> {
                         _ => return p.error("expected attribute name"),
                     };
                     let span = p.here();
+                    p.retired_attribute(&name)?;
                     p.pos += 1;
                     let mut args = Vec::new();
                     if p.at(&Token::LeftParen) {
@@ -294,15 +293,7 @@ impl<'t> Parser<'t> {
         while let Some(token) = self.peek() {
             args.push(match token {
                 Token::Identifier(_) => {
-                    // Dotted path: `cpu.sse41`.
-                    let mut path = vec![self.ident("expected identifier")?];
-                    while self.eat(&Token::Dot) {
-                        path.push(self.ident("expected identifier after '.' in attribute path")?);
-                    }
-                    match <[_; 1]>::try_from(path) {
-                        Ok([name]) => ast::AttributeArg::Identifier(name),
-                        Err(path) => ast::AttributeArg::Path(path),
-                    }
+                    ast::AttributeArg::Identifier(self.ident("expected identifier")?)
                 }
                 _ => match Self::literal(token) {
                     Some(

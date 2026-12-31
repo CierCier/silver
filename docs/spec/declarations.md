@@ -365,12 +365,18 @@ compiled. The attributes are `align`, `cfg`, `export`, `inline(always)`,
 `packed`, `repr(C)`, `safe`, `serialize`, `target_feature`, `test`, `used` and
 `volatile`.
 
-**`decl.cfg`** `#[cfg(key)]` and a top-level `if (@cfg(key)) { ... } else { ... }`
-keep or drop items before their names and imports are looked up. A key that is
-not set is false. `cpu.*` keys are tested when the program runs, so they cannot
-select items.
+**`decl.cfg`** A top-level `if (@cfg(key)) { ... } else { ... }` keeps or drops
+items before their names and imports are looked up. A key that is not set is
+false. `cpu.*` keys are tested when the program runs, so they cannot select items.
+`#[cfg(key)]` is an error that names the `if` to write.
 
-Tests: `cfg_else_if_branch`
+```silver error="conditional compilation is written"
+#[cfg(os.linux)]
+i64 only_on_linux() { return 1; }
+i32 main() { return 0; }
+```
+
+Tests: `cfg_else_if_branch`, `retired_cfg_attribute`
 
 **`decl.macro`** `macro` defines a macro and `@name(...)` calls it. A macro
 substitutes expressions, so an argument runs as many times as the macro uses it.
