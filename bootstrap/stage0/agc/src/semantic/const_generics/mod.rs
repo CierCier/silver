@@ -260,6 +260,14 @@ struct GlobalDecl {
     visibility: GlobalVisibility,
 }
 
+/// A cast, as far as `T(value)` in an instance needs it for the type it gives.
+struct DeclaredCast {
+    /// The name of the target. None if it is a type parameter.
+    target: Option<String>,
+    /// Gives a `Result` instead of the target.
+    can_fail: bool,
+}
+
 struct Engine {
     sources: Arc<SourceMap>,
     context: TypeContext,
@@ -273,9 +281,8 @@ struct Engine {
     /// Declared return types of the overloads of each function, and of each
     /// method as `Owner::name`. `None` stands for `void`.
     returns: Map<String, Vec<Option<Type>>>,
-    /// Whether each type that casts are known from has one that can fail, and so
-    /// gives a `Result` instead of what it names.
-    fallible_casts: Map<String, bool>,
+    /// The known casts from each type.
+    casts: Map<String, Vec<DeclaredCast>>,
     /// Source types of the instances that imported interfaces name.
     instances: Map<String, Type>,
     /// Type aliases, so a ternary compares an alias with its target.
@@ -345,7 +352,7 @@ impl Engine {
             pure: Map::default(),
             function_types: Map::default(),
             returns: Map::default(),
-            fallible_casts: Map::default(),
+            casts: Map::default(),
             instances: Map::default(),
             aliases: Map::default(),
             conditioned: false,
@@ -470,7 +477,8 @@ impl Engine {
                     let ImplItemKind::Cast(cast) = member else { continue };
                     let operand = cast.parameters.first().map(|operand| &operand.param_type);
                     let operand = operand.filter(|ty| !ty.kind.is_self_named());
-                    self.register_cast(operand.unwrap_or(&d.self_type), &cast.target_type);
+                    let operand = operand.unwrap_or(&d.self_type);
+                    self.register_cast(operand, &cast.target_type, &d.self_type, &d.generics);
                 }
             }
             match &item.kind {
@@ -544,10 +552,35 @@ impl Engine {
         }
     }
 
-    fn register_cast(&mut self, operand: &Type, result: &Type) {
+    fn register_cast(
+        &mut self,
+        operand: &Type,
+        result: &Type,
+        own: &Type,
+        generics: &Option<Generics>,
+    ) {
         let result = Resolved::from_ast(result);
-        let fails = *cast_target(&result) != result;
-        *self.fallible_casts.entry(resolve::owner(operand)).or_default() |= fails;
+        let target = cast_target(&result);
+        let can_fail = *target != result;
+        let target = target.to_ast();
+        let target = if target.kind.is_self_named() { own } else { &target };
+        let is_param = params(generics).iter().any(|p| Some(resolve::parameter(p)) == bare(target));
+        let target = (!is_param).then(|| resolve::owner(target));
+        let casts = self.casts.entry(resolve::owner(operand)).or_default();
+        casts.push(DeclaredCast { target, can_fail });
+    }
+
+    /// Whether the cast from `from` to `to` is known, and cannot fail.
+    fn is_total_cast(&self, from: &Type, to: &Type) -> bool {
+        let name = |ty: &Type| {
+            let name = resolve::owner(ty);
+            self.applications.get(&name).map_or(name, |application| application.name.clone())
+        };
+        let to = name(to);
+        let casts = self.casts.get(&name(from)).into_iter().flatten();
+        let mut fitting =
+            casts.filter(|cast| cast.target.as_ref().is_none_or(|t| *t == to)).peekable();
+        fitting.peek().is_some() && fitting.all(|cast| !cast.can_fail)
     }
 
     /// Records what ordinary function `name` returns, or `None` when that
@@ -636,7 +669,7 @@ impl Engine {
                     && crate::mangling::is_cast_method(method)
                     && let (Some(operand), Some(result)) = (parse(owner), &declared)
                 {
-                    self.register_cast(&operand, result);
+                    self.register_cast(&operand, result, &operand, &None);
                 }
                 self.declare_return(export.name.clone(), &None, &declared);
             }

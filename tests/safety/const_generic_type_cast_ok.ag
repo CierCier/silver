@@ -13,6 +13,9 @@ i64 opened<T, const i64 N>(Box<T> box) {
     let value = T(box);
     return width(&value) + N;
 }
+// A cast to another type that can fail says nothing about `T(box)`.
+struct Odd { i64 n; }
+impl<T> Box<T> { cast Result<Odd, i64>(Box<T> self) { return Err(1); } }
 struct Wide<T> { T value; }
 impl<T> Wide<T> { cast Result<T, i64>(Wide<T> self) { return Ok(self.value); } }
 i64 sized<U, const i64 M>(U _value, i64[M] _items) { return @size(U) + M; }

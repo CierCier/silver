@@ -473,10 +473,8 @@ impl Engine {
                         *function.kind = E::TypeName(bound.clone());
                         *x.ty.numeric_cast.borrow_mut() =
                             Some(Box::new(ast::NumericCast::Identity));
-                        let total = from.is_some_and(|from| {
-                            self.fallible_casts.get(&resolve::owner(&from)) == Some(&false)
-                        });
-                        return Ok(total.then_some(bound));
+                        let is_total = from.is_some_and(|from| self.is_total_cast(&from, &bound));
+                        return Ok(is_total.then_some(bound));
                     }
                 }
                 if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))
