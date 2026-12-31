@@ -15,7 +15,6 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
@@ -29,13 +28,13 @@ use crate::parser::visit::{
 };
 use crate::semantic::analyzer::SemanticError;
 use crate::semantic::macro_fold;
-
-static MACRO_COUNTER: AtomicUsize = AtomicUsize::new(1);
+use crate::source_map::SourceMap;
 
 const MAX_EXPANSION_DEPTH: usize = 128;
 
 /// Expands all user-defined macros throughout the program.
 struct MacroContext<'a> {
+    sources: &'a SourceMap,
     macro_table: &'a HashMap<String, (MacroDef, ast::Visibility)>,
     struct_defs: &'a HashMap<String, ast::StructItem>,
     ret_type: Option<ast::Type>,
@@ -52,7 +51,10 @@ struct MacroContext<'a> {
 }
 
 /// Expands all user-defined macros throughout the program.
-pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError> {
+pub fn expand_macros_in_program(
+    program: &mut ast::Program,
+    sources: &SourceMap,
+) -> Vec<SemanticError> {
     let mut macro_table: HashMap<String, (MacroDef, ast::Visibility)> = HashMap::default();
     let mut struct_defs: HashMap<String, ast::StructItem> = HashMap::default();
     let mut fn_signatures: HashMap<String, Vec<ast::Type>> = HashMap::default();
@@ -87,6 +89,7 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
     }
 
     let mut ctx = MacroContext {
+        sources,
         macro_table: &macro_table,
         struct_defs: &struct_defs,
         ret_type: None,
@@ -103,21 +106,19 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
     ctx.errors
 }
 
-/// Folds `@cfg` in `macros` and `program` and expands `macros` in items
-/// parsed apart from the program that defines them, such as the published
-/// templates of an imported module.
+/// Expands `macros` in items parsed apart from the program that defines
+/// them, such as the published templates of an imported module. Both were
+/// configured as they were parsed.
 pub fn expand_imported_macros(
     macros: &[Item],
     program: &mut ast::Program,
-    cfg: &crate::cfg::CfgSet,
+    sources: &SourceMap,
 ) -> Vec<SemanticError> {
     if macros.is_empty() {
-        crate::semantic::cfg_hook::fold_and_prune(program, cfg);
         return Vec::new();
     }
     program.items.splice(0..0, macros.iter().cloned());
-    crate::semantic::cfg_hook::fold_and_prune(program, cfg);
-    let errors = expand_macros_in_program(program);
+    let errors = expand_macros_in_program(program, sources);
     program.items.drain(..macros.len());
     errors
 }
@@ -198,7 +199,7 @@ impl MacroContext<'_> {
             return;
         };
         if matches!(visibility, ast::Visibility::Private)
-            && crate::lexer::outside_file(def.name.span.file, expr.span.file)
+            && self.sources.outside_file(def.name.span.file, expr.span.file)
         {
             self.errors.push(SemanticError {
                 code: None,
@@ -232,6 +233,7 @@ impl MacroContext<'_> {
         }
 
         match expand_macro_invocation(
+            self.sources,
             def,
             &type_args,
             &call_args,
@@ -537,14 +539,12 @@ impl VisitMut for TagExpansion {
     }
 }
 
-struct RemapExpansion(HashMap<u32, u32>);
+struct RemapExpansion<'a>(&'a SourceMap, HashMap<u32, u32>);
 
-impl RemapExpansion {
+impl RemapExpansion<'_> {
     fn remap(&mut self, old: u32) -> u32 {
-        *self
-            .0
-            .entry(old)
-            .or_insert_with(|| expansion_id(MACRO_COUNTER.fetch_add(1, Ordering::Relaxed)))
+        let expansions = self.0.expansions();
+        *self.1.entry(old).or_insert_with(|| expansion_id(expansions.next_macro_expansion()))
     }
 
     fn remap_pattern(&mut self, pattern: &mut ast::Pattern) {
@@ -582,7 +582,7 @@ impl RemapExpansion {
     }
 }
 
-impl VisitMut for RemapExpansion {
+impl VisitMut for RemapExpansion<'_> {
     fn block(&mut self, block: &mut Block) {
         block.span.expansion = self.remap(block.span.expansion);
         for statement in &mut block.statements {
@@ -620,8 +620,8 @@ impl VisitMut for RemapExpansion {
 
 /// Gives the nodes of `block`, a copy of a body that other copies share spans
 /// with, expansion ids of their own.
-pub(crate) fn separate_copy(block: &mut Block) {
-    RemapExpansion(HashMap::default()).block(block);
+pub(crate) fn separate_copy(sources: &SourceMap, block: &mut Block) {
+    RemapExpansion(sources, HashMap::default()).block(block);
 }
 
 fn tag_expansion_in_block(block: &mut Block, expansion: u32) {
@@ -630,6 +630,7 @@ fn tag_expansion_in_block(block: &mut Block, expansion: u32) {
 
 /// Expands a single user macro invocation.
 fn expand_macro_invocation(
+    sources: &SourceMap,
     def: &MacroDef,
     type_args: &[ast::Type],
     args: &[Expression],
@@ -674,11 +675,11 @@ fn expand_macro_invocation(
         names.insert(param.name.name.clone(), value);
     }
 
-    let macro_id = MACRO_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let macro_id = sources.expansions().next_macro_expansion();
     let mut body = def.body.clone();
     tag_expansion_in_block(&mut body, expansion_id(macro_id));
     let errors = RefCell::new(Vec::new());
-    Substitution { names, macro_id, errors: &errors }.block(&mut body);
+    Substitution { sources, names, macro_id, errors: &errors }.block(&mut body);
     if let Some(error) = errors.into_inner().into_iter().next() {
         return Err(error);
     }
@@ -888,6 +889,7 @@ enum Named {
 /// `.len` replacement to a macro body.
 #[derive(Clone)]
 struct Substitution<'a> {
+    sources: &'a SourceMap,
     names: HashMap<String, Named>,
     macro_id: usize,
     errors: &'a RefCell<Vec<SemanticError>>,
@@ -1040,7 +1042,7 @@ impl VisitMut for Substitution<'_> {
             // example inside and outside a lambda), so give it its own identity.
             // Remap per distinct id so nested expansions inside the argument
             // stay distinct from each other.
-            let mut remapper = RemapExpansion(HashMap::default());
+            let mut remapper = RemapExpansion(self.sources, HashMap::default());
             remapper.expression(expr);
             return;
         }

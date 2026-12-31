@@ -10,20 +10,21 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use inkwell::targets::FileType;
 use owo_colors::OwoColorize;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::cache_store::{CacheKey, CacheStore, CachedModule};
-use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator, SanitizeConfig};
-use crate::diagnostics::messages as msg;
+use crate::cfg::CfgSet;
+use crate::codegen::llvm_ir::CodegenOptions;
+use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::frontend::{self, FrontendOptions};
 use crate::module_artifact::ModuleCodeArtifacts;
 use crate::module_loader::{ModuleLoader, ResolvedSourceImportKind};
 use crate::parser::ast;
 use crate::semantic::linter::WarningConfig;
-use crate::semantic::methods::LateMethods;
+use crate::source_map::SourceMap;
+use crate::unit::ModuleUnit;
 
 /// The names of the leading counters of [`CodegenElements`]; type aliases,
 /// the last one, only count towards the total.
@@ -221,8 +222,9 @@ impl DependencyGraph {
     pub fn build(loader: &ModuleLoader, root_inputs: &[PathBuf]) -> Result<Self, String> {
         let mut graph = Self::default();
         let mut visited = HashSet::default();
+        let cfg = CfgSet::of_build(&loader.build);
         for input in root_inputs {
-            graph.discover_module(loader, input, None, &mut visited, true)?;
+            graph.discover_module(loader, &cfg, input, None, &mut visited, true)?;
         }
         Ok(graph)
     }
@@ -230,6 +232,7 @@ impl DependencyGraph {
     fn discover_module(
         &mut self,
         loader: &ModuleLoader,
+        cfg: &CfgSet,
         source_path: &Path,
         module_path: Option<String>,
         visited: &mut HashSet<PathBuf>,
@@ -243,14 +246,18 @@ impl DependencyGraph {
             }
             return Ok(module_path);
         }
-        let Ok(src) = crate::build_record::read_to_string(source_path) else {
+        let Ok(src) = loader.vfs.read_to_string(source_path) else {
             return Ok(None);
         };
-        let file_id = crate::lexer::register_source(&source_path.display().to_string(), &src);
-        let ast = crate::parser::parse_source(&src, file_id).map_err(|errors| {
-            errors.iter().for_each(|error| eprintln!("{}", error.render()));
+        let sources = SourceMap::new();
+        let file_id = sources.register(&source_path.display().to_string(), &src);
+        let mut ast = crate::parser::parse_source(&src, file_id).map_err(|errors| {
+            errors.iter().for_each(|error| eprintln!("{}", error.render(&sources)));
             format!("syntax error in {}", source_path.display())
         })?;
+        // The imports are those the configured file keeps. A malformed cfg is
+        // reported when the file is compiled.
+        crate::cfg::configure_file(&mut ast, cfg, &sources);
 
         let module_path = module_path.unwrap_or_else(|| {
             source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string()
@@ -274,6 +281,7 @@ impl DependencyGraph {
                 ResolvedSourceImportKind::File => {
                     if let Ok(Some(dep)) = self.discover_module(
                         loader,
+                        cfg,
                         &resolved.source_path,
                         Some(dep_path),
                         visited,
@@ -924,7 +932,9 @@ fn compile_module(
     key: &CacheKey,
 ) -> Result<CachedModule, String> {
     let path = &node.source_path;
-    let src = crate::build_record::read_to_string(path)
+    let src = loader
+        .vfs
+        .read_to_string(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     // Warnings belong to the build that has the module as its input.
     let warnings = WarningConfig {
@@ -942,49 +952,34 @@ fn compile_module(
         tooling: None,
     };
     let mut unit = frontend::analyze(path, &src, loader, &options);
-    if unit.has_errors() {
-        unit.diagnostics.iter().for_each(|error| progress.print_diagnostic(&error.render()));
-        return Err(format!("errors in {}", path.display()));
-    }
+    let native_libs = match crate::unit::native_libs(&unit) {
+        Ok(libs) if !unit.has_errors() => libs,
+        result => {
+            let error = result.err().map(|error| Diagnostic::error(error.span, error.message));
+            let sources = &unit.sources;
+            let found = unit.diagnostics.iter().chain(error.as_ref());
+            found.for_each(|error| progress.print_diagnostic(&error.render(sources)));
+            return Err(format!("errors in {}", path.display()));
+        }
+    };
 
-    let mut native_libs =
-        crate::attributes::collect_program_link_libraries(&unit.program).unwrap_or_default();
-    for module in &unit.imported_modules {
-        crate::attributes::extend_unique_libs(&mut native_libs, &module.native_libs);
-    }
-    let mut artifact = unit.publish(
-        (node.module_path.clone(), node.module_path.clone()),
-        (path, &src),
-        loader.target.as_deref(),
-        ModuleCodeArtifacts { has_static_library: true, has_shared_library: false },
-        native_libs,
-    );
-
-    // Publish source visibility before widening linkage for code generation.
-    unit.export_own_items(true);
     let temp_o =
         std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
-    let methods = LateMethods::new(
-        &unit.program,
-        &unit.imported_templates.items,
-        std::mem::take(&mut unit.checker),
-    );
-    let input = CodegenInput {
-        program: &unit.program,
-        imported_modules: &unit.imported_modules,
-        imported_templates: &unit.imported_templates,
-        methods: &methods,
-        ownership: &unit.init_plan,
+    let build = &loader.build;
+    let module = ModuleUnit {
+        names: (node.module_path.clone(), node.module_path.clone()),
         source: (path, &src),
-        options: CodegenOptions {
-            target: loader.target.as_deref(),
-            opt_level: loader.opt_level.as_deref(),
-            debug_info: loader.debug_info,
-            leak_check: loader.leak_check,
-            sanitize: SanitizeConfig {
-                address: loader.sanitize_address,
-                leak: loader.sanitize_leak,
-            },
+        target: &build.target,
+        code: ModuleCodeArtifacts { has_static_library: true, has_shared_library: false },
+        native_libs,
+        shares_globals: true,
+        tree_shake: false,
+        codegen: CodegenOptions {
+            target: &build.target,
+            opt_level: build.opt_level.as_deref(),
+            debug_info: build.debug_info,
+            leak_check: build.leak_check,
+            sanitize: build.sanitize,
             // Backtrace tables are process-global: on ELF only the entry
             // object's copy survives, and COFF cannot merge them.
             emit_bt_tables: false,
@@ -992,21 +987,20 @@ fn compile_module(
             split: false,
         },
     };
-    let (_, device_bitcode, device_trap_symbols) =
-        LlvmIrGenerator::emit_module_file(&input, FileType::Object, &temp_o).map_err(|e| {
-            progress.print_diagnostic(&match e.span {
-                Some(span) => crate::diagnostics::render(
-                    span,
-                    &e.message,
-                    crate::diagnostics::Severity::Error,
-                ),
-                None => format!("error: {}", e.message),
-            });
-            format!("LLVM codegen error in {}: {}", path.display(), e.message)
-        })?;
-    artifact.device_bitcode = device_bitcode;
-    artifact.device_trap_symbols = device_trap_symbols;
-    let agm_bytes = artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
+    let emitted = crate::unit::emit_module(&mut unit, module, &temp_o).map_err(|e| {
+        progress.print_diagnostic(&match e.span {
+            Some(span) => crate::diagnostics::render(
+                &unit.sources,
+                span,
+                &e.message,
+                crate::diagnostics::Severity::Error,
+            ),
+            None => format!("error: {}", e.message),
+        });
+        format!("LLVM codegen error in {}: {}", path.display(), e.message)
+    })?;
+    let agm_bytes =
+        emitted.artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
 
     let obj_bytes =
         std::fs::read(&temp_o).map_err(|e| format!("failed to read temp object: {e}"))?;

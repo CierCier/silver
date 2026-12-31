@@ -92,13 +92,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // backend only models IEEE types, and x86_f80_type is an x86-only
         // target extension. Reject with a clear error instead of crashing the
         // backend (docs/wasm-target.md).
-        if crate::codegen::abi::target_is_wasm(Some(
-            self.module.get_triple().as_str().to_str().unwrap_or(""),
-        )) && matches!(
-            ty.kind.as_ref(),
-            ast::TypeKind::Primitive(ast::PrimitiveType::F80)
-                | ast::TypeKind::Primitive(ast::PrimitiveType::C80)
-        ) {
+        if self.target.is_wasm()
+            && matches!(
+                ty.kind.as_ref(),
+                ast::TypeKind::Primitive(ast::PrimitiveType::F80)
+                    | ast::TypeKind::Primitive(ast::PrimitiveType::C80)
+            )
+        {
             return Err(CodegenError::with_span(
                 "type `f80`/`c80` (x87 80-bit float) is not supported on WebAssembly targets: LLVM has no wasm representation for x87 types — use `f64` instead",
                 ty.span,

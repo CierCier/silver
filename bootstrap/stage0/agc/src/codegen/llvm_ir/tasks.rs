@@ -51,9 +51,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // WebAssembly (WASI preview1) is single-threaded: `launch` has no
         // thread runtime to reach. Fail fast with a target-specific message
         // instead of the generic missing-`__silver_launch` error.
-        if crate::codegen::abi::target_is_wasm(Some(
-            self.module.get_triple().as_str().to_str().unwrap_or(""),
-        )) {
+        if self.target.is_wasm() {
             return Err(CodegenError::with_span(
                 "`launch` is not supported on WebAssembly targets: WASI preview1 is single-threaded",
                 expr.span,

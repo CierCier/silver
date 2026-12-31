@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use agc::package::{ManifestSource, PackageGraph, TargetKind, TargetSource, parse_manifest};
+use agc::package::{
+    DependencyImport, ManifestSource, PackageGraph, TargetKind, TargetSource, parse_manifest,
+};
 use rustc_hash::FxHashSet;
 
 pub use agc::package::MANIFEST_FILE;
@@ -15,14 +17,6 @@ pub struct Packages {
     pub entries: Vec<PathBuf>,
     pub imports: Vec<DependencyImport>,
     pub errors: Vec<String>,
-}
-
-#[derive(Debug)]
-pub struct DependencyImport {
-    pub name: String,
-    pub source: PathBuf,
-    /// Only files below this directory see the import.
-    pub owner_root: PathBuf,
 }
 
 impl Packages {
@@ -46,16 +40,7 @@ impl Packages {
                 }
             }
         }
-        let imports = graph
-            .dependency_imports()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|import| DependencyImport {
-                name: import.name,
-                source: import.source,
-                owner_root: import.owner_root,
-            })
-            .collect();
+        let imports = graph.dependency_imports().unwrap_or_default();
         Self { roots: graph.package_roots(), entries, imports, errors: Vec::new() }
     }
 

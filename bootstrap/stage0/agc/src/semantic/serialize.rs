@@ -8,6 +8,7 @@
 use crate::lexer;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression, walk_local};
+use crate::source_map::SourceMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Checks the arguments of a `#[serialize(...)]` attribute. JSON is the only
@@ -94,7 +95,7 @@ fn is_internal_stdlib_struct(name: &str) -> bool {
 /// Synthesize `ToJson` and `FromJson` implementations for structs that have
 /// `#[serialize]` or are used with `@json` / `@from_json` when explicit implementations
 /// do not already exist in the program.
-pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
+pub fn synthesize_serialization_for_program(program: &mut ast::Program, sources: &SourceMap) {
     // 1. Collect all explicit trait impls for each struct
     let mut existing_impls: FxHashSet<(String, String)> = FxHashSet::default(); // (trait_name, struct_name)
     let mut structs: Vec<ast::StructItem> = Vec::new();
@@ -160,7 +161,7 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
         for (trait_name, generate) in generators {
             let key = (trait_name.to_string(), struct_name.clone());
             if !existing_impls.contains(&key)
-                && let Some(item) = parse_impl_snippet(&generate(s))
+                && let Some(item) = parse_impl_snippet(sources, &generate(s))
             {
                 synthesized_items.push(item);
                 existing_impls.insert(key);
@@ -447,8 +448,8 @@ fn from_json_source(s: &ast::StructItem) -> String {
     out.body
 }
 
-fn parse_impl_snippet(source: &str) -> Option<ast::Item> {
-    let file_id = lexer::register_source("<synthetic:serialize>", source);
+fn parse_impl_snippet(sources: &SourceMap, source: &str) -> Option<ast::Item> {
+    let file_id = sources.register("<synthetic:serialize>", source);
     let tokens = lexer::lex_with_source(source, file_id).ok()?;
     let program = crate::parser::parse_tokens(tokens).ok()?;
     program.items.into_iter().next()

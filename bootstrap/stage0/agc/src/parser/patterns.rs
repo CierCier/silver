@@ -1,16 +1,16 @@
 //! Match and `let` patterns.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use super::ParseError;
 use super::ast::{self, Block, ExpressionKind, Pattern, PatternKind, Statement, StatementKind};
 use super::cursor::{Parser, expr, ident};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Token;
 
-/// Starts the name of the local that a `[a, b]` payload pattern is read through.
+/// Starts the name of the local that a `[a, b]` payload pattern is read
+/// through. The name goes on with the file id and the binding's number in
+/// the file, so parsing a file again gives the same names and two files of
+/// a unit give different ones.
 pub const HIDDEN_PREFIX: &str = ".agc.match_tuple.";
-static HIDDEN_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// A `[...]` or `move [...]` sub-pattern of a match arm. The arm pattern binds
 /// `name` in its place, and the arm body starts with `let <pattern> = [move] name;`.
@@ -107,8 +107,9 @@ impl<'t> Parser<'t> {
     ) -> Result<Pattern, ParseError> {
         let start = self.pos - usize::from(is_move);
         let pattern = self.tuple_pattern()?;
-        let name = format!("{HIDDEN_PREFIX}{}", HIDDEN_COUNT.fetch_add(1, Ordering::Relaxed));
         let span = self.span_from(start);
+        let name = format!("{HIDDEN_PREFIX}{}.{}", span.file, self.names.hidden_bindings);
+        self.names.hidden_bindings += 1;
         let hidden = ident(name.clone(), span);
         binds.push(TupleBind { name, is_move, pattern });
         let kind =

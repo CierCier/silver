@@ -5,7 +5,7 @@
 //! native object code (`.o`).
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -200,6 +200,55 @@ pub fn compiler_identity() -> Option<&'static str> {
         .as_deref()
 }
 
+/// The build settings that decide what a unit compiles to. The object key of
+/// every unit and the whole-build manifest key hash all of them through
+/// [`CacheFingerprint::add_to`], so no key can leave one out.
+#[derive(Debug, Clone, Default)]
+pub struct CacheFingerprint {
+    pub target: crate::target::TargetSpec,
+    pub opt_level: Option<String>,
+    pub debug_info: bool,
+    pub leak_check: bool,
+    pub sanitize: crate::codegen::llvm_ir::SanitizeConfig,
+    /// The `--cfg` flags, with the sanitizer keys.
+    pub cfg_flags: Vec<String>,
+    /// What the build emits, as `--emit` spells it.
+    pub emit: &'static str,
+    pub tree_shake: bool,
+    pub test_harness: bool,
+}
+
+impl CacheFingerprint {
+    pub fn add_to(&self, key: &mut CacheKeyBuilder) {
+        // Naming every field makes a new one fail to compile until it is
+        // hashed here.
+        let Self {
+            target,
+            opt_level,
+            debug_info,
+            leak_check,
+            sanitize,
+            cfg_flags,
+            emit,
+            tree_shake,
+            test_harness,
+        } = self;
+        key.add_field("target", target.triple());
+        // A native build derives the host's `cpu.*` cfg keys, which a build
+        // for the host's triple named with `--target` does not.
+        key.add_bool("native", target.is_native());
+        key.add_field("opt_level", opt_level.as_deref().unwrap_or("0"));
+        key.add_list("cfg_flags", cfg_flags);
+        key.add_field("emit", emit);
+        key.add_bool("tree_shake", *tree_shake);
+        key.add_bool("test_harness", *test_harness);
+        key.add_bool("debug_info", *debug_info);
+        key.add_bool("leak_check", *leak_check);
+        key.add_bool("sanitize_address", sanitize.address);
+        key.add_bool("sanitize_leak", sanitize.leak);
+    }
+}
+
 impl CacheKeyBuilder {
     pub fn new(module_name: impl Into<String>) -> Self {
         let mut builder = Self { module_name: module_name.into(), hasher: Sha256::new() };
@@ -209,28 +258,22 @@ impl CacheKeyBuilder {
     }
 
     pub fn add_str(&mut self, text: &str) -> &mut Self {
-        self.hasher.update(&(text.len() as u64).to_be_bytes());
-        self.hasher.update(text.as_bytes());
+        self.add_bytes(text.as_bytes())
+    }
+
+    /// Adds `bytes` with their length, so adjacent inputs cannot trade bytes.
+    pub fn add_bytes(&mut self, bytes: &[u8]) -> &mut Self {
+        self.hasher.update(&(bytes.len() as u64).to_be_bytes());
+        self.hasher.update(bytes);
         self
     }
 
-    pub fn add_file(&mut self, path: &Path) -> io::Result<&mut Self> {
-        let mut file = fs::File::open(path)?;
-        let mut buffer = [0u8; 8192];
-        let mut total: u64 = 0;
-        let mut content_hasher = Sha256::new();
-        loop {
-            let n = file.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            content_hasher.update(&buffer[..n]);
-            total += n as u64;
-        }
-        let digest = content_hasher.finalize();
-        crate::build_record::record_file_digest(path, digest);
+    /// Adds the path and content of a file read through `vfs`.
+    pub fn add_file(&mut self, path: &Path, vfs: &dyn crate::vfs::Vfs) -> io::Result<&mut Self> {
+        let bytes = vfs.read(path)?;
+        let digest = Sha256::digest(&bytes);
         self.add_str(path.to_str().unwrap_or_default());
-        self.hasher.update(&total.to_be_bytes());
+        self.hasher.update(&(bytes.len() as u64).to_be_bytes());
         self.hasher.update(&digest);
         Ok(self)
     }
@@ -244,10 +287,22 @@ impl CacheKeyBuilder {
         self.add_str(name).add_str(value)
     }
 
-    pub fn add_flags(&mut self, flags: &[String]) -> &mut Self {
-        self.add_str("flags");
-        for flag in flags {
-            self.add_str(flag);
+    /// A named list, with its length, so that two lists cannot trade
+    /// entries and an empty one still counts.
+    pub fn add_list(&mut self, name: &str, items: &[String]) -> &mut Self {
+        self.add_field(name, &items.len().to_string());
+        for item in items {
+            self.add_str(item);
+        }
+        self
+    }
+
+    /// A named list of paths, hashed as the bytes the OS stores, so that two
+    /// paths that are not UTF-8 stay apart.
+    pub fn add_paths(&mut self, name: &str, paths: &[PathBuf]) -> &mut Self {
+        self.add_field(name, &paths.len().to_string());
+        for path in paths {
+            self.add_bytes(path.as_os_str().as_encoded_bytes());
         }
         self
     }

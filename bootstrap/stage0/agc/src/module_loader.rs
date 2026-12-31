@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::diagnostics::messages as msg;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
+use crate::vfs::{DiskFs, Vfs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSourceImport {
@@ -26,12 +27,13 @@ struct PackageImport {
     owner_root: PathBuf,
 }
 
-use crate::cache_store::{CacheKey, CacheKeyBuilder, CacheStore, CachedModule};
+use crate::cache_store::{CacheFingerprint, CacheKey, CacheKeyBuilder, CacheStore, CachedModule};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-#[derive(Debug)]
 pub struct ModuleLoader {
+    /// What every read and path probe of the unit goes through.
+    pub vfs: Arc<dyn Vfs>,
     pub search_dirs: Vec<PathBuf>,
     package_imports: Vec<PackageImport>,
     pub cwd: Option<PathBuf>,
@@ -40,16 +42,8 @@ pub struct ModuleLoader {
     pub cache_store: Option<Arc<CacheStore>>,
     pub computed_keys: Mutex<HashMap<PathBuf, CacheKey>>,
     pub no_cache: bool,
-    pub target: Option<String>,
-    pub opt_level: Option<String>,
-    pub debug_info: bool,
-    pub leak_check: bool,
-    pub sanitize_address: bool,
-    pub sanitize_leak: bool,
-    pub cfg_flags: Vec<String>,
-    pub emit_mode: String,
-    pub tree_shake: bool,
-    pub test_harness: bool,
+    /// The settings the units of the build compile with.
+    pub build: CacheFingerprint,
 }
 
 impl Default for ModuleLoader {
@@ -61,6 +55,7 @@ impl Default for ModuleLoader {
 impl ModuleLoader {
     pub fn new() -> Self {
         Self {
+            vfs: Arc::new(DiskFs),
             search_dirs: Vec::new(),
             package_imports: Vec::new(),
             cwd: std::env::current_dir().ok(),
@@ -68,27 +63,8 @@ impl ModuleLoader {
             cache_store: None,
             computed_keys: Mutex::new(HashMap::default()),
             no_cache: false,
-            target: None,
-            opt_level: None,
-            debug_info: false,
-            leak_check: false,
-            sanitize_address: false,
-            sanitize_leak: false,
-            cfg_flags: Vec::new(),
-            emit_mode: "default".to_string(),
-            tree_shake: false,
-            test_harness: false,
+            build: CacheFingerprint { emit: "default", ..CacheFingerprint::default() },
         }
-    }
-
-    fn effective_target(&self) -> String {
-        self.target.clone().unwrap_or_else(|| {
-            inkwell::targets::TargetMachine::get_default_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or("default")
-                .to_string()
-        })
     }
 
     pub fn record_computed_cache_key(&self, source_path: &Path, key: CacheKey) {
@@ -107,28 +83,13 @@ impl ModuleLoader {
     ) -> Option<CacheKey> {
         let canonical = canonical_or_self(source_path);
         let mut builder = CacheKeyBuilder::new(canonical.display().to_string());
-        if builder.add_file(&canonical).is_err() {
+        if builder.add_file(&canonical, self.vfs.as_ref()).is_err() {
             return None;
         }
         // Without a binary identity, objects from another compiler build at the
         // same commit would look current, so such a compiler does not cache.
         builder.add_field("compiler_version", crate::cache_store::compiler_identity()?);
-        builder.add_field("target", &self.effective_target());
-        builder.add_field("opt_level", self.opt_level.as_deref().unwrap_or("0"));
-        builder.add_flags(&self.cfg_flags);
-        builder.add_str("emit_mode");
-        builder.add_str(&self.emit_mode);
-        builder.add_bool("tree_shake", self.tree_shake);
-        builder.add_bool("test_harness", self.test_harness);
-        let modes = [
-            (self.debug_info, "debug_info"),
-            (self.leak_check, "leak_check"),
-            (self.sanitize_address, "sanitize_address"),
-            (self.sanitize_leak, "sanitize_leak"),
-        ];
-        for (_, mode) in modes.iter().filter(|(on, _)| *on) {
-            builder.add_str(mode);
-        }
+        self.build.add_to(&mut builder);
         if !deps.is_empty() {
             builder.add_dependencies(deps);
         }
@@ -166,7 +127,7 @@ impl ModuleLoader {
                 (source_path, ResolvedSourceImportKind::Module)
             } else {
                 let artifact_path = source_path.with_extension("agm");
-                if crate::build_record::is_file(&artifact_path) {
+                if self.vfs.is_file(&artifact_path) {
                     (artifact_path, ResolvedSourceImportKind::Module)
                 } else {
                     (source_path, ResolvedSourceImportKind::File)
@@ -201,7 +162,7 @@ impl ModuleLoader {
             }
         });
         let artifact_path = artifact_path.ok_or_else(|| msg::module_not_found(module_path))?;
-        let result = ModuleArtifact::from_path(&artifact_path);
+        let result = ModuleArtifact::from_path(&artifact_path, self.vfs.as_ref());
         cache.insert(module_path.to_string(), result.clone());
         result
     }
@@ -218,15 +179,18 @@ impl ModuleLoader {
                 candidate.push(segment);
             }
             candidate.set_extension("agm");
-            if crate::build_record::is_file(&candidate) {
+            if self.vfs.is_file(&candidate) {
                 return Some(candidate);
             }
             let submodule_config = candidate.with_extension("submodule.toml");
-            if crate::build_record::is_file(&submodule_config) {
-                match ensure_submodule_built(&submodule_config, &candidate) {
+            if self.vfs.is_file(&submodule_config) {
+                match ensure_submodule_built(self.vfs.as_ref(), &submodule_config, &candidate) {
                     Ok(compiled) => return Some(compiled),
                     Err(err) => {
-                        crate::build_record::emit_diagnostic(msg::module_error(&err));
+                        let _ = std::io::Write::write_fmt(
+                            &mut std::io::stderr(),
+                            format_args!("{}\n", msg::module_error(&err)),
+                        );
                     }
                 }
             }
@@ -292,7 +256,8 @@ impl ModuleLoader {
         };
         let from_import = |import: &PackageImport| found(import.source_path.clone(), import.kind);
         let in_root = |root: &Path| {
-            resolve_source_in_root(root, &segments).map(|(path, kind)| found(path, kind))
+            resolve_source_in_root(self.vfs.as_ref(), root, &segments)
+                .map(|(path, kind)| found(path, kind))
         };
 
         // Priority 1: relative to the currently compiled file. Priority 2: the
@@ -357,10 +322,14 @@ fn find_agsm_binary() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn ensure_submodule_built(submodule_config: &Path, output_path: &Path) -> Result<PathBuf, String> {
+fn ensure_submodule_built(
+    vfs: &dyn Vfs,
+    submodule_config: &Path,
+    output_path: &Path,
+) -> Result<PathBuf, String> {
     // agsm decides staleness from timestamps and may rebuild the module, so
     // a manifest cannot prove such a build current.
-    crate::build_record::mark_unreplayable();
+    vfs.mark_unreplayable();
     let modified = |path: &Path| std::fs::metadata(path).map(|meta| meta.modified());
     let stale = !output_path.is_file()
         || match (modified(submodule_config), modified(output_path)) {
@@ -392,6 +361,7 @@ fn ensure_submodule_built(submodule_config: &Path, output_path: &Path) -> Result
 }
 
 fn resolve_source_in_root(
+    vfs: &dyn Vfs,
     root: &Path,
     segments: &[&str],
 ) -> Option<(PathBuf, ResolvedSourceImportKind)> {
@@ -405,18 +375,21 @@ fn resolve_source_in_root(
         [("ag", ResolvedSourceImportKind::File), ("agm", ResolvedSourceImportKind::Module)]
     {
         let path = joined.with_extension(extension);
-        if crate::build_record::is_file(&path) {
+        if vfs.is_file(&path) {
             return Some((path, kind));
         }
     }
 
     // On-demand build from submodule configuration (.submodule.toml)
     let submodule_config = joined.with_extension("submodule.toml");
-    if crate::build_record::is_file(&submodule_config) {
-        match ensure_submodule_built(&submodule_config, &joined.with_extension("agm")) {
+    if vfs.is_file(&submodule_config) {
+        match ensure_submodule_built(vfs, &submodule_config, &joined.with_extension("agm")) {
             Ok(compiled) => return Some((compiled, ResolvedSourceImportKind::Module)),
             Err(err) => {
-                crate::build_record::emit_diagnostic(msg::module_error(&err));
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::stderr(),
+                    format_args!("{}\n", msg::module_error(&err)),
+                );
             }
         }
     }
@@ -426,6 +399,51 @@ fn resolve_source_in_root(
 
 pub fn import_path_to_string(path: &[ast::Identifier]) -> String {
     path.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>().join(".")
+}
+
+/// Where imports look after the importing file's directory and the working
+/// directory, in order. `agc` and the language server both build their
+/// loaders from one, so an editor resolves each import to the file the
+/// compiler reads.
+pub struct ImportRoots<'a> {
+    /// Searched as they are, first.
+    pub dirs: &'a [PathBuf],
+    /// Each package root, then its `src` and `lib/silver` when they exist.
+    pub package_roots: &'a [PathBuf],
+    /// The `-I` directories, or an editor's workspace folders.
+    pub include_dirs: &'a [PathBuf],
+    /// The names a package's dependencies are imported by.
+    pub package_imports: &'a [crate::package::DependencyImport],
+    /// `--sysroot`, before the rest of the sysroot cascade.
+    pub sysroot: Option<&'a Path>,
+}
+
+impl ModuleLoader {
+    /// Adds `roots` to the search path.
+    pub fn add_import_roots(&mut self, roots: &ImportRoots) {
+        for dir in roots.dirs {
+            self.add_search_dir(dir);
+        }
+        for root in roots.package_roots {
+            self.add_search_dir(root);
+            for dir in [root.join("src"), root.join("lib").join("silver")] {
+                // Through the loader's files, so an editor's unsaved package
+                // sources count.
+                if self.vfs.is_dir(&dir) {
+                    self.add_search_dir(dir);
+                }
+            }
+        }
+        for dir in roots.include_dirs {
+            self.add_search_dir(dir);
+        }
+        for import in roots.package_imports {
+            self.add_package_import(&import.name, &import.source, &import.owner_root);
+        }
+        for dir in module_loader_default_dirs(roots.sysroot) {
+            self.add_search_dir(dir);
+        }
+    }
 }
 
 fn add_dir_unique(dirs: &mut Vec<PathBuf>, path: PathBuf) {
@@ -589,4 +607,32 @@ pub fn validate_import_conflicts<'a>(
     }
 
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vfs::OverlayFs;
+
+    #[test]
+    fn an_unsaved_package_source_is_searched_when_its_directory_is_gone() {
+        let root = std::env::temp_dir().join(format!("agc-overlay-pkg-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let helper = root.join("src").join("helper.ag");
+        let files = HashMap::from_iter([(helper.clone(), String::new())]);
+        let mut loader = ModuleLoader::new();
+        loader.vfs = Arc::new(OverlayFs::new(files, Arc::new(DiskFs)));
+        loader.add_import_roots(&ImportRoots {
+            dirs: &[],
+            package_roots: std::slice::from_ref(&root),
+            include_dirs: &[],
+            package_imports: &[],
+            sysroot: None,
+        });
+        let path = [ast::Identifier { name: "helper".into(), span: Default::default() }];
+        let found = loader.find_source_import(&path, None).map(|import| import.source_path);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(loader.search_dirs.contains(&root.join("src")), "{:?}", loader.search_dirs);
+        assert_eq!(found, Some(helper));
+    }
 }

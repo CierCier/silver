@@ -10,13 +10,14 @@ use crate::builtin_macros::{FormatSegment, parse_format};
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer;
 use crate::parser::ast;
+use crate::source_map::SourceMap;
 
 pub fn has_display_tag(item: &ast::Item) -> bool {
     matches!(&item.kind, ast::ItemKind::Enum(e) if e.variants.iter().any(|v| v.display.is_some()))
 }
 
 /// Adds the `impl Display` of every enum with a `display` tag.
-pub fn synthesize(program: &mut ast::Program) -> Vec<Diagnostic> {
+pub fn synthesize(program: &mut ast::Program, sources: &SourceMap) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let mut impls = Vec::new();
     for item in program.items.iter().filter(|item| has_display_tag(item)) {
@@ -42,7 +43,7 @@ pub fn synthesize(program: &mut ast::Program) -> Vec<Diagnostic> {
             }
         }
         if errors.len() == mismatched {
-            impls.push(display_impl(item, e));
+            impls.push(display_impl(sources, item, e));
         }
     }
     program.items.extend(impls);
@@ -68,7 +69,7 @@ fn payload_count(variant: &ast::EnumVariant) -> usize {
     }
 }
 
-fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
+fn display_impl(sources: &SourceMap, enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
     let name = &e.name.name;
     let params: Vec<&str> = e
         .generics
@@ -85,13 +86,13 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
         .generics
         .as_ref()
         .filter(|generics| !generics.params.is_empty())
-        .and_then(|generics| lexer::slice_span(generics.span))
+        .and_then(|generics| sources.slice(generics.span))
         .unwrap_or_default();
     let where_clause = e
         .generics
         .as_ref()
         .and_then(|generics| generics.where_clause.as_ref())
-        .and_then(|clause| lexer::slice_span(clause.span))
+        .and_then(|clause| sources.slice(clause.span))
         .map(|clause| format!(" {clause}"))
         .unwrap_or_default();
     let mut source = format!(
@@ -116,7 +117,7 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
     }
     source.push_str("        };\n    }\n}\n");
 
-    let file = lexer::register_derived_source(
+    let file = sources.register_derived(
         enum_item.span.file,
         &format!("<display tags of {name}>"),
         &source,

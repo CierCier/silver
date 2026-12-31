@@ -5,8 +5,6 @@
 //! imported `.agm` templates), so any `<const i64 D>` parameters on a kernel
 //! specialize naturally through the existing const-generic resolver.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::attributes;
@@ -18,8 +16,7 @@ use crate::parser::visit::{
 };
 use crate::semantic::const_generics::flow::{assignment, pattern_names};
 use crate::semantic::typeck::TypeError;
-
-static SYNTHETIC_SPAN_SEQ: AtomicUsize = AtomicUsize::new(1);
+use crate::source_map::SourceMap;
 
 /// Lowered functions that hold a kernel's original body.
 pub(crate) const KERNEL_BODY_PREFIXES: [&str; 2] = ["__kernel_body_", "__kernel_value_"];
@@ -73,8 +70,8 @@ struct KernelSpec {
     span: Span,
 }
 
-fn is_std_kernel_file(file: u32) -> bool {
-    crate::lexer::source_file(file).is_some_and(|sf| {
+fn is_std_kernel_file(sources: &SourceMap, file: u32) -> bool {
+    sources.file(file).is_some_and(|sf| {
         let normalized = sf.path.replace('\\', "/");
         normalized == "std/kernel.ag"
             || normalized.ends_with("/std/kernel.ag")
@@ -85,7 +82,7 @@ fn is_std_kernel_file(file: u32) -> bool {
 /// Lowers every `#[kernel]` item in `program` into its body helper, argument
 /// pack struct, device entry wrapper, and the host functions `<name>` and
 /// `try_<name>`.
-pub fn lower(program: &mut Program) -> Result<(), TypeError> {
+pub fn lower(program: &mut Program, sources: &SourceMap) -> Result<(), TypeError> {
     let items = std::mem::take(&mut program.items);
     // Collect non-kernel top-level function names and local type definitions
     // that shadow `std.kernel.{Kernel, Input, Output, Accum}` per file so lowering
@@ -110,19 +107,19 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
                 }
             }
             ItemKind::Struct(s)
-                if !is_std_kernel_file(file)
+                if !is_std_kernel_file(sources, file)
                     && matches!(s.name.name.as_str(), "Kernel" | "Input" | "Output" | "Accum") =>
             {
                 local_view_shadows.insert((file, s.name.name.clone()), s.name.span);
             }
             ItemKind::Enum(e)
-                if !is_std_kernel_file(file)
+                if !is_std_kernel_file(sources, file)
                     && matches!(e.name.name.as_str(), "Kernel" | "Input" | "Output" | "Accum") =>
             {
                 local_view_shadows.insert((file, e.name.name.clone()), e.name.span);
             }
             ItemKind::TypeAlias(a)
-                if !is_std_kernel_file(file)
+                if !is_std_kernel_file(sources, file)
                     && matches!(a.name.name.as_str(), "Kernel" | "Input" | "Output" | "Accum") =>
             {
                 local_view_shadows.insert((file, a.name.name.clone()), a.name.span);
@@ -205,8 +202,8 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
             }
         }
         generated_try_names.insert((file, try_name), name.name.clone());
-        let spec = validate_kernel(func, item.visibility, item.attributes, item.span)?;
-        emit_kernel(spec, &mut out);
+        let spec = validate_kernel(sources, func, item.visibility, item.attributes, item.span)?;
+        emit_kernel(sources, spec, &mut out);
     }
     program.items = out;
     Ok(())
@@ -219,8 +216,8 @@ fn err(span: Span, message: impl Into<String>) -> TypeError {
 /// Fresh synthetic span with unique `(start, end)` and `file = 0` so stage0's
 /// span-keyed resolution tables never collide across generated expressions or
 /// const-generic specializations.
-fn syn_span(base: Span) -> Span {
-    let id = SYNTHETIC_SPAN_SEQ.fetch_add(2, Ordering::Relaxed);
+fn syn_span(sources: &SourceMap, base: Span) -> Span {
+    let id = sources.expansions().next_synthetic_offset();
     Span {
         start: id,
         end: id + 1,
@@ -234,6 +231,7 @@ fn syn_span(base: Span) -> Span {
 }
 
 fn validate_kernel(
+    sources: &SourceMap,
     mut func: FunctionItem,
     visibility: Visibility,
     mut attrs: Vec<Attribute>,
@@ -397,7 +395,7 @@ fn validate_kernel(
         outputs: &output_set,
         accums: &accum_names,
     };
-    rewrite_index_sugar(&mut func.body, views, false)?;
+    rewrite_index_sugar(sources, &mut func.body, views, false)?;
 
     // Validate invocation-owned writes and raw-access restrictions, and collect
     // which outputs are read or escaped anywhere in the body.
@@ -429,7 +427,7 @@ fn validate_kernel(
     // A helper can still change the body's `k` or a view's shape through a
     // borrow that only type checking sees, so outputs and accumulators
     // are reached through copies that the body cannot name.
-    rewrite_index_sugar(&mut func.body, views, true)?;
+    rewrite_index_sugar(sources, &mut func.body, views, true)?;
     let outputs = params
         .iter()
         .filter(|p| {
@@ -438,7 +436,15 @@ fn validate_kernel(
         .map(|p| (&p.name.name, &p.orig_type));
     let copies: Vec<Statement> = std::iter::once((&grid_param.name, &first_type))
         .chain(outputs)
-        .map(|(name, ty)| let_stmt(&owned_name(name), ty.clone(), Some(id_expr(name, span)), span))
+        .map(|(name, ty)| {
+            let_stmt(
+                sources,
+                &owned_name(name),
+                ty.clone(),
+                Some(id_expr(sources, name, span)),
+                span,
+            )
+        })
         .collect();
     if copies.len() > 1 {
         func.body.statements.splice(0..0, copies);
@@ -544,6 +550,7 @@ const ACCUM_UPDATES: [&str; 3] = ["add", "min", "max"];
 /// stands for. Runs before `BodyCheck`, so ownership checks and the
 /// full-overwrite proof see one form only.
 struct IndexSugar<'a> {
+    sources: &'a SourceMap,
     views: Views<'a>,
     /// Local bindings in scope, innermost last. An index on a shadowed view
     /// name stays as written.
@@ -657,12 +664,12 @@ impl IndexSugar<'_> {
                 // `BodyCheck` only accepts `k` here, so repeating the index
                 // cannot repeat a side effect.
                 let read = accessor_call(
-                    respan_identifier(view.clone()),
+                    respan_identifier(self.sources, view.clone()),
                     "get",
-                    vec![respan_identifier(index.clone())],
+                    vec![respan_identifier(self.sources, index.clone())],
                     left_span,
                 );
-                let operator_span = gap_span(left_span, right.span, span);
+                let operator_span = gap_span(self.sources, left_span, right.span, span);
                 self::expr(
                     ExpressionKind::Binary {
                         left: Box::new(read),
@@ -702,7 +709,7 @@ impl VisitMut for IndexSugar<'_> {
                 }
                 let (view, mut index) = (take_expr(object), take_expr(index));
                 if self.is_input_at_invocation(&view, &index) {
-                    index = field_access(index, "position", span);
+                    index = field_access(self.sources, index, "position", span);
                 }
                 *expr = accessor_call(view, "get", vec![index], span);
             }
@@ -773,11 +780,12 @@ impl VisitMut for IndexSugar<'_> {
 /// Rewrites `[]` on views into `get`/`set` calls, or with `owned_writes`
 /// redirects output accesses through their private copies.
 fn rewrite_index_sugar(
+    sources: &SourceMap,
     body: &mut Block,
     views: Views,
     owned_writes: bool,
 ) -> Result<(), TypeError> {
-    let mut sugar = IndexSugar { views, locals: Vec::new(), owned_writes, error: None };
+    let mut sugar = IndexSugar { sources, views, locals: Vec::new(), owned_writes, error: None };
     sugar.block(body);
     sugar.error.map_or(Ok(()), Err)
 }
@@ -806,9 +814,9 @@ fn accessor_call(
 
 /// Gives a duplicated identifier its own span, because later passes key
 /// resolution results by span.
-fn respan_identifier(mut e: Expression) -> Expression {
+fn respan_identifier(sources: &SourceMap, mut e: Expression) -> Expression {
     if let ExpressionKind::Identifier(id) = e.kind.as_mut() {
-        e.span = syn_span(e.span);
+        e.span = syn_span(sources, e.span);
         id.span = e.span;
     }
     e
@@ -816,9 +824,9 @@ fn respan_identifier(mut e: Expression) -> Expression {
 
 /// The source between two operands, which holds only the operator. No other
 /// expression has this span, and diagnostics still point at the right file.
-fn gap_span(left: Span, right: Span, whole: Span) -> Span {
+fn gap_span(sources: &SourceMap, left: Span, right: Span, whole: Span) -> Span {
     if left.file != right.file || left.expansion != right.expansion || left.end >= right.start {
-        return syn_span(whole);
+        return syn_span(sources, whole);
     }
     Span {
         start: left.end,
@@ -1292,14 +1300,20 @@ impl<'e> Visit<'e> for MayReturn {
     }
 }
 
-fn generic_arg_types(generics: &Option<Generics>, base: Span) -> Option<Vec<Type>> {
+fn generic_arg_types(
+    sources: &SourceMap,
+    generics: &Option<Generics>,
+    base: Span,
+) -> Option<Vec<Type>> {
     let g = generics.as_ref()?;
     let args: Vec<Type> = g
         .params
         .iter()
         .filter_map(|p| match p {
-            GenericParam::Type(t) => Some(named_type(&t.name.name, None, syn_span(base))),
-            GenericParam::Const { name, .. } => Some(named_type(&name.name, None, syn_span(base))),
+            GenericParam::Type(t) => Some(named_type(&t.name.name, None, syn_span(sources, base))),
+            GenericParam::Const { name, .. } => {
+                Some(named_type(&name.name, None, syn_span(sources, base)))
+            }
             GenericParam::Lifetime(_) => None,
         })
         .collect();
@@ -1314,18 +1328,18 @@ fn expr(kind: ExpressionKind, span: Span) -> Expression {
     Expression { kind: Box::new(kind), span, ty: TypeSlot::default(), methods: Default::default() }
 }
 
-fn id_expr(name: &str, base: Span) -> Expression {
-    let s = syn_span(base);
+fn id_expr(sources: &SourceMap, name: &str, base: Span) -> Expression {
+    let s = syn_span(sources, base);
     expr(ExpressionKind::Identifier(ident(name, s)), s)
 }
 
-fn int_expr(val: i128, base: Span) -> Expression {
-    let s = syn_span(base);
+fn int_expr(sources: &SourceMap, val: i128, base: Span) -> Expression {
+    let s = syn_span(sources, base);
     expr(ExpressionKind::Literal(Literal::Integer(val)), s)
 }
 
-fn bool_expr(val: bool, base: Span) -> Expression {
-    let s = syn_span(base);
+fn bool_expr(sources: &SourceMap, val: bool, base: Span) -> Expression {
+    let s = syn_span(sources, base);
     expr(ExpressionKind::Literal(Literal::Bool(val)), s)
 }
 
@@ -1374,12 +1388,13 @@ fn array_type(elem: Type, size: i64, span: Span) -> Type {
 }
 
 fn method_call(
+    sources: &SourceMap,
     receiver: Expression,
     method: &str,
     arguments: Vec<Expression>,
     base: Span,
 ) -> Expression {
-    let s = syn_span(base);
+    let s = syn_span(sources, base);
     expr(
         ExpressionKind::MethodCall {
             receiver: Box::new(receiver),
@@ -1390,18 +1405,28 @@ fn method_call(
     )
 }
 
-fn field_access(object: Expression, field: &str, base: Span) -> Expression {
-    let s = syn_span(base);
+fn field_access(sources: &SourceMap, object: Expression, field: &str, base: Span) -> Expression {
+    let s = syn_span(sources, base);
     expr(ExpressionKind::FieldAccess { object: Box::new(object), field: ident(field, s) }, s)
 }
 
-fn index_expr(object: Expression, index: Expression, base: Span) -> Expression {
-    let s = syn_span(base);
+fn index_expr(
+    sources: &SourceMap,
+    object: Expression,
+    index: Expression,
+    base: Span,
+) -> Expression {
+    let s = syn_span(sources, base);
     expr(ExpressionKind::Index { object: Box::new(object), index: Box::new(index) }, s)
 }
 
-fn cast_expr(expression: Expression, target_type: Type, base: Span) -> Expression {
-    let s = syn_span(base);
+fn cast_expr(
+    sources: &SourceMap,
+    expression: Expression,
+    target_type: Type,
+    base: Span,
+) -> Expression {
+    let s = syn_span(sources, base);
     expr(
         ExpressionKind::Cast {
             expression: Box::new(expression),
@@ -1411,23 +1436,35 @@ fn cast_expr(expression: Expression, target_type: Type, base: Span) -> Expressio
     )
 }
 
-fn addr_of(expression: Expression, base: Span) -> Expression {
-    let s = syn_span(base);
+fn addr_of(sources: &SourceMap, expression: Expression, base: Span) -> Expression {
+    let s = syn_span(sources, base);
     expr(ExpressionKind::Reference { is_mutable: false, expression: Box::new(expression) }, s)
 }
 
-fn binary(left: Expression, operator: BinaryOperator, right: Expression, base: Span) -> Expression {
+fn binary(
+    sources: &SourceMap,
+    left: Expression,
+    operator: BinaryOperator,
+    right: Expression,
+    base: Span,
+) -> Expression {
     let kind = ExpressionKind::Binary { left: Box::new(left), operator, right: Box::new(right) };
-    expr(kind, syn_span(base))
+    expr(kind, syn_span(sources, base))
 }
 
-fn assign_stmt(left: Expression, right: Expression, base: Span) -> Statement {
-    let value = binary(left, BinaryOperator::Assign, right, base);
+fn assign_stmt(sources: &SourceMap, left: Expression, right: Expression, base: Span) -> Statement {
+    let value = binary(sources, left, BinaryOperator::Assign, right, base);
     Statement { span: value.span, kind: StatementKind::Expression(value) }
 }
 
-fn let_binding(name: &str, ty: Type, initializer: Option<Expression>, base: Span) -> LetStatement {
-    let s = syn_span(base);
+fn let_binding(
+    sources: &SourceMap,
+    name: &str,
+    ty: Type,
+    initializer: Option<Expression>,
+    base: Span,
+) -> LetStatement {
+    let s = syn_span(sources, base);
     LetStatement {
         pattern: Pattern { kind: PatternKind::Identifier(ident(name, s)), span: s },
         type_annotation: Some(ty),
@@ -1438,147 +1475,184 @@ fn let_binding(name: &str, ty: Type, initializer: Option<Expression>, base: Span
     }
 }
 
-fn let_stmt(name: &str, ty: Type, initializer: Option<Expression>, base: Span) -> Statement {
-    let binding = let_binding(name, ty, initializer, base);
+fn let_stmt(
+    sources: &SourceMap,
+    name: &str,
+    ty: Type,
+    initializer: Option<Expression>,
+    base: Span,
+) -> Statement {
+    let binding = let_binding(sources, name, ty, initializer, base);
     Statement { span: binding.pattern.span, kind: StatementKind::Let(binding) }
 }
 
-fn return_stmt(value: Expression, base: Span) -> Statement {
-    let s = syn_span(base);
+fn return_stmt(sources: &SourceMap, value: Expression, base: Span) -> Statement {
+    let s = syn_span(sources, base);
     Statement { kind: StatementKind::Return(Some(value)), span: s }
 }
 
 fn fn_call(
+    sources: &SourceMap,
     name: &str,
     generic_args: Option<Vec<Type>>,
     arguments: Vec<Expression>,
     base: Span,
 ) -> Expression {
-    let s = syn_span(base);
+    let s = syn_span(sources, base);
     let callee = match generic_args {
         Some(args) => expr(
-            ExpressionKind::TypeName(named_type(name, Some(args), syn_span(base))),
-            syn_span(base),
+            ExpressionKind::TypeName(named_type(name, Some(args), syn_span(sources, base))),
+            syn_span(sources, base),
         ),
-        None => id_expr(name, base),
+        None => id_expr(sources, name, base),
     };
     expr(ExpressionKind::Call { function: Box::new(callee), arguments }, s)
 }
 
-fn block(statements: Vec<Statement>, base: Span) -> Block {
-    Block { statements, span: syn_span(base) }
+fn block(sources: &SourceMap, statements: Vec<Statement>, base: Span) -> Block {
+    Block { statements, span: syn_span(sources, base) }
 }
 
-fn expr_stmt(e: Expression, base: Span) -> Statement {
-    Statement { kind: StatementKind::Expression(e), span: syn_span(base) }
+fn expr_stmt(sources: &SourceMap, e: Expression, base: Span) -> Statement {
+    Statement { kind: StatementKind::Expression(e), span: syn_span(sources, base) }
 }
 
-fn if_stmt(condition: Expression, then: Vec<Statement>, base: Span) -> Statement {
+fn if_stmt(
+    sources: &SourceMap,
+    condition: Expression,
+    then: Vec<Statement>,
+    base: Span,
+) -> Statement {
     let kind = ExpressionKind::If {
         condition: Box::new(condition),
-        then_branch: block(then, base),
+        then_branch: block(sources, then, base),
         else_branch: None,
     };
-    expr_stmt(expr(kind, syn_span(base)), base)
+    expr_stmt(sources, expr(kind, syn_span(sources, base)), base)
 }
 
-fn param(name: &Identifier, param_type: Type, base: Span) -> Parameter {
+fn param(sources: &SourceMap, name: &Identifier, param_type: Type, base: Span) -> Parameter {
     Parameter {
         name: name.clone(),
         param_type,
         is_mutable: true,
         is_variadic: false,
-        span: syn_span(base),
+        span: syn_span(sources, base),
     }
 }
 
-fn result_type(ok: Type, base: Span) -> Type {
-    let error = named_type("KernelError", None, syn_span(base));
-    named_type("Result", Some(vec![ok, error]), syn_span(base))
+fn result_type(sources: &SourceMap, ok: Type, base: Span) -> Type {
+    let error = named_type("KernelError", None, syn_span(sources, base));
+    named_type("Result", Some(vec![ok, error]), syn_span(sources, base))
 }
 
-fn tensor_type(elem: &Type, rank: &Type, base: Span) -> Type {
-    named_type("Tensor", Some(vec![elem.clone(), rank.clone()]), syn_span(base))
+fn tensor_type(sources: &SourceMap, elem: &Type, rank: &Type, base: Span) -> Type {
+    named_type("Tensor", Some(vec![elem.clone(), rank.clone()]), syn_span(sources, base))
 }
 
 /// `result_ty.<variant>(value)`
-fn result_value(result_ty: Type, variant: &str, value: Expression, base: Span) -> Expression {
-    let ty = expr(ExpressionKind::TypeName(result_ty), syn_span(base));
-    method_call(ty, variant, vec![value], base)
+fn result_value(
+    sources: &SourceMap,
+    result_ty: Type,
+    variant: &str,
+    value: Expression,
+    base: Span,
+) -> Expression {
+    let ty = expr(ExpressionKind::TypeName(result_ty), syn_span(sources, base));
+    method_call(sources, ty, variant, vec![value], base)
 }
 
 /// Returns `KernelError.ShapeMismatch` when tensors `a` and `b` differ in shape.
-fn shape_check(a: &str, b: &str, rank: &Type, result_ty: Type, base: Span) -> Statement {
+fn shape_check(
+    sources: &SourceMap,
+    a: &str,
+    b: &str,
+    rank: &Type,
+    result_ty: Type,
+    base: Span,
+) -> Statement {
     let equal = fn_call(
+        sources,
         "kernel_shapes_equal",
         Some(vec![rank.clone()]),
         vec![
-            method_call(id_expr(a, base), "shape", vec![], base),
-            method_call(id_expr(b, base), "shape", vec![], base),
+            method_call(sources, id_expr(sources, a, base), "shape", vec![], base),
+            method_call(sources, id_expr(sources, b, base), "shape", vec![], base),
         ],
         base,
     );
     let differ = ExpressionKind::Unary { operator: UnaryOperator::Not, operand: Box::new(equal) };
-    let mismatch = field_access(id_expr("KernelError", base), "ShapeMismatch", base);
-    let fail = return_stmt(result_value(result_ty, "Err", mismatch, base), base);
-    if_stmt(expr(differ, syn_span(base)), vec![fail], base)
+    let mismatch =
+        field_access(sources, id_expr(sources, "KernelError", base), "ShapeMismatch", base);
+    let fail = return_stmt(sources, result_value(sources, result_ty, "Err", mismatch, base), base);
+    if_stmt(sources, expr(differ, syn_span(sources, base)), vec![fail], base)
 }
 
 /// Emits the items of one kernel. `<name>` reports a failed launch and aborts;
 /// `try_<name>` returns the error.
-fn emit_kernel(mut spec: KernelSpec, out: &mut Vec<Item>) {
+fn emit_kernel(sources: &SourceMap, mut spec: KernelSpec, out: &mut Vec<Item>) {
     let try_name = ident(format!("try_{}", spec.name.name), spec.name.span);
     let Some(elem) = spec.returns.take() else {
-        out.push(emit_loud_wrapper(&spec, &try_name, None));
+        out.push(emit_loud_wrapper(sources, &spec, &try_name, None));
         let span = source_span(spec.span);
-        out.extend(emit_kernel_items(spec, try_name, span));
+        out.extend(emit_kernel_items(sources, spec, try_name, span));
         return;
     };
-    out.push(emit_loud_wrapper(&spec, &try_name, Some(&elem)));
+    out.push(emit_loud_wrapper(sources, &spec, &try_name, Some(&elem)));
     let run_name = ident(format!("__kernel_run_{}", spec.name.name), spec.name.span);
-    out.push(emit_value_dispatcher(&spec, try_name, &run_name, &elem));
-    out.push(lower_returned_element(&mut spec, elem));
-    let span = syn_span(spec.span);
-    out.extend(emit_kernel_items(spec, run_name, span));
+    out.push(emit_value_dispatcher(sources, &spec, try_name, &run_name, &elem));
+    out.push(lower_returned_element(sources, &mut spec, elem));
+    let span = syn_span(sources, spec.span);
+    out.extend(emit_kernel_items(sources, spec, run_name, span));
 }
 
 /// Turns a kernel that returns its element into one that writes it to an added
 /// `Output`, and returns the function that keeps the original body.
-fn lower_returned_element(spec: &mut KernelSpec, elem: Type) -> Item {
+fn lower_returned_element(sources: &SourceMap, spec: &mut KernelSpec, elem: Type) -> Item {
     let base = spec.span;
     let value_name = format!("__kernel_value_{}", spec.name.name);
-    let kernel_ty = named_type("Kernel", Some(vec![spec.rank.clone()]), syn_span(base));
-    let mut parameters = vec![param(&spec.grid_param, kernel_ty, base)];
-    let mut arguments = vec![id_expr(&spec.grid_param.name, base)];
+    let kernel_ty = named_type("Kernel", Some(vec![spec.rank.clone()]), syn_span(sources, base));
+    let mut parameters = vec![param(sources, &spec.grid_param, kernel_ty, base)];
+    let mut arguments = vec![id_expr(sources, &spec.grid_param.name, base)];
     for p in &spec.params {
-        parameters.push(param(&p.name, p.orig_type.clone(), base));
-        arguments.push(id_expr(&p.name.name, base));
+        parameters.push(param(sources, &p.name, p.orig_type.clone(), base));
+        arguments.push(id_expr(sources, &p.name.name, base));
     }
-    let value = fn_call(&value_name, generic_arg_types(&spec.generics, base), arguments, base);
-    let store = method_call(
-        id_expr(RESULT_NAME, base),
-        "set",
-        vec![id_expr(&spec.grid_param.name, base), value],
+    let value = fn_call(
+        sources,
+        &value_name,
+        generic_arg_types(sources, &spec.generics, base),
+        arguments,
         base,
     );
-    let body = std::mem::replace(&mut spec.body, block(vec![expr_stmt(store, base)], base));
+    let store = method_call(
+        sources,
+        id_expr(sources, RESULT_NAME, base),
+        "set",
+        vec![id_expr(sources, &spec.grid_param.name, base), value],
+        base,
+    );
+    let body = std::mem::replace(
+        &mut spec.body,
+        block(sources, vec![expr_stmt(sources, store, base)], base),
+    );
     let view = vec![elem.clone(), spec.rank.clone()];
     spec.params.push(KernelParam {
-        name: ident(RESULT_NAME, syn_span(base)),
-        orig_type: named_type("Output", Some(view), syn_span(base)),
+        name: ident(RESULT_NAME, syn_span(sources, base)),
+        orig_type: named_type("Output", Some(view), syn_span(sources, base)),
         kind: KernelParamKind::Output {
             elem: elem.clone(),
             rank: spec.rank.clone(),
             full_overwrite: true,
         },
-        span: syn_span(base),
+        span: syn_span(sources, base),
     });
     spec.function(
         ident(value_name, spec.name.span),
         parameters,
         elem,
         body,
-        syn_span(base),
+        syn_span(sources, base),
         inlined(&spec.attributes),
     )
 }
@@ -1625,25 +1699,26 @@ impl KernelSpec {
 }
 
 /// Host parameters of a dispatcher and the arguments that forward them.
-fn dispatch_params(spec: &KernelSpec) -> (Vec<Parameter>, Vec<Expression>) {
+fn dispatch_params(sources: &SourceMap, spec: &KernelSpec) -> (Vec<Parameter>, Vec<Expression>) {
     let base = spec.span;
-    let device = ident(DEVICE_NAME, syn_span(base));
-    let device_ty = named_type("Device", None, syn_span(base));
-    let mut parameters = vec![param(&device, ref_type(device_ty, false, syn_span(base)), base)];
-    let mut arguments = vec![id_expr(DEVICE_NAME, base)];
+    let device = ident(DEVICE_NAME, syn_span(sources, base));
+    let device_ty = named_type("Device", None, syn_span(sources, base));
+    let mut parameters =
+        vec![param(sources, &device, ref_type(device_ty, false, syn_span(sources, base)), base)];
+    let mut arguments = vec![id_expr(sources, DEVICE_NAME, base)];
     for p in &spec.params {
         let ty = match &p.kind {
             KernelParamKind::Input { elem, rank } => {
-                ref_type(tensor_type(elem, rank, base), false, syn_span(base))
+                ref_type(tensor_type(sources, elem, rank, base), false, syn_span(sources, base))
             }
             KernelParamKind::Output { elem, rank, .. }
             | KernelParamKind::Accum { elem, rank, .. } => {
-                ref_type(tensor_type(elem, rank, base), true, syn_span(base))
+                ref_type(tensor_type(sources, elem, rank, base), true, syn_span(sources, base))
             }
             KernelParamKind::Uniform { ty } => ty.clone(),
         };
-        parameters.push(param(&p.name, ty, base));
-        arguments.push(id_expr(&p.name.name, base));
+        parameters.push(param(sources, &p.name, ty, base));
+        arguments.push(id_expr(sources, &p.name.name, base));
     }
     (parameters, arguments)
 }
@@ -1664,46 +1739,58 @@ fn grid_inputs(spec: &KernelSpec) -> Vec<&str> {
 /// `try_<name>` of a kernel that returns its element: allocates the result over
 /// the shape shared by every input of the grid's rank, then runs the kernel.
 fn emit_value_dispatcher(
+    sources: &SourceMap,
     spec: &KernelSpec,
     name: Identifier,
     run_name: &Identifier,
     elem: &Type,
 ) -> Item {
     let base = spec.span;
-    let tensor_ty = || tensor_type(elem, &spec.rank, base);
-    let result_ty = || result_type(tensor_ty(), base);
+    let tensor_ty = || tensor_type(sources, elem, &spec.rank, base);
+    let result_ty = || result_type(sources, tensor_ty(), base);
     let grid_inputs = grid_inputs(spec);
     let first = grid_inputs[0];
     let mut stmts: Vec<Statement> = grid_inputs[1..]
         .iter()
-        .map(|other| shape_check(first, other, &spec.rank, result_ty(), base))
+        .map(|other| shape_check(sources, first, other, &spec.rank, result_ty(), base))
         .collect();
 
-    let shape = method_call(id_expr(first, base), "shape", vec![], base);
+    let shape = method_call(sources, id_expr(sources, first, base), "shape", vec![], base);
     let new_tensor = method_call(
-        expr(ExpressionKind::TypeName(tensor_ty()), syn_span(base)),
+        sources,
+        expr(ExpressionKind::TypeName(tensor_ty()), syn_span(sources, base)),
         "new",
         vec![shape],
         base,
     );
-    stmts.push(let_stmt(RESULT_NAME, tensor_ty(), Some(new_tensor), base));
+    stmts.push(let_stmt(sources, RESULT_NAME, tensor_ty(), Some(new_tensor), base));
 
-    let (parameters, mut arguments) = dispatch_params(spec);
+    let (parameters, mut arguments) = dispatch_params(sources, spec);
     let out_ref = ExpressionKind::Reference {
         is_mutable: true,
-        expression: Box::new(id_expr(RESULT_NAME, base)),
+        expression: Box::new(id_expr(sources, RESULT_NAME, base)),
     };
-    arguments.push(expr(out_ref, syn_span(base)));
-    let run = fn_call(&run_name.name, generic_arg_types(&spec.generics, base), arguments, base);
-    let run_ty = result_type(prim_type(PrimitiveType::I64, syn_span(base)), base);
-    stmts.push(let_stmt(LAUNCH_NAME, run_ty, Some(run), base));
-    let launch = |method| method_call(id_expr(LAUNCH_NAME, base), method, vec![], base);
-    let error = result_value(result_ty(), "Err", launch("unwrap_err"), base);
-    stmts.push(if_stmt(launch("is_err"), vec![return_stmt(error, base)], base));
-    let moved = expr(ExpressionKind::Move(Box::new(id_expr(RESULT_NAME, base))), syn_span(base));
-    stmts.push(return_stmt(result_value(result_ty(), "Ok", moved, base), base));
+    arguments.push(expr(out_ref, syn_span(sources, base)));
+    let run = fn_call(
+        sources,
+        &run_name.name,
+        generic_arg_types(sources, &spec.generics, base),
+        arguments,
+        base,
+    );
+    let run_ty = result_type(sources, prim_type(PrimitiveType::I64, syn_span(sources, base)), base);
+    stmts.push(let_stmt(sources, LAUNCH_NAME, run_ty, Some(run), base));
+    let launch =
+        |method| method_call(sources, id_expr(sources, LAUNCH_NAME, base), method, vec![], base);
+    let error = result_value(sources, result_ty(), "Err", launch("unwrap_err"), base);
+    stmts.push(if_stmt(sources, launch("is_err"), vec![return_stmt(sources, error, base)], base));
+    let moved = expr(
+        ExpressionKind::Move(Box::new(id_expr(sources, RESULT_NAME, base))),
+        syn_span(sources, base),
+    );
+    stmts.push(return_stmt(sources, result_value(sources, result_ty(), "Ok", moved, base), base));
 
-    let body = block(stmts, base);
+    let body = block(sources, stmts, base);
     spec.function(name, parameters, result_ty(), body, source_span(base), spec.attributes.clone())
 }
 
@@ -1717,20 +1804,35 @@ fn source_span(base: Span) -> Span {
 
 /// `<name>`: calls `try_<name>`, and on failure prints the kernel, the error and
 /// each tensor's shape before aborting.
-fn emit_loud_wrapper(spec: &KernelSpec, try_name: &Identifier, elem: Option<&Type>) -> Item {
+fn emit_loud_wrapper(
+    sources: &SourceMap,
+    spec: &KernelSpec,
+    try_name: &Identifier,
+    elem: Option<&Type>,
+) -> Item {
     let base = spec.span;
     let ok_ty = match elem {
-        Some(elem) => tensor_type(elem, &spec.rank, base),
-        None => prim_type(PrimitiveType::I64, syn_span(base)),
+        Some(elem) => tensor_type(sources, elem, &spec.rank, base),
+        None => prim_type(PrimitiveType::I64, syn_span(sources, base)),
     };
-    let (parameters, arguments) = dispatch_params(spec);
-    let call = fn_call(&try_name.name, generic_arg_types(&spec.generics, base), arguments, base);
-    let launch = |method| method_call(id_expr(LAUNCH_NAME, base), method, vec![], base);
-    let text =
-        |s: &str| expr(ExpressionKind::Literal(Literal::String(s.to_string())), syn_span(base));
+    let (parameters, arguments) = dispatch_params(sources, spec);
+    let call = fn_call(
+        sources,
+        &try_name.name,
+        generic_arg_types(sources, &spec.generics, base),
+        arguments,
+        base,
+    );
+    let launch =
+        |method| method_call(sources, id_expr(sources, LAUNCH_NAME, base), method, vec![], base);
+    let text = |s: &str| {
+        expr(ExpressionKind::Literal(Literal::String(s.to_string())), syn_span(sources, base))
+    };
 
     let mut report = vec![expr_stmt(
+        sources,
         fn_call(
+            sources,
             "kernel_report_failure",
             None,
             vec![text(&spec.name.name), launch("unwrap_err")],
@@ -1746,63 +1848,68 @@ fn emit_loud_wrapper(spec: &KernelSpec, try_name: &Identifier, elem: Option<&Typ
             KernelParamKind::Uniform { .. } => continue,
         };
         let describe = method_call(
-            id_expr(&p.name.name, base),
+            sources,
+            id_expr(sources, &p.name.name, base),
             "kernel_report_shape",
             vec![text(role), text(&p.name.name)],
             base,
         );
-        report.push(expr_stmt(describe, base));
+        report.push(expr_stmt(sources, describe, base));
     }
-    report.push(expr_stmt(fn_call("abort", None, vec![], base), base));
+    report.push(expr_stmt(sources, fn_call(sources, "abort", None, vec![], base), base));
 
     let mut stmts = vec![
-        let_stmt(LAUNCH_NAME, result_type(ok_ty.clone(), base), Some(call), base),
-        if_stmt(launch("is_err"), report, base),
+        let_stmt(sources, LAUNCH_NAME, result_type(sources, ok_ty.clone(), base), Some(call), base),
+        if_stmt(sources, launch("is_err"), report, base),
     ];
     if elem.is_some() {
-        stmts.push(return_stmt(launch("unwrap"), base));
+        stmts.push(return_stmt(sources, launch("unwrap"), base));
     }
     let return_type = match elem {
         Some(_) => ok_ty,
-        None => prim_type(PrimitiveType::Void, syn_span(base)),
+        None => prim_type(PrimitiveType::Void, syn_span(sources, base)),
     };
-    let body = block(stmts, base);
+    let body = block(sources, stmts, base);
     spec.function(spec.name.clone(), parameters, return_type, body, base, spec.attributes.clone())
 }
 
 /// Emits the body helper, argument struct, device entry, and the dispatcher
 /// `Result<i64, KernelError> <dispatcher>(&Device, ...)`.
 fn emit_kernel_items(
+    sources: &SourceMap,
     mut spec: KernelSpec,
     dispatcher: Identifier,
     dispatcher_span: Span,
 ) -> Vec<Item> {
     let base = spec.span;
-    let (disp_params, _) = dispatch_params(&spec);
+    let (disp_params, _) = dispatch_params(sources, &spec);
     let body_name = format!("__kernel_body_{}", spec.name.name);
     let args_name = format!("__kernel_args_{}", spec.name.name);
     let entry_name = format!("__kernel_entry_{}", spec.name.name);
 
-    let g_args = generic_arg_types(&spec.generics, base);
-    let kernel_ty = || named_type("Kernel", Some(vec![spec.rank.clone()]), syn_span(base));
-    let args_ty = || named_type(&args_name, g_args.clone(), syn_span(base));
-    let result_i64_ty = || result_type(prim_type(PrimitiveType::I64, syn_span(base)), base);
-    let void_ptr_ty = || ptr_type(prim_type(PrimitiveType::Void, syn_span(base)), syn_span(base));
-    let void_ptr_ptr_ty = || ptr_type(void_ptr_ty(), syn_span(base));
+    let g_args = generic_arg_types(sources, &spec.generics, base);
+    let kernel_ty = || named_type("Kernel", Some(vec![spec.rank.clone()]), syn_span(sources, base));
+    let args_ty = || named_type(&args_name, g_args.clone(), syn_span(sources, base));
+    let result_i64_ty =
+        || result_type(sources, prim_type(PrimitiveType::I64, syn_span(sources, base)), base);
+    let void_ptr_ty = || {
+        ptr_type(prim_type(PrimitiveType::Void, syn_span(sources, base)), syn_span(sources, base))
+    };
+    let void_ptr_ptr_ty = || ptr_type(void_ptr_ty(), syn_span(sources, base));
 
-    let kernel_body = std::mem::replace(&mut spec.body, block(Vec::new(), base));
+    let kernel_body = std::mem::replace(&mut spec.body, block(sources, Vec::new(), base));
     // 1. Original kernel body helper: `__kernel_body_<name>`.
-    let mut body_params = vec![param(&spec.grid_param, kernel_ty(), base)];
+    let mut body_params = vec![param(sources, &spec.grid_param, kernel_ty(), base)];
     for p in &spec.params {
-        let parameter = param(&p.name, p.orig_type.clone(), base);
+        let parameter = param(sources, &p.name, p.orig_type.clone(), base);
         body_params.push(Parameter { span: p.span, ..parameter });
     }
     let body_item = spec.function(
         ident(&body_name, spec.name.span),
         body_params,
-        prim_type(PrimitiveType::Void, syn_span(base)),
+        prim_type(PrimitiveType::Void, syn_span(sources, base)),
         kernel_body,
-        syn_span(base),
+        syn_span(sources, base),
         inlined(&spec.attributes),
     );
 
@@ -1819,23 +1926,23 @@ fn emit_kernel_items(
     // Fields use `__agk_in_`, `__agk_out_`, `__agk_acc_`, and `__agk_u_` names so user
     // parameters can never collide and typeck knows each parameter's exact kind.
     let field = |name: String, field_type: Type, span: Span| Field {
-        name: ident(name, syn_span(base)),
+        name: ident(name, syn_span(sources, base)),
         field_type,
         visibility: Visibility::Public,
         tags: HashMap::default(),
         span,
     };
-    let mut fields = vec![field("__agk_grid".to_string(), kernel_ty(), syn_span(base))];
+    let mut fields = vec![field("__agk_grid".to_string(), kernel_ty(), syn_span(sources, base))];
     for (idx, p) in spec.params.iter().enumerate() {
         fields.push(field(param_field_name(idx, &p.kind), p.orig_type.clone(), p.span));
     }
     let args_item = Item {
         kind: ItemKind::Struct(StructItem {
-            name: ident(&args_name, syn_span(base)),
+            name: ident(&args_name, syn_span(sources, base)),
             generics: spec.generics.clone(),
             fields,
         }),
-        span: syn_span(base),
+        span: syn_span(sources, base),
         visibility: spec.visibility.clone(),
         attributes: Vec::new(),
     };
@@ -1843,34 +1950,36 @@ fn emit_kernel_items(
     // 3. Device entry wrapper: `void __kernel_entry_<name>(__kernel_args_<name> __agk_a, i64 __agk_i)`.
     let mut entry_call_args = Vec::with_capacity(spec.params.len() + 1);
     entry_call_args.push(method_call(
-        field_access(id_expr("__agk_a", base), "__agk_grid", base),
+        sources,
+        field_access(sources, id_expr(sources, "__agk_a", base), "__agk_grid", base),
         "at",
-        vec![id_expr("__agk_i", base)],
+        vec![id_expr(sources, "__agk_i", base)],
         base,
     ));
     for (idx, p) in spec.params.iter().enumerate() {
         let fname = param_field_name(idx, &p.kind);
-        let mut view = field_access(id_expr("__agk_a", base), &fname, base);
+        let mut view = field_access(sources, id_expr(sources, "__agk_a", base), &fname, base);
         if matches!(p.kind, KernelParamKind::Accum { .. }) {
-            view = method_call(view, "device_lane", vec![], base);
+            view = method_call(sources, view, "device_lane", vec![], base);
         }
         entry_call_args.push(view);
     }
-    let entry_call = fn_call(&body_name, g_args.clone(), entry_call_args, base);
+    let entry_call = fn_call(sources, &body_name, g_args.clone(), entry_call_args, base);
     let entry_params = vec![
-        param(&ident("__agk_a", syn_span(base)), args_ty(), base),
+        param(sources, &ident("__agk_a", syn_span(sources, base)), args_ty(), base),
         param(
-            &ident("__agk_i", syn_span(base)),
-            prim_type(PrimitiveType::I64, syn_span(base)),
+            sources,
+            &ident("__agk_i", syn_span(sources, base)),
+            prim_type(PrimitiveType::I64, syn_span(sources, base)),
             base,
         ),
     ];
     let entry_item = spec.function(
-        ident(&entry_name, syn_span(base)),
+        ident(&entry_name, syn_span(sources, base)),
         entry_params,
-        prim_type(PrimitiveType::Void, syn_span(base)),
-        block(vec![expr_stmt(entry_call, base)], base),
-        syn_span(base),
+        prim_type(PrimitiveType::Void, syn_span(sources, base)),
+        block(sources, vec![expr_stmt(sources, entry_call, base)], base),
+        syn_span(sources, base),
         Vec::new(),
     );
 
@@ -1899,103 +2008,147 @@ fn emit_kernel_items(
     for p in &spec.params {
         if matches!(p.kind, KernelParamKind::Uniform { .. }) {
             let check_call = fn_call(
+                sources,
                 "kernel_assert_copy",
                 None,
-                vec![addr_of(id_expr(&p.name.name, base), base)],
+                vec![addr_of(sources, id_expr(sources, &p.name.name, base), base)],
                 base,
             );
-            stmts.push(if_stmt(bool_expr(false, base), vec![expr_stmt(check_call, base)], base));
+            stmts.push(if_stmt(
+                sources,
+                bool_expr(sources, false, base),
+                vec![expr_stmt(sources, check_call, base)],
+                base,
+            ));
         }
     }
 
     // Shape-match checks across the grid's tensors BEFORE any empty-grid early
     // return.
     for other in &grid_tensors[1..] {
-        stmts.push(shape_check(grid_tensors[0], other, &spec.rank, result_i64_ty(), base));
+        stmts.push(shape_check(sources, grid_tensors[0], other, &spec.rank, result_i64_ty(), base));
     }
 
     // Kernel<D> __agk_grid = Kernel<D>.grid(<first grid tensor>.shape());
     let grid_init = method_call(
-        expr(ExpressionKind::TypeName(kernel_ty()), syn_span(base)),
+        sources,
+        expr(ExpressionKind::TypeName(kernel_ty()), syn_span(sources, base)),
         "grid",
-        vec![method_call(id_expr(grid_tensors[0], base), "shape", vec![], base)],
+        vec![method_call(sources, id_expr(sources, grid_tensors[0], base), "shape", vec![], base)],
         base,
     );
-    stmts.push(let_stmt("__agk_grid", kernel_ty(), Some(grid_init), base));
+    stmts.push(let_stmt(sources, "__agk_grid", kernel_ty(), Some(grid_init), base));
 
     // i64 __agk_count = __agk_grid.count();
-    let count_init = method_call(id_expr("__agk_grid", base), "count", vec![], base);
+    let count_init =
+        method_call(sources, id_expr(sources, "__agk_grid", base), "count", vec![], base);
     stmts.push(let_stmt(
+        sources,
         "__agk_count",
-        prim_type(PrimitiveType::I64, syn_span(base)),
+        prim_type(PrimitiveType::I64, syn_span(sources, base)),
         Some(count_init),
         base,
     ));
 
     // One entry of the buffer table that the launch and the aliasing check read.
-    let fill_slot =
-        |stmts: &mut Vec<Statement>, table: &str, index: usize, p: &KernelParam, slot| {
-            let (is_out, full_ov) = match &p.kind {
-                KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
-                KernelParamKind::Accum { .. } => (true, false),
-                _ => (false, false),
-            };
-            let buffer = method_call(id_expr(&p.name.name, base), "kernel_buf", vec![], base);
-            for (field, value) in [
-                ("buf", buffer),
-                ("slot", slot),
-                ("output", bool_expr(is_out, base)),
-                ("full_overwrite", bool_expr(full_ov, base)),
-            ] {
-                let entry = index_expr(id_expr(table, base), int_expr(index as i128, base), base);
-                stmts.push(assign_stmt(field_access(entry, field, base), value, base));
-            }
+    let fill_slot = |stmts: &mut Vec<Statement>,
+                     table: &str,
+                     index: usize,
+                     p: &KernelParam,
+                     slot| {
+        let (is_out, full_ov) = match &p.kind {
+            KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
+            KernelParamKind::Accum { .. } => (true, false),
+            _ => (false, false),
         };
+        let buffer =
+            method_call(sources, id_expr(sources, &p.name.name, base), "kernel_buf", vec![], base);
+        for (field, value) in [
+            ("buf", buffer),
+            ("slot", slot),
+            ("output", bool_expr(sources, is_out, base)),
+            ("full_overwrite", bool_expr(sources, full_ov, base)),
+        ] {
+            let entry = index_expr(
+                sources,
+                id_expr(sources, table, base),
+                int_expr(sources, index as i128, base),
+                base,
+            );
+            stmts.push(assign_stmt(
+                sources,
+                field_access(sources, entry, field, base),
+                value,
+                base,
+            ));
+        }
+    };
 
     // ---- CPU branch ----
     let mut cpu_stmts: Vec<Statement> = Vec::new();
     let buf_count = buffer_params.len() as i64;
     cpu_stmts.push(let_stmt(
+        sources,
         "__agk_cbufs",
-        array_type(named_type("KernelBuffer", None, syn_span(base)), buf_count, syn_span(base)),
+        array_type(
+            named_type("KernelBuffer", None, syn_span(sources, base)),
+            buf_count,
+            syn_span(sources, base),
+        ),
         None,
         base,
     ));
     for (buf_idx, (_, p)) in buffer_params.iter().enumerate() {
-        let slot = cast_expr(int_expr(0, base), void_ptr_ptr_ty(), base);
+        let slot = cast_expr(sources, int_expr(sources, 0, base), void_ptr_ptr_ty(), base);
         fill_slot(&mut cpu_stmts, "__agk_cbufs", buf_idx, p, slot);
     }
     // Preflight aliasing check before touching any host buffer.
     let alias_call = fn_call(
+        sources,
         "kernel_check_aliasing",
         None,
         vec![
-            addr_of(index_expr(id_expr("__agk_cbufs", base), int_expr(0, base), base), base),
-            int_expr(buf_count as i128, base),
+            addr_of(
+                sources,
+                index_expr(
+                    sources,
+                    id_expr(sources, "__agk_cbufs", base),
+                    int_expr(sources, 0, base),
+                    base,
+                ),
+                base,
+            ),
+            int_expr(sources, buf_count as i128, base),
         ],
         base,
     );
-    cpu_stmts.push(let_stmt("__agk_alias", result_i64_ty(), Some(alias_call), base));
-    let alias_failed = method_call(id_expr("__agk_alias", base), "is_err", vec![], base);
-    let alias_return = return_stmt(id_expr("__agk_alias", base), base);
-    cpu_stmts.push(if_stmt(alias_failed, vec![alias_return], base));
+    cpu_stmts.push(let_stmt(sources, "__agk_alias", result_i64_ty(), Some(alias_call), base));
+    let alias_failed =
+        method_call(sources, id_expr(sources, "__agk_alias", base), "is_err", vec![], base);
+    let alias_return = return_stmt(sources, id_expr(sources, "__agk_alias", base), base);
+    cpu_stmts.push(if_stmt(sources, alias_failed, vec![alias_return], base));
 
     let done = || {
-        let ty = expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base));
-        return_stmt(method_call(ty, "Ok", vec![id_expr("__agk_count", base)], base), base)
+        let ty = expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(sources, base));
+        return_stmt(
+            sources,
+            method_call(sources, ty, "Ok", vec![id_expr(sources, "__agk_count", base)], base),
+            base,
+        )
     };
     // Empty grid succeeds after shape + aliasing validation.
-    let count = id_expr("__agk_count", base);
-    let empty = binary(count, BinaryOperator::Equal, int_expr(0, base), base);
-    cpu_stmts.push(if_stmt(empty, vec![done()], base));
+    let count = id_expr(sources, "__agk_count", base);
+    let empty = binary(sources, count, BinaryOperator::Equal, int_expr(sources, 0, base), base);
+    cpu_stmts.push(if_stmt(sources, empty, vec![done()], base));
 
     // Prepare CPU views in two passes so every fallible sync (inputs and
     // non-full-overwrite outputs) succeeds BEFORE any full-overwrite output
     // transitions to HostDirty and drops its DeviceDirty authority.
-    cpu_stmts.push(let_stmt("__agk_args", args_ty(), None, base));
+    cpu_stmts.push(let_stmt(sources, "__agk_args", args_ty(), None, base));
     cpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_args", base), "__agk_grid", base),
-        id_expr("__agk_grid", base),
+        sources,
+        field_access(sources, id_expr(sources, "__agk_args", base), "__agk_grid", base),
+        id_expr(sources, "__agk_grid", base),
         base,
     ));
     let emit_cpu_param_prep = |idx: usize, p: &KernelParam, cpu_stmts: &mut Vec<Statement>| {
@@ -2003,30 +2156,38 @@ fn emit_kernel_items(
         let (view, view_args) = match &p.kind {
             KernelParamKind::Input { .. } => ("cpu_input", vec![]),
             KernelParamKind::Output { full_overwrite, .. } => {
-                ("cpu_output", vec![bool_expr(*full_overwrite, base)])
+                ("cpu_output", vec![bool_expr(sources, *full_overwrite, base)])
             }
             KernelParamKind::Accum { .. } => ("cpu_accum", vec![]),
             KernelParamKind::Uniform { .. } => {
                 cpu_stmts.push(assign_stmt(
-                    field_access(id_expr("__agk_args", base), &fname, base),
-                    id_expr(&p.name.name, base),
+                    sources,
+                    field_access(sources, id_expr(sources, "__agk_args", base), &fname, base),
+                    id_expr(sources, &p.name.name, base),
                     base,
                 ));
                 return;
             }
         };
         let r_name = format!("__agk_r_{idx}");
-        let error_ty = named_type("KernelError", None, syn_span(base));
-        let r_ty = named_type("Result", Some(vec![p.orig_type.clone(), error_ty]), syn_span(base));
-        let view = method_call(id_expr(&p.name.name, base), view, view_args, base);
-        cpu_stmts.push(let_stmt(&r_name, r_ty, Some(view), base));
-        let result = |method| method_call(id_expr(&r_name, base), method, vec![], base);
+        let error_ty = named_type("KernelError", None, syn_span(sources, base));
+        let r_ty = named_type(
+            "Result",
+            Some(vec![p.orig_type.clone(), error_ty]),
+            syn_span(sources, base),
+        );
+        let view =
+            method_call(sources, id_expr(sources, &p.name.name, base), view, view_args, base);
+        cpu_stmts.push(let_stmt(sources, &r_name, r_ty, Some(view), base));
+        let result =
+            |method| method_call(sources, id_expr(sources, &r_name, base), method, vec![], base);
         let is_err = result("is_err");
-        let failed_ty = expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base));
-        let failed = method_call(failed_ty, "Err", vec![result("unwrap_err")], base);
-        cpu_stmts.push(if_stmt(is_err, vec![return_stmt(failed, base)], base));
+        let failed_ty = expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(sources, base));
+        let failed = method_call(sources, failed_ty, "Err", vec![result("unwrap_err")], base);
+        cpu_stmts.push(if_stmt(sources, is_err, vec![return_stmt(sources, failed, base)], base));
         cpu_stmts.push(assign_stmt(
-            field_access(id_expr("__agk_args", base), &fname, base),
+            sources,
+            field_access(sources, id_expr(sources, "__agk_args", base), &fname, base),
             result("unwrap"),
             base,
         ));
@@ -2051,46 +2212,69 @@ fn emit_kernel_items(
     let mut worker_views: Vec<Statement> = Vec::new();
     let mut merges: Vec<Statement> = Vec::new();
     let mut loop_body_args = Vec::with_capacity(spec.params.len() + 1);
-    loop_body_args.push(id_expr("__agk_k", base));
+    loop_body_args.push(id_expr(sources, "__agk_k", base));
     for (idx, p) in spec.params.iter().enumerate() {
         let fname = param_field_name(idx, &p.kind);
-        let view = || field_access(id_expr("__agk_a", base), &fname, base);
+        let view = || field_access(sources, id_expr(sources, "__agk_a", base), &fname, base);
         let KernelParamKind::Accum { op, .. } = &p.kind else {
             loop_body_args.push(view());
             continue;
         };
         let local = format!("__agk_view_{idx}");
-        let op = || int_expr(*op as i128, base);
-        let bound = |name: &str| id_expr(name, base);
-        let invocations =
-            binary(bound("__agk_end"), BinaryOperator::Subtract, bound("__agk_start"), base);
-        let grid = field_access(bound("__agk_a"), "__agk_grid", base);
-        let count = method_call(grid, "count", vec![], base);
-        let own = method_call(view(), "worker_view", vec![invocations, count, op()], base);
-        worker_views.push(let_stmt(&local, p.orig_type.clone(), Some(own), base));
-        let merge = method_call(view(), "merge_worker", vec![id_expr(&local, base), op()], base);
-        merges.push(expr_stmt(merge, base));
-        loop_body_args.push(id_expr(&local, base));
+        let op = || int_expr(sources, *op as i128, base);
+        let bound = |name: &str| id_expr(sources, name, base);
+        let invocations = binary(
+            sources,
+            bound("__agk_end"),
+            BinaryOperator::Subtract,
+            bound("__agk_start"),
+            base,
+        );
+        let grid = field_access(sources, bound("__agk_a"), "__agk_grid", base);
+        let count = method_call(sources, grid, "count", vec![], base);
+        let own = method_call(sources, view(), "worker_view", vec![invocations, count, op()], base);
+        worker_views.push(let_stmt(sources, &local, p.orig_type.clone(), Some(own), base));
+        let merge = method_call(
+            sources,
+            view(),
+            "merge_worker",
+            vec![id_expr(sources, &local, base), op()],
+            base,
+        );
+        merges.push(expr_stmt(sources, merge, base));
+        loop_body_args.push(id_expr(sources, &local, base));
     }
-    let index = || id_expr("__agk_i", base);
-    let i64_ty = || prim_type(PrimitiveType::I64, syn_span(base));
-    let init = let_binding("__agk_i", i64_ty(), Some(id_expr("__agk_start", base)), base);
-    let condition = binary(index(), BinaryOperator::Less, id_expr("__agk_end", base), base);
-    let increment = binary(index(), BinaryOperator::AddAssign, int_expr(1, base), base);
-    let call = fn_call(&body_name, g_args.clone(), loop_body_args, base);
-    let advance = method_call(id_expr("__agk_k", base), "advance", vec![], base);
+    let index = || id_expr(sources, "__agk_i", base);
+    let i64_ty = || prim_type(PrimitiveType::I64, syn_span(sources, base));
+    let init = let_binding(
+        sources,
+        "__agk_i",
+        i64_ty(),
+        Some(id_expr(sources, "__agk_start", base)),
+        base,
+    );
+    let condition =
+        binary(sources, index(), BinaryOperator::Less, id_expr(sources, "__agk_end", base), base);
+    let increment =
+        binary(sources, index(), BinaryOperator::AddAssign, int_expr(sources, 1, base), base);
+    let call = fn_call(sources, &body_name, g_args.clone(), loop_body_args, base);
+    let advance = method_call(sources, id_expr(sources, "__agk_k", base), "advance", vec![], base);
     let loop_kind = ExpressionKind::For {
         init: Box::new(init),
         condition: Box::new(condition),
         increment: Box::new(increment),
-        body: block(vec![expr_stmt(call, base), expr_stmt(advance, base)], base),
+        body: block(
+            sources,
+            vec![expr_stmt(sources, call, base), expr_stmt(sources, advance, base)],
+            base,
+        ),
     };
-    let loop_stmt = expr_stmt(expr(loop_kind, syn_span(base)), base);
+    let loop_stmt = expr_stmt(sources, expr(loop_kind, syn_span(sources, base)), base);
     let lambda_param = |name: &str, ty: Type| LambdaParameter {
-        name: ident(name, syn_span(base)),
+        name: ident(name, syn_span(sources, base)),
         type_annotation: Some(ty),
         mode: LambdaParameterMode::Value,
-        span: syn_span(base),
+        span: syn_span(sources, base),
     };
     let worker_lambda = expr(
         ExpressionKind::Lambda {
@@ -2103,22 +2287,31 @@ fn emit_kernel_items(
                 statements: [
                     vec![
                         let_stmt(
+                            sources,
                             "__agk_a",
-                            ptr_type(args_ty(), syn_span(base)),
+                            ptr_type(args_ty(), syn_span(sources, base)),
                             Some(cast_expr(
-                                id_expr("__agk_raw", base),
-                                ptr_type(args_ty(), syn_span(base)),
+                                sources,
+                                id_expr(sources, "__agk_raw", base),
+                                ptr_type(args_ty(), syn_span(sources, base)),
                                 base,
                             )),
                             base,
                         ),
                         let_stmt(
+                            sources,
                             "__agk_k",
                             kernel_ty(),
                             Some(method_call(
-                                field_access(id_expr("__agk_a", base), "__agk_grid", base),
+                                sources,
+                                field_access(
+                                    sources,
+                                    id_expr(sources, "__agk_a", base),
+                                    "__agk_grid",
+                                    base,
+                                ),
                                 "at",
-                                vec![id_expr("__agk_start", base)],
+                                vec![id_expr(sources, "__agk_start", base)],
                                 base,
                             )),
                             base,
@@ -2129,120 +2322,176 @@ fn emit_kernel_items(
                     merges,
                 ]
                 .concat(),
-                span: syn_span(base),
+                span: syn_span(sources, base),
             },
         },
         source_span(base),
     );
-    let thread_count = method_call(id_expr(DEVICE_NAME, base), "cpu_thread_count", vec![], base);
+    let thread_count =
+        method_call(sources, id_expr(sources, DEVICE_NAME, base), "cpu_thread_count", vec![], base);
     let parallel = fn_call(
+        sources,
         "kernel_cpu_parallel",
         None,
         vec![
-            id_expr("__agk_count", base),
+            id_expr(sources, "__agk_count", base),
             thread_count,
-            cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base),
+            cast_expr(
+                sources,
+                addr_of(sources, id_expr(sources, "__agk_args", base), base),
+                void_ptr_ty(),
+                base,
+            ),
             worker_lambda,
         ],
         base,
     );
-    cpu_stmts.push(expr_stmt(parallel, base));
+    cpu_stmts.push(expr_stmt(sources, parallel, base));
     cpu_stmts.push(done());
 
     // ---- GPU branch ----
     let mut gpu_stmts: Vec<Statement> = Vec::new();
-    gpu_stmts.push(let_stmt("__agk_args", args_ty(), None, base));
+    gpu_stmts.push(let_stmt(sources, "__agk_args", args_ty(), None, base));
     gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_args", base), "__agk_grid", base),
-        id_expr("__agk_grid", base),
+        sources,
+        field_access(sources, id_expr(sources, "__agk_args", base), "__agk_grid", base),
+        id_expr(sources, "__agk_grid", base),
         base,
     ));
     for (idx, p) in spec.params.iter().enumerate() {
         let fname = param_field_name(idx, &p.kind);
         let rhs = match &p.kind {
-            KernelParamKind::Input { .. } => {
-                method_call(id_expr(&p.name.name, base), "device_input", vec![], base)
-            }
-            KernelParamKind::Output { .. } => {
-                method_call(id_expr(&p.name.name, base), "device_output", vec![], base)
-            }
-            KernelParamKind::Accum { .. } => {
-                method_call(id_expr(&p.name.name, base), "device_accum", vec![], base)
-            }
-            KernelParamKind::Uniform { .. } => id_expr(&p.name.name, base),
+            KernelParamKind::Input { .. } => method_call(
+                sources,
+                id_expr(sources, &p.name.name, base),
+                "device_input",
+                vec![],
+                base,
+            ),
+            KernelParamKind::Output { .. } => method_call(
+                sources,
+                id_expr(sources, &p.name.name, base),
+                "device_output",
+                vec![],
+                base,
+            ),
+            KernelParamKind::Accum { .. } => method_call(
+                sources,
+                id_expr(sources, &p.name.name, base),
+                "device_accum",
+                vec![],
+                base,
+            ),
+            KernelParamKind::Uniform { .. } => id_expr(sources, &p.name.name, base),
         };
         gpu_stmts.push(assign_stmt(
-            field_access(id_expr("__agk_args", base), &fname, base),
+            sources,
+            field_access(sources, id_expr(sources, "__agk_args", base), &fname, base),
             rhs,
             base,
         ));
     }
 
     gpu_stmts.push(let_stmt(
+        sources,
         "__agk_bufs",
-        array_type(named_type("KernelBuffer", None, syn_span(base)), buf_count, syn_span(base)),
+        array_type(
+            named_type("KernelBuffer", None, syn_span(sources, base)),
+            buf_count,
+            syn_span(sources, base),
+        ),
         None,
         base,
     ));
     for (buf_idx, (param_idx, p)) in buffer_params.iter().enumerate() {
         let fname = param_field_name(*param_idx, &p.kind);
-        let data =
-            field_access(field_access(id_expr("__agk_args", base), &fname, base), "data", base);
-        let slot = cast_expr(addr_of(data, base), void_ptr_ptr_ty(), base);
+        let data = field_access(
+            sources,
+            field_access(sources, id_expr(sources, "__agk_args", base), &fname, base),
+            "data",
+            base,
+        );
+        let slot = cast_expr(sources, addr_of(sources, data, base), void_ptr_ptr_ty(), base);
         fill_slot(&mut gpu_stmts, "__agk_bufs", buf_idx, p, slot);
     }
 
     gpu_stmts.push(let_stmt(
+        sources,
         "__agk_job",
-        named_type("KernelLaunch", None, syn_span(base)),
+        named_type("KernelLaunch", None, syn_span(sources, base)),
         None,
         base,
     ));
     let builtin = |name: &str, args: Vec<MacroArg>| {
-        let name = ident(name, syn_span(base));
-        expr(ExpressionKind::MacroCall { name, args }, syn_span(base))
+        let name = ident(name, syn_span(sources, base));
+        expr(ExpressionKind::MacroCall { name, args }, syn_span(sources, base))
     };
-    let call_args = vec![id_expr("__agk_args", base), int_expr(0, base)];
-    let entry_call = fn_call(&entry_name, g_args.clone(), call_args, base);
-    let args_type = expr(ExpressionKind::TypeName(args_ty()), syn_span(base));
+    let call_args = vec![id_expr(sources, "__agk_args", base), int_expr(sources, 0, base)];
+    let entry_call = fn_call(sources, &entry_name, g_args.clone(), call_args, base);
+    let args_type = expr(ExpressionKind::TypeName(args_ty()), syn_span(sources, base));
     let job_fields = [
         ("module", builtin("kernel_module", vec![])),
         ("entry", builtin("kernel_entry", vec![MacroArg::Expression(entry_call)])),
-        ("args", cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base)),
+        (
+            "args",
+            cast_expr(
+                sources,
+                addr_of(sources, id_expr(sources, "__agk_args", base), base),
+                void_ptr_ty(),
+                base,
+            ),
+        ),
         ("args_bytes", builtin("size", vec![MacroArg::Expression(args_type)])),
-        ("count", id_expr("__agk_count", base)),
+        ("count", id_expr(sources, "__agk_count", base)),
         (
             "buffers",
-            addr_of(index_expr(id_expr("__agk_bufs", base), int_expr(0, base), base), base),
+            addr_of(
+                sources,
+                index_expr(
+                    sources,
+                    id_expr(sources, "__agk_bufs", base),
+                    int_expr(sources, 0, base),
+                    base,
+                ),
+                base,
+            ),
         ),
-        ("buffer_count", int_expr(buf_count as i128, base)),
+        ("buffer_count", int_expr(sources, buf_count as i128, base)),
     ];
     for (field, value) in job_fields {
-        let target = field_access(id_expr("__agk_job", base), field, base);
-        gpu_stmts.push(assign_stmt(target, value, base));
+        let target = field_access(sources, id_expr(sources, "__agk_job", base), field, base);
+        gpu_stmts.push(assign_stmt(sources, target, value, base));
     }
     gpu_stmts.push(return_stmt(
+        sources,
         method_call(
-            id_expr(DEVICE_NAME, base),
+            sources,
+            id_expr(sources, DEVICE_NAME, base),
             "run_static",
-            vec![addr_of(id_expr("__agk_job", base), base)],
+            vec![addr_of(sources, id_expr(sources, "__agk_job", base), base)],
             base,
         ),
         base,
     ));
 
     let branch = ExpressionKind::If {
-        condition: Box::new(method_call(id_expr(DEVICE_NAME, base), "is_cpu", vec![], base)),
-        then_branch: block(cpu_stmts, base),
-        else_branch: Some(block(gpu_stmts, base)),
+        condition: Box::new(method_call(
+            sources,
+            id_expr(sources, DEVICE_NAME, base),
+            "is_cpu",
+            vec![],
+            base,
+        )),
+        then_branch: block(sources, cpu_stmts, base),
+        else_branch: Some(block(sources, gpu_stmts, base)),
     };
-    stmts.push(expr_stmt(expr(branch, syn_span(base)), base));
+    stmts.push(expr_stmt(sources, expr(branch, syn_span(sources, base)), base));
 
     let dispatcher_item = spec.function(
         dispatcher,
         disp_params,
         result_i64_ty(),
-        block(stmts, base),
+        block(sources, stmts, base),
         dispatcher_span,
         spec.attributes.clone(),
     );

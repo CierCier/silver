@@ -45,6 +45,29 @@ fn frontend(visit: &mut dyn FnMut(&str, &str)) {
     }
 }
 
+fn mask_vfs_calls(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let at_word_start =
+            i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
+        if at_word_start && let Some(rest) = line[i..].strip_prefix("vfs.") {
+            let method =
+                ["is_file(", "is_dir(", "exists("].into_iter().find(|m| rest.starts_with(m));
+            if let Some(method) = method {
+                out.push_str("vfs_checked(");
+                i += "vfs.".len() + method.len();
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn check_uses(files: impl FnOnce(&mut dyn FnMut(&str, &str)), patterns: &[&str], allowed: &[&str]) {
     let mut found = Vec::new();
     files(&mut |path, src| {
@@ -53,7 +76,8 @@ fn check_uses(files: impl FnOnce(&mut dyn FnMut(&str, &str)), patterns: &[&str],
             if let Some((_, signature)) = line.split_once("fn ") {
                 function = signature.split(['(', '<', ' ']).next().unwrap();
             }
-            let compact: String = line.split_whitespace().collect();
+            let masked = mask_vfs_calls(line);
+            let compact: String = masked.split_whitespace().collect();
             for pattern in patterns {
                 for (index, _) in compact.match_indices(pattern) {
                     // Include the exact callee so replacing one forbidden call

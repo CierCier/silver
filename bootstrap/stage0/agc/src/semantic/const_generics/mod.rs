@@ -20,10 +20,12 @@ use crate::module_artifact::{
     ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key,
 };
 use crate::parser::ast::{self, *};
+use crate::source_map::SourceMap;
 use crate::types::{Type as Resolved, TypeContext};
 use ast::{ExpressionKind as E, GenericParam as G, PrimitiveType as P, TypeKind as K};
 use eval::Value;
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, TypeError>;
 fn error(span: Span, message: impl Into<String>) -> TypeError {
@@ -241,13 +243,13 @@ enum GlobalVisibility {
 }
 
 impl GlobalVisibility {
-    fn is_inaccessible_from(&self, usage_file: u32) -> bool {
+    fn is_inaccessible_from(&self, sources: &SourceMap, usage_file: u32) -> bool {
         match self {
             Self::Public => false,
-            Self::PrivateFile(decl_file) => crate::lexer::outside_file(*decl_file, usage_file),
+            Self::PrivateFile(decl_file) => sources.outside_file(*decl_file, usage_file),
             Self::PrivateModule(source_path) => {
                 usage_file != 0
-                    && crate::lexer::source_file(usage_file).is_none_or(|source| {
+                    && sources.file(usage_file).is_none_or(|source| {
                         let base = source.path.split('#').next().unwrap_or(&source.path);
                         base != source_path
                     })
@@ -262,6 +264,7 @@ struct GlobalDecl {
 }
 
 struct Engine {
+    sources: Arc<SourceMap>,
     context: TypeContext,
     max_size: usize,
     globals: Map<String, GlobalDecl>,
@@ -322,7 +325,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(pointer_size: usize) -> Self {
+    fn new(layout: crate::target::DataLayout, sources: Arc<SourceMap>) -> Self {
         let s = Span::default();
         let array = vec![
             G::Type(TypeParam {
@@ -334,8 +337,9 @@ impl Engine {
             G::Const { name: Identifier { name: "N".into(), span: s }, ty: primitive(P::I64, s) },
         ];
         Self {
-            context: TypeContext::new(pointer_size),
-            max_size: if pointer_size == 4 { i32::MAX as usize } else { i64::MAX as usize },
+            sources,
+            context: TypeContext::new(layout),
+            max_size: layout.max_object_size(),
             globals: Map::default(),
             global_values: Default::default(),
             pure: Map::default(),
@@ -1062,23 +1066,20 @@ fn template_name(item: &Item) -> Option<&Identifier> {
 pub fn lower(
     program: &mut Program,
     imports: &[ModuleArtifact],
-    pointer_size: usize,
+    layout: crate::target::DataLayout,
+    sources: &Arc<SourceMap>,
     source: u32,
-    cfg: &crate::cfg::CfgSet,
 ) -> Result<Lowered> {
-    let mut engine = Engine::new(pointer_size);
+    let mut engine = Engine::new(layout, sources.clone());
     let mut imported = vec![];
     for module in imports {
         engine.register_exports(module);
-        for (i, src) in module.const_templates.iter().enumerate() {
-            let path = format!("{}#const{i}", module.source_path);
-            let file = crate::lexer::register_source(&path, src);
-            let mut p = crate::parser::parse_published(src, file, &module.type_names)
-                .map_err(|_| error(program.span, msg::IMPORT))?;
+        for (src, p) in module.const_templates.iter().zip(module.const_template_programs()) {
             // A template travels as source text, so it takes this build's
-            // cfg folding and kernel lowering, which the rest of the program already had.
-            crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg);
-            crate::semantic::kernels::lower(&mut p)?;
+            // kernel lowering, which the rest of the program already had. The
+            // import configured it.
+            let mut p = p.clone();
+            crate::semantic::kernels::lower(&mut p, sources)?;
             for item in p.items {
                 if let ItemKind::TypeAlias(a) = item.kind {
                     let span = a.type_def.span;
@@ -1110,12 +1111,12 @@ pub fn lower(
         {
             local_kernel_bodies.insert(n.name.clone(), item.clone());
         }
-        let is_own = crate::lexer::belongs_to(span.file, source);
+        let is_own = sources.belongs_to(span.file, source);
         let copy = (public && is_own).then(|| item.clone());
         if engine.register(item, &mut ordinary)? && is_own {
             if !public {
                 private.extend(name.map(|n| n.name));
-            } else if let Some(src) = crate::lexer::slice_span(span)
+            } else if let Some(src) = sources.slice(span)
                 && !src.is_empty()
                 && let Some(copy) = copy
             {
@@ -1144,6 +1145,7 @@ pub fn lower(
     for _ in 0..super::monomorph::MAX_FIXPOINT_GENERATIONS {
         if engine.pending.is_empty() {
             let copied = super::trait_defaults::materialize_instances(
+                sources,
                 &mut ordinary,
                 imports,
                 &std::mem::take(&mut instances),

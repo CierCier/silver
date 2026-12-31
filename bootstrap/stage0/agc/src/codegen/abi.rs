@@ -20,6 +20,8 @@ use inkwell::context::Context;
 use inkwell::targets::TargetData;
 use inkwell::types::{BasicType, BasicTypeEnum, FloatType, StructType};
 
+use crate::target::{CAbi, TargetSpec};
+
 /// Which side of a call a C-ABI value is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AbiSlot {
@@ -466,91 +468,22 @@ impl AbiHandler for WasmAbi {
     }
 }
 
-/// The struct ABI handler for `target_triple`, or `None` when struct passing
-/// is not implemented for its architecture. Scalar-only C calls still work
-/// there; a by-value struct at a C boundary is a compile error rather than a
-/// guess.
-pub fn get_abi_handler(target_triple: &str) -> Option<Box<dyn AbiHandler>> {
-    let triple = target_triple.to_ascii_lowercase();
-    let arch = triple.split('-').next().unwrap_or_default();
-    if target_is_wasm(Some(&triple)) {
-        Some(Box::new(WasmAbi))
-    } else if target_is_x86_64(Some(&triple)) {
-        if target_is_windows(Some(&triple)) {
-            Some(Box::new(Win64Abi))
-        } else {
-            Some(Box::new(Amd64Abi))
-        }
-    } else if matches!(arch, "aarch64" | "arm64")
-        && !target_is_windows(Some(&triple))
-        && !target_is_darwin(&triple)
-    {
-        // Darwin and Windows arm64 deviate from AAPCS64 (Darwin variadics and
-        // stack packing, Windows HFA variadics); neither is a Silver target.
-        Some(Box::new(Arm64Abi))
-    } else {
-        None
-    }
-}
-
-/// Whether `triple` names an Apple OS, by vendor or by OS component, as LLVM
-/// treats `aarch64-unknown-darwin` like `arm64-apple-darwin`.
-fn target_is_darwin(triple: &str) -> bool {
-    triple.split('-').skip(1).any(|part| {
-        part == "apple"
-            || ["darwin", "macos", "ios", "tvos", "watchos", "xros", "visionos"]
-                .iter()
-                .any(|os| part.starts_with(os))
-    })
-}
-
-/// Returns true when the target triple denotes a WebAssembly target.
-///
-/// Shared by codegen/link/driver passes that must branch on the architecture
-/// component of the triple rather than the host OS.
-pub fn target_is_wasm(target_triple: Option<&str>) -> bool {
-    target_triple.is_some_and(|triple| triple.to_ascii_lowercase().contains("wasm"))
-}
-
-/// Returns true when the target triple denotes a Windows target.
-///
-/// Shared by codegen/link/driver passes that must branch on the OS component
-/// of the triple rather than the host OS.
-pub fn target_is_windows(target_triple: Option<&str>) -> bool {
-    match target_triple {
-        Some(triple) => {
-            let t = triple.to_ascii_lowercase();
-            t.contains("windows") || t.contains("win32") || t.contains("mingw")
-        }
-        None => cfg!(target_os = "windows"),
-    }
-}
-
-/// Returns true when the target triple denotes an x86-64 target.
-pub fn target_is_x86_64(target_triple: Option<&str>) -> bool {
-    match target_triple {
-        Some(triple) if !triple.is_empty() => {
-            let t = triple.to_ascii_lowercase();
-            let arch = t.split('-').next().unwrap_or_default();
-            matches!(arch, "x86_64" | "amd64")
-        }
-        _ => cfg!(target_arch = "x86_64"),
+/// The struct ABI handler for `target`, or `None` when struct passing is not
+/// implemented for its architecture. Scalar-only C calls still work there; a
+/// by-value struct at a C boundary is a compile error rather than a guess.
+pub fn get_abi_handler(target: &TargetSpec) -> Option<Box<dyn AbiHandler>> {
+    match target.c_abi {
+        CAbi::Wasm => Some(Box::new(WasmAbi)),
+        CAbi::Win64 => Some(Box::new(Win64Abi)),
+        CAbi::SysV64 => Some(Box::new(Amd64Abi)),
+        CAbi::Aapcs64 => Some(Box::new(Arm64Abi)),
+        CAbi::Unsupported => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn target_is_x86_64_matches_arch_prefix() {
-        assert!(target_is_x86_64(Some("x86_64-unknown-linux-gnu")));
-        assert!(target_is_x86_64(Some("x86_64-pc-windows-msvc")));
-        assert!(target_is_x86_64(Some("AMD64-unknown-freebsd")));
-        assert!(!target_is_x86_64(Some("aarch64-unknown-linux-gnu")));
-        assert!(!target_is_x86_64(Some("wasm32-unknown-wasi")));
-        assert!(!target_is_x86_64(Some("nvptx64-nvidia-cuda")));
-    }
 
     /// How clang passes C structs, `#[align]` ones included. Each last field
     /// `[0 x T]` is what `#[align]` adds to the LLVM type.

@@ -2,18 +2,26 @@
 //!
 //! `--cfg "key=value,key2=value2"` flags populate a [`CfgSet`]. Items marked
 //! `#[cfg(key)]` (or `#[cfg(cpu.feature)]`, `#[cfg("key")]`) are kept only
-//! when the key is present; multiple cfg arguments AND-compose. The gate runs
-//! after import lowering and before symbol registration, so gated-out items
-//! never register or type-check.
+//! when the key is present; multiple cfg arguments AND-compose.
 //!
-//! The `@cfg(key)` expression form folds at semantic time (see
-//! `semantic::cfg_hook`): absent keys become `false` (dead branches pruned),
-//! custom keys become `true`, and present `cpu.*` keys become a read of the
-//! runtime probe global `g_has_<feature>` initialized by `__silver_cpu_init`
-//! in `std/cpu.ag` before `main`.
+//! The `@cfg(key)` expression form folds too (see `semantic::cfg_hook`):
+//! absent keys become `false` (dead branches pruned), custom keys become
+//! `true`, and present `cpu.*` keys become a read of the runtime probe global
+//! `g_has_<feature>` initialized by `__silver_cpu_init` in `std/cpu.ag`
+//! before `main`.
+//!
+//! [`configure_file`] does all of it once for each file, right after the
+//! file is parsed: before its imports are found or its macros expand. No
+//! later pass sees a top-level `if (@cfg(...))`, a `#[cfg]` attribute or a
+//! well-formed `@cfg` call; [`assert_configured`] checks that in debug
+//! builds.
 
+use crate::cache_store::CacheFingerprint;
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::parser::visit::{Visit, walk_expression};
+use crate::source_map::SourceMap;
+use crate::target::TargetSpec;
 use rustc_hash::FxHashMap;
 
 /// The set of cfg keys enabled for this compilation, with their values.
@@ -56,6 +64,14 @@ impl CfgSet {
         self.values.get(key).map(String::as_str)
     }
 
+    /// The keys of a build: its `--cfg` flags and those that its settings
+    /// derive.
+    pub fn of_build(build: &CacheFingerprint) -> Self {
+        let mut set = Self::parse(&build.cfg_flags);
+        add_derived_cfgs(&mut set, build.opt_level.as_deref(), &build.target);
+        set
+    }
+
     fn insert_if_absent(&mut self, key: &str) {
         if !self.values.contains_key(key) {
             self.values.insert(key.to_string(), "1".to_string());
@@ -66,32 +82,23 @@ impl CfgSet {
 /// Derive compiler-defined cfg keys from the build configuration:
 ///
 ///   - `debug` when the opt level is unset/0, `release` for 1/2/3/s/z/fast
-///   - `arch.<arch>` and `os.<os>` from the target triple (or the compiler
-///     host when no `--target` is given)
+///   - `arch.<arch>` and `os.<os>` from the target (see
+///     [`TargetSpec::cfg_arch`] and [`TargetSpec::cfg_os`])
 ///
 /// User-provided keys win (insert-if-absent), so explicit `--cfg` values are
 /// never clobbered — e.g. `--cfg "debug=1"` with `-O2` keeps both.
-pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: Option<&str>) {
+pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: &TargetSpec) {
     let release = matches!(opt_level, Some("1" | "2" | "3" | "s" | "z" | "fast"));
     set.insert_if_absent(if release { "release" } else { "debug" });
-    let (arch, os) = match target {
-        Some(triple) => {
-            let mut parts = triple.split('-');
-            let arch = parts.next().unwrap_or("unknown");
-            let os = triple_os(triple);
-            (arch, os)
-        }
-        None => (std::env::consts::ARCH, std::env::consts::OS),
-    };
-    set.insert_if_absent(&format!("arch.{arch}"));
-    set.insert_if_absent(&format!("os.{os}"));
+    set.insert_if_absent(&format!("arch.{}", target.cfg_arch()));
+    set.insert_if_absent(&format!("os.{}", target.cfg_os()));
 
     // Native builds (no explicit --target) advertise the host CPU features
     // as cpu.* keys. `@cfg(cpu.x)` then folds to the runtime probe global
     // (g_has_x), so dispatch stays correct on any machine; `#[cfg(cpu.x)]`
     // items compile in when the build host supports the feature. Only keys
     // whose probe globals std/cpu.ag defines are derived.
-    if target.is_none() {
+    if target.is_native() {
         #[cfg(target_arch = "x86_64")]
         {
             if std::is_x86_feature_detected!("sse4.1") {
@@ -117,28 +124,6 @@ pub fn add_derived_cfgs(set: &mut CfgSet, opt_level: Option<&str>, target: Optio
             }
         }
     }
-}
-
-/// Best-effort OS extraction from a target triple: the token that matches a
-/// known OS name, else the vendor position. WASI triples (wasm32-wasi,
-/// wasm32-wasip1, wasm32-wasip2) normalize to `wasi` regardless of where the
-/// token sits, so `@cfg(os.wasi)` gates the std seam consistently.
-fn triple_os(triple: &str) -> &str {
-    for os in [
-        "linux", "darwin", "macos", "windows", "freebsd", "netbsd", "openbsd", "solaris",
-        "illumos", "android", "ios", "haiku",
-    ] {
-        if triple.split('-').any(|part| part == os) {
-            return os;
-        }
-    }
-    let parts: Vec<&str> = triple.split('-').collect();
-    for part in &parts {
-        if *part == "wasi" || part.starts_with("wasip") {
-            return "wasi";
-        }
-    }
-    parts.get(1).copied().unwrap_or("unknown")
 }
 
 /// A malformed `#[cfg(...)]` attribute.
@@ -218,26 +203,97 @@ pub(crate) fn eval_cfg_attrs(
     Some(keep)
 }
 
+/// Configures one parsed file: expands its top-level `if (@cfg(...))`
+/// blocks, drops the items and impl methods that `#[cfg(...)]` rejects, and
+/// folds `@cfg(...)` with the builtins that depend on the set. Returns the
+/// malformed conditions and attributes.
+pub fn configure_file(
+    program: &mut ast::Program,
+    cfg: &CfgSet,
+    sources: &SourceMap,
+) -> Vec<CfgError> {
+    let mut errors = expand_cfg_blocks(program, cfg);
+    errors.extend(gate_items(program, cfg));
+    crate::semantic::cfg_hook::fold_and_prune(program, cfg, sources);
+    errors
+}
+
 /// Drop items whose `#[cfg(...)]` attributes do not match `cfg` (and the same
 /// for impl methods, which now carry attributes too). Items without cfg
-/// attributes are always kept. Malformed attributes are reported as errors.
+/// attributes are always kept, and the kept ones lose theirs: nothing after
+/// the gate evaluates them again. Malformed attributes are reported as
+/// errors.
 pub fn gate_items(program: &mut ast::Program, cfg: &CfgSet) -> Vec<CfgError> {
     let mut errors = Vec::new();
+    let is_cfg = |attr: &ast::Attribute| attr.name.name == "cfg";
     // Filter impl methods first (needs &mut access per item).
     for item in &mut program.items {
         if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
-            impl_item.items.retain(|member| {
-                let attributes = match member {
-                    ast::ImplItemKind::Function(func) => &func.attributes,
-                    _ => return true,
+            impl_item.items.retain_mut(|member| {
+                let ast::ImplItemKind::Function(func) = member else {
+                    return true;
                 };
-                eval_cfg_attrs(attributes, cfg, &mut errors).unwrap_or(true)
+                let keep = eval_cfg_attrs(&func.attributes, cfg, &mut errors).unwrap_or(true);
+                func.attributes.retain(|attr| !is_cfg(attr));
+                keep
             });
         }
     }
     // Then filter top-level items.
-    program.items.retain(|item| eval_cfg_attrs(&item.attributes, cfg, &mut errors).unwrap_or(true));
+    program.items.retain_mut(|item| {
+        let keep = eval_cfg_attrs(&item.attributes, cfg, &mut errors).unwrap_or(true);
+        item.attributes.retain(|attr| !is_cfg(attr));
+        keep
+    });
     errors
+}
+
+/// Panics, in a debug build, when `items` hold what [`configure_file`]
+/// resolves: a top-level `if (@cfg(...))`, a `#[cfg]` attribute on an item or
+/// impl method, or a `@cfg` call that names a key. A malformed `@cfg` stays
+/// for the type checker to report.
+pub fn assert_configured(items: &[ast::Item]) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    struct Unresolved(Option<Span>);
+    impl<'a> Visit<'a> for Unresolved {
+        fn expression(&mut self, expression: &'a ast::Expression) {
+            if let ast::ExpressionKind::MacroCall { name, args } = expression.kind.as_ref()
+                && name.name == "cfg"
+                && cfg_call_names_key(args)
+            {
+                self.0.get_or_insert(expression.span);
+            }
+            walk_expression(self, expression);
+        }
+    }
+    let has_cfg = |attributes: &[ast::Attribute]| attributes.iter().any(|a| a.name.name == "cfg");
+    let mut unresolved = Unresolved(None);
+    for item in items {
+        let methods = match &item.kind {
+            ast::ItemKind::CfgIf(_) => panic!("an unexpanded `if (@cfg(...))` at {:?}", item.span),
+            ast::ItemKind::Impl(impl_item) => impl_item.items.as_slice(),
+            _ => &[],
+        };
+        let gated = methods.iter().any(|member| {
+            matches!(member, ast::ImplItemKind::Function(func) if has_cfg(&func.attributes))
+        });
+        assert!(!gated && !has_cfg(&item.attributes), "an ungated `#[cfg]` at {:?}", item.span);
+        unresolved.item(item);
+        if let Some(span) = unresolved.0 {
+            panic!("an unfolded `@cfg` at {span:?}");
+        }
+    }
+}
+
+/// Whether `@cfg(args)` names a key, so the fold replaces it.
+fn cfg_call_names_key(args: &[ast::MacroArg]) -> bool {
+    match args {
+        [ast::MacroArg::Expression(expr)] => cfg_call_key(expr).is_some(),
+        [ast::MacroArg::Identifier(_)] => true,
+        _ => false,
+    }
 }
 
 /// Evaluate a top-level `if (@cfg(...))` condition to a compile-time bool.
@@ -311,8 +367,9 @@ fn cfg_call_key(expr: &ast::Expression) -> Option<String> {
 
 /// Expand top-level `if (@cfg(...)) { items } [else { items }]` blocks.
 ///
-/// Must run BEFORE import lowering so dead-branch imports are never resolved,
-/// and before `gate_items` so inner `#[cfg]` attributes are still honored.
+/// Runs before `gate_items`, so inner `#[cfg]` attributes are still honored,
+/// and before the file's imports are found, so dead-branch imports are never
+/// resolved.
 /// `else if` chains appear as a single nested `CfgIf` inside `else_items`
 /// and are handled recursively. Non-compile-time conditions (e.g. `cpu.*` or
 /// non-`@cfg` expressions) are reported as errors and drop the whole block.

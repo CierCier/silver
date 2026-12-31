@@ -6,39 +6,8 @@ use std::process::Command;
 
 use inkwell::targets::{InitializationConfig, Target, TargetMachine, TargetTriple};
 
-use crate::codegen::abi::{target_is_wasm, target_is_windows};
 use crate::link::command_exists;
-
-/// The architecture a triple names, spelled like `std::env::consts::ARCH` and
-/// `qemu-<arch>`. None for one that no Linux backend supports.
-fn linux_arch(triple: &str) -> Option<&'static str> {
-    match triple.split('-').next()?.to_ascii_lowercase().as_str() {
-        "x86_64" | "amd64" => Some("x86_64"),
-        "aarch64" | "arm64" => Some("aarch64"),
-        _ => None,
-    }
-}
-
-/// The part of a Linux triple after its OS (`gnu`, `musl` or empty). The OS is
-/// the second or third component; a `linux` vendor or environment does not
-/// count.
-fn linux_abi(triple: &str) -> Option<String> {
-    let parts: Vec<&str> = triple.split('-').collect();
-    let os = [2, 1].into_iter().find(|index| parts.get(*index) == Some(&"linux"))?;
-    Some(parts[os + 1..].join("-"))
-}
-
-pub(crate) fn is_linux(triple: &str) -> bool {
-    linux_abi(triple).is_some()
-}
-
-/// Whether a Linux `triple` differs from this host in architecture or C ABI.
-pub(crate) fn is_foreign_linux(triple: &str) -> bool {
-    let host_abi = if cfg!(target_env = "gnu") { "gnu" } else { "musl" };
-    linux_arch(triple) != Some(std::env::consts::ARCH)
-        || linux_abi(triple)
-            .is_some_and(|abi| !abi.is_empty() && !abi.eq_ignore_ascii_case(host_abi))
-}
+use crate::target::TargetSpec;
 
 /// Checks that LLVM knows `target`.
 pub(super) fn validate(target: &str) -> Result<(), String> {
@@ -77,10 +46,13 @@ fn command_from_env(name: &str) -> Option<Command> {
 
 /// How to run `binary`, built for `target`, on this host. `SILVER_TEST_RUNNER`
 /// replaces the runner of a target the host cannot execute.
-pub(super) fn run_command(binary: &Path, target: Option<&str>) -> Result<Command, String> {
-    let arch = target.and_then(linux_arch).filter(|arch| *arch != std::env::consts::ARCH);
-    let is_wasm = target_is_wasm(target);
-    let is_windows = target_is_windows(target) && !cfg!(windows);
+pub(super) fn run_command(binary: &Path, target: &TargetSpec) -> Result<Command, String> {
+    let arch = (!target.is_native())
+        .then(|| target.arch_name())
+        .flatten()
+        .filter(|arch| *arch != std::env::consts::ARCH);
+    let is_wasm = target.is_wasm();
+    let is_windows = target.is_windows() && !cfg!(windows);
     if !is_wasm && !is_windows && arch.is_none() {
         return Ok(Command::new(binary));
     }
@@ -169,19 +141,4 @@ fn shell_words(text: &str) -> Vec<String> {
         words.push(word);
     }
     words
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn linux_is_the_os_component_only() {
-        assert_eq!(linux_abi("x86_64-unknown-linux-gnu").as_deref(), Some("gnu"));
-        assert_eq!(linux_abi("aarch64-linux-musl").as_deref(), Some("musl"));
-        assert_eq!(linux_abi("x86_64-pc-linux").as_deref(), Some(""));
-        for other in ["x86_64-unknown-freebsd-linux", "x86_64-linuxish-freebsd", "wasm32-wasip1"] {
-            assert!(!is_linux(other), "{other}");
-        }
-    }
 }

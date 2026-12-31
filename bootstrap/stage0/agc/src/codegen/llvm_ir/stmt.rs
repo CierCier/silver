@@ -68,7 +68,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Record source info for the runtime backtrace table. The lexer's
         // source registry holds every file's path; spans carry the line.
         let src_line = fn_span.start_line.max(1);
-        let (src_file, trap_source) = crate::lexer::source_file(fn_span.file)
+        let (src_file, trap_source) = self
+            .sources
+            .file(fn_span.file)
             .map(|sf| {
                 let path = std::path::Path::new(&sf.path);
                 let basename =
