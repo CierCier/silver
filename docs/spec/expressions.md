@@ -236,7 +236,8 @@ i32 bad = cells[i];
 **`expr.slice`** `a[from:to]` views the elements from `from` up to but not including
 `to`. Either can be left out. A negative bound counts from the end, so `a[:-1]`
 leaves out the last element. Bounds outside the sequence then move to its nearest
-end, and if `to` is before `from` the view is empty.
+end, and if `to` is before `from` the view is empty. A slice has no step:
+`a[from:to:step]` is an error that names `.iter().step_by(n)`.
 
 ```silver prints="2 0"
 import std.slice;
@@ -245,6 +246,8 @@ i32 cells[4] = { 1, 2, 3, 4 };
 [i32] none = cells[3:1];
 @println("{} {}", tail.len(), none.len());
 ```
+
+Tests: `retired_slice_step`
 
 **`expr.fallback`** `value ? other` takes the value out of an `Optional` or `Result`,
 or gives `other` if there is none. `other` is evaluated only then. A pointer on

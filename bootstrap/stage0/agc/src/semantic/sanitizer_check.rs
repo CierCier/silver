@@ -657,12 +657,12 @@ impl<'a> Checker<'a> {
                 self.expression(object);
                 self.consume(index);
             }
-            E::Slice { object, start, end, step } => {
+            E::Slice { object, start, end } => {
                 if is_pointer(object) {
                     self.access(object, span);
                 }
                 let carried = self.expression(object);
-                [start, end, step].into_iter().flatten().for_each(|bound| self.consume(bound));
+                [start, end].into_iter().flatten().for_each(|bound| self.consume(bound));
                 return carried;
             }
             E::Reference { expression, .. } => {

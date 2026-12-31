@@ -2260,9 +2260,8 @@ impl TypeChecker {
                 self.check_method_call(expr, receiver, method, arguments, expected)
             }
             ast::ExpressionKind::Index { object, index } => self.check_index(expr, object, index),
-            ast::ExpressionKind::Slice { object, start, end, step } => {
-                let bounds = [start.as_deref(), end.as_deref(), step.as_deref()];
-                self.check_slice(expr, object, bounds, expected)
+            ast::ExpressionKind::Slice { object, start, end } => {
+                self.check_slice(expr, object, [start.as_deref(), end.as_deref()], expected)
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
                 self.check_field_access(object, field, expected)

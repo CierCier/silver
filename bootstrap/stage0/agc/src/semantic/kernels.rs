@@ -707,9 +707,9 @@ impl VisitMut for IndexSugar<'_> {
                 *expr = accessor_call(view, "get", vec![index], span);
             }
             ExpressionKind::Reference { expression, .. } => self.place(expression),
-            ExpressionKind::Slice { object, start, end, step } => {
+            ExpressionKind::Slice { object, start, end } => {
                 self.place(object);
-                [start, end, step].into_iter().flatten().for_each(|bound| self.expression(bound));
+                [start, end].into_iter().flatten().for_each(|bound| self.expression(bound));
             }
             ExpressionKind::MethodCall { receiver, method, arguments } => {
                 self.place(receiver);

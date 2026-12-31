@@ -196,9 +196,9 @@ macro_rules! visitor {
                     v.expression(object);
                     v.expression(index);
                 }
-                ExpressionKind::Slice { object, start, end, step } => {
+                ExpressionKind::Slice { object, start, end } => {
                     v.expression(object);
-                    for bound in [start, end, step].into_iter().flatten() {
+                    for bound in [start, end].into_iter().flatten() {
                         v.expression(bound);
                     }
                 }

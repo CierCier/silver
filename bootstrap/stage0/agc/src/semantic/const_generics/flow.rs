@@ -536,9 +536,9 @@ impl Engine {
                     return Ok(Some(*a.element_type.clone()));
                 }
             }
-            E::Slice { object, start, end, step } => {
+            E::Slice { object, start, end } => {
                 self.expression(object, env)?;
-                for e in [start, end, step].into_iter().flatten() {
+                for e in [start, end].into_iter().flatten() {
                     self.expression(e, env)?;
                 }
             }

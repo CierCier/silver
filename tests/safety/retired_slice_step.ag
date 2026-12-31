@@ -1,6 +1,8 @@
 // safety: compile-fail
-// error: slice step is not supported on built-in arrays, slices, or str
+// syntax-error
+// error: a slice takes a start and an end, `a[start:end]`, and no step
 //
+// A slice has no step (`expr.slice`); `.iter().step_by(n)` skips elements.
 import std.slice;
 
 i32 main() {

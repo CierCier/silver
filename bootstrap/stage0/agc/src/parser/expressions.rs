@@ -259,7 +259,7 @@ impl<'t> Parser<'t> {
         Ok(arguments)
     }
 
-    /// `[i]` or `[start:end:step]`, after the `[` at `open`.
+    /// `[i]` or `[start:end]`, after the `[` at `open`.
     fn index(
         &mut self,
         object: Expression,
@@ -276,18 +276,17 @@ impl<'t> Parser<'t> {
             return Ok(expr(E::Index { object, index }, span.extend_to(&self.prev())));
         }
         let mut end = None;
-        let mut step = None;
         if !matches!(self.peek(), Some(Token::Colon | Token::RightBracket)) {
             end = Some(Box::new(self.expression()?));
         }
-        if self.eat(&Token::Colon) && !self.at(&Token::RightBracket) {
-            step = Some(Box::new(self.expression()?));
+        if self.at(&Token::Colon) {
+            return self.retired_slice_step();
         }
         if !self.eat(&Token::RightBracket) {
             let message = "expected ']' in slice expression";
             return if self.eof() { self.error_at(open, message) } else { self.error(message) };
         }
-        Ok(expr(E::Slice { object, start: first, end, step }, span.extend_to(&self.prev())))
+        Ok(expr(E::Slice { object, start: first, end }, span.extend_to(&self.prev())))
     }
 
     fn primary(&mut self) -> Result<Expression, ParseError> {

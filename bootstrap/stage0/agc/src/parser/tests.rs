@@ -666,6 +666,7 @@ fn retired_forms_name_their_replacement() {
         ("void f() { while (true) { break 1 + 2; } }", retired::BREAK_VALUE.to_string(), "1"),
         ("void f(i32[2] v) { for *x in v {} }", retired::POINTER_BINDING.to_string(), "*"),
         ("void f(i32[2] v) { for const *x in v {} }", retired::POINTER_BINDING.to_string(), "*"),
+        ("void f(i32[4] v) { let s = v[0:4:2]; }", retired::SLICE_STEP.to_string(), ":"),
         ("static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
         ("const static i64 count = 0;", retired::STATIC_ITEM.to_string(), "static"),
         ("static i64 f() { return 0; }", retired::STATIC_ITEM.to_string(), "static"),

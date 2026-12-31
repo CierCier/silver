@@ -101,35 +101,24 @@ impl TypeChecker {
         &mut self,
         expr: &ast::Expression,
         object: &ast::Expression,
-        [start, end, step]: [Option<&ast::Expression>; 3],
+        [start, end]: [Option<&ast::Expression>; 2],
         expected: Option<&Type>,
     ) -> Type {
         let object_ty = self.check_expr(object, None);
-        // `__slice_get` takes a start and an end, then the step if written.
+        // `__slice_get` takes a start and an end.
         let mut bounds = Vec::new();
-        for (bound, what) in
-            [(start, "slice start index"), (end, "slice end index"), (step, "slice step")]
-        {
+        for (bound, what) in [(start, "slice start index"), (end, "slice end index")] {
             if let Some(bound) = bound {
                 let ty = self.check_expr(bound, Some(&I64));
                 self.require_integer(&ty, what, bound.span);
                 bounds.push(ty);
-            } else if bounds.len() < 2 {
+            } else {
                 bounds.push(I64);
             }
         }
-        let reject_builtin_step = |checker: &mut Self, step: Option<&ast::Expression>| {
-            if let Some(step) = step {
-                checker.error(
-                    "slice step is not supported on built-in arrays, slices, or str".to_string(),
-                    step.span,
-                );
-            }
-        };
         if let ast::ExpressionKind::Identifier(ident) = object.kind.as_ref()
             && let Some(Type::Array { element, .. }) = self.lookup_type(&ident.name)
         {
-            reject_builtin_step(self, step);
             return Type::Slice { element };
         }
         if self.is_unaligned_sequence(object, &object_ty) {
@@ -143,12 +132,10 @@ impl TypeChecker {
         // An array or homogeneous tuple, directly or behind one pointer or
         // reference, is viewed as its elements.
         if let Some(element) = view.sequence_element() {
-            reject_builtin_step(self, step);
             return Type::Slice { element: Box::new(element.clone()) };
         }
         match view {
             Type::Primitive(ast::PrimitiveType::Str) => {
-                reject_builtin_step(self, step);
                 if matches!(
                     expected,
                     Some(
@@ -163,7 +150,6 @@ impl TypeChecker {
                 }
             }
             Type::Array { element, .. } | Type::Slice { element } => {
-                reject_builtin_step(self, step);
                 Type::Slice { element: element.clone() }
             }
             _ => self

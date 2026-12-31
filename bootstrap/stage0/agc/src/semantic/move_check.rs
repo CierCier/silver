@@ -2198,9 +2198,9 @@ impl MoveChecker {
                 self.check_place_operands(object, state, scopes, var_types);
                 self.check_expr(index, state, scopes, var_types);
             }
-            ast::ExpressionKind::Slice { object, start, end, step } => {
+            ast::ExpressionKind::Slice { object, start, end } => {
                 self.check_place_operands(object, state, scopes, var_types);
-                for bound in [start, end, step].into_iter().flatten() {
+                for bound in [start, end].into_iter().flatten() {
                     self.check_expr(bound, state, scopes, var_types);
                 }
             }
@@ -3402,12 +3402,12 @@ impl MoveChecker {
                     self.check_expr(index, state, scopes, var_types);
                 }
             }
-            ast::ExpressionKind::Slice { object, start, end, step } => {
+            ast::ExpressionKind::Slice { object, start, end } => {
                 if self.is_array(object, var_types) {
                     self.assign_through(object, state, var_types);
                 }
                 self.check_expr(object, state, scopes, var_types);
-                for bound in [start, end, step].into_iter().flatten() {
+                for bound in [start, end].into_iter().flatten() {
                     self.check_expr(bound, state, scopes, var_types);
                 }
             }

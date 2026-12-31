@@ -1834,7 +1834,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 result
                     .ok_or_else(|| CodegenError::with_span("__index_get returned void", expr.span))
             }
-            ast::ExpressionKind::Slice { object, start, end, step: _ } => {
+            ast::ExpressionKind::Slice { object, start, end } => {
                 let object_ty = self.resolve_receiver_type(object);
                 let i64_ty = self.context.i64_type();
 

@@ -1548,13 +1548,13 @@ impl<'a> Walker<'a> {
             E::Unary { operand, .. } => {
                 self.eval_part(state, expr, operand, out);
             }
-            E::Slice { object, start, end, step } => {
+            E::Slice { object, start, end } => {
                 if is_place(object) {
                     self.subscripts(state, object);
                 } else {
                     self.eval(state, object, out);
                 }
-                for bound in [start, end, step].into_iter().flatten() {
+                for bound in [start, end].into_iter().flatten() {
                     self.effects(state, bound);
                 }
                 let ty = self.ty(object);

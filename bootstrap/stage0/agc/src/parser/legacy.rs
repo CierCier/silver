@@ -67,6 +67,11 @@ impl Parser<'_> {
         Err(ParseError { message: retired::let_list(names.trim_end()), span: self.here() })
     }
 
+    /// `a[start:end:step]`, at the second `:`.
+    pub(super) fn retired_slice_step<T>(&self) -> Result<T, ParseError> {
+        Err(ParseError { message: retired::SLICE_STEP.to_string(), span: self.here() })
+    }
+
     /// `break value;`, at the value: a loop yields no value.
     pub(super) fn retired_break_value<T>(&self) -> Result<T, ParseError> {
         Err(ParseError { message: retired::BREAK_VALUE.to_string(), span: self.here() })

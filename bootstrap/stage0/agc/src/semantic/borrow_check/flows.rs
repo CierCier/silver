@@ -564,8 +564,8 @@ impl<'a> Analysis<'a, '_> {
             }
             E::Reference { expression, .. } => self.address(expression),
             E::Unary { operand, .. } => self.eval(operand),
-            E::Slice { object, start, end, step } => {
-                self.all([start, end, step].into_iter().flatten().map(AsRef::as_ref));
+            E::Slice { object, start, end } => {
+                self.all([start, end].into_iter().flatten().map(AsRef::as_ref));
                 self.lent(object)
             }
             E::Move(inner) | E::Comptime(inner) => self.eval(inner),
