@@ -2346,8 +2346,7 @@ methods before extracting a value. There is no exception mechanism.
 | `TypeResult` | `std.rt.types` | `bool ok`, `TypeId id`, `i32 err`, `String msg` |
 
 Typed syscall wrappers in `std.sys.result` return `Result<i64, Error>`.
-Their error codes are positive errno values. The former `SysResult` type is
-no longer used.
+Their error codes are positive errno values.
 
 `Optional.is_some()` / `is_none()` and `Result.is_ok()` / `is_err()` borrow the
 container. `unwrap()`, `unwrap_err()`, and `unwrap_or(fallback)` consume it and

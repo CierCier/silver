@@ -623,7 +623,7 @@ impl TypeChecker {
             Type::Optional { inner } => Some((**inner).clone()),
             Type::Named { path, generics } => path
                 .last()
-                .filter(|name| matches!(name.as_str(), "Optional" | "Result" | "SysResult"))
+                .filter(|name| matches!(name.as_str(), "Optional" | "Result"))
                 .and_then(|_| generics.first().cloned()),
             Type::Pointer { .. } => Some(value_ty.clone()),
             _ => None,

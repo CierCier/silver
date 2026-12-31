@@ -1676,7 +1676,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let is_result = if let Some(ty) = &val_ty {
                         if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
                             named.path.last().map(|s| s.name.as_str()) == Some("Result")
-                                || named.path.last().map(|s| s.name.as_str()) == Some("SysResult")
                         } else {
                             false
                         }

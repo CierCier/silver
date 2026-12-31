@@ -2000,7 +2000,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     match val_ty.kind.as_ref() {
                         ast::TypeKind::Optional(inner) => return Some((**inner).clone()),
                         ast::TypeKind::Named(named)
-                            if let Some("Optional" | "Result" | "SysResult") =
+                            if let Some("Optional" | "Result") =
                                 named.path.last().map(|s| s.name.as_str())
                                 && let Some(args) = &named.generics =>
                         {
