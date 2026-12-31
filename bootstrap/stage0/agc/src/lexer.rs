@@ -128,6 +128,7 @@ pub enum Token {
     BitwiseOr,
     BitwiseXor,
     BitwiseNot,
+    /// `++` and `--`, which the parser rejects: Silver writes `x += 1`.
     Increment,
     Decrement,
 

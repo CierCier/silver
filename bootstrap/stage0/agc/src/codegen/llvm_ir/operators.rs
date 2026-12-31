@@ -323,78 +323,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 })
             }
-            ast::UnaryOperator::Increment => self.emit_inc_dec(operand, true, false, whole_expr),
-            ast::UnaryOperator::Decrement => self.emit_inc_dec(operand, false, false, whole_expr),
         }
-    }
-
-    pub(crate) fn emit_postfix_expression(
-        &mut self,
-        operator: &ast::UnaryOperator,
-        operand: &ast::Expression,
-        whole_expr: &ast::Expression,
-    ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        match operator {
-            ast::UnaryOperator::Increment => self.emit_inc_dec(operand, true, true, whole_expr),
-            ast::UnaryOperator::Decrement => self.emit_inc_dec(operand, false, true, whole_expr),
-            _ => Err(CodegenError::with_span(
-                "unsupported postfix operator in LLVM IR codegen",
-                whole_expr.span,
-            )),
-        }
-    }
-
-    pub(crate) fn emit_inc_dec(
-        &mut self,
-        operand: &ast::Expression,
-        increment: bool,
-        return_old: bool,
-        whole_expr: &ast::Expression,
-    ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        self.check_assignment_mutability(operand)?;
-        let (target_ptr, target_ty) = self.resolve_lvalue_ptr(operand)?;
-        let llvm_ty = self.lower_basic_type(&target_ty)?;
-        let volatile = self.lvalue_is_volatile(operand);
-        let current = if volatile {
-            self.emit_volatile_load(llvm_ty, target_ptr, "incdec.load")?
-        } else {
-            self.builder.build_load(llvm_ty, target_ptr, "incdec.load")?
-        };
-
-        let updated = match current {
-            BasicValueEnum::IntValue(value) => {
-                let one = value.get_type().const_int(1, false);
-                let next = if increment {
-                    self.builder.build_int_add(value, one, "inc")?
-                } else {
-                    self.builder.build_int_sub(value, one, "dec")?
-                };
-                next.as_basic_value_enum()
-            }
-            BasicValueEnum::FloatValue(value) => {
-                let one = value.get_type().const_float(1.0);
-                let next = if increment {
-                    self.builder.build_float_add(value, one, "finc")?
-                } else {
-                    self.builder.build_float_sub(value, one, "fdec")?
-                };
-                next.as_basic_value_enum()
-            }
-            _ => {
-                return Err(CodegenError::with_span(
-                    "increment/decrement requires numeric operand",
-                    whole_expr.span,
-                ));
-            }
-        };
-
-        if volatile {
-            self.emit_volatile_store(target_ptr, updated)?;
-        } else {
-            self.builder.build_store(target_ptr, updated)?;
-        }
-
-        if return_old { Ok(current) } else { Ok(updated) }
     }
 
     /// Check that an assignment target is mutable. Returns Ok(()) or a CodegenError

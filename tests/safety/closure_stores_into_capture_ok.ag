@@ -58,7 +58,7 @@ i32 main() {
     {
         i64 limit = 5;
         let add = (&i64 x) => { if (*x > limit) { kept.push(x); } };
-        for (i64 i = 0; i < v.len(); i++) { add(v.get_ref(i)); }
+        for (i64 i = 0; i < v.len(); i += 1) { add(v.get_ref(i)); }
     }
     if (kept.len() != 1 || *kept[0] != 9) { return 2; }
 

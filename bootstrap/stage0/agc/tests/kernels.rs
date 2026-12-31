@@ -1775,7 +1775,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
         ),
         // Device is move-only (implements Drop) and cannot be used after move.
         ("void bad() { Device a = Device.cpu(); Device b = move a; Device c = move a; }", "moved"),
-        // Index sugar safety checks: read-only Input, non-k Output write, address-of element, postfix++.
+        // Index sugar safety checks: read-only Input, non-k Output write, address-of element.
         (
             "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { x[k] = 1.0; o[k] = 1.0; }",
             "cannot write to read-only Input parameter 'x'",
@@ -1796,7 +1796,6 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { f32* p = &x[k]; o[k] = *p; }",
             "cannot take address of or borrow parameter 'x'",
         ),
-        ("#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k]++; }", "cannot be modified"),
         (
             "#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { if (x[k] > 0.0) { return 1.0; } }",
             "function `bad` may exit without returning a value",

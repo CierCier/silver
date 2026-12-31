@@ -706,14 +706,6 @@ impl VisitMut for IndexSugar<'_> {
                 }
                 *expr = accessor_call(view, "get", vec![index], span);
             }
-            ExpressionKind::Unary {
-                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
-                operand,
-            }
-            | ExpressionKind::Postfix { operand, .. } => {
-                self.reject_input_write(operand);
-                self.place(operand);
-            }
             ExpressionKind::Reference { expression, .. } => self.place(expression),
             ExpressionKind::Slice { object, start, end, step } => {
                 self.place(object);
@@ -996,11 +988,6 @@ impl BodyCheck<'_> {
             ExpressionKind::Binary { left, operator, .. } if assignment(operator).is_some() => {
                 Some(left)
             }
-            ExpressionKind::Unary {
-                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
-                operand,
-            }
-            | ExpressionKind::Postfix { operand, .. } => Some(operand),
             _ => None,
         };
         if let Some(target) = modified

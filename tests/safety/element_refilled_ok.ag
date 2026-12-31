@@ -48,7 +48,7 @@ i32 main() {
     dropped = 0;
     {
         Owner a[3] = { make(1), make(2), make(3) };
-        for (i32 i = 0; i < 3; i++) {
+        for (i32 i = 0; i < 3; i += 1) {
             i32 id = take(move a[i]);
             a[i] = make(id + 3);
         }

@@ -91,7 +91,6 @@ fn kind_name(kind: &ast::ExpressionKind) -> &'static str {
         K::TypeName(_) => "type name",
         K::Binary { .. } => "binary",
         K::Unary { .. } => "unary",
-        K::Postfix { .. } => "postfix",
         K::Call { .. } => "call",
         K::MethodCall { .. } => "method call",
         K::FieldAccess { .. } => "field access",

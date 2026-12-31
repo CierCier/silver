@@ -26,8 +26,8 @@ one does not decide the result. `c ? a : b` evaluates one of `a` and `b`.
 
 | Level | Operators | Groups |
 | --- | --- | --- |
-| 1 | `f(x)` `a[i]` `a.b` `x++` `x--` | Left |
-| 2 | `-x` `+x` `!x` `~x` `*x` `&x` `&mut x` `++x` `--x` `(T)x` `move` `launch` `wait` `comptime` | Right |
+| 1 | `f(x)` `a[i]` `a.b` | Left |
+| 2 | `-x` `+x` `!x` `~x` `*x` `&x` `&mut x` `(T)x` `move` `launch` `wait` `comptime` | Right |
 | 3 | `*` `/` `%` | Left |
 | 4 | `+` `-` | Left |
 | 5 | `<<` `>>` | Left |
@@ -212,6 +212,16 @@ String b = (a = String.from_str("two"));
 ```
 
 Tests: `assigned_value_*`, `compound_assign_unsigned_widen_ok`
+
+**`expr.step`** Silver has no `++` or `--`. Each one, before or after its operand,
+is an error that names `x += 1` or `x -= 1`, so `--x` never means `-(-x)`.
+
+```silver error="was removed: write"
+i32 n = 0;
+n++;
+```
+
+Tests: `retired_increment`, `retired_decrement`
 
 **`expr.index`** `a[i]` reads or writes an element and `i` is any integer. For an
 array, `Vec` or `Slice`, an index outside the bounds traps, in every build. For a

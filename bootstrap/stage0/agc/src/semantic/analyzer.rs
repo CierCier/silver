@@ -714,14 +714,6 @@ impl<'ast> Visit<'ast> for Analyzer {
                 }
                 walk_expression(self, expr);
             }
-            ast::ExpressionKind::Unary { operator, operand }
-            | ast::ExpressionKind::Postfix { operator, operand } => {
-                if matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement)
-                {
-                    self.mark_mutated(operand);
-                }
-                walk_expression(self, expr);
-            }
             ast::ExpressionKind::Call { function, arguments }
                 if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id)
                     if self.is_type_param(&id.name) || crate::types::parse_primitive_name(&id.name).is_some()) =>

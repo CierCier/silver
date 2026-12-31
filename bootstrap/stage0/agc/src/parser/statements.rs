@@ -482,7 +482,7 @@ impl<'t> Parser<'t> {
         Ok(pattern)
     }
 
-    /// `for (T i = 0; c; i++) {..}`.
+    /// `for (T i = 0; c; i += 1) {..}`.
     fn for_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         let keyword = self.tokens[start].span;

@@ -160,8 +160,6 @@ impl<'t> Parser<'t> {
             Token::Star => prefix(U::Dereference),
             Token::Not => prefix(U::Not),
             Token::BitwiseNot => prefix(U::BitwiseNot),
-            Token::Increment => prefix(U::Increment),
-            Token::Decrement => prefix(U::Decrement),
             Token::BitwiseAnd | Token::And => {
                 let is_mutable = self.nth(1) == Some(&Token::Mut);
                 self.pos += usize::from(is_mutable);
@@ -186,14 +184,7 @@ impl<'t> Parser<'t> {
     fn postfix(&mut self) -> Result<Expression, ParseError> {
         let mut value = self.primary()?;
         loop {
-            let Some(
-                Token::LeftParen
-                | Token::Dot
-                | Token::LeftBracket
-                | Token::Increment
-                | Token::Decrement,
-            ) = self.peek()
-            else {
+            let Some(Token::LeftParen | Token::Dot | Token::LeftBracket) = self.peek() else {
                 return Ok(value);
             };
             self.wrap(1)?;
@@ -244,17 +235,6 @@ impl<'t> Parser<'t> {
                 Some(Token::LeftBracket) => {
                     self.pos += 1;
                     self.index(value, token)?
-                }
-                Some(next @ (Token::Increment | Token::Decrement)) => {
-                    self.pos += 1;
-                    let operator = match next {
-                        Token::Increment => ast::UnaryOperator::Increment,
-                        _ => ast::UnaryOperator::Decrement,
-                    };
-                    expr(
-                        E::Postfix { operator, operand: Box::new(value) },
-                        start.with_end(token.end),
-                    )
                 }
                 _ => return Ok(value),
             };

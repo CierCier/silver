@@ -71,12 +71,6 @@ impl TypeChecker {
                     }
                 };
             }
-            Op::Increment | Op::Decrement => {
-                if !self.is_incdec_type(&ty) {
-                    self.error("increment/decrement requires numeric or pointer operand", span);
-                }
-                return ty;
-            }
         };
         if builtin {
             return result;
@@ -104,26 +98,6 @@ impl TypeChecker {
         };
         self.error(format!("{requirement}, found {ty}"), span);
         result
-    }
-
-    pub(super) fn check_postfix(
-        &mut self,
-        operator: &ast::UnaryOperator,
-        operand: &ast::Expression,
-        span: Span,
-    ) -> Type {
-        let ty = self.check_expr(operand, None);
-        if !matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement) {
-            self.error(msg::INVALID_POSTFIX_OPERATOR, span);
-            return Type::Unknown;
-        }
-        if !self.is_incdec_type(&ty) {
-            self.error(
-                format!("increment/decrement requires numeric or pointer operand, found {ty}"),
-                span,
-            );
-        }
-        ty
     }
 
     pub(super) fn check_binary(&mut self, expr: &ast::Expression, expected: Option<&Type>) -> Type {
@@ -788,10 +762,6 @@ impl TypeChecker {
             }
             _ => None,
         }
-    }
-
-    pub(super) fn is_incdec_type(&self, ty: &Type) -> bool {
-        is_numeric(ty) || matches!(ty, Type::Pointer { .. })
     }
 
     pub(super) fn numeric_rank(p: &ast::PrimitiveType) -> u32 {

@@ -1545,14 +1545,6 @@ impl<'a> Walker<'a> {
             E::Reference { expression, is_mutable } => {
                 self.borrow(state, expr, expression, *is_mutable, false, out);
             }
-            E::Unary {
-                operator: ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement,
-                operand,
-            }
-            | E::Postfix { operand, .. } => {
-                self.subscripts(state, operand);
-                self.check_writable(state, operand, expr.span);
-            }
             E::Unary { operand, .. } => {
                 self.eval_part(state, expr, operand, out);
             }

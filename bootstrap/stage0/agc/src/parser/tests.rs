@@ -647,6 +647,10 @@ fn retired_forms_name_their_replacement() {
             "cfg",
         ),
         ("#[cfg]\nimport std.io;", retired::cfg_attribute(&[]), "cfg"),
+        ("void f(i32 n) { n++; }", retired::INCREMENT.to_string(), "++"),
+        ("void f(i32 n) { ++n; }", retired::INCREMENT.to_string(), "++"),
+        ("i32 f(i32 n) { return --n; }", retired::DECREMENT.to_string(), "--"),
+        ("void f(i32 n) { for (i32 i = 0; i < n; i--) {} }", retired::DECREMENT.to_string(), "--"),
     ] {
         let error = parse(source).expect_err(source);
         assert_eq!(error.message, message, "{source}");

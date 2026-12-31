@@ -563,7 +563,7 @@ impl<'a> Analysis<'a, '_> {
                 read
             }
             E::Reference { expression, .. } => self.address(expression),
-            E::Unary { operand, .. } | E::Postfix { operand, .. } => self.eval(operand),
+            E::Unary { operand, .. } => self.eval(operand),
             E::Slice { object, start, end, step } => {
                 self.all([start, end, step].into_iter().flatten().map(AsRef::as_ref));
                 self.lent(object)

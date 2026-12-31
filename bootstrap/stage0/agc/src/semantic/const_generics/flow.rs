@@ -1,6 +1,6 @@
 //! Point-of-use constant propagation over structured Silver control flow.
 use super::*;
-use ast::{BinaryOperator as B, StatementKind as S, UnaryOperator as U};
+use ast::{BinaryOperator as B, StatementKind as S};
 
 fn root(e: &Expression) -> Option<&str> {
     match e.kind.as_ref() {
@@ -18,8 +18,6 @@ pub(in crate::semantic) fn assignment(op: &B) -> Option<B> {
 fn written(e: &Expression) -> Option<&str> {
     root(match e.kind.as_ref() {
         E::Binary { left, operator, .. } if assignment(operator).is_some() => left,
-        E::Postfix { operand, .. }
-        | E::Unary { operand, operator: U::Increment | U::Decrement } => operand,
         E::Reference { is_mutable: true, expression } => expression,
         E::MethodCall { receiver, .. } => receiver,
         _ => return None,
@@ -515,10 +513,7 @@ impl Engine {
                     }
                 }
             }
-            E::Unary { operand, operator } | E::Postfix { operand, operator } => {
-                if matches!(operator, U::Increment | U::Decrement) {
-                    env.invalidate(operand)?;
-                }
+            E::Unary { operand, .. } => {
                 self.expression(operand, env)?;
             }
             E::FieldAccess { object, field } => {

@@ -3539,12 +3539,8 @@ impl MoveChecker {
             {
                 self.consume_operand(operand, state, scopes, var_types);
             }
-            ast::ExpressionKind::Unary { operand, operator }
-            | ast::ExpressionKind::Postfix { operand, operator } => {
+            ast::ExpressionKind::Unary { operand, .. } => {
                 self.check_expr(operand, state, scopes, var_types);
-                if operator.is_step() {
-                    self.write_index(operand, state, scopes);
-                }
             }
             ast::ExpressionKind::Comptime(operand) => {
                 self.check_expr(operand, state, scopes, var_types);
@@ -4614,12 +4610,6 @@ impl<'ast> Visit<'ast> for UnstableIndexes<'_> {
                 if self.in_closure && operator.is_assignment() =>
             {
                 self.add(left);
-            }
-            ast::ExpressionKind::Unary { operand, operator }
-            | ast::ExpressionKind::Postfix { operand, operator }
-                if self.in_closure && operator.is_step() =>
-            {
-                self.add(operand);
             }
             ast::ExpressionKind::Lambda { .. } => {
                 let outer = std::mem::replace(&mut self.in_closure, true);

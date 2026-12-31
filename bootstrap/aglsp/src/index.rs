@@ -1255,7 +1255,6 @@ impl Walker<'_> {
             ExpressionKind::Literal(_)
             | ExpressionKind::Binary { .. }
             | ExpressionKind::Unary { .. }
-            | ExpressionKind::Postfix { .. }
             | ExpressionKind::Index { .. }
             | ExpressionKind::Slice { .. }
             | ExpressionKind::UnwrapOr { .. }

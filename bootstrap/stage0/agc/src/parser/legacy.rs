@@ -15,6 +15,8 @@ pub(super) fn retired_tokens(tokens: &[LexToken]) -> Result<(), ParseError> {
     for token in tokens {
         let message = match &token.kind {
             Token::Lifetime(_) => retired::LIFETIME,
+            Token::Increment => retired::INCREMENT,
+            Token::Decrement => retired::DECREMENT,
             _ => continue,
         };
         return Err(ParseError { message: message.to_string(), span: token.span });

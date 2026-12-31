@@ -1,0 +1,11 @@
+// safety: compile-fail
+// syntax-error
+// error: `--` was removed: write `x -= 1`
+//
+// `--n` was a decrement, not a double negation, so it is an error rather than
+// `-(-n)` (`C2`).
+i32 main() {
+    i32 n = 1;
+    i32 m = --n;
+    return m;
+}

@@ -110,9 +110,7 @@ fn wants_space(previous: &LexToken, current: &LexToken) -> bool {
             | Token::RightParen
             | Token::RightBracket
             | Token::Dot
-            | Token::DoubleColon
-            | Token::Increment
-            | Token::Decrement,
+            | Token::DoubleColon,
         )
         | (
             Token::LeftParen
@@ -122,9 +120,7 @@ fn wants_space(previous: &LexToken, current: &LexToken) -> bool {
             | Token::At
             | Token::Hash
             | Token::Not
-            | Token::BitwiseNot
-            | Token::Increment
-            | Token::Decrement,
+            | Token::BitwiseNot,
             _,
         ) => false,
         // `a ? b : c` and `case : value`.

@@ -87,7 +87,7 @@ tuple       = "[" expr { "," expr } "]" .
 initializer = "{" [ init { "," init } ] "}" .
 init        = expr | "." NAME "=" expr | "[" expr "]" "=" expr .
 postfix     = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "[" [ expr ] ":" [ expr ] "]"
-            | "." NAME [ "(" ... ")" ] | "++" | "--" } .
+            | "." NAME [ "(" ... ")" ] } .
 ptr_cast    = "Ptr" "<" [ "const" | "volatile" ] type ">" "(" expr ")" .
 lambda      = "(" [ lambda_param { "," lambda_param } ] ")" "=>" ( expr | block ) .
 lambda_param = [ "move" | "&" [ "mut" ] ] [ type ] NAME .

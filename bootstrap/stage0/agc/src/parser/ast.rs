@@ -996,10 +996,6 @@ pub enum ExpressionKind {
         operator: UnaryOperator,
         operand: Box<Expression>,
     },
-    Postfix {
-        operator: UnaryOperator,
-        operand: Box<Expression>,
-    },
     Call {
         function: Box<Expression>,
         arguments: Vec<Expression>,
@@ -1196,15 +1192,6 @@ pub enum UnaryOperator {
     Dereference,
     Not,
     BitwiseNot,
-    Increment,
-    Decrement,
-}
-
-impl UnaryOperator {
-    /// Whether it writes its operand: `++` or `--`.
-    pub fn is_step(&self) -> bool {
-        matches!(self, Self::Increment | Self::Decrement)
-    }
 }
 
 /// Match arms

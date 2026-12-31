@@ -1103,7 +1103,7 @@ Numeric literal operands can take their type from context. For example,
 `value << 1` works with a `u64 value`. Use `(Type)expression`
 when an explicit numeric conversion is needed.
 
-### Unary & Postfix Expressions
+### Unary Expressions
 
 ```silver
 +val;       // unary plus
@@ -1112,11 +1112,11 @@ when an explicit numeric conversion is needed.
 ~mask;      // bitwise NOT
 &var;       // address-of
 *ptr;       // pointer dereference
-++i;        // prefix increment
---i;        // prefix decrement
-i++;        // postfix increment
-i--;        // postfix decrement
+i += 1;     // step a value with a compound assignment
 ```
+
+Silver has no `++` or `--`. Either one is an error that names `x += 1` or
+`x -= 1`, so `--x` never reads as `-(-x)`.
 
 ### Ownership & Move Expressions
 
@@ -1659,8 +1659,8 @@ The order is C's:
 
 | Priority | Operators | Associativity |
 |---|---|---|
-| 1 (highest) | `()` `[]` `.` `++` `--` (postfix) | Left-to-Right |
-| 2 | `+` `-` `!` `~` `*` `&` `++` `--` `move` `launch` `wait` `comptime` `(Type)` | Right-to-Left |
+| 1 (highest) | `()` `[]` `.` | Left-to-Right |
+| 2 | `+` `-` `!` `~` `*` `&` `move` `launch` `wait` `comptime` `(Type)` | Right-to-Left |
 | 3 | `*` `/` `%` | Left-to-Right |
 | 4 | `+` `-` | Left-to-Right |
 | 5 | `<<` `>>` | Left-to-Right |

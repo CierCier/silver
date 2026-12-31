@@ -1,0 +1,10 @@
+// safety: compile-fail
+// syntax-error
+// error: `++` was removed: write `x += 1`
+//
+// Silver steps a value with a compound assignment (`expr.assign`).
+i32 main() {
+    i32 n = 0;
+    n++;
+    return n - 1;
+}

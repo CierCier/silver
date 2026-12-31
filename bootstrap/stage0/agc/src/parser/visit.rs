@@ -174,7 +174,6 @@ macro_rules! visitor {
                     v.expression(right);
                 }
                 ExpressionKind::Unary { operand, .. }
-                | ExpressionKind::Postfix { operand, .. }
                 | ExpressionKind::Move(operand)
                 | ExpressionKind::Comptime(operand)
                 | ExpressionKind::Launch(operand)

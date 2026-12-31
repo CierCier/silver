@@ -268,15 +268,6 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                     site(msg::unsafe_deref(&ty), operand);
                 }
             }
-            ExpressionKind::Unary {
-                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
-                operand,
-            }
-            | ExpressionKind::Postfix { operand, .. } => {
-                if let Some(ty) = pointer_type(operand) {
-                    site(msg::unsafe_pointer_arithmetic(&ty), expression);
-                }
-            }
             ExpressionKind::FieldAccess { object, field } => {
                 if let Some(ty) = pointer_type(object).filter(|_| !is_live_place(object)) {
                     site(msg::unsafe_field(&field.name, &ty), object);

@@ -357,7 +357,6 @@ impl VisitMut for MacroContext<'_> {
                 self.expect(right, target);
             }
             ExpressionKind::Unary { operand, .. }
-            | ExpressionKind::Postfix { operand, .. }
             | ExpressionKind::Move(operand)
             | ExpressionKind::Launch(operand)
             | ExpressionKind::Wait(operand)

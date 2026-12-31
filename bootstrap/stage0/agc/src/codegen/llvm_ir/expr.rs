@@ -1547,9 +1547,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Unary { operator, operand } => {
                 self.emit_unary_expression(operator, operand, expr)
             }
-            ast::ExpressionKind::Postfix { operator, operand } => {
-                self.emit_postfix_expression(operator, operand, expr)
-            }
             ast::ExpressionKind::Call { function, arguments } => {
                 let value = self.emit_call_expression(function, arguments, false, &expr.span)?;
                 value.ok_or_else(|| {

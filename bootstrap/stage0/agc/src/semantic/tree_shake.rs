@@ -475,7 +475,7 @@ impl<'ast> Visit<'ast> for NameCollector {
             ExpressionKind::Binary { operator, .. } => {
                 self.add_all(binary_operator_methods(operator))
             }
-            ExpressionKind::Unary { operator, .. } | ExpressionKind::Postfix { operator, .. } => {
+            ExpressionKind::Unary { operator, .. } => {
                 self.add_all(match operator {
                     UnaryOperator::Minus => &["__neg"],
                     UnaryOperator::Not => &["__not"],

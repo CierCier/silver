@@ -2119,9 +2119,6 @@ impl TypeChecker {
             ast::ExpressionKind::Unary { operator, operand } => {
                 self.check_unary(operator, operand, expr, expected)
             }
-            ast::ExpressionKind::Postfix { operator, operand } => {
-                self.check_postfix(operator, operand, expr.span)
-            }
             ast::ExpressionKind::Binary { .. } => self.check_binary(expr, expected),
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
                 let ty = self.check_ternary(expr, condition, then_expr, else_expr, expected);

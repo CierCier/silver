@@ -12,6 +12,9 @@ use std::fmt::Display;
 pub mod retired {
     pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; a returned reference borrows from every reference argument (`borrow.result`)";
 
+    pub const INCREMENT: &str = "`++` was removed: write `x += 1`";
+    pub const DECREMENT: &str = "`--` was removed: write `x -= 1`";
+
     /// `#[cfg(a, b)]`, with `keys` as written.
     pub fn cfg_attribute(keys: &[String]) -> String {
         let keys = if keys.is_empty() { vec!["key".to_string()] } else { keys.to_vec() };
@@ -881,7 +884,6 @@ pub fn macro_expected_format_args(name: &str, expected: usize, got: usize) -> St
     format!("`@{name}` expected {expected} format argument(s), got {got}")
 }
 
-pub const INVALID_POSTFIX_OPERATOR: &str = "invalid postfix operator";
 pub fn implicit_guard_missing(symbol: &str, left: &impl Display, right: &impl Display) -> String {
     format!(
         "generic call requires '{left} {symbol} {right}', but no overload exists for that operator"
