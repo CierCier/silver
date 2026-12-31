@@ -1,12 +1,8 @@
 // compile_flags: -lc
 // tests/runtime_test.ag — end-to-end tests for the Runtime aggregate.
-//
-// Port of silver_runtime/src/runtime/tests.rs: covers heap allocation,
-// GC collection, method dispatch, and numeric casts through Runtime.
-//
-// NOTE: The Silver compiler has a limitation where i64-returning method calls
-// on struct fields cannot be used in assignment contexts. All such methods
-// are called directly inside assert/printf argument expressions instead.
+// Covers heap allocation, GC collection, method dispatch and numeric casts
+// through Runtime, and code generation cases: overload dispatch, references in
+// calls, C struct returns and callbacks.
 
 import std.fmt;
 import std.test;

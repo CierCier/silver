@@ -1,7 +1,7 @@
 // Test suite for the full Scanner numeric family: signed/unsigned widths,
 // floats, bool, overflow saturation, and the String -> str cast.
 //
-// Input (see test_stdin in tests/run_tests.sh):
+// Input (see test_stdin in tests/run_tests.py):
 //   -5 -300 70000 -9000000000 170141183460469231731687303715884105727
 //   255 65000 4000000000 18446744073709551615
 //   340282366920938463463374607431768211455

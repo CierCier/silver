@@ -23,7 +23,7 @@ impl Interner {
 
     /// Returns the id for `text`, copying it in with the next id when it is new.
     u32 intern(Interner* self, str text) {
-        // Borrowed-content lookup: no clone on either path (STD-002).
+        // Borrowed-content lookup: no clone on either path.
         Optional<u32> found = map_get_opt_str_u32(&self.ids, text);
         if (found.is_some()) {
             return found.unwrap();

@@ -1,7 +1,6 @@
 // std/rt/types.ag — the Silver runtime type registry.
 //
-// Port of silver_runtime/src/types/registry.rs (plus the TypeError half of
-// types/error.rs) to pure Silver.  See std/rt/type_info.ag for the data
+// See std/rt/type_info.ag for the data
 // model and the flattened TypeKind layout notes.
 //
 // The registry is a plain value constructed with `TypeRegistry.new()` — it is
@@ -10,7 +9,7 @@
 //
 // ERROR MODEL
 // ───────────
-// Silver has no payload enums, so fallible operations return a `TypeResult`
+// Fallible operations return a `TypeResult`
 // (Result-pattern struct, see std/optional.ag): an `ok` flag, the resulting
 // `TypeId`, a TYPE_ERR discriminant, and an optional owned message String
 // whose text mirrors the Rust TypeError Display strings.
@@ -36,10 +35,10 @@ import std.string;
 const i64 RT_I64_MAX = 9223372036854775807;
 
 // ---------------------------------------------------------------------------
-// TYPE_ERR — mirrors silver_runtime's TypeError variants
+// TYPE_ERR
 // ---------------------------------------------------------------------------
 
-/// Type-registry error kinds, mirroring silver_runtime's `TypeError`.
+/// Type-registry error kinds.
 enum TYPE_ERR {
     NONE = 0;
     DUPLICATE_TYPE_NAME = 1;

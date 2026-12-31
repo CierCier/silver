@@ -13,7 +13,7 @@ agc run --target wasm32-wasip1 hello.ag
 
 Paths are in `bootstrap/stage0/agc/src`. What the target cannot do is a compile error.
 
-- **Cfg derivation** (`cfg.rs`): `triple_os` normalizes `wasi`/`wasip*`
+- **Cfg derivation** (`target.rs`): `TargetSpec` normalizes `wasi`/`wasip*`
   tokens to `os.wasi` regardless of position, so `wasm32-wasip1`,
   `wasm32-wasi`, and `wasm32-unknown-wasip1` all gate consistently.
   `arch.wasm32` derives from the triple automatically. No `cpu.*` keys on

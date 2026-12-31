@@ -1,12 +1,9 @@
 // std/rt/runtime.ag — the Silver runtime aggregate.
 //
 // Unifies the type registry, GC heap, method registry, and cast registry
-// into one `Runtime` struct (matching silver_runtime/src/runtime/mod.rs).
+// into one `Runtime` struct.
 // Because Silver globals must be const, state is held in an explicit struct
 // and initialised by calling `Runtime.new()` before use.
-//
-// Port of silver_runtime/src/runtime/mod.rs (Runtime struct + convenience
-// wrappers for alloc_string / call_method / cast_value).
 //
 // The struct is meant to be embedded by consumer code (e.g. std/io.ag, the
 // REPL or any host program) — it is NOT a global singleton.

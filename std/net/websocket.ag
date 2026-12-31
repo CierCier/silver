@@ -35,6 +35,9 @@ const i64 WS_ERR_PROTOCOL = -4;
 /// `Error.code`: a message exceeded the configured size limit.
 const i64 WS_ERR_LIMIT = -5;
 
+/// The most bytes a close, ping or pong frame can carry (RFC 6455 §5.5).
+const i64 WS_MAX_CONTROL_PAYLOAD = 125;
+
 // --- Opcodes (RFC 6455 §5.2) ----------------------------------------------
 
 /// Frame opcode: continuation of a fragmented message.
@@ -351,7 +354,7 @@ impl WebSocket {
         u8 digest[20];
         sha1(expected.data, expected.len, &digest[0]);
         String accept_b64 = ws_base64(&digest[0], 20);
-        bool accept_ok = ws_ci_eq((str)accept.data, (str)accept_b64.data);
+        bool accept_ok = accept.equals(accept_b64.to_str());
         accept_b64.drop();
         expected.drop();
 
@@ -391,36 +394,40 @@ impl WebSocket {
         return self.write_frame(WS_OP_BINARY, true, data, len);
     }
 
-    /// Sends a ping with `len` bytes of application data. RFC 6455 allows at
-    /// most 125; larger payloads are not rejected here, and peers may close.
+    /// Sends a ping with `len` bytes of application data. More than 125 fails
+    /// with `WS_ERR_LIMIT`: nothing is sent and the connection stays usable.
     Result<i64, Error> send_ping(*self, u8* data, i64 len) {
         return self.write_frame(WS_OP_PING, true, data, len);
     }
 
-    /// Sends a pong with `len` bytes of application data (RFC 6455 allows at
-    /// most 125; not checked here).
+    /// Sends a pong with `len` bytes of application data. More than 125 fails
+    /// as in `send_ping`.
     Result<i64, Error> send_pong(*self, u8* data, i64 len) {
         return self.write_frame(WS_OP_PONG, true, data, len);
     }
 
     /// Send a Close frame (code + reason). The transport stays open until
-    /// the peer's Close echo arrives (recv) or the WebSocket is dropped.
+    /// the peer's Close echo arrives (recv) or the WebSocket is dropped. A
+    /// reason over 123 bytes fails with `WS_ERR_LIMIT` and sends nothing.
     Result<i64, Error> close(*self, i64 code, str reason) {
         if (self.close_sent) {
             return Err(WS_ERR_IO, "close already sent");
         }
-        self.close_sent = true;
         i64 rlen = reason == null ? 0 : strlen(reason);
         i64 plen = 2 + rlen;
-        u8 payload[128];
+        if (plen > WS_MAX_CONTROL_PAYLOAD) {
+            return Err(WS_ERR_LIMIT, "close reason longer than 123 bytes");
+        }
+        u8 payload[125];
         payload[0] = (u8)((code >> 8) & 0xff);
         payload[1] = (u8)(code & 0xff);
         u8* rp = reason;
         i64 k = 0;
-        while (k < rlen && k < 126) {
+        while (k < rlen) {
             payload[2 + k] = rp[k];
             k = k + 1;
         }
+        self.close_sent = true;
         return self.write_frame(WS_OP_CLOSE, true, &payload[0], plen);
     }
 
@@ -432,6 +439,9 @@ impl WebSocket {
         }
         if (len < 0 || len > 0x7fffffffffffffff) {
             return Err(WS_ERR_LIMIT, "frame too large");
+        }
+        if (opcode >= 0x8 && len > WS_MAX_CONTROL_PAYLOAD) {
+            return Err(WS_ERR_LIMIT, "control frame payload longer than 125 bytes");
         }
         u8 mask[4];
         if (!ws_random_bytes(&mask[0], 4)) {

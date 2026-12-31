@@ -1,12 +1,8 @@
 // Generational mark-sweep GC heap for the Silver runtime.
 //
-// Port of silver_runtime/src/runtime/heap.rs, object.rs and value.rs.
-//
-// Silver has no payload-carrying enums, so RtValue and Object are tagged
-// structs: an integer `kind` field selects which of the flat payload fields
-// is active.  TypeIds are carried as bare u32 values; std/rt/types.ag owns
-// the canonical registry and the two representations are unified by a later
-// integration pass.
+// RtValue and Object are tagged structs: an integer `kind` field selects which
+// of the flat payload fields is active. TypeIds are carried as bare u32 values;
+// std/rt/types.ag owns the registry.
 //
 // Ownership notes:
 // - Object owns a String (string payload) and a Vec<RtValue> (vec items /
@@ -301,8 +297,7 @@ impl Drop for Object {
 }
 
 // ---------------------------------------------------------------------------
-// Result structs (Silver has no payload enums, so Result<T, E> is modeled
-// with an ok flag).
+// Result structs with an ok flag.
 
 /// Result of Heap.get / Heap.get_mut. `object` is null when `ok` is false.
 struct ObjectRef {

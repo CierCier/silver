@@ -1,18 +1,12 @@
 // std/fmt.ag — pure-Silver number->text formatting and raw print I/O.
 //
-// This module ports the frozen print surface of silver_runtime/src/runtime/ffi.rs
-// to pure Silver. Output goes straight to the write(2) syscall via std.sys.linux;
+// The `silver_rt_*` print functions are a stable C ABI. Output goes straight to the write(2) syscall via std.sys.linux;
 // no libc printf/puts is used on any code path in this file.
 //
 // f64 formatting uses Grisu2 (Loitsch 2010), ported from rapidjson, with an
 // exact decimal-interval fallback for difficult shortest-rounding boundaries.
 // Digits render positionally to match Rust's `{}` Display for f64 (which
 // never uses scientific notation: 1e21 prints as "1000000000000000000000").
-//
-// NOTE on unsigned arithmetic: the current codegen lowers all integer division,
-// remainder, comparison and right-shift as SIGNED operations regardless of the
-// declared type, so this file implements logical-shift-right, unsigned compare
-// and unsigned divide-by-10 manually on top of two's-complement i64 semantics.
 
 import std.sys.os;
 
@@ -85,38 +79,6 @@ i64 write_stderr(u8* p, i64 len) {
     return __fmt_write_fd(2, p, len);
 }
 
-// ---------------------------------------------------------------------------
-// Unsigned helpers (codegen emits signed ops for u64, see note above).
-// ---------------------------------------------------------------------------
-
-/// Logical (zero-filling) shift right.
-u64 __fmt_lshr(u64 x, i64 n) {
-    if (n <= 0) {
-        return x;
-    }
-    if (n >= 64) {
-        return (u64)0;
-    }
-    // Arithmetic shift by one, clear the smeared sign bit, then the remaining
-    // shift is safe because the top bit is now zero.
-    u64 h = (x >> (u64)1) & (u64)9223372036854775807;
-    return h >> (u64)(n - 1);
-}
-
-/// Unsigned a < b.
-bool __fmt_ult(u64 a, u64 b) {
-    i64 sa = (i64)(a ^ (u64)9223372036854775808);
-    i64 sb = (i64)(b ^ (u64)9223372036854775808);
-    return sa < sb;
-}
-
-/// Unsigned x / 10. floor(x/10) == floor((x >> 1) / 5) and (x >> 1) always
-/// fits in a non-negative i64, so signed division is safe.
-u64 __fmt_udiv10(u64 x) {
-    u64 half = __fmt_lshr(x, 1);
-    return (u64)((i64)half / 5);
-}
-
 /// Count leading zeros of a nonzero u64 (returns 64 for 0).
 /// Single `bsr` instead of a data-dependent loop of up to 64 iterations.
 i64 __fmt_clz64(u64 x) {
@@ -183,7 +145,7 @@ i64 utoa(u64 v, u8* buf) {
     }
     i64 n = 0;
     while (v != (u64)0) {
-        u64 q = __fmt_udiv10(v);
+        u64 q = v / (u64)10;
         i64 digit = (i64)(v - q * (u64)10);
         buf[n] = (u8)(48 + digit);
         n += 1;
@@ -466,18 +428,18 @@ i64 __fmt_cpow_e(i64 i) {
 /// 64x64 -> high-64 multiply with rounding (DiyFp multiplication).
 FmtDiyFp __fmt_mul(FmtDiyFp x, FmtDiyFp y) {
     u64 M32 = (u64)4294967295;
-    u64 a = __fmt_lshr(x.f, 32);
+    u64 a = x.f >> (u64)32;
     u64 b = x.f & M32;
-    u64 c = __fmt_lshr(y.f, 32);
+    u64 c = y.f >> (u64)32;
     u64 d = y.f & M32;
     u64 ac = a * c;
     u64 bc = b * c;
     u64 ad = a * d;
     u64 bd = b * d;
-    u64 tmp = __fmt_lshr(bd, 32) + (ad & M32) + (bc & M32);
+    u64 tmp = (bd >> (u64)32) + (ad & M32) + (bc & M32);
     tmp = tmp + (u64)2147483648; // round
     FmtDiyFp r;
-    r.f = ac + __fmt_lshr(ad, 32) + __fmt_lshr(bc, 32) + __fmt_lshr(tmp, 32);
+    r.f = ac + (ad >> (u64)32) + (bc >> (u64)32) + (tmp >> (u64)32);
     r.e = x.e + y.e + 64;
     return r;
 }
@@ -498,10 +460,10 @@ i64 __fmt_count_digits(i64 n) {
 /// Weed out the last digit while the shorter form still lies within the
 /// rounding interval (rapidjson GrisuRound).
 void __fmt_grisu_round(u8* buf, i64 len, u64 delta, u64 rest, u64 ten_kappa, u64 wpw) {
-    while (__fmt_ult(rest, wpw)
-        && !__fmt_ult(delta - rest, ten_kappa)
-        && (__fmt_ult(rest + ten_kappa, wpw)
-            || __fmt_ult(rest + ten_kappa - wpw, wpw - rest))) {
+    while (rest < wpw
+        && delta - rest >= ten_kappa
+        && (rest + ten_kappa < wpw
+            || rest + ten_kappa - wpw < wpw - rest)) {
         buf[len - 1] = buf[len - 1] - (u8)1;
         rest = rest + ten_kappa;
     }
@@ -513,7 +475,7 @@ void __fmt_digit_gen(FmtDiyFp w, FmtDiyFp mp, u64 delta, u8* buf, i64* out_len, 
     i64 neg_e = 0 - mp.e; // in [32, 63]
     u64 onef = (u64)1 << (u64)neg_e;
     u64 wpwf = mp.f - w.f;
-    i64 p1 = (i64)__fmt_lshr(mp.f, neg_e); // < 10^9, so signed math is safe
+    i64 p1 = (i64)(mp.f >> (u64)neg_e); // < 10^9, so signed math is safe
     u64 p2 = mp.f & (onef - (u64)1);
     i64 kappa = __fmt_count_digits(p1);
     i64 len = 0;
@@ -529,7 +491,7 @@ void __fmt_digit_gen(FmtDiyFp w, FmtDiyFp mp, u64 delta, u8* buf, i64* out_len, 
         }
         kappa -= 1;
         u64 tmp = ((u64)p1 << (u64)neg_e) + p2;
-        if (!__fmt_ult(delta, tmp)) { // tmp <= delta
+        if (delta >= tmp) { // tmp <= delta
             *inout_k = k + kappa;
             *out_len = len;
             __fmt_grisu_round(buf, len, delta, tmp, __fmt_pow10(kappa) << (u64)neg_e, wpwf);
@@ -541,14 +503,14 @@ void __fmt_digit_gen(FmtDiyFp w, FmtDiyFp mp, u64 delta, u8* buf, i64* out_len, 
     while (true) {
         p2 = p2 * (u64)10;
         delta = delta * (u64)10;
-        i64 d = (i64)__fmt_lshr(p2, neg_e);
+        i64 d = (i64)(p2 >> (u64)neg_e);
         if (d != 0 || len != 0) {
             buf[len] = (u8)(48 + d);
             len += 1;
         }
         p2 = p2 & (onef - (u64)1);
         kappa -= 1;
-        if (__fmt_ult(p2, delta)) {
+        if (p2 < delta) {
             *inout_k = k + kappa;
             *out_len = len;
             __fmt_grisu_round(buf, len, delta, p2, onef, wpwf * __fmt_pow10(0 - kappa));
@@ -563,7 +525,7 @@ void __fmt_digit_gen(FmtDiyFp w, FmtDiyFp mp, u64 delta, u8* buf, i64* out_len, 
 void __fmt_grisu2(u64 mbits, u8* digits, i64* out_len, i64* out_k) {
     u64 FRAC_MASK = (u64)4503599627370495;  // 2^52 - 1
     u64 HIDDEN = (u64)4503599627370496;     // 2^52
-    i64 biased = (i64)(__fmt_lshr(mbits, 52) & (u64)2047);
+    i64 biased = (i64)((mbits >> (u64)52) & (u64)2047);
     u64 vf = mbits & FRAC_MASK;
     i64 ve = -1074;
     if (biased != 0) {
@@ -752,7 +714,7 @@ private bool __fmt_take_inside(u8* candidate, i64 clen, i64 point, FmtInterval* 
 void __fmt_exact_shortest(u64 mbits, u8* digits, i64* out_len, i64* out_k) {
     u64 FRAC_MASK = (u64)4503599627370495;
     u64 HIDDEN = (u64)4503599627370496;
-    i64 biased = (i64)(__fmt_lshr(mbits, 52) & (u64)2047);
+    i64 biased = (i64)((mbits >> (u64)52) & (u64)2047);
     u64 f = mbits & FRAC_MASK;
     i64 e = -1074;
     if (biased != 0) {
@@ -863,7 +825,7 @@ i64 ftoa(f64 v, u8* buf) {
     u64 FRAC_MASK = (u64)4503599627370495;
     bool neg = (bits & SIGN_BIT) != (u64)0;
     u64 mbits = bits & MAG_MASK;
-    i64 biased = (i64)__fmt_lshr(mbits, 52);
+    i64 biased = (i64)(mbits >> (u64)52);
     u64 frac = mbits & FRAC_MASK;
 
     if (biased == 2047) {
@@ -996,8 +958,7 @@ i64 cstr_len(u8* p) {
 }
 
 // ---------------------------------------------------------------------------
-// Frozen C-ABI print surface (c). Names and semantics mirror
-// silver_runtime/src/runtime/ffi.rs exactly.
+// Frozen C-ABI print surface (c). Names and semantics are fixed.
 // ---------------------------------------------------------------------------
 
 /// Scratch buffer big enough for the longest positional f64 plus '\n'.
@@ -1059,14 +1020,14 @@ void silver_rt_print_cstr(str ptr) {
     }
 }
 
-/// C-friendly borrowed slice; layout matches SilverSlice in ffi.rs.
+/// C-friendly borrowed slice; the layout is part of the C ABI.
 struct SilverSlice {
     u8* ptr;
     i64 len;
 }
 
 /// NB: unlike the other print functions this does NOT append a newline for
-/// valid payloads (print! not println! in ffi.rs); the null case does.
+/// valid payloads; the null case does.
 void silver_rt_print_bytes(SilverSlice s) {
     if (s.ptr == null) {
         write_stdout((u8*)"<null>\n", 7);
@@ -1094,7 +1055,7 @@ void silver_rt_abort_cstr(str ptr) {
     if (ptr != null) {
         u8* p = (u8*)ptr;
         i64 len = cstr_len(p);
-        // ffi.rs prints the message only when it is valid UTF-8.
+        // The message prints only when it is valid UTF-8.
         if (is_valid_utf8(p, len)) {
             write_stderr(p, len);
             write_stderr((u8*)"\n", 1);

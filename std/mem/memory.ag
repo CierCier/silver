@@ -2,7 +2,7 @@
 //
 // No libc dependence: every routine is a plain byte loop over raw pointers.
 // The silver_rt_* entry points form part of the frozen C-ABI runtime surface
-// (mirroring silver_runtime/src/runtime/ffi.rs) and are exported unmangled.
+// and are exported unmangled.
 //
 // Semantics (frozen):
 //   - memset/memcpy/memmove return dst and tolerate null pointers (no-op).

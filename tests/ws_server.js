@@ -5,12 +5,13 @@
 //     close handshake echo. Server frames are never masked.
 //   - ws://127.0.0.1:18446/frag  — sends a fragmented text message then a
 //     ping, then waits for close.
+//   - ws://127.0.0.1:18446/badaccept — the accept key is in lower case.
 //   - ws://127.0.0.1:18446/reject — upgrades are refused (HTTP 403).
 //   - http://127.0.0.1:18446/sse — Server-Sent Events: three events then
 //     the [DONE] marker, chunked transfer encoding.
 //   - http://127.0.0.1:18446/chunked — a chunked response with two chunks.
 //
-// Used by run_tests.sh only when node is available.
+// Used by run_tests.py only when node is available.
 
 const http = require('http');
 const crypto = require('crypto');
@@ -113,7 +114,7 @@ const server = http.createServer((req, res) => {
 
 server.on('upgrade', (req, socket, head) => {
     const key = req.headers['sec-websocket-key'];
-    if (req.url !== '/echo' && req.url !== '/frag') {
+    if (!['/echo', '/frag', '/badaccept'].includes(req.url)) {
         socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
         socket.end();
         return;
@@ -123,7 +124,8 @@ server.on('upgrade', (req, socket, head) => {
         socket.end();
         return;
     }
-    const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+    let accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+    if (req.url === '/badaccept') accept = accept.toLowerCase();
     socket.write(
         'HTTP/1.1 101 Switching Protocols\r\n' +
         'Upgrade: websocket\r\n' +

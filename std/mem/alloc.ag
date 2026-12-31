@@ -1082,7 +1082,7 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
     return fresh;
 }
 
-// -- Frozen C-ABI runtime surface (mirrors silver_runtime ffi.rs) -----------
+// -- Frozen C-ABI runtime surface -----------------------------------------
 
 /// Allocate `size` bytes with `align` alignment.
 /// Size 0 returns a non-null pointer; OOM returns null.

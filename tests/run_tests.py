@@ -78,7 +78,7 @@ def target_is_wasm(target: Optional[str]) -> bool:
 
 def foreign_target_arch(target: Optional[str]) -> Optional[str]:
     """The qemu-user arch of a Linux target this host cannot run natively.
-    Mirrors driver.rs (foreign_target_arch)."""
+    The compiler's driver picks its runner the same way."""
     if not target or target_is_wasm(target) or target_is_windows_name(target):
         return None
     aliases = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
@@ -213,8 +213,8 @@ def subprocess_output(stdout, stderr) -> str:
     return out + ("\n" + err if err else "")
 
 
-# Path of the node WASI shim. Mirrors driver.rs (wasm_runner_shim_path): the
-# shim is written to the system temp dir and reused; `agc run` on a wasm
+# Path of the node WASI shim, as the compiler's driver names it. The shim is
+# written to the system temp dir and reused; `agc run` on a wasm
 # target keeps it fresh, so the harness just needs to reference the same file.
 def wasm_runner_shim_path() -> str:
     return os.path.join(tempfile.gettempdir(), "silver-wasm-run.mjs")
@@ -223,12 +223,12 @@ def wasm_runner_shim_path() -> str:
 def prime_wasm_runner_shim(agc_bin: Path) -> None:
     """Ensure the node WASI shim exists before the harness references it.
 
-    The shim's content lives in driver.rs and is written by the driver's run
-    path only. The harness compiles tests without running them through agc, so
+    The compiler's driver holds the shim's content and writes it on its run path
+    only. The harness compiles tests without running them through agc, so
     on a fresh machine (e.g. CI) nothing would have created the shim yet and
     every run would die with `Cannot find module .../silver-wasm-run.mjs`.
     Prime it with a trivial `agc run`, which routes through the driver's own
-    writer and keeps driver.rs the single source of truth for the shim.
+    writer, so the shim has one source.
     """
     if os.path.exists(wasm_runner_shim_path()):
         return

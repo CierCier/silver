@@ -4,7 +4,7 @@
 //   - h2c (prior-knowledge plaintext) on 127.0.0.1:18444
 //   - h2 over TLS (ALPN) on 127.0.0.1:18445, reusing tests/certs/server.pem
 //
-// Used by run_tests.sh only when node is available (same gate as tls_test).
+// Used by run_tests.py only when node is available (same gate as tls_test).
 
 const http2 = require('http2');
 const fs = require('fs');

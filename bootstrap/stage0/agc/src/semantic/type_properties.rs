@@ -120,7 +120,7 @@ impl TypePropertiesContext {
 }
 
 fn default_drop_bases() -> HashSet<String> {
-    // Unified owned bases (String/Vec/… non-Copy) — central list for Phase 5.
+    // Unified owned bases (String/Vec/… non-Copy).
     [
         "String",
         "Vec",

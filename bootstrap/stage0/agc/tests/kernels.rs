@@ -1750,7 +1750,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "compiler-internal",
         ),
         ("str bad_mod() { return @kernel_module(); }", "compiler-internal"),
-        // Re-check blocker 1: slice escape and projection method calls on protected roots.
+        // Slice escape and projection method calls on protected roots.
         (
             "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Slice<i64> pos = k.position[:]; pos.data[0] = 0; o.set(k, 1.0); }",
             "cannot slice protected parameter 'k'",
@@ -1763,7 +1763,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "import std.slice;\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Slice<i64> pos = k.position.as_slice(); pos.data[0] = 0; o.set(k, 1.0); }",
             "cannot call method '.as_slice' on projection of parameter 'k'",
         ),
-        // Re-check blocker 2: uniform struct named `Input__const_*` must NOT be mistaken for a view.
+        // Uniform struct named `Input__const_*` must NOT be mistaken for a view.
         (
             "struct Input__const_Fake { i64* data; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, Input__const_Fake u) { o.set(k, 1.0); }",
             "raw pointer types cannot be passed as kernel elements or uniforms",

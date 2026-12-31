@@ -1,9 +1,6 @@
 // std/rt/methods.ag — dynamic method registry for the Silver runtime.
 //
-// Port of silver_runtime/src/runtime/methods.rs (MethodRegistry +
-// Runtime::call_method + install_builtin_methods) to pure Silver.
-//
-// Silver has no Arc<dyn Fn>, so each method is a MethodSpec carrying an
+// Each method is a MethodSpec carrying an
 // integer OPCODE dispatched through an if-chain (see dispatch_method), plus
 // a small `ctx` word for opcode-private data.  The registry keeps two
 // tables over std.map:
@@ -34,9 +31,9 @@ import std.rt.type_info;
 import std.rt.types;
 
 // ---------------------------------------------------------------------------
-// RT_ERR — mirrors silver_runtime's RuntimeError variants
+// RT_ERR
 
-/// Dynamic-call error kinds, mirroring silver_runtime's `RuntimeError`.
+/// Dynamic-call error kinds.
 enum RT_ERR {
     NONE = 0;
     METHOD_NOT_FOUND = 1;

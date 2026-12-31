@@ -1,7 +1,7 @@
 //! Structural Send gate — the "can this value cross a thread boundary?"
 //! field walk.
 //!
-//! Phase 4A of the fearless-concurrency plan: a `launch` argument is MOVED
+//! A `launch` argument is MOVED
 //! into the child thread's stack, so its type must be Send.  The check is a
 //! deliberately mechanical recursive walk over the type's fields — no trait
 //! solving, no impl lookup, no inference.  Raw pointers and references are

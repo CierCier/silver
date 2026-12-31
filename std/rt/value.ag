@@ -1,9 +1,6 @@
 // std/rt/value.ag — boxed dynamic values for the Silver runtime.
 //
-// Port of silver_runtime/src/types/value.rs (Value + validating
-// constructors) and the ValueDisplay half of types/mod.rs to pure Silver.
-//
-// Silver has no payload-carrying enums, so Value is a tagged struct: the
+// Value is a tagged struct: the
 // `kind` field (VALUE_KIND) selects which of the flat payload fields is
 // active.  Unlike the Rust `Value`, which distinguishes only by variant,
 // every validating constructor cross-checks the payload against the claimed
@@ -121,9 +118,9 @@ const i32 VALUE_KIND_STRUCT = 8;
 const i32 VALUE_KIND_ENUM = 9;
 
 // ---------------------------------------------------------------------------
-// VALUE_ERR — mirrors silver_runtime's ValueError variants
+// VALUE_ERR
 
-/// Value construction error kinds, mirroring silver_runtime's `ValueError`.
+/// Value construction error kinds.
 enum VALUE_ERR {
     NONE = 0;
     TYPE_MISMATCH = 1;
@@ -348,7 +345,7 @@ impl Drop for Value {
 }
 
 // ---------------------------------------------------------------------------
-// ValueResult — Result-pattern struct (Silver has no payload enums):
+// ValueResult — Result-pattern struct:
 // ok flag + Value + VALUE_ERR code + owned message mirroring the Rust
 // ValueError Display strings.
 

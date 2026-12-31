@@ -278,9 +278,6 @@ i32 main() {
     // ── Composition: path extension check ──────────────────────────────
     @println("\n=== Composition: file extension check ===");
     {
-        // Build a small helper inline (Silver has no closures; use
-        // a function if you need reuse).
-        //
         // Check three paths against ".ag" extension:
         str paths[3];
         paths[0] = "src/main.ag";

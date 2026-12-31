@@ -1,12 +1,8 @@
 // std/rt/type_info.ag — runtime type descriptors for the Silver type registry.
 //
-// Port of silver_runtime/src/types/type_info.rs (and the TypeId half of
-// registry.rs) to pure Silver.
-//
 // LAYOUT NOTES
 // ────────────
-// Silver enums are C-style integers, so the Rust `TypeKind` payload variants
-// are flattened onto a single `Type` struct:
+// The payload of each type kind is flattened onto a single `Type` struct:
 //
 //   kind == TYPE_KIND.INT      -> `bits` (width) and `is_signed` are valid
 //   kind == TYPE_KIND.FLOAT    -> `bits` is valid
