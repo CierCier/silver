@@ -371,6 +371,13 @@ Compiler diagnostic messages are rendered using the `diagnostics::render` utilit
 - **Compiler Warning System & Linter**: Configured via `-Wall`, `-Werror` (treat warnings as errors), `-Wunused`, `-Wunreachable-code`, `-Wunsafe`, and `-Wno-*` flags. Detects unused variables/parameters (suppressed with `_` prefix) and unreachable statements following unconditional returns/breaks/continues.
 - **Fuzzy Typo Suggestions ("Did you mean ...?")**: Levenshtein distance matching generates suggestion suffixes (`did you mean '...'?`) across unknown identifiers, struct fields, methods, types/enums, traits, and compiler-builtin macros.
 - **In-Memory Formatting (`@format`)**: Builtin macro `@format("...", args...)` builds a formatted heap string into an owned `String` instance.
+
+When tooling needs to act on a diagnostic, set `Diagnostic.code` in the pass that
+discovered it. Keep the relevant names, suggestions and missing variants on
+`DiagnosticCode`. The language server publishes `DiagnosticCode::id()` in the LSP
+`code` field and uses compiler data to build edits. Changes to English wording
+must leave those edits intact.
+
 ## 7.1 Debugging Support (DWARF by default)
 
 DWARF is emitted by default for non-release builds (no `-O` / `-O0`) and
@@ -403,6 +410,28 @@ leak-check: leak ptr=0x... size=64 allocated at create_user (test.ag:15)
 ```
 
 ---
+
+## 7.4 Code generation audits
+
+After building the workspace, run both checks on a single compilation unit with
+
+```sh
+SILVER_LAYOUT_AUDIT=warn SILVER_LATE_AUDIT=count \
+  target/debug/agc build tests/collection_drop_glue_test.ag --no-cache -o /tmp/silver-glue
+```
+
+- `SILVER_LAYOUT_AUDIT=warn` compares semantic sizes, alignments and field
+  offsets with LLVM target data for concrete structs and enums. Differences
+  include both byte values. An unknown layout is a finding. In particular, the
+  checker currently registers a payload enum by its backing integer, which
+  can also affect the layout of enclosing types.
+- `SILVER_LATE_AUDIT=count` lists symbols instantiated during IR generation
+  and totals for methods, free functions and generic destructors. Reusing a
+  previously emitted function adds nothing. Use `warn` to flag a nonzero total.
+- Either variable accepts `error` to fail the build on findings. Both are
+  off by default. Audited builds bypass whole-build and root object reuse.
+  Reports cover each unit that generates IR. Use `--no-cache` to include
+  source dependencies in the same unit.
 
 ## 8. Testing Expectations
 

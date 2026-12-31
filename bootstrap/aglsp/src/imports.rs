@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agc::diagnostics::DiagnosticCode;
 use agc::frontend::Tooling;
 use agc::module_loader::module_loader_default_dirs;
 use lsp_types::TextEdit;
@@ -209,23 +210,50 @@ impl<'a> Search<'a> {
         let mut text = file.text.content.clone();
         text.insert_str(at, &edit.new_text);
         let analysis = self.resolver.snapshot.analyze_text(&file.path, &text, Tooling::Diagnostics);
-        fn errors(problems: &[Problem]) -> impl Iterator<Item = &str> {
-            problems
-                .iter()
-                .filter(|problem| !problem.is_warning)
-                // The import can change which name is suggested.
-                .map(|problem| problem.message.split(", did you mean").next().unwrap_or_default())
-        }
-        let before: Vec<&str> = errors(&self.resolver.analysis().problems).collect();
-        // Names the import can supply, whose other errors were hidden.
-        let unknown: Vec<&str> =
-            before.iter().filter_map(|error| error.split('\'').nth(1)).collect();
-        let is_new = |error: &str| {
-            let words = |error: &str, name: &str| {
-                error.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name)
-            };
-            !before.contains(&error) && !unknown.iter().any(|name| words(error, name))
+        let before = &self.resolver.analysis().problems;
+        let existed = |new: &Problem| {
+            before.iter().filter(|old| !old.is_warning).any(|old| {
+                if old.location.path != new.location.path {
+                    return false;
+                }
+                let (mut start, mut end) = match &old.code {
+                    Some(DiagnosticCode::UnknownName { name, .. })
+                        if old.location.path == file.path =>
+                    {
+                        let span = old.location.span;
+                        file.index
+                            .calls
+                            .iter()
+                            .find(|call| call.span == span && file.text.slice(call.callee) == name)
+                            .map(|call| call.callee)
+                            .or_else(|| {
+                                file.index
+                                    .names
+                                    .iter()
+                                    .find(|entry| {
+                                        span.0 <= entry.span.0
+                                            && entry.span.1 <= span.1
+                                            && file.text.slice(entry.span) == name
+                                    })
+                                    .map(|entry| entry.span)
+                            })
+                            .unwrap_or(span)
+                    }
+                    _ => old.location.span,
+                };
+                if old.location.path == file.path && start >= at {
+                    start += edit.new_text.len();
+                    end += edit.new_text.len();
+                }
+                let (lo, hi) = new.location.span;
+                match (&old.code, &new.code) {
+                    // Resolving a name may reveal a problem at that identifier.
+                    // A different suggestion does not change the problem.
+                    (Some(DiagnosticCode::UnknownName { .. }), _) => lo < end && start < hi,
+                    _ => (start, end) == (lo, hi) && old.code == new.code,
+                }
+            })
         };
-        !errors(&analysis.problems).any(is_new)
+        analysis.problems.iter().filter(|problem| !problem.is_warning).all(existed)
     }
 }

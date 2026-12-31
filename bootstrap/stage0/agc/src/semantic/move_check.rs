@@ -1,7 +1,7 @@
 //! Definite-initialization and move checking.
 //! `Place` preserves field-level ownership; `TypeProperties`
 //! distinguishes implicit Copy from ownership-transferring Move.
-use crate::diagnostics::messages as msg;
+use crate::diagnostics::{DiagnosticCode, messages as msg};
 use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
@@ -17,6 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// secondary note pointing to the earlier move origin.
 #[derive(Debug, Clone)]
 pub struct MoveError {
+    pub code: Option<DiagnosticCode>,
     pub message: String,
     pub span: Span,
     pub note_span: Option<Span>,
@@ -1256,6 +1257,7 @@ impl MoveChecker {
             return false;
         };
         self.errors.push(MoveError {
+            code: None,
             message: msg::cannot_move_field_out_of_drop_type(&place, &owner),
             span,
             note_span: None,
@@ -1763,6 +1765,7 @@ impl MoveChecker {
         let message = msg::owned_value_needs_move(&name);
         self.bare_moves.insert(value.span, BareMove { error: self.errors.len(), name, ty });
         self.errors.push(MoveError {
+            code: Some(DiagnosticCode::BareMove),
             message,
             span: value.span,
             note_span: None,
@@ -1803,13 +1806,15 @@ impl MoveChecker {
             }
             _ => place.to_string(),
         };
-        let message = match self.is_global(&place, var_types) {
+        let global = self.is_global(&place, var_types);
+        let message = match global {
             true => msg::global_cannot_be_moved(&name),
             false => msg::owned_value_needs_move(&name),
         };
         self.bare_moves
             .insert(value.span, BareMove { error: self.errors.len(), name, ty: Some(ty) });
         self.errors.push(MoveError {
+            code: (!global).then_some(DiagnosticCode::BareMove),
             message,
             span: value.span,
             note_span: None,
@@ -1849,12 +1854,15 @@ impl MoveChecker {
         if error.note_span.is_some() {
             return;
         }
-        error.message = match ty {
-            Some(ty) if !self.facts.has_clone(ty) => {
-                msg::owned_value_needs_borrow(name, &crate::types::Type::from_ast(ty))
-            }
-            _ => msg::owned_value_needs_clone(name),
+        let (code, message) = match ty {
+            Some(ty) if !self.facts.has_clone(ty) => (
+                DiagnosticCode::NeedsBorrow,
+                msg::owned_value_needs_borrow(name, &crate::types::Type::from_ast(ty)),
+            ),
+            _ => (DiagnosticCode::NeedsClone, msg::owned_value_needs_clone(name)),
         };
+        error.code = Some(code);
+        error.message = message;
         error.note_span = Some(used);
         error.note_message = Some(msg::NOTE_VALUE_USED_AGAIN.to_string());
     }
@@ -2797,6 +2805,7 @@ impl MoveChecker {
 
     fn error(&mut self, message: impl Into<String>, span: Span) {
         self.push_error(MoveError {
+            code: None,
             message: message.into(),
             span,
             note_span: None,
@@ -2827,6 +2836,7 @@ impl MoveChecker {
             return;
         }
         self.push_error(MoveError {
+            code: None,
             message: message.into(),
             span,
             note_span,

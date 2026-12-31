@@ -53,10 +53,63 @@ pub enum Severity {
     Note,
 }
 
+/// Machine-readable classification and source data for editor actions.
+/// Rendering and localization do not change these values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiagnosticCode {
+    Lex,
+    Parse,
+    UnresolvedImport,
+    UnknownName { name: String, suggestion: Option<String> },
+    NonExhaustiveMatch { owner: String, missing: Vec<String> },
+    UnusedVariable,
+    UnusedParameter,
+    UnreachableCode,
+    UnsafeOperation,
+    BareMove,
+    NeedsClone,
+    NeedsBorrow,
+    SanitizerBounds,
+    SanitizerNull(Option<String>),
+    SanitizerUseAfterFree,
+    SanitizerDoubleFree(String),
+    SanitizerLeak(String),
+    SanitizerOverwrite(String),
+    SanitizerStackEscape,
+}
+
+impl DiagnosticCode {
+    /// Stable string identifier for the language server protocol.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Lex => "lex",
+            Self::Parse => "parse",
+            Self::UnresolvedImport => "unresolved-import",
+            Self::UnknownName { .. } => "unknown-name",
+            Self::NonExhaustiveMatch { .. } => "non-exhaustive-match",
+            Self::UnusedVariable => "unused-variable",
+            Self::UnusedParameter => "unused-parameter",
+            Self::UnreachableCode => "unreachable-code",
+            Self::UnsafeOperation => "unsafe-operation",
+            Self::BareMove => "bare-move",
+            Self::NeedsClone => "needs-clone",
+            Self::NeedsBorrow => "needs-borrow",
+            Self::SanitizerBounds => "sanitizer-bounds",
+            Self::SanitizerNull(_) => "sanitizer-null",
+            Self::SanitizerUseAfterFree => "sanitizer-use-after-free",
+            Self::SanitizerDoubleFree(_) => "sanitizer-double-free",
+            Self::SanitizerLeak(_) => "sanitizer-leak",
+            Self::SanitizerOverwrite(_) => "sanitizer-overwrite",
+            Self::SanitizerStackEscape => "sanitizer-stack-escape",
+        }
+    }
+}
+
 /// One problem found in a program. `span` is `None` for a problem with no
 /// source location, such as an incompatible precompiled module.
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
+    pub code: Option<DiagnosticCode>,
     pub severity: Severity,
     pub span: Option<Span>,
     pub message: String,
@@ -78,7 +131,12 @@ impl Diagnostic {
     }
 
     fn new(severity: Severity, span: Option<Span>, message: String) -> Self {
-        Self { severity, span, message, note: None }
+        Self { code: None, severity, span, message, note: None }
+    }
+
+    pub fn with_code(mut self, code: impl Into<Option<DiagnosticCode>>) -> Self {
+        self.code = code.into();
+        self
     }
 
     /// Adds the note when both parts are present.
@@ -275,9 +333,5 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    if let Some(best) = find_best_match(name, candidates) {
-        format!(", did you mean '{}'?", best)
-    } else {
-        String::new()
-    }
+    find_best_match(name, candidates).as_deref().map(messages::did_you_mean).unwrap_or_default()
 }

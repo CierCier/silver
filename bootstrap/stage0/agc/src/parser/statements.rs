@@ -4,8 +4,9 @@ use super::ParseError;
 use super::ast::{self, Block, ExpressionKind, PatternKind, Statement, StatementKind};
 use super::cursor::{Parser, expr, ident};
 use super::items::{const_pointee, volatile_binding};
-use super::patterns::{MOVE_TUPLE, TupleBind, attach_tuple_binds, is_tuple_bind};
+use super::patterns::{TupleBind, attach_tuple_binds, is_tuple_bind};
 use super::types::Grammar;
+use crate::diagnostics::messages as msg;
 use crate::lexer::{Span, Token};
 
 /// What follows `if`.
@@ -14,8 +15,6 @@ enum IfHeader {
     /// The pattern's first token, its `=` and the then-block's `{`.
     Let(usize, usize, usize),
 }
-
-const MISSING_IF_LET: &str = "expected `if let Pattern = expression { ... }`";
 
 fn statement(kind: StatementKind, span: Span) -> Statement {
     Statement { kind, span }
@@ -163,7 +162,7 @@ impl<'t> Parser<'t> {
             Some(Token::For) if self.nth(1) == Some(&Token::LeftParen) => self.for_statement()?,
             Some(Token::For) => self.for_in_statement()?,
             Some(Token::Break) => {
-                self.through_semicolon("missing ';' after break", |p| {
+                self.through_semicolon(msg::missing_semicolon_after_break(), |p| {
                     p.pos += 1;
                     let value = if p.eof() { None } else { Some(p.whole_expression()?) };
                     statements.push(statement(
@@ -176,7 +175,7 @@ impl<'t> Parser<'t> {
             }
             Some(Token::Continue) => {
                 self.pos += 1;
-                self.expect(&Token::Semicolon, "missing ';' after continue")?;
+                self.expect(&Token::Semicolon, msg::missing_semicolon_after_continue())?;
                 statement(StatementKind::Continue, self.span_from(start))
             }
             Some(Token::Defer) => self.defer_statement()?,
@@ -186,13 +185,13 @@ impl<'t> Parser<'t> {
                 statement(StatementKind::Expression(value), self.span_from(start))
             }
             Some(Token::LeftBrace) => {
-                let block = self.block("unterminated nested block")?;
+                let block = self.block(msg::unterminated_nested_block())?;
                 let span = block.span;
                 statement(StatementKind::Block(block), span)
             }
             _ if self.terminator().is_none() => {
                 if !(value_tail && self.is_value_tail()) {
-                    return self.error("missing ';' for statement");
+                    return self.error(msg::missing_semicolon_for_statement());
                 }
                 let value = self.whole_expression()?;
                 let span = value.span;
@@ -228,7 +227,7 @@ impl<'t> Parser<'t> {
     /// expression, through its `;`.
     fn simple_statement(&mut self) -> Result<Vec<Statement>, ParseError> {
         let start = self.pos;
-        let missing = "missing ';' for statement";
+        let missing = msg::missing_semicolon_for_statement();
         if self.eat(&Token::Return) {
             let value = if self.eat(&Token::Semicolon) {
                 None
@@ -243,7 +242,7 @@ impl<'t> Parser<'t> {
             return Ok(vec![statement(kind, self.span_from(start))]);
         }
         let Some(qualifiers) = self.qualifiers() else {
-            return self.error_at(self.tokens[start].span, "duplicate declaration qualifier");
+            return self.error_at(self.tokens[start].span, msg::duplicate_declaration_qualifier());
         };
         if !self.is_declaration() {
             self.pos = start;
@@ -279,10 +278,7 @@ impl<'t> Parser<'t> {
         let mut statements = self.simple_statement()?;
         match statements.pop() {
             Some(only) if statements.is_empty() => Ok(only),
-            _ => self.error_at(
-                self.span_from(start),
-                "grouped declaration is not allowed in this context",
-            ),
+            _ => self.error_at(self.span_from(start), msg::grouped_declaration_disallowed()),
         }
     }
 
@@ -298,18 +294,18 @@ impl<'t> Parser<'t> {
         {
             let mut names = Vec::new();
             while !self.eof() && !self.at(&Token::Assign) {
-                let name = self.ident("expected identifier in let pattern")?;
+                let name = self.ident(msg::expected_identifier_in_let_pattern())?;
                 names.push(match name.name.as_str() {
                     "_" => ast::Pattern { kind: PatternKind::Wildcard, span: name.span },
                     _ => binding(&name.name, name.span),
                 });
                 if !self.eat(&Token::Comma) && !self.eof() && !self.at(&Token::Assign) {
-                    return self.error("expected ',' or '=' in let pattern");
+                    return self.error(msg::expected_comma_or_equals_in_let_pattern());
                 }
             }
             ast::Pattern { kind: PatternKind::Tuple(names), span: self.span_from(start) }
         } else {
-            let name = self.ident("expected a binding name after 'let'")?;
+            let name = self.ident(msg::expected_let_binding_name())?;
             match name.name.as_str() {
                 // Keeps the value to the end of the scope under a name that no
                 // source can spell, so one scope can have several.
@@ -320,12 +316,12 @@ impl<'t> Parser<'t> {
         let mut initializer = None;
         if self.eat(&Token::Assign) {
             if self.eof() {
-                return self.error_at(self.prev(), "expected an initializer expression after '='");
+                return self.error_at(self.prev(), msg::expected_initializer_after_equals());
             }
             initializer = Some(self.whole_expression()?);
         }
         if !self.eof() {
-            return self.error("expected ';' after let binding");
+            return self.error(msg::expected_semicolon_after_let_binding());
         }
         Ok((pattern, initializer))
     }
@@ -334,12 +330,15 @@ impl<'t> Parser<'t> {
         let start = self.pos;
         self.pos += 1;
         let deferred = if self.at(&Token::LeftBrace) {
-            let block = self.block("unterminated defer block")?;
+            let block = self.block(msg::unterminated_defer_block())?;
             let span = block.span;
             statement(StatementKind::Block(block), span)
         } else {
             if self.terminator().is_none() {
-                return self.error_at(self.tokens[start].span, "missing ';' after defer statement");
+                return self.error_at(
+                    self.tokens[start].span,
+                    msg::missing_semicolon_after_defer_statement(),
+                );
             }
             self.one_statement()?
         };
@@ -358,8 +357,8 @@ impl<'t> Parser<'t> {
     fn while_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         self.pos += 1;
-        let condition = Box::new(self.parenthesized("unterminated while condition")?);
-        let body = self.block("missing while block")?;
+        let condition = Box::new(self.parenthesized(msg::unterminated_while_condition())?);
+        let body = self.block(msg::missing_while_block())?;
         Ok(expression_statement(ExpressionKind::While { condition, body }, self.span_from(start)))
     }
 
@@ -372,22 +371,20 @@ impl<'t> Parser<'t> {
         } else if self.at(&Token::LeftParen) {
             if self.nth(1) == Some(&Token::Let) {
                 self.pos += 1;
-                return self.error(
-                    "`if (let ...)` is not supported; write `if let Pattern = expression { ... }` without parentheses",
-                );
+                return self.error(msg::parenthesized_if_let());
             }
-            IfHeader::Condition(self.parenthesized("unterminated if condition")?)
+            IfHeader::Condition(self.parenthesized(msg::unterminated_if_condition())?)
         } else {
-            return self.error_at(self.tokens[start].span, "unterminated if condition");
+            return self.error_at(self.tokens[start].span, msg::unterminated_if_condition());
         };
-        let then_branch = self.block("missing if block")?;
+        let then_branch = self.block(msg::missing_if_block())?;
         let else_branch = if !self.eat(&Token::Else) {
             None
         } else if self.at(&Token::If) {
             let nested = self.nested(Self::if_statement)?;
             Some(Block { span: nested.span, statements: vec![nested] })
         } else {
-            Some(self.block("expected '{' or 'if' after 'else'")?)
+            Some(self.block(msg::expected_open_brace_or_if_after_else())?)
         };
         let span = self.span_from(start);
         let (pattern_start, assign, open) = match header {
@@ -457,10 +454,10 @@ impl<'t> Parser<'t> {
             }
         }
         let (Some(assign), Some(open)) = (assign, open) else {
-            return self.error_at(keyword, MISSING_IF_LET);
+            return self.error_at(keyword, msg::missing_if_let());
         };
         if assign == self.pos || assign + 1 == open {
-            return self.error_at(keyword, MISSING_IF_LET);
+            return self.error_at(keyword, msg::missing_if_let());
         }
         let header = IfHeader::Let(self.pos, assign, open);
         self.pos = open;
@@ -471,13 +468,13 @@ impl<'t> Parser<'t> {
         let pattern = self.pattern(binds)?;
         if !self.eof() {
             return self.error(if self.at(&Token::Comma) {
-                "`if let` does not support guards; use `match`, or nest an `if` in the body"
+                msg::if_let_guard()
             } else {
-                "unexpected tokens in `if let` pattern"
+                msg::unexpected_tokens_in_if_let_pattern()
             });
         }
         if is_tuple_bind(&pattern) {
-            return self.error_at(pattern.span, MOVE_TUPLE);
+            return self.error_at(pattern.span, msg::move_tuple());
         }
         Ok(pattern)
     }
@@ -487,17 +484,17 @@ impl<'t> Parser<'t> {
         let start = self.pos;
         let keyword = self.tokens[start].span;
         self.pos += 1;
-        let close = self.bracket(&Token::LeftParen, "unterminated for header")?;
+        let close = self.bracket(&Token::LeftParen, msg::unterminated_for_header())?;
         let (init, condition, increment) = self.inside(close, |p| {
             let Some(first) = p.terminator() else {
-                return p.error_at(keyword, "missing first ';' in for header");
+                return p.error_at(keyword, msg::missing_first_semicolon_in_for_header());
             };
             let init = p.within(first + 1, Self::one_statement)?;
             let StatementKind::Let(init_binding) = init.kind else {
-                return p.error_at(init.span, "for init must be a declaration in bootstrap parser");
+                return p.error_at(init.span, msg::for_init_needs_declaration());
             };
             let Some(second) = p.terminator() else {
-                return p.error_at(keyword, "missing second ';' in for header");
+                return p.error_at(keyword, msg::missing_second_semicolon_in_for_header());
             };
             // An omitted part is `true`, or a `0` that does nothing.
             let mut part = |end: usize, omitted: ast::Literal, at: usize| {
@@ -516,7 +513,7 @@ impl<'t> Parser<'t> {
             };
             Ok((init_binding, Box::new(condition), Box::new(increment)))
         })?;
-        let body = self.block("missing for block")?;
+        let body = self.block(msg::missing_for_block())?;
         let kind = ExpressionKind::For { init: Box::new(init), condition, increment, body };
         Ok(expression_statement(kind, self.span_from(start)))
     }
@@ -549,25 +546,25 @@ impl<'t> Parser<'t> {
                 Some(Token::Identifier(name)) => name.as_str(),
                 token => match token.and_then(Token::keyword_name) {
                     Some(name) => name,
-                    None => return self.error("expected identifier after for"),
+                    None => return self.error(msg::expected_identifier_after_for()),
                 },
             };
             self.pos += 1;
             ident(name, self.prev())
         };
         if !self.eat(&Token::In) {
-            return self.error_at(keyword, "expected 'in' after for binding");
+            return self.error_at(keyword, msg::expected_in_after_for_binding());
         }
         let Some(open) =
             (self.pos..self.end).find(|&index| self.tokens[index].kind == Token::LeftBrace)
         else {
-            return self.error_at(keyword, "missing for block");
+            return self.error_at(keyword, msg::missing_for_block());
         };
         if open == self.pos {
-            return self.error_at(keyword, "missing iterable expression");
+            return self.error_at(keyword, msg::missing_iterable_expression());
         }
         let iterable = Box::new(self.within(open, Self::whole_expression)?);
-        let mut body = self.block("missing for block close")?;
+        let mut body = self.block(msg::missing_for_block_close())?;
         if let Some(pattern) = destructure {
             let span = pattern.span;
             let item = expr(ExpressionKind::Identifier(binding.clone()), span);

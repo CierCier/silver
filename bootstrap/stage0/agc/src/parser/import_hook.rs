@@ -456,10 +456,10 @@ impl<'a> FileImportResolverHook<'a> {
 
             let Some(resolved) = self.loader.find_source_import(&effective_import_path, base_dir)
             else {
-                self.skip_or_fail(vec![import_error(
-                    &import_item.path,
-                    msg::unresolved_import(&module_path),
-                )])?;
+                self.skip_or_fail(vec![
+                    import_error(&import_item.path, msg::unresolved_import(&module_path))
+                        .with_code(crate::diagnostics::DiagnosticCode::UnresolvedImport),
+                ])?;
                 continue;
             };
             match resolved.kind {
@@ -597,9 +597,8 @@ fn parse_program_from_file(
     if verbose {
         crate::profiler::begin_phase(&format!("read {label}"));
     }
-    let src = crate::build_record::read_to_string(path).map_err(|e| {
-        vec![Diagnostic::unlocated(format!("failed to read {}: {e}", path.display()))]
-    })?;
+    let src = crate::build_record::read_to_string(path)
+        .map_err(|e| vec![Diagnostic::unlocated(msg::read_failed(path.display(), e))])?;
     if verbose {
         crate::profiler::end_phase(&format!("read {label}"));
     }
@@ -646,9 +645,9 @@ fn apply_selection_to_artifact(artifact: &mut ModuleArtifact, selection: &mut [a
                 selected.local_name = selected.name.clone();
             }
             None => {
-                crate::build_record::emit_diagnostic(format!(
-                    "agc: warning: selective import alias '{}' names no export '{}'; ignored",
-                    selected.local_name.name, selected.name.name
+                crate::build_record::emit_diagnostic(msg::unknown_import_alias(
+                    &selected.local_name.name,
+                    &selected.name.name,
                 ));
             }
         }

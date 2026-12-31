@@ -1971,7 +1971,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return result;
                 }
                 Err(CodegenError::with_span(
-                    crate::diagnostics::messages::unknown_builtin_macro(&name.name, ""),
+                    crate::diagnostics::messages::unknown_builtin_macro(&name.name, None),
                     expr.span,
                 ))
             }

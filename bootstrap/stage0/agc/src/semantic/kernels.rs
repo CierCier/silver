@@ -213,7 +213,7 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
 }
 
 fn err(span: Span, message: impl Into<String>) -> TypeError {
-    TypeError { message: message.into(), span }
+    TypeError { code: None, message: message.into(), span }
 }
 
 /// Fresh synthetic span with unique `(start, end)` and `file = 0` so stage0's

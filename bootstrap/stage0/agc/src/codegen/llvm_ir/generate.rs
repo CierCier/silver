@@ -1217,7 +1217,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Validate `@kernel_entry` definitions and emit NVPTX PTX for any
         // lowered `#[kernel]` entries before host dead-function elimination.
         self.emit_kernel_ptx_module(imported_modules)?;
-        Ok(())
+        self.finish_audits()
     }
 
     fn generate_item(&mut self, item: &ast::Item) -> CodegenResult<()> {
