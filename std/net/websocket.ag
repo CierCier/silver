@@ -394,20 +394,21 @@ impl WebSocket {
         return self.write_frame(WS_OP_BINARY, true, data, len);
     }
 
-    /// Sends a ping with `len` bytes of application data. RFC 6455 allows at
-    /// most 125; larger payloads are not rejected here, and peers may close.
+    /// Sends a ping with `len` bytes of application data. More than 125 fails
+    /// with `WS_ERR_LIMIT`: nothing is sent and the connection stays usable.
     Result<i64, Error> send_ping(*self, u8* data, i64 len) {
         return self.write_frame(WS_OP_PING, true, data, len);
     }
 
-    /// Sends a pong with `len` bytes of application data (RFC 6455 allows at
-    /// most 125; not checked here).
+    /// Sends a pong with `len` bytes of application data. More than 125 fails
+    /// as in `send_ping`.
     Result<i64, Error> send_pong(*self, u8* data, i64 len) {
         return self.write_frame(WS_OP_PONG, true, data, len);
     }
 
     /// Send a Close frame (code + reason). The transport stays open until
-    /// the peer's Close echo arrives (recv) or the WebSocket is dropped.
+    /// the peer's Close echo arrives (recv) or the WebSocket is dropped. A
+    /// reason over 123 bytes fails with `WS_ERR_LIMIT` and sends nothing.
     Result<i64, Error> close(*self, i64 code, str reason) {
         if (self.close_sent) {
             return Err(WS_ERR_IO, "close already sent");
