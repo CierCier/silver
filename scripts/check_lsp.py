@@ -901,7 +901,7 @@ class NativeLsp(unittest.TestCase):
     def test_cast_block_bodies_are_checked_like_methods(self):
         text = ("struct Point { f64 x; f64 y; }\nimpl Point {\n"
                 " cast f64(Point self) {\n  return \"far\";\n }\n"
-                " cast i64(Point self) {\n  return i64(self.x);\n }\n}\n")
+                " cast i64(Point self) {\n  return i64(self.x) ? 0;\n }\n}\n")
         self.assert_reports(text, [(3, "return type mismatch: expected f64, found str")])
 
     def test_generic_calls_require_the_methods_their_bodies_call(self):
@@ -1130,7 +1130,7 @@ class NativeLsp(unittest.TestCase):
                 "struct Tok { i64 id; }\nimpl Drop for Tok { void drop(*self) { } }\n"
                 "struct GW<X> { X inner; Tok tok; }\n"
                 "void dup<T>(T a) { T b = move a; T c = move a; }\n"
-                "i32 main() {\n GW<i64" + stars + "> w = { .inner = (i64" + stars + ")0, .tok = { .id = 1 } };\n"
+                "i32 main() {\n GW<i64" + stars + "> w = { .inner = null, .tok = { .id = 1 } };\n"
                 " dup(move w);\n return 0;\n}\n")
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
@@ -5749,7 +5749,7 @@ class NativeLsp(unittest.TestCase):
             "import std.mem.alloc;\n"
             "i32 read_at(i32* p) { return *p; }\n"
             "i32 main() {\n"
-            "    sys_write(1, i64(\"program stdout must not break LSP framing\\n\"), 40);\n"
+            "    sys_write(1, i64(Ptr<u8>(\"program stdout must not break LSP framing\\n\")), 40);\n"
             "    u8 nul[1];\n"
             "    nul[0] = u8(0);\n"
             "    sys_write(2, i64(&nul[0]), 1); // a NUL before the report must not hide it\n"
