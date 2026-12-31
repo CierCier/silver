@@ -20,7 +20,7 @@ function    = type NAME [ generics ] "(" [ params ] ")" [ where ] block .
 params      = param { "," param } [ "," "..." ] .
 param       = type [ "..." ] NAME | receiver .
 receiver    = "self" | "&" "self" | "&" "mut" "self" | "*" "self" .
-global      = [ "static" ] [ "volatile" ] [ "const" ] type NAME { "[" expr "]" } [ "=" expr ] ";" .
+global      = [ "volatile" ] [ "const" ] type NAME { "[" expr "]" } [ "=" expr ] ";" .
 alias       = "type" NAME "=" type ";" .
 extern      = "extern" [ STRING ] ( prototype | "{" { prototype } "}" ) .
 prototype   = type NAME [ "(" [ type [ NAME ] { "," ... } ] [ "..." ] ")" ] ";" .

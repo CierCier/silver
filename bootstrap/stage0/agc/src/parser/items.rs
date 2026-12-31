@@ -190,6 +190,7 @@ impl<'t> Parser<'t> {
 
     /// A function or a global variable.
     fn declaration_item(&mut self) -> Result<ast::ItemKind, ParseError> {
+        self.retired_static_item()?;
         let start = self.pos;
         let declares = match self.peek() {
             Some(Token::Identifier(_)) => self.names_a_type(),
@@ -204,7 +205,6 @@ impl<'t> Parser<'t> {
             return Ok(ast::ItemKind::GlobalVariable(self.global()?));
         }
         match self.tokens[start].kind {
-            Token::Static => self.error("static functions are not supported"),
             Token::Volatile => self.error("volatile functions are not supported"),
             _ => Ok(ast::ItemKind::Function(self.function()?)),
         }
@@ -658,7 +658,6 @@ impl<'t> Parser<'t> {
                 var_type,
                 initializer,
                 is_mutable: !qualifiers.is_const,
-                is_static: qualifiers.is_static,
                 is_volatile,
             })
         })

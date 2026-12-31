@@ -12,6 +12,7 @@ use std::fmt::Display;
 pub mod retired {
     pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; a returned reference borrows from every reference argument (`borrow.result`)";
 
+    pub const STATIC_ITEM: &str = "a top-level declaration is hidden from other modules with `private`, not `static`; `static` is for locals that keep their value between calls";
     pub const INCREMENT: &str = "`++` was removed: write `x += 1`";
     pub const DECREMENT: &str = "`--` was removed: write `x -= 1`";
 

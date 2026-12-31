@@ -1,0 +1,8 @@
+// safety: compile-fail
+// syntax-error
+// error: a top-level declaration is hidden from other modules with `private`, not `static`
+//
+// `static` is for locals (`decl.static`); `private` hides an item (`decl.visibility`).
+static i64 counter = 0;
+
+i32 main() { return (i32)counter; }

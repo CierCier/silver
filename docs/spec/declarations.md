@@ -86,7 +86,8 @@ but not in a cycle.
 
 **`decl.static`** A `static` local keeps its value between calls. Without an
 initializer, it starts zero-initialized when its type has a zero value
-(`init.no-zero`).
+(`init.no-zero`). Only a local can be `static`: a top-level declaration is hidden
+from other modules with `private`, and `static` there is an error that says so.
 
 ```silver prints="1 2"
 i32 next() {
@@ -99,6 +100,13 @@ i32 main() {
     return 0;
 }
 ```
+
+```silver error="hidden from other modules with"
+static i64 counter = 0;
+i32 main() { return 0; }
+```
+
+Tests: `retired_static_item`
 
 ## Structs and enums
 

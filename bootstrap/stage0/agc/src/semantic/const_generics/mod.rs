@@ -588,7 +588,6 @@ impl Engine {
                             var_type: resolved.to_ast(),
                             initializer: Some(initializer),
                             is_mutable: false,
-                            is_static: true,
                             is_volatile: false,
                         },
                         visibility,

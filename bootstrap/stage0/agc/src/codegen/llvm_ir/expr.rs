@@ -1122,7 +1122,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .module
             .get_global(&item.name.name)
             .unwrap_or_else(|| self.module.add_global(llvm_ty, None, &item.name.name));
-        let internal = Self::is_private(visibility) || item.is_static;
+        let internal = Self::is_private(visibility);
         let owns_definition = self.inline_global_owner.as_ref().is_none_or(|owner| {
             crate::lexer::source_file(item.name.span.file).is_none_or(|source| {
                 let source_path = std::path::Path::new(&source.path);

@@ -36,6 +36,20 @@ fn spelled(tokens: &[LexToken]) -> String {
 }
 
 impl Parser<'_> {
+    /// `static` among the qualifiers of a top-level declaration, which
+    /// `private` replaces. A local can still be `static`.
+    pub(super) fn retired_static_item(&self) -> Result<(), ParseError> {
+        let qualifiers = self.tokens[self.pos..self.end].iter().take_while(|token| {
+            matches!(token.kind, Token::Static | Token::Volatile | Token::Const)
+        });
+        match qualifiers.into_iter().find(|token| token.kind == Token::Static) {
+            Some(token) => {
+                Err(ParseError { message: retired::STATIC_ITEM.to_string(), span: token.span })
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The attribute named `name`, at the cursor, when only a retired form
     /// spells it.
     pub(super) fn retired_attribute(&self, name: &str) -> Result<(), ParseError> {

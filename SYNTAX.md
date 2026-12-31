@@ -91,7 +91,7 @@ These are hard keywords — they cannot be used as identifiers:
 | `struct` | Struct definition | `enum` | Enum definition |
 | `impl` | Implementation block | `trait` | Trait definition |
 | `mut` | Mutable modifier | `const` | Constant declaration (enforced immutability) |
-| `static` | Static local / internal-linkage global | `volatile` | Volatile load/store qualifier |
+| `static` | Local that keeps its value between calls | `volatile` | Volatile load/store qualifier |
 | `if` | Conditional branch | `else` | Alternative branch |
 | `while` | Condition loop | `for` | Counter or iterator loop |
 | `in` | Iterator element | `break` | Loop termination |
