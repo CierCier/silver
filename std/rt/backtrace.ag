@@ -1,5 +1,8 @@
 // std/rt/backtrace.ag — Runtime stack trace printing.
 //
+// Required: `abort` and failed asserts print the trace (std/mem/memory.ag), as
+// does an allocator failure (std/mem/alloc.ag).
+//
 // The compiler emits a symbol table for every function with a body:
 //
 //   @__silver_bt_entries = global ptr @__silver_bt_data   // BtEntry array
@@ -132,16 +135,6 @@ void bt_write_slot(i64 fd, u8* slot, i64 bytes) {
         buf[at] = '-';
     }
     sys_write(fd, (i64)&buf[at], 40 - at);
-}
-
-/// Write `b` as two lowercase hex digits (no 0x prefix).
-void bt_write_hex2(i64 fd, i64 b) {
-    u8 buf[2];
-    i64 hi = (b >> 4) & (i64)0xF;
-    i64 lo = b & (i64)0xF;
-    if (hi < 10) { buf[0] = (u8)((u8)'0' + (u8)hi); } else { buf[0] = (u8)((u8)'a' + (u8)(hi - 10)); }
-    if (lo < 10) { buf[1] = (u8)((u8)'0' + (u8)lo); } else { buf[1] = (u8)((u8)'a' + (u8)(lo - 10)); }
-    sys_write(fd, (i64)&buf[0], 2);
 }
 
 /// Write `value` as `0x<16 hex digits>` to fd.

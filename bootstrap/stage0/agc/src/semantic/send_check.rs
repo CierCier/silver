@@ -12,7 +12,7 @@
 //! argument: the type checker runs this gate on its pointee instead, because
 //! sharing a value is safe exactly when moving it is (Silver has no
 //! unsynchronized interior mutability outside raw pointers).
-//! Shared-ownership and GC types (`Rc`, `Handle`) are rejected explicitly.
+//! `Rc`, which shares ownership, is rejected explicitly.
 //! A struct marked `#[safe]` is trusted like an owning container: its
 //! author vouches that its raw pointers are synchronized, so only its type
 //! arguments are checked.
@@ -42,7 +42,6 @@ const OWNING_CONTAINERS: &[(&str, &[usize])] = &[
 /// boundary, with a human-readable reason.
 const NOT_SEND: &[(&str, &str)] = &[
     ("Rc", "Rc<T> carries a shared non-atomic reference count"),
-    ("Handle", "GC heap handles are not Send (the heap is single-threaded)"),
     (
         "Guard",
         "a live Guard holds its Mutex locked; drop it (or move the unlocked \

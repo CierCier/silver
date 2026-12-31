@@ -1,5 +1,7 @@
 // std/rt/builtins.ag — compiler-rt compatible 128-bit builtins, in pure Silver.
 //
+// Required: std/sys/entry.ag links it into every program.
+//
 // LLVM lowers 128-bit division/remainder (`sdiv`/`srem`/`udiv`/`urem i128`)
 // and i128 <-> f64 conversions (`fptosi`/`sitofp`) to calls into these
 // symbols. Silver never links libc or libgcc, so the pure-Silver runtime
