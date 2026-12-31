@@ -1134,7 +1134,7 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
             && let Some(item) = self.generic_structs.get(&base)
         {
             let mapping = build_mapping_from_generics(item.generics(), &args);
-            let mangled = mangle_name(&base, &args);
+            let mangled = crate::mangling::type_instance(&base, &args);
             let key = format!("type::{base}::{mangled}");
             if !self.instantiations.contains_key(&key) {
                 let name =
@@ -1213,7 +1213,7 @@ fn instantiate_impls(
             // bodies (e.g. `Optional.Some(x)` in `impl Optional<T>`
             // instantiated as `Optional<i32>`) so enum variant construction
             // targets the concrete monomorphized enum. Structs are excluded:
-            // rewriting `Vec<T> v;` to `Vec__String v;` would desync local
+            // rewriting `Vec<T> v;` to `Vec__String_{hash} v;` would desync local
             // variables from the monomorphized function signature.
             let is_enum_impl = matches!(inst.item.kind, ast::ItemKind::Enum(_));
             let body_mapping = if is_enum_impl {
@@ -2165,15 +2165,7 @@ fn impl_self_owner(ty: &ast::Type) -> (String, Vec<Type>) {
     let base = named.path.last().map(|id| id.name.clone()).unwrap_or_default();
     let args =
         named.generics.as_ref().into_iter().flatten().map(Type::from_ast).collect::<Vec<_>>();
-    (mangle_name(&base, &args), args)
-}
-
-pub fn mangle_name(base: &str, args: &[Type]) -> String {
-    let mut parts = Vec::new();
-    for arg in args {
-        parts.push(crate::mangling::sanitize_type_key(&arg.canonical_key()));
-    }
-    if parts.is_empty() { base.to_string() } else { format!("{}__{}", base, parts.join("_")) }
+    (crate::mangling::type_instance(&base, &args), args)
 }
 
 fn ordered_args(type_params: &[String], mapping: &HashMap<String, Type>) -> Vec<Type> {

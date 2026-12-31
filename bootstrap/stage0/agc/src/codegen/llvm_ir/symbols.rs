@@ -45,7 +45,7 @@ impl VisitMut for SubstituteTypes<'_> {
         match expr.kind.as_mut() {
             ast::ExpressionKind::TypeName(ty) => {
                 // A whole-enum rewrite (e.g. base `Optional` -> concrete
-                // `Optional__i32` in a monomorphized impl body) replaces the
+                // `Optional__i32_{hash}` in a monomorphized impl body) replaces the
                 // entire type; otherwise substitute generics normally.
                 if let ast::TypeKind::Named(named) = ty.kind.as_ref()
                     && named.path.len() == 1
@@ -417,16 +417,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn monomorph_owner_name_from_named(named: &ast::NamedType) -> String {
-        let base = Self::named_type_name(named);
-        if let Some(args) = &named.generics {
-            let parts = args
-                .iter()
-                .map(|arg| crate::mangling::sanitize_type_key(&Type::from_ast(arg).canonical_key()))
-                .collect::<Vec<_>>();
-            if parts.is_empty() { base } else { format!("{}__{}", base, parts.join("_")) }
-        } else {
-            base
-        }
+        let args: Vec<Type> = named.generics.iter().flatten().map(Type::from_ast).collect();
+        crate::mangling::type_instance(&Self::named_type_name(named), &args)
     }
 
     pub(crate) fn mangle_method_name(owner: &str, method: &str) -> String {
@@ -1052,15 +1044,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let fn_name =
                 named.path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join(".");
             let rhs_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
-            let arg_keys = rhs_args
-                .iter()
-                .map(|ty| crate::mangling::sanitize_type_key(&ty.canonical_key()))
-                .collect::<Vec<_>>();
-            let base_prefix = format!("{fn_name}__{}_{}__", arg_keys.len(), arg_keys.join("_"));
-            // The params part is `{P}_{param1}_{param2}__{hash}`: after
-            // the value-arity count comes a single underscore, then the
-            // sanitized param types.
-            let param_prefix = format!("{base_prefix}{}_", arity);
+            let prefix = crate::mangling::generic_instance_prefix(&fn_name, &rhs_args, arity);
             let found = if let Some(chosen) = self.imported_templates.chosen(call) {
                 // Until the chosen instance is declared the call stays as it is.
                 let templates = self.generic_function_templates.get(&fn_name).into_iter().flatten();
@@ -1076,7 +1060,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             } else {
                 let names = self.function_name_to_symbol.keys();
                 names
-                    .filter(|name| name.starts_with(&param_prefix))
+                    .filter(|name| name.starts_with(&prefix))
                     .min_by_key(|name| name.len())
                     .cloned()
             };
@@ -1265,7 +1249,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    /// Register a monomorphized generic enum (`Optional__i32`) from its base
+    /// Register a monomorphized generic enum (`Optional__i32_{hash}`) from its base
     /// definition + concrete type-arg mapping: variant tag values, substituted
     /// payload types, and the `{i16, [N x i8]}` payload layout. Called when a
     /// generic enum-impl method is materialized on the fly and the concrete
@@ -1419,7 +1403,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    /// The mangled owner name for a type (e.g. `Optional__i32` for
+    /// The mangled owner name for a type (e.g. `Optional__i32_{hash}` for
     /// `Optional<i32>`), or the bare name when not generic.
     fn mangled_name_for_type(ty: &ast::Type) -> String {
         match ty.kind.as_ref() {
@@ -1631,7 +1615,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // (method call reached before monomorph registered the concrete
         // enum), register the mangled enum's variants, payload types,
         // and layout so enum construction inside the method body can
-        // resolve `Optional__i32.Some(...)`.
+        // resolve `Optional__i32_{hash}.Some(...)`.
         if base_name != owner
             && (self.enum_variants.contains_key(&base_name)
                 || self.enum_variant_payload_types.contains_key(&base_name))
@@ -1641,7 +1625,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         // Also register any generic enum referenced in the signature
         // (e.g. `next() -> Optional<T>` for a struct impl): the return
-        // type's concrete enum (`Optional__i32`) must exist before the
+        // type's concrete enum (`Optional__i32_{hash}`) must exist before the
         // signature is lowered so it resolves to the 4-byte layout.
         let mut signature_types: Vec<ast::Type> =
             func.parameters.iter().map(|p| p.param_type.clone()).collect();

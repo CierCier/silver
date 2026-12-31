@@ -29,9 +29,6 @@ pub fn signature_hash(key: &str) -> String {
     format!("{:016x}", fnv1a64(key.as_bytes()))
 }
 
-/// Sanitize a canonical type key into a mangled-name-safe token:
-/// non-alphanumeric characters collapse to a single underscore, and
-/// `*`/`&` become `ptr_`/`ref_`.
 /// Owner token for methods on a fixed array type. Sanitizing alone maps
 /// `i32[2]` and `i32*[2]` to one name, so the canonical key's hash keeps
 /// distinct array types apart.
@@ -47,9 +44,7 @@ pub fn cast_method(target: &Type) -> String {
     let target = match target {
         Type::Primitive(_) => target.canonical_key(),
         // A generic instance goes by its arguments or by its mangled name.
-        Type::Named { path, generics } => {
-            crate::semantic::monomorph::mangle_name(&path.join("::"), generics)
-        }
+        Type::Named { path, generics } => type_instance(&path.join("::"), generics),
         _ => array_owner(&target.canonical_key()),
     };
     format!("{CAST_PREFIX}{target}")
@@ -59,8 +54,42 @@ pub fn is_cast_method(name: &str) -> bool {
     name.starts_with(CAST_PREFIX)
 }
 
-pub fn sanitize_type_key(value: &str) -> String {
-    sanitize(&value.replace('*', "ptr_").replace('&', "ref_"))
+/// `keys`, the canonical keys of type arguments, as part of a name. The readable
+/// part drops punctuation, so `[i64, [str, i64]]` and `[i64, str, i64]` read the
+/// same there: the hash of the exact keys tells them apart.
+fn type_arguments(keys: &[String]) -> String {
+    let hash = signature_hash(&keys.join(","));
+    format!("{}_{hash}", sanitize_type_keys(keys))
+}
+
+/// The name of the instance of the generic type `base` for `args`:
+/// `Optional__i32_{hash}`. Without arguments it is `base`.
+pub fn type_instance(base: &str, args: &[Type]) -> String {
+    if args.is_empty() {
+        return base.to_string();
+    }
+    format!("{base}__{}", type_arguments(&canonical_keys(args)))
+}
+
+/// How the symbol of every instance of the generic function `name` starts that
+/// has `args` and takes `arity` parameters.
+pub fn generic_instance_prefix(name: &str, args: &[Type], arity: usize) -> String {
+    instance_prefix(name, &canonical_keys(args), arity)
+}
+
+fn instance_prefix(name: &str, args: &[String], arity: usize) -> String {
+    format!("{name}__{}_{}__{arity}_", args.len(), type_arguments(args))
+}
+
+fn canonical_keys(types: &[Type]) -> Vec<String> {
+    types.iter().map(Type::canonical_key).collect()
+}
+
+/// The readable part of a name: characters other than letters and digits collapse
+/// to a single underscore, and `*`/`&` become `ptr_`/`ref_`.
+fn sanitize_type_keys(keys: &[String]) -> String {
+    let readable = |key: &String| sanitize(&key.replace('*', "ptr_").replace('&', "ref_"));
+    keys.iter().map(readable).collect::<Vec<_>>().join("_")
 }
 
 fn sanitize(value: &str) -> String {
@@ -139,11 +168,8 @@ pub fn generic_instance_symbol(
     ret: Option<&str>,
     variadic: bool,
 ) -> String {
-    let args_part = args.iter().map(|arg| sanitize_type_key(arg)).collect::<Vec<_>>().join("_");
-    let params_part =
-        params.iter().map(|param| sanitize_type_key(param)).collect::<Vec<_>>().join("_");
     let hash = signature_hash(&generic_function_key(name, args, params, ret, variadic));
-    format!("{name}__{}_{}__{}_{}__{}", args.len(), args_part, params.len(), params_part, hash)
+    format!("{}{}__{hash}", instance_prefix(name, args, params.len()), sanitize_type_keys(params))
 }
 
 /// Symbol for an overloaded non-generic free function: `{name}__{hash}`.
@@ -177,4 +203,50 @@ pub fn method_symbol(
         key.push_str(declaration);
     }
     format!("{owner}__{method}__{}", signature_hash(&key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn types(signature: &str) -> Vec<Type> {
+        crate::types::parse_canonical_function_signature(signature).expect("a signature").0
+    }
+
+    #[test]
+    fn types_that_read_the_same_have_their_own_instance_names() {
+        let lists = [
+            "fn((i64,(str,i64))) -> !unit",
+            "fn((i64,str,i64)) -> !unit",
+            "fn(((i64,str),i64)) -> !unit",
+            "fn(*mut i64) -> !unit",
+            "fn(ptr_mut_i64) -> !unit",
+            "fn(&i64) -> !unit",
+            "fn(ref_i64) -> !unit",
+            "fn(a_b,c) -> !unit",
+            "fn(a,b_c) -> !unit",
+            "fn(Pair<a,b>) -> !unit",
+            "fn(Pair_a_b_) -> !unit",
+        ]
+        .map(types);
+        let names: Vec<_> = lists.iter().map(|args| type_instance("Optional", args)).collect();
+        let prefixes: Vec<_> =
+            lists.iter().map(|args| generic_instance_prefix("same", args, 1)).collect();
+        for (position, name) in names.iter().enumerate() {
+            assert!(!names[..position].contains(name), "{name}");
+            assert!(!prefixes[..position].contains(&prefixes[position]), "{name}");
+        }
+        // A program can declare `Optional__i32` itself.
+        assert_ne!(type_instance("Optional", &types("fn(i32) -> !unit")), "Optional__i32");
+        assert_eq!(type_instance("Plain", &[]), "Plain");
+    }
+
+    #[test]
+    fn a_generic_instance_starts_with_its_prefix() {
+        let args = types("fn((i64,(str,i64))) -> !unit");
+        let key = [args[0].canonical_key()];
+        let symbol = generic_instance_symbol("same", &key, &key, Some(&key[0]), false);
+        assert!(symbol.starts_with(&generic_instance_prefix("same", &args, 1)), "{symbol}");
+        assert!(!symbol.starts_with(&generic_instance_prefix("same", &args, 2)), "{symbol}");
+    }
 }

@@ -10,9 +10,7 @@ use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer::Span;
 use crate::mangling;
 use crate::parser::ast;
-use crate::semantic::monomorph::{
-    instance_declaration, mangle_name, settle_late_calls, type_param_names,
-};
+use crate::semantic::monomorph::{instance_declaration, settle_late_calls, type_param_names};
 use crate::semantic::typeck::TypeChecker;
 use crate::types::Type;
 
@@ -228,9 +226,11 @@ impl<'a> MethodInstance<'a> {
 /// The name that the symbols of a type's methods start with.
 fn owner_name(ty: &Type) -> String {
     match ty {
-        Type::Named { path, generics } => mangle_name(&path.join("::"), generics),
-        Type::Slice { element } => mangle_name("Slice", std::slice::from_ref(element)),
-        Type::Optional { inner } => mangle_name("Optional", std::slice::from_ref(inner)),
+        Type::Named { path, generics } => mangling::type_instance(&path.join("::"), generics),
+        Type::Slice { element } => mangling::type_instance("Slice", std::slice::from_ref(element)),
+        Type::Optional { inner } => {
+            mangling::type_instance("Optional", std::slice::from_ref(inner))
+        }
         Type::Reference { inner, .. } | Type::Pointer { inner, .. } => owner_name(inner),
         Type::Array { .. } => mangling::array_owner(&ty.canonical_key()),
         _ => ty.canonical_key(),
