@@ -32,6 +32,8 @@ mod matching;
 mod numeric_cast;
 mod operators;
 mod overload;
+pub(crate) mod user_cast;
+use user_cast::UserCast;
 
 use overload::MethodSite;
 
@@ -380,8 +382,6 @@ pub struct TypeChecker {
     /// downstream passes (move/borrow/escape checks, monomorphization,
     /// codegen) see ordinary annotated bindings.
     inferred_lets: HashMap<CallSiteKey, (Type, Span)>,
-    /// Where a user-defined cast converts a stored value on its own.
-    implicit_casts: ImplicitCasts,
     /// Per-item memoization of bottom-up literal-only integer evaluation.
     const_literal_cache: ConstLiteralCache,
 }
@@ -398,9 +398,6 @@ struct ElseIfArm<'a> {
 /// destination type. `None` marks an expression that is not literal-only.
 type ConstLiteralCache =
     HashMap<(usize, Option<ast::PrimitiveType>), Option<Result<ConstValues, ConstFoldError>>>;
-
-/// The types an expression, by its span, is converted from and to.
-pub type ImplicitCasts = HashMap<CallSiteKey, (Type, Type)>;
 
 /// A binary operation on a type parameter recorded during generic body
 /// checking. The requirement is enforced at each concrete instantiation:
@@ -437,16 +434,6 @@ pub struct BareConstructorRewrite {
     pub variant: String,
     /// Concrete generic arguments (e.g. [i32] for `Optional<i32>`).
     pub generics: Vec<ast::Type>,
-}
-
-/// A user-defined cast `cast to(from self)`, of a generic impl if it has
-/// `type_params`.
-#[derive(Debug, Clone)]
-struct UserCast {
-    type_params: Vec<String>,
-    from: Type,
-    to: Type,
-    bounds: Vec<TypeBoundPredicate>,
 }
 
 #[derive(Debug, Clone)]
@@ -877,7 +864,6 @@ impl TypeChecker {
     /// Consume what checking decided to spell out in the AST.
     pub fn take_rewrites(&mut self) -> Rewrites {
         Rewrites {
-            casts: std::mem::take(&mut self.implicit_casts),
             loops: std::mem::take(&mut self.resolved_iter_types),
             constructors: std::mem::take(&mut self.bare_constructors),
             type_arguments: std::mem::take(&mut self.call_type_arguments),
@@ -1506,26 +1492,6 @@ impl TypeChecker {
         self.end_body();
     }
 
-    fn check_impl_cast(
-        &mut self,
-        self_ty: &Type,
-        cast: &ast::ImplCast,
-        impl_type_params: &HashSet<String>,
-    ) {
-        let operand = match cast.parameters.as_slice() {
-            [operand] => self.substitute_self_type(&Type::from_ast(&operand.param_type), self_ty),
-            _ => Type::Unknown,
-        };
-        if operand != *self_ty {
-            self.error(msg::cast_operand_mismatch(self_ty), cast.span);
-        }
-        self.current_type_params = impl_type_params.clone();
-        let impl_generics = self.current_impl_generics.clone();
-        self.set_current_bounds(impl_type_params, &[impl_generics.as_ref()]);
-        self.check_body(&cast.parameters, Some(&cast.target_type), &cast.body, Some(self_ty));
-        self.end_body();
-    }
-
     fn end_body(&mut self) {
         self.current_type_params.clear();
         self.current_bounds.clear();
@@ -1751,7 +1717,7 @@ impl TypeChecker {
 
             if let Some(init) = &let_stmt.initializer {
                 let init_type = self.check_expr(init, Some(&declared));
-                self.record_implicit_cast(init, &init_type, &declared);
+                self.reject_stored_pointer(init, &declared);
                 if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
                     self.consume_capture(init);
                 }
@@ -1760,7 +1726,7 @@ impl TypeChecker {
                 {
                     self.error(
                         msg::type_mismatch(&declared, &init_type)
-                            + &self.lossy_conversion_note(&init_type, &declared),
+                            + &self.conversion_note(&init_type, &declared),
                         init.span,
                     );
                 }
@@ -1845,7 +1811,7 @@ impl TypeChecker {
                             let first =
                                 self.lambdas.frames.last().and_then(|frame| frame.returns.first());
                             if let Some(result) = expected.clone().or_else(|| first.cloned()) {
-                                self.record_implicit_cast(value, &found, &result);
+                                self.reject_stored_pointer(value, &result);
                             }
                             if !self.type_is_copy(&found) {
                                 self.consume_capture(value);
@@ -1862,7 +1828,7 @@ impl TypeChecker {
                 match value {
                     Some(expr) => {
                         let found = self.check_expr(expr, Some(&expected));
-                        self.record_implicit_cast(expr, &found, &expected);
+                        self.reject_stored_pointer(expr, &expected);
                         if Self::is_void_like(&expected) {
                             self.error(msg::VOID_FUNC_CANNOT_RETURN_VALUE, expr.span);
                         } else if !self.is_assignable(&expected, &found)
@@ -1870,7 +1836,7 @@ impl TypeChecker {
                         {
                             self.error(
                                 msg::return_type_mismatch(&expected, &found)
-                                    + &self.lossy_conversion_note(&found, &expected),
+                                    + &self.conversion_note(&found, &expected),
                                 expr.span,
                             );
                         }
@@ -2702,7 +2668,7 @@ impl TypeChecker {
             {
                 self.error(
                     msg::type_mismatch(&declared, &init_type)
-                        + &self.lossy_conversion_note(&init_type, &declared),
+                        + &self.conversion_note(&init_type, &declared),
                     init.span,
                 );
             }
@@ -4153,7 +4119,7 @@ impl TypeChecker {
                 | Type::Array { .. }
                 | Type::Primitive(ast::PrimitiveType::Str)
         ) || is_integer(from)
-            || self.has_user_cast(from, to)
+            || self.user_cast(from, to).as_ref() == Some(to)
     }
 
     /// Rejects a raw pointer where a reference is stored, returned or passed:
@@ -4327,41 +4293,14 @@ impl TypeChecker {
         (!is_borrow).then_some(value)
     }
 
-    /// Notes that a user-defined cast converts `value` where it is stored, so
-    /// that later passes see the cast written out, or rejects a raw pointer that
-    /// is stored as a reference. The elements of a tuple literal are stored one
-    /// by one.
-    pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) {
-        if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) =
-            (value.kind.as_ref(), from, to)
-        {
-            for ((item, from), to) in items.iter().zip(from).zip(to) {
-                self.record_implicit_cast(item, from, to);
-            }
-        } else if from.strip_refs() != to
-            && self.is_implicitly_castable(from, to)
-            && self.has_user_cast(from, to)
-        {
-            self.implicit_casts.insert(site_key(value.span), (from.clone(), to.clone()));
+    /// Rejects a raw pointer that is stored as a reference. The elements of a tuple
+    /// literal are stored one by one.
+    pub(crate) fn reject_stored_pointer(&mut self, value: &ast::Expression, to: &Type) {
+        if let (ast::ExpressionKind::Tuple(items), Type::Tuple(to)) = (value.kind.as_ref(), to) {
+            items.iter().zip(to).for_each(|(item, to)| self.reject_stored_pointer(item, to));
         } else {
             self.reject_raw_pointer(value, to);
         }
-    }
-
-    /// Whether a user-defined cast converts `from`, or the value it refers
-    /// to, into `to`.
-    fn has_user_cast(&self, from: &Type, to: &Type) -> bool {
-        let mut from = from;
-        while let Type::Reference { inner, .. } = from {
-            from = inner.as_ref();
-        }
-        self.casts.iter().any(|cast| {
-            let mut mapping = HashMap::default();
-            self.infer_type_params(&cast.from, from, &cast.type_params, &mut mapping)
-                && cast.from.substitute(&mapping) == *from
-                && cast.to.substitute(&mapping) == *to
-                && self.bounds_hold(&cast.bounds, &mapping, 0)
-        })
     }
 
     pub(crate) fn validate_kernel_entry_call(&mut self, span: Span, inner: &ast::Expression) {
@@ -5033,11 +4972,6 @@ impl TypeChecker {
         {
             return loss.is_none();
         }
-        // User-defined casts. One of a type to itself has to be written.
-        if from.strip_refs() != to && self.has_user_cast(from, to) {
-            return true;
-        }
-
         if self.coerces_to_slice_view(from, to) {
             return true;
         }
@@ -5369,7 +5303,7 @@ impl TypeChecker {
                     *is_mutable,
                 );
             }
-            let note = self.lossy_conversion_note(arg_ty, param);
+            let note = self.conversion_note(arg_ty, param);
             if !note.is_empty() {
                 return msg::argument_conversion_hint(position_base + index + 1, &note);
             }
@@ -5381,7 +5315,20 @@ impl TypeChecker {
     /// Explains why `from` does not convert to `to` implicitly when both are
     /// scalars and the conversion could change the value, naming the cast
     /// that does it (#214). Empty when the pair is not a lossy scalar conversion.
-    fn lossy_conversion_note(&self, from: &Type, to: &Type) -> String {
+    fn conversion_note(&self, from: &Type, to: &Type) -> String {
+        if let Some(result) = self.user_cast(from, to) {
+            let callee = match to {
+                Type::Pointer { inner, is_mutable, .. } => {
+                    let qualifier = if *is_mutable { "" } else { "const " };
+                    Some(format!("Ptr<{qualifier}{inner}>"))
+                }
+                Type::Primitive(_) | Type::Named { .. } | Type::Slice { .. } => {
+                    Some(to.to_string())
+                }
+                _ => None,
+            };
+            return msg::user_cast_note(to, callee.as_deref(), result != *to);
+        }
         let (Some(from_p), Some(to_p)) = (self.enum_backing_type(from), self.enum_backing_type(to))
         else {
             return String::new();
@@ -6074,10 +6021,14 @@ impl TypeChecker {
                         );
                     }
                     ast::ImplItemKind::Cast(cast) => {
+                        let own = |ty| self.substitute_self_type(&Type::from_ast(ty), &self_ty);
                         self.casts.push(UserCast {
                             type_params: impl_type_params.clone(),
-                            from: self_ty.clone(),
-                            to: Type::from_ast(&cast.target_type),
+                            from: own(cast
+                                .parameters
+                                .first()
+                                .map_or(&impl_item.self_type, |operand| &operand.param_type)),
+                            to: own(&cast.target_type),
                             bounds: self.collect_bounds(impl_item.generics.as_ref()),
                         });
                     }
@@ -6265,13 +6216,14 @@ impl TypeChecker {
             }
             let found = self.check_expr(value, target.as_ref());
             if let Some(target) = target.as_ref() {
-                self.record_implicit_cast(value, &found, target);
+                self.reject_stored_pointer(value, target);
             }
             if let Some(target) = target.as_ref()
                 && !self.is_assignable(target, &found)
                 && !self.is_implicitly_castable(&found, target)
             {
-                self.error(msg::type_mismatch(target, &found), value.span);
+                let note = self.conversion_note(&found, target);
+                self.error(msg::type_mismatch(target, &found) + &note, value.span);
             }
         }
         expected.cloned().unwrap_or(Type::Unknown)
@@ -7154,7 +7106,8 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
 
 mod rewrite;
 pub(crate) use rewrite::write_type_arguments;
-pub use rewrite::{Rewrites, populate_inferred_let_types, remove_same_type_casts};
+pub use rewrite::{Rewrites, populate_inferred_let_types};
+pub use user_cast::move_to_operands;
 
 /// The pieces of the signature-only items that stand for imported functions.
 pub(crate) fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {

@@ -470,12 +470,11 @@ impl Engine {
                             return Ok(from);
                         }
                         // The type checker knows the operand, and picks the cast.
-                        *function.kind = E::TypeName(bound.clone());
+                        *function.kind = E::TypeName(bound);
                         *x.ty.numeric_cast.borrow_mut() =
                             Some(Box::new(ast::NumericCast::Identity));
-                        // A number may give a `Result` instead.
-                        let number = |ty: &Type| matches!(*ty.kind, K::Primitive(_));
-                        return Ok(from.filter(|ty| !number(ty)).map(|_| bound));
+                        // One that can fail gives a `Result`.
+                        return Ok(None);
                     }
                 }
                 if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))

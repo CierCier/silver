@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: a cast takes one operand of its impl's type, by value: write `(Count self)`
+// error: a cast converts from or to its impl's type and takes one operand by value: write `cast Target(Count self)`
 struct Count { i64 n; }
 impl Count { cast i64(&Count self) { return self.n; } }
 

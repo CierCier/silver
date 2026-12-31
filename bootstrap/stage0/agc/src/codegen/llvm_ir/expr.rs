@@ -1618,7 +1618,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Cast { expression, target_type } => {
                 let source = self.emit_expression_value(expression)?;
-                if self.user_cast(expression, target_type).is_none() {
+                let from = self.resolve_argument_type(expression);
+                if from.and_then(|from| self.user_cast(&from, target_type)).is_none() {
                     return self.cast_expr_to_ast_type(
                         source,
                         Some(expression),

@@ -1,6 +1,5 @@
 // compile_flags: --no-cache
 import std.test;
-import std.convert;
 import std.string;
 
 trait Describes<T> { i64 describe(&self); }
@@ -9,9 +8,12 @@ impl<T> Describes<T> for Tagged<T> {
     i64 describe(&self) { return 17; }
 }
 
-Result<T, Error> narrow<T{TryFrom<i128>}>(i128 value) {
-    return T.try_from(value);
-}
+trait From<T> { Result<Self, CastError> from(T value); }
+impl From<i128> for u8 { Result<u8, CastError> from(i128 value) { return u8(value); } }
+impl From<i128> for i16 { Result<i16, CastError> from(i128 value) { return i16(value); } }
+impl From<i128> for i32 { Result<i32, CastError> from(i128 value) { return i32(value); } }
+
+Result<T, CastError> narrow<T{From<i128>}>(i128 value) { return T.from(value); }
 
 struct Converter<T> { i32 unused; }
 // Shares its name and argument count with `Picker.ldexp`.
@@ -27,10 +29,10 @@ impl Picker {
     i64 ldexp(&self, i64 _value) { return 1; }
 }
 
-impl<T{TryFrom<i128>}> Converter<T> {
-    Result<T, Error> convert(&self, i128 value) { return T.try_from(value); }
-    Result<U, Error> convert_other<U{TryFrom<i128>}>(&self, U sample, i128 value) {
-        return U.try_from(value);
+impl<T{From<i128>}> Converter<T> {
+    Result<T, CastError> convert(&self, i128 value) { return T.from(value); }
+    Result<U, CastError> convert_other<U{From<i128>}>(&self, U _sample, i128 value) {
+        return U.from(value);
     }
     i64 describe_text<U{Describes<String>}>(&self, &U value) { return value.describe(); }
 }
@@ -84,47 +86,29 @@ Slot<i64> large_slot = { 5000000000, 2 };
 i32 grid[4] = { [0] = 1, [0b10] = 5 };
 
 i32 main() {
-    Result<u8, Error> byte = u8.try_from(i128(255));
+    Result<u8, CastError> byte = u8(i128(255));
     assert_true(byte.unwrap() == 255, "checked byte upper bound");
-    Result<u8, Error> large = u8.try_from(i128(256));
-    Error range = large.unwrap_err();
-    assert_eq_i64(34, range.code, "checked conversion reports ERANGE");
-    Result<u8, Error> negative = u8.try_from(i128(-1));
-    assert_true(negative.is_err(), "negative to unsigned rejected");
-    Result<i8, Error> signed_min = i8.try_from(i128(-128));
-    assert_true(signed_min.unwrap() == -128, "signed byte lower bound");
-    Result<i8, Error> signed_overflow = i8.try_from(i128(128));
-    assert_true(signed_overflow.is_err(), "signed byte overflow rejected");
-    Result<i16, Error> half = i16.try_from(i128(-32768));
-    assert_true(half.unwrap() == -32768, "i16 lower bound");
-    Result<u16, Error> unsigned_half = u16.try_from(i128(65536));
-    assert_true(unsigned_half.is_err(), "u16 overflow rejected");
-    Result<i32, Error> word = narrow<i32>(i128(2147483647));
-    assert_true(word.unwrap() == 2147483647, "generic conversion trait dispatch");
+    assert_true(u8(i128(256)).failed(), "byte overflow rejected");
+    assert_true(u8(i128(-1)).failed(), "negative to unsigned rejected");
+    assert_true(i8(i128(-128)).unwrap() == -128, "signed byte lower bound");
+    assert_true(i8(i128(128)).failed(), "signed byte overflow rejected");
+    assert_true(i16(i128(-32768)).unwrap() == -32768, "i16 lower bound");
+    assert_true(u16(i128(65536)).failed(), "u16 overflow rejected");
+    assert_true(u32(i128(4294967295)).unwrap() == 4294967295, "u32 upper bound");
+    assert_true(i64(i128(-9223372036854775808)).unwrap() == -9223372036854775808, "i64 lower bound");
+    assert_true(i64(i128(9223372036854775808)).failed(), "i64 overflow rejected before narrowing");
+    assert_true(u64(i128(18446744073709551615)).unwrap() == 18446744073709551615, "u64 upper bound");
+    assert_true(u64(i128(18446744073709551616)).failed(), "u64 overflow rejected");
+    assert_true(char(i128(0x10ffff)).unwrap() == char(0x10ffff).unwrap(), "Unicode scalar upper bound");
+    assert_true(char(i128(0xd800)).failed(), "surrogates rejected");
+    assert_true(char(i128(0x110000)).failed(), "codepoint overflow rejected");
+    assert_true(narrow<i32>(i128(2147483647)).unwrap() == 2147483647, "a static method of a type parameter");
     Converter<u8> converter = { .unused = 0 };
-    Result<u8, Error> converted = converter.convert(i128(255));
-    assert_true(converted.unwrap() == 255, "conversion from an impl type parameter");
-    Result<i16, Error> other = converter.convert_other(i16(0), i128(32767));
-    assert_true(other.unwrap() == 32767, "conversion from a method type parameter");
+    assert_true(converter.convert(i128(255)).unwrap() == 255, "and of an impl type parameter");
+    assert_true(converter.convert_other(i16(0), i128(32767)).unwrap() == 32767, "and of a method type parameter");
     Tagged<String> tagged;
     tagged.value = String.from_str("owned");
     assert_eq_i64(17, converter.describe_text(&tagged), "generic impl binds named trait arguments");
-    Result<u32, Error> unsigned_word = u32.try_from(i128(4294967295));
-    assert_true(unsigned_word.unwrap() == 4294967295, "u32 upper bound");
-    Result<i64, Error> low = i64.try_from(i128(-9223372036854775808));
-    assert_true(low.unwrap() == -9223372036854775808, "i64 lower bound");
-    Result<i64, Error> wide = i64.try_from(i128(9223372036854775808));
-    assert_true(wide.is_err(), "i64 overflow rejected before narrowing");
-    Result<u64, Error> high = u64.try_from(i128(18446744073709551615));
-    assert_true(high.unwrap() == 18446744073709551615, "u64 upper bound");
-    Result<u64, Error> unsigned_wide = u64.try_from(i128(18446744073709551616));
-    assert_true(unsigned_wide.is_err(), "u64 overflow rejected");
-    Result<char, Error> scalar = char.try_from(i128(0x10ffff));
-    assert_true(scalar.unwrap() == char(0x10ffff).unwrap(), "Unicode scalar upper bound");
-    Result<char, Error> surrogate = char.try_from(i128(0xd800));
-    assert_true(surrogate.is_err(), "surrogates rejected");
-    Result<char, Error> invalid = char.try_from(i128(0x110000));
-    assert_true(invalid.is_err(), "codepoint overflow rejected");
     // Char literals hold one Unicode scalar, however many UTF-8 bytes it
     // takes in the source (#216).
     char e_acute = 'é';
@@ -163,8 +147,8 @@ i32 main() {
     assert_eq_i64(1, i64(window.depth), "positional value converts to u8");
     Extent extents[2] = { { 7, 8 }, { 9, 10 } };
     assert_eq_i64(10, i64(extents[1].width), "nested braces fill struct array elements");
-    assert_eq_i64(707, extents[0].offset(extents[0]), "method argument runs its cast block");
-    assert_eq_i64(900, Extent.scaled(extents[1]), "static method argument runs its cast block");
+    assert_eq_i64(707, extents[0].offset(i64(extents[0])), "a cast block as a method argument");
+    assert_eq_i64(900, Extent.scaled(i64(extents[1])), "a cast block as a static method argument");
     i32 sparse[6] = { [1]=100, [4]=-2 };
     assert_eq_i64(100, i64(sparse[1]), "designated element is set");
     assert_eq_i64(-2, i64(sparse[4]), "designated negative element is set");

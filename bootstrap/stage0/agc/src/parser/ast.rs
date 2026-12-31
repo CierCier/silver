@@ -1287,6 +1287,13 @@ impl Expression {
             | NumericCast::Tags(_) => arguments.first(),
         }
     }
+
+    /// The operand of a `T(value)` that a `cast` block runs.
+    pub(crate) fn user_cast_operand(&self) -> Option<&Expression> {
+        let ExpressionKind::Call { arguments, .. } = self.kind.as_ref() else { return None };
+        matches!(self.ty.numeric_cast.borrow().as_deref(), Some(NumericCast::User))
+            .then(|| arguments.first())?
+    }
 }
 
 impl Block {

@@ -2383,7 +2383,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Converts a tuple element by element: the types say what the values do
-    /// not, namely signs and user-defined casts. The tuple is consumed.
+    /// not, namely signs.
     fn convert_tuple(
         &mut self,
         tuple: BasicValueEnum<'ctx>,
@@ -2408,8 +2408,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(converted.as_basic_value_enum())
     }
 
-    /// Converts an owned value that no expression of its own stands for. One
-    /// that a cast only borrows is dropped with the scope.
+    /// Converts a value that no expression of its own stands for.
     fn convert_value(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -2425,12 +2424,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             (from.kind.as_ref(), to.kind.as_ref())
         {
             return self.convert_tuple(value, from, to, target, span);
-        }
-        if let Some(cast) = self.user_cast_between(from, to) {
-            if !is_address_type(from) && self.type_needs_drop_glue(from, &mut Vec::new())? {
-                self.spill_owned_value(value, from, *span)?;
-            }
-            return self.call_user_cast(cast, value, Some(from.clone()), span);
         }
         if type_is_unsigned(from) {
             return self.cast_unsigned_value_to_ast_type(value, to, span);
@@ -2484,35 +2477,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.cast_expr_to_ast_type(value, None, target_type, span)
     }
 
-    /// The `cast Target(...)` method for the source expression's type, if any.
-    /// A raw pointer converts as an address, not as what it points to.
+    /// The method of the `cast target(from self)` block, if there is one.
     pub(crate) fn user_cast(
-        &mut self,
-        source_expr: &ast::Expression,
-        target_type: &ast::Type,
-    ) -> Option<inkwell::values::FunctionValue<'ctx>> {
-        let source_type = self.resolve_argument_type(source_expr);
-        if source_type.is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_))) {
-            return None;
-        }
-        let owners = self.receiver_owner_candidates(source_expr);
-        self.cast_method_of(&owners, target_type)
-    }
-
-    /// As `user_cast`, for a value that no expression of its own stands for.
-    pub(crate) fn user_cast_between(
         &self,
         from: &ast::Type,
-        to: &ast::Type,
+        target: &ast::Type,
     ) -> Option<inkwell::values::FunctionValue<'ctx>> {
         let mut owner = from;
         while let ast::TypeKind::Reference(reference) = owner.kind.as_ref() {
             owner = &reference.inner;
         }
+        // A raw pointer converts as an address, not as what it points to.
         if is_address_type(owner) {
             return None;
         }
-        self.cast_method_of(&Self::owner_name_candidates_from_type(owner), to)
+        self.cast_method_of(&Self::owner_name_candidates_from_type(owner), target)
     }
 
     fn cast_method_of(
@@ -2528,9 +2507,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         })
     }
 
-    /// Converts `value`, of `source_expr`, with the `user_cast` that exists for
-    /// it. The cast borrows its operand, so a temporary one is dropped with the
-    /// scope.
+    /// Converts `value`, of `source_expr`, with the `cast` block for it. The cast
+    /// borrows its operand, so a temporary one is dropped with the scope.
     pub(crate) fn apply_user_cast(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -2539,24 +2517,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.own_cast_temporary(value, source_expr)?;
-        let source_type = self.resolve_argument_type(source_expr);
-        let cast = self
-            .user_cast(source_expr, target_type)
-            .ok_or_else(|| CodegenError::with_span("no user-defined cast for this type", *span))?;
-        self.call_user_cast(cast, value, source_type, span)
-    }
-
-    fn call_user_cast(
-        &mut self,
-        cast: inkwell::values::FunctionValue<'ctx>,
-        value: BasicValueEnum<'ctx>,
-        source_type: Option<ast::Type>,
-        span: &Span,
-    ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let value = match source_type {
-            Some(ty) => self.load_reference_value(value, ty, *span)?,
-            None => value,
-        };
+        let missing = || CodegenError::with_span("no user-defined cast for this type", *span);
+        let source_type = self
+            .recorded_expr_type(source_expr)
+            .or_else(|| self.resolve_argument_type(source_expr))
+            .ok_or_else(missing)?;
+        let cast = self.user_cast(&source_type, target_type).ok_or_else(missing)?;
+        let value = self.load_reference_value(value, source_type, *span)?;
         self.call_function(cast, &[value], "cast.arg")?
             .ok_or_else(|| CodegenError::with_span("user-defined cast returned void", *span))
     }

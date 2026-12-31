@@ -241,7 +241,8 @@ every value of the old one:
 | `u8` | `char` |
 | `char` | `u32`, `i64` and wider integers |
 
-Nothing converts on its own to or from `bool` or an enum. A tuple converts when
+Nothing converts on its own to or from `bool` or an enum, and a type's own `cast` blocks
+run only where they are called (`conv.user`). A tuple converts when
 each of its elements does.
 
 ```silver error="implicit conversion from i64 to i32 is not allowed"
@@ -260,7 +261,7 @@ i32 main() {
 }
 ```
 
-Tests: `reference_argument_*`, `cast_implicit_*`, `cast_u16_to_char`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
+Tests: `reference_argument_*`, `cast_not_implicit`, `cast_u16_to_char`, `cast_literal_*`, `literal_above_i128*`, `cast_ternary_*`, `cast_tuple_elements_ok`
 
 **`conv.str`** Because `str` is a byte pointer internally, it converts on its
 own to and from byte pointers (`u8*`, `const u8*`, `i8*`, `const i8*`). Writing
@@ -376,24 +377,51 @@ itself, or a `cast` block that defines it for every type argument.
 
 Tests: `numeric_cast_generic_*`, `numeric_cast_const_ok`, `numeric_cast_import_ok`, `numeric_cast_ok`
 
-**`conv.user`** A `cast Target(Self self)` block in an `impl` defines a
-conversion. It also applies on its own, but only one step: the compiler never
-chains two conversions. It can also be
-called with the name of its target, as in `i64(port)`, `Label(port)` and
-`Tagged<u64>(port)`. A function with the name comes first.
+**`conv.user`** A `cast` block in an `impl` defines what a call of a type does. It
+converts from or to the type of its `impl`: `cast Target(Self self)` or
+`cast Self(Source value)`. It never runs on its own, only where the name of the
+target is called, as in `i64(port)`, `Label(port)` and `Tagged<u64>(port)`. A
+function with the name comes first. A cast to a tuple, an array or a function type
+needs an alias, as in `type Wide = [i64, i64];` and `Wide(step)`.
 
-Tests: `numeric_cast_user_ok`
+A block that gives a `Result<T, E>` can fail. `T(value)` runs it as well, and has
+that type.
 
-```silver error="type mismatch: expected i64, found Meters"
+```silver prints="80 out of range"
+enum PortError { Range "display:out of range"; }
+struct Port { i64 number; }
+impl Port {
+    cast i64(Port self) { return self.number; }
+    cast Result<Port, PortError>(i64 number) {
+        if (number < 0 || number > 65535) { return Err(PortError.Range); }
+        return Ok({ .number = number });
+    }
+}
+i32 main() {
+    Port port = Port(80).unwrap();
+    @println("{} {}", i64(port), Port(70000).unwrap_err());
+    return 0;
+}
+```
+
+```silver error="type mismatch: expected i32, found Meters"
 struct Meters { i32 value; }
 impl Meters { cast i32(Meters self) { return self.value; } }
 i32 main() {
     Meters m = { .value = 3 };
     i32 direct = m;
-    i64 chained = m;
     return 0;
 }
 ```
+
+The operand's type has to be the one that the block takes. A number written as a
+literal takes that type if only one kind of number has a cast to the target
+(`conv.literal`). The operand of a cast to `Self` is a number, a `str` or a type with
+a name, and its type names every type parameter of the `impl`.
+
+Two blocks of a type cannot convert to the same target, also if one of them can fail.
+
+Tests: `numeric_cast_user_ok`, `cast_fallible_ok`, `cast_not_implicit`, `cast_twice`
 
 A generic type can have two casts that get one target for its type arguments, such
 as `cast T` and `cast i64` where `T` is `i64`. Using either is an error then.
@@ -405,8 +433,8 @@ written with the name of the type, and never in a generic body (`conv.generic`).
 
 **`conv.user-operand`** A `cast` block borrows its operand, which it takes by value.
 The owner keeps the value, so the block cannot move out of it, or change it if it
-has to be moved. An operand that nothing owns lives until the end of the enclosing
-block. Through a reference, the cast converts the value that it refers to. A raw
+has to be moved. What the cast gives can view the operand, and counts as a borrow of
+it then. An operand that nothing owns lives until the end of the enclosing block. Through a reference, the cast converts the value that it refers to. A raw
 pointer converts as an address (`conv.cast`).
 
 ```silver prints="7 7"
@@ -415,13 +443,13 @@ impl Drop for Handle { void drop(*self) { } }
 impl Handle { cast i32(Handle self) { return self.id; } }
 i32 main() {
     Handle handle = { .id = 7 };
-    i32 id = handle;
+    i32 id = i32(handle);
     @println("{} {}", id, handle.id);
     return 0;
 }
 ```
 
-Tests: `cast_implicit_stored_ok`, `cast_moves_operand`, `cast_writes_operand`,
-`cast_operand_by_reference`
+Tests: `cast_stored_ok`, `cast_moves_operand`, `cast_writes_operand`,
+`cast_operand_by_reference`, `cast_borrows_operand`
 
 **`conv.condition`** A condition is a `bool`. Numbers and pointers do not convert.

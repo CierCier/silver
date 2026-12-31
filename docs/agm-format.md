@@ -76,8 +76,7 @@ An importer does not check the bodies of `generic_templates`. `template_facts`
 tells it the type of each expression, which function a call means and with which
 type arguments, which method with type parameters a call, an index, a slice, an
 operator or a loop means and with which type arguments, what a `for` loop iterates
-with, which enum a bare `Some(x)` builds, and where a user-defined cast converts a
-stored value. A fact names the template, the place where the expression is written,
+with, and which enum a bare `Some(x)` builds. A fact names the template, the place where the expression is written,
 and how many expressions from that place come before it, since each use of a macro
 makes one.
 

@@ -59,34 +59,10 @@ syscall errors use positive errno values.
 
 ## Explicit checked conversion
 
-`std.convert` defines `TryFrom<T>` with a static
-`Result<Self, Error> try_from(T value)` method. Its integer implementations
-accept `i128`, which represents every value of the integer types through `u64`.
-Targets are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, and `char`.
-Range failure returns code 34, ERANGE. Character conversion also rejects
-surrogates. It does not replace invalid characters.
-
-```silver
-import std.convert;
-
-Result<T, Error> narrow<T{TryFrom<i128>}>(i128 value) {
-    return T.try_from(value);
-}
-
-i32 main() {
-    Result<u8, Error> byte = narrow<u8>(255);
-    return byte.unwrap() == 255 ? 0 : 1;
-}
-```
-
-This is an integer conversion API. It does not promise checked floating-point
-conversion or accept the whole `u128` range. Convert an integer source to `i128`
-before calling it. A floating-point argument needs `i128(value)` first, which gives a
-`Result` of its own.
-
 Implicit numeric conversions are lossless only (#214): narrowing, sign changes,
 float to integer, and conversions to or from `bool` need an explicit conversion.
-User-declared `cast` implementations also participate in implicit conversion.
+A type's own `cast` blocks run only where `T(value)` is written, and can give a
+`Result<T, E>` with an error of their own.
 Built-in `T(value)` conversions return `T` directly when the destination holds
 every source value (same type, widening integer-to-integer, `bool`-to-integer,
 numeric-to-float, and unit-enum-to-integer when all tags fit), and return
@@ -94,7 +70,6 @@ numeric-to-float, and unit-enum-to-integer when all tags fit), and return
 integer-to-integer, float-to-integer, integer-to-`char`, integer-to-unit-enum,
 non-fitting unit-enum-to-integer, and `str`-to-number). `T.low_bits(value)` and
 `T.same_bits(value)` keep an integer's bits instead of checking its range.
-`TryFrom` is a separate opt-in contract and never runs implicitly.
 Calls and trait bounds inside ordinary casts are still validated.
 
 ## Typed allocation

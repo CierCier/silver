@@ -1,0 +1,26 @@
+// safety: compile-fail
+// error: cast_borrows_operand.ag:24:16: this view of 'cells' is used after 'cells' was moved, dropped or went out of scope
+// A `cast` block borrows its operand, so what it returns can view it.
+import std.slice;
+struct Cells { i64* data; i64 len; }
+impl Drop for Cells { void drop(*self) { } }
+impl Cells {
+    cast i64(Cells self) { return self.len; }
+    cast Slice<i64>(Cells self) { return Slice<i64>.from_raw(self.data, self.len); }
+}
+i64 sum(Slice<i64> items) { i64 all = 0; for item in items { all += item; } return all; }
+
+i64 fine(Cells cells) {
+    Slice<i64> before = Slice<i64>(cells);
+    i64 len = i64(cells);
+    return sum(before) + len + cells.len;
+}
+void take(Cells _cells) { }
+
+i64 late(Cells cells) {
+    Slice<i64> view = Slice<i64>(cells);
+    i64 len = i64(cells);
+    take(move cells);
+    return sum(view) + len;
+}
+i32 main() { return 0; }

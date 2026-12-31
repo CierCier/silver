@@ -39,17 +39,13 @@ impl<T{Copy}> Cell<T> {
 }
 i64 sized<T{Copy}>(T x) { Cell<T> c = { .v = x }; return (c ^ 1) * 2; }
 
-// `+=` stores a `Total` and a comparison gives a `bool`, whatever type the
-// method returns for them to convert.
+// A cast converts the result of an operator, which it only borrows.
 struct Total { i64 v; }
 struct Step { i64 pad[3]; i64 v; }
 impl Drop for Step { void drop(*self) { drops += 1; } }
 impl Step { cast Total(Step self) { return { .v = self.v }; } }
-struct Order { i64 by; i64 pad; }
-impl Order { cast bool(Order self) { return self.by < 0; } }
 impl Total {
     Step __add(&self, Total o) { return { .pad = { 7, 8, 9 }, .v = self.v + o.v }; }
-    Order __lt(&self, Total o) { return { .by = self.v - o.v, .pad = 1 }; }
 }
 
 enum Shape { Dot; Line(i64); }
@@ -97,13 +93,12 @@ i32 converted() {
         Vec<Total> list = Vec<Total>.new();
         list.push(one);
         list.push(one);
-        all[0] += one;
-        list[0] += all[1];
+        all[0] = Total(all[0] + one);
+        list[0] = Total(list[0] + all[1]);
         if (all[0].v != 3 || all[1].v != 3 || list[0].v != 4 || list[1].v != 1) { return 1; }
         Total sum = one;
-        sum += one;
+        sum = Total(sum + one);
         if (sum.v != 2 || one.v != 1) { return 2; }
-        if (sum < one || !(one < sum)) { return 3; }
     }
     // The casts only borrow the `Step`s, which go with the block.
     return drops == 3 ? 0 : 4;

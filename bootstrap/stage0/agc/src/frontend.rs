@@ -645,8 +645,8 @@ impl Frontend {
         }
         program.items.iter_mut().for_each(|item| {
             rewrites.write_type_arguments(item);
-            rewrites.write_casts(item);
         });
+        typeck::move_to_operands(program);
         checker.lower_lambdas(program);
         program.items.iter_mut().for_each(|item| rewrites.write_loops_and_constructors(item));
         // Downstream passes see inferred `let x = expr;` bindings as plain
@@ -689,7 +689,6 @@ impl Frontend {
             checker,
         );
         ensure_none(instances.err().unwrap_or_default())?;
-        typeck::remove_same_type_casts(program, &self.imported_modules);
         profiler::end_phase("append_monomorphs fixpoint");
         profiler::end_phase("monomorph");
         self.monomorphs = monomorphs;

@@ -1686,6 +1686,19 @@ impl<'a> Walker<'a> {
         if let Some(operand) = expr.converted() {
             return self.inspect(state, operand, out);
         }
+        if let Some(operand) = expr.user_cast_operand() {
+            // The `cast` block borrows its operand, which the result can view.
+            let mut roots = Roots::new();
+            if is_place(operand) && !matches!(*self.ty(operand), Type::Reference { .. }) {
+                self.borrow(state, expr, operand, false, false, &mut roots);
+            } else {
+                self.inspect(state, operand, &mut roots);
+            }
+            if !self.carries(expr) {
+                roots.clear();
+            }
+            return self.record_call(expr, roots, out);
+        }
         match expr.kind.as_ref() {
             E::Literal(_) | E::TypeName(_) | E::Lambda { .. } => {}
             E::Identifier(name) => {

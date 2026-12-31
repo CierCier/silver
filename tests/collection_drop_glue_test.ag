@@ -340,26 +340,26 @@ void test_owners_and_temporaries() {
     }
 
     test_start("an argument converted by a cast keeps its owner");
-    { Plain value = plain(1); number(value); }
+    { Plain value = plain(1); number(i64(value)); }
     expect(1, "a local converted to a number is dropped once");
-    { number(plain(2)); }
+    { number(i64(plain(2))); }
     expect(2, "a temporary converted to a number is dropped once");
-    { Plain value = plain(3); consume(value); }
+    { Plain value = plain(3); consume(Inner(value)); }
     expect(73, "the made value and the local are each dropped once");
-    { void(i64) run = number; Plain value = plain(4); run(value); }
+    { void(i64) run = number; Plain value = plain(4); run(i64(value)); }
     expect(4, "an indirect call keeps the owner as well");
 
-    { Plain value = plain(5); &Plain view = &value; number(*view); expect(0, "a view keeps its referent"); }
+    { Plain value = plain(5); &Plain view = &value; number(i64(*view)); expect(0, "a view keeps its referent"); }
     expect(5, "a value converted through a reference is dropped by its owner");
-    { Plain value = plain(4); number(value); }
+    { Plain value = plain(4); number(i64(value)); }
     expect(4, "a cast to the same type makes no second owner");
     { Plain value = plain(5); assert_true((value).ok_ref(), "a receiver cast to its own type"); }
     expect(5, "it is dropped once");
     { Plain value = plain(6); Plain other = move value; assert_true(other.ok(), "a value cast to its own type"); }
     expect(6, "the cast moves its operand");
-    { number(plain(3)); }
+    { number(i64(plain(3))); }
     expect(3, "a temporary cast to its own type is dropped once");
-    { Plain value = plain(6); Plain* pointer = &value; number(*pointer); }
+    { Plain value = plain(6); Plain* pointer = &value; number(i64(*pointer)); }
     expect(6, "a value converted through a pointer is dropped by its owner");
     {
         Stepped value = { .n = 1 };

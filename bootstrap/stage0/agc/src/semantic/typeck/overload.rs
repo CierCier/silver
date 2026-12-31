@@ -387,7 +387,7 @@ impl TypeChecker {
     }
 
     /// Settles the arguments once the call's parameters are known: the types of
-    /// literals, the casts inside tuple literals, and captures of lambda state.
+    /// literals, the pointers inside tuple literals, and captures of lambda state.
     /// Trailing variadic arguments all take the variadic element type.
     fn settle_arguments(
         &mut self,
@@ -396,10 +396,8 @@ impl TypeChecker {
         variadic: Option<&Type>,
     ) {
         for (argument, param) in arguments.iter().zip(params) {
-            if matches!(argument.kind.as_ref(), ast::ExpressionKind::Tuple(_))
-                && let Some(found) = argument.ty.get()
-            {
-                self.record_implicit_cast(argument, &Type::from_ast(&found), param);
+            if matches!(argument.kind.as_ref(), ast::ExpressionKind::Tuple(_)) {
+                self.reject_stored_pointer(argument, param);
             }
         }
         record_contextual_literal_types(arguments, params, variadic);

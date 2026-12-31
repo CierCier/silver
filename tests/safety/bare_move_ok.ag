@@ -69,12 +69,12 @@ i32 main() {
     if (take(element(13)) != 13 || drops != 14) { return 7; }
 
     String text = String.from_str("abc");
-    str view = text;
-    view = text;
-    Label label = { .text = text, .id = 1 };
+    str view = str(text);
+    view = str(text);
+    Label label = { .text = str(text), .id = 1 };
     if (view.len != 3 || label.text.len != 3 || text.len() != 3) { return 8; }
     Owner number = make(15);
-    Id id = number;
+    Id id = Id(number);
     if (id.value != 15 || number.id != 15 || drops != 14) { return 9; }
     return 0;
 }

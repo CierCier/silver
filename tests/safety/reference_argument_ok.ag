@@ -1,7 +1,7 @@
 // safety: run-pass
 //
 // A `&T` parameter lends a value of type `T`: the argument itself, a literal of
-// that type, or what the argument converts to.
+// that type, or the result of a cast.
 import std.mem.vec;
 import std.slice;
 import std.string;
@@ -48,8 +48,8 @@ i32 main() {
     if (length(word) != 5 || length("hi") != 2 || length(String.from_str("hey")) != 3) { return 7; }
 
     Id id = { .n = 4 };
-    if (number(id) != 4) { return 8; }
+    if (number(Label(id)) != 4) { return 8; }
     i64 total = 0;
-    for (i32 i = 0; i < 3; i += 1) { total += text(id); }
+    for (i32 i = 0; i < 3; i += 1) { total += text(String(id)); }
     return total == 6 ? 0 : 9;
 }

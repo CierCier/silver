@@ -96,8 +96,9 @@ i32 main() { return 0; }
 
 Tests: `reference_left_empty`, `reference_refilled_ok`, `field_dropped_by_hand*`
 
-**`own.move-convert`** Converting a value on its own (`conv.implicit`), as in
-`str view = text`, only reads it. The value stays with its owner.
+**`own.move-convert`** A value that converts to a view on its own, as in
+`Slice<i64> view = items`, is only read, and so is the operand of a `cast` block, as in
+`str(text)` (`conv.user-operand`). The value stays with its owner.
 
 **`own.global`** Nothing can move a global variable's value, or a part of it, because
 the rest of the program still reads it. This includes `return` and receivers.

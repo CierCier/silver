@@ -107,9 +107,10 @@ impl Port {
 }
 ```
 
-`i64(port)` and `Port(8080)` call them, and the second gives a `Result<Port, PortError>`. They no longer run on their own, as
-numbers do not. `std.convert` with its `TryFrom` trait is removed. Only one test
-uses it.
+`i64(port)` and `Port(8080)` call them, and the second gives a
+`Result<Port, PortError>`. They do not run on their own, as numbers do not. This is
+`conv.user` in the spec. `std.convert` with its `TryFrom` trait was removed: only one
+test used it.
 
 ### 6. In a generic body
 
@@ -178,5 +179,7 @@ check the value instead is a review of its own.
 
 ## What is left
 
-- A type's own casts still run on their own (rule 5), and `std.convert` still exists.
-- `cast Result<Port, PortError>(i64 number)` (rule 5).
+- A review of which `low_bits` and `same_bits` should check the value instead.
+- `str(n)` as a view of a `String`, after
+  [#329](https://github.com/CierCier/silver/issues/329).
+- An error for a local that has the name of a type (rule 1).
