@@ -19,7 +19,7 @@ const i64 EFD_NONBLOCK  = 2048;   // 0o4000
 
 /// Create an eventfd with initial counter value and flags.
 Result<i64, Error> try_eventfd(u32 initval, i64 flags) {
-    return Result<i64, Error>.from_raw(sys_eventfd2((i64)initval, flags));
+    return Result<i64, Error>.from_raw(sys_eventfd2(i64(initval), flags));
 }
 
 /// RAII eventfd wrapper.
@@ -38,7 +38,7 @@ impl EventFd {
             return Err(Error.new(r.errno(), "eventfd creation failed"));
         }
         EventFd e;
-        e.fd = (i32)r.value();
+        e.fd = i32.low_bits(r.value());
         e.is_open = true;
         return Ok(move e);
     }
@@ -46,7 +46,7 @@ impl EventFd {
     /// Notify / increment the 64-bit event counter.
     bool notify(*self, u64 val) {
         if (!self.is_open || self.fd < 0) { return false; }
-        i64 written = sys_write((i64)self.fd, (i64)&val, 8);
+        i64 written = sys_write(i64(self.fd), i64(&val), 8);
         return written == 8;
     }
 
@@ -56,7 +56,7 @@ impl EventFd {
             return Err(Error.new(EINVAL, "invalid eventfd"));
         }
         u64 val = 0;
-        i64 n = sys_read((i64)self.fd, (i64)&val, 8);
+        i64 n = sys_read(i64(self.fd), i64(&val), 8);
         if (n != 8) {
             return Err(Error.new(EAGAIN, "eventfd read failed or would block"));
         }

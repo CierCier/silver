@@ -34,8 +34,8 @@ i32 main() {
     if (kind64(0.0) != 4 || kind64(-0.0) != 4) { return 3; }
     if (kind64(-1.5) != 5 || kind64(-2.0) != 6 || kind64(1.5) != 7) { return 4; }
 
-    if (kind32((f32)nan) != 1 || kind32((f32)-inf) != 2 || kind32((f32)inf) != 3) { return 5; }
-    if (kind32((f32)0.0) != 4 || kind32((f32)-1.1) != 5 || kind32((f32)1.1) != 7) { return 6; }
+    if (kind32(f32(nan)) != 1 || kind32(f32(-inf)) != 2 || kind32(f32(inf)) != 3) { return 5; }
+    if (kind32(f32(0.0)) != 4 || kind32(f32(-1.1)) != 5 || kind32(f32(1.1)) != 7) { return 6; }
 
     if (signed8(-128) != 1 || signed8(-1) != 2 || signed8(0) != 3) { return 7; }
     if (signed8(127) != 4 || signed8(1) != 5) { return 8; }

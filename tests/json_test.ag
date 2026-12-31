@@ -10,7 +10,7 @@ impl ToJson for User {
     void to_json(User* self, JsonWriter* out) {
         out.begin_object();
         out.field("id");
-        out.write_i64((i64)self.id);
+        out.write_i64(i64(self.id));
         out.field("name");
         out.write_string(self.name);
         out.end_object();

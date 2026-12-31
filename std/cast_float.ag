@@ -5,30 +5,30 @@ import std.mem.memory;
 
 /// Rounds one complete decimal to f64, rejecting malformed text and overflow.
 Result<f64, CastError> __silver_parse_f64(str text) {
-    DecimalResult value = parse_decimal_bits((u8*)text, strlen(text), 53);
+    DecimalResult value = parse_decimal_bits(Ptr<u8>(text), strlen(text), 53);
     if (!value.valid) { return Err(CastError.InvalidText); }
     if (value.overflow) { return Err(CastError.OutOfRange); }
-    u64 bits = (u64)value.bits;
-    return Ok(*(f64*)&bits);
+    u64 bits = u64.low_bits(value.bits);
+    return Ok(*Ptr<f64>(&bits));
 }
 
 /// Rounds one complete decimal to f32, rejecting malformed text and overflow.
 Result<f32, CastError> __silver_parse_f32(str text) {
-    DecimalResult value = parse_decimal_bits((u8*)text, strlen(text), 24);
+    DecimalResult value = parse_decimal_bits(Ptr<u8>(text), strlen(text), 24);
     if (!value.valid) { return Err(CastError.InvalidText); }
     if (value.overflow) { return Err(CastError.OutOfRange); }
-    u32 bits = (u32)value.bits;
-    return Ok(*(f32*)&bits);
+    u32 bits = u32.low_bits(value.bits);
+    return Ok(*Ptr<f32>(&bits));
 }
 
 if (!@cfg(os.wasi)) {
 
 /// Rounds one complete decimal to f80, rejecting malformed text and overflow.
 Result<f80, CastError> __silver_parse_f80(str text) {
-    DecimalResult value = parse_decimal_bits((u8*)text, strlen(text), 64);
+    DecimalResult value = parse_decimal_bits(Ptr<u8>(text), strlen(text), 64);
     if (!value.valid) { return Err(CastError.InvalidText); }
     if (value.overflow) { return Err(CastError.OutOfRange); }
-    u128 bits = (u128)value.bits;
-    return Ok(*(f80*)&bits);
+    u128 bits = value.bits;
+    return Ok(*Ptr<f80>(&bits));
 }
 }

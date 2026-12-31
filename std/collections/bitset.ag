@@ -40,7 +40,7 @@ impl BitSet {
         while (word_idx >= self.words.len()) {
             self.words.push(0);
         }
-        u64 mask = (u64)1 << (u32)bit_idx;
+        u64 mask = u64(1) << u32.low_bits(bit_idx);
         u64 cur = self.words.get(word_idx);
         self.words.set(word_idx, cur | mask);
         if (bit >= self.bit_count) {
@@ -54,7 +54,7 @@ impl BitSet {
         i64 word_idx = bit / 64;
         if (word_idx >= self.words.len()) { return; }
         i64 bit_idx = bit % 64;
-        u64 mask = ~((u64)1 << (u32)bit_idx);
+        u64 mask = ~(u64(1) << u32.low_bits(bit_idx));
         u64 cur = self.words.get(word_idx);
         self.words.set(word_idx, cur & mask);
     }
@@ -65,7 +65,7 @@ impl BitSet {
         i64 word_idx = bit / 64;
         if (word_idx >= self.words.len()) { return false; }
         i64 bit_idx = bit % 64;
-        u64 mask = (u64)1 << (u32)bit_idx;
+        u64 mask = u64(1) << u32.low_bits(bit_idx);
         return (self.words.get(word_idx) & mask) != 0;
     }
 

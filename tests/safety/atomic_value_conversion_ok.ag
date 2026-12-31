@@ -14,7 +14,7 @@ i32 main() {
     i64 before = __atomic_fetch_min_i64(&total, lower, ATOMIC_RELAXED);
     if (before != -3 || total != -8) { return 3; }
     u64 wide = 1;
-    u32 top = (u32)4294967295;
+    u32 top = 4294967295;
     __atomic_fetch_max_u64(&wide, top, ATOMIC_RELAXED);
     return wide == 4294967295 ? 0 : 4;
 }

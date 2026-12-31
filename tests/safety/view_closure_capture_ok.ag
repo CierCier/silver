@@ -15,5 +15,5 @@ i32 main() {
     let read_ref = () => *r;
     i64 total = read_view() + read_ref();
     v.drop();
-    return (i32)(total - 14);
+    return i32.low_bits(total - 14);
 }

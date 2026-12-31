@@ -80,16 +80,16 @@ const i64 H2_CLIENT_PREFACE_LEN = 24;
 
 /// Writes `val` as a big-endian u16 at `buf`.
 void h2_pack_u16(u8* buf, i64 val) {
-    buf[0] = (u8)((val >> 8) & 0xFF);
-    buf[1] = (u8)(val & 0xFF);
+    buf[0] = u8.low_bits((val >> 8) & 0xFF);
+    buf[1] = u8.low_bits(val & 0xFF);
 }
 
 /// Writes `val` as a big-endian u32 at `buf`.
 void h2_pack_u32(u8* buf, i64 val) {
-    buf[0] = (u8)((val >> 24) & 0xFF);
-    buf[1] = (u8)((val >> 16) & 0xFF);
-    buf[2] = (u8)((val >> 8) & 0xFF);
-    buf[3] = (u8)(val & 0xFF);
+    buf[0] = u8.low_bits((val >> 24) & 0xFF);
+    buf[1] = u8.low_bits((val >> 16) & 0xFF);
+    buf[2] = u8.low_bits((val >> 8) & 0xFF);
+    buf[3] = u8.low_bits(val & 0xFF);
 }
 
 /// Returns true for connection-specific headers that HTTP/2 forbids
@@ -97,24 +97,24 @@ void h2_pack_u32(u8* buf, i64 val) {
 /// spellings, such as `connection` and `Connection`.
 bool h2_is_connection_header(u8* name, i64 len) {
     // RFC 9113 §8.3.1: Connection-specific headers must not be emitted in HTTP/2
-    if (len == 10 && (memcmp((const void*)name, (const void*)"connection", 10) == 0 ||
-                      memcmp((const void*)name, (const void*)"Connection", 10) == 0)) {
+    if (len == 10 && (memcmp(Ptr<const void>(name), Ptr<const void>("connection"), 10) == 0 ||
+                      memcmp(Ptr<const void>(name), Ptr<const void>("Connection"), 10) == 0)) {
         return true;
     }
-    if (len == 17 && (memcmp((const void*)name, (const void*)"transfer-encoding", 17) == 0 ||
-                      memcmp((const void*)name, (const void*)"Transfer-Encoding", 17) == 0)) {
+    if (len == 17 && (memcmp(Ptr<const void>(name), Ptr<const void>("transfer-encoding"), 17) == 0 ||
+                      memcmp(Ptr<const void>(name), Ptr<const void>("Transfer-Encoding"), 17) == 0)) {
         return true;
     }
-    if (len == 10 && (memcmp((const void*)name, (const void*)"keep-alive", 10) == 0 ||
-                      memcmp((const void*)name, (const void*)"Keep-Alive", 10) == 0)) {
+    if (len == 10 && (memcmp(Ptr<const void>(name), Ptr<const void>("keep-alive"), 10) == 0 ||
+                      memcmp(Ptr<const void>(name), Ptr<const void>("Keep-Alive"), 10) == 0)) {
         return true;
     }
-    if (len == 7 && (memcmp((const void*)name, (const void*)"upgrade", 7) == 0 ||
-                     memcmp((const void*)name, (const void*)"Upgrade", 7) == 0)) {
+    if (len == 7 && (memcmp(Ptr<const void>(name), Ptr<const void>("upgrade"), 7) == 0 ||
+                     memcmp(Ptr<const void>(name), Ptr<const void>("Upgrade"), 7) == 0)) {
         return true;
     }
-    if (len == 16 && (memcmp((const void*)name, (const void*)"proxy-connection", 16) == 0 ||
-                      memcmp((const void*)name, (const void*)"Proxy-Connection", 16) == 0)) {
+    if (len == 16 && (memcmp(Ptr<const void>(name), Ptr<const void>("proxy-connection"), 16) == 0 ||
+                      memcmp(Ptr<const void>(name), Ptr<const void>("Proxy-Connection"), 16) == 0)) {
         return true;
     }
     return false;
@@ -144,7 +144,7 @@ struct H2Response {
 u8* h2_response_get_header(H2Response* r, str name, i64* val_len) {
     i64 i = 0;
     while (i < r.header_count) {
-        if (strcmp((str)r.headers[i].name, name) == 0) {
+        if (strcmp(str(r.headers[i].name), name) == 0) {
             if (val_len != null) { *val_len = r.headers[i].value_len; }
             return r.headers[i].value;
         }
@@ -157,7 +157,7 @@ u8* h2_response_get_header(H2Response* r, str name, i64* val_len) {
 u8* h2_response_get_trailer(H2Response* r, str name, i64* val_len) {
     i64 i = 0;
     while (i < r.trailer_count) {
-        if (strcmp((str)r.trailers[i].name, name) == 0) {
+        if (strcmp(str(r.trailers[i].name), name) == 0) {
             if (val_len != null) { *val_len = r.trailers[i].value_len; }
             return r.trailers[i].value;
         }
@@ -170,8 +170,8 @@ u8* h2_response_get_trailer(H2Response* r, str name, i64* val_len) {
 i64 h2_parse_int(u8* s, i64 len) {
     i64 v = 0;
     i64 i = 0;
-    while (i < len && s[i] >= (u8)'0' && s[i] <= (u8)'9') {
-        v = v * 10 + ((i64)s[i] - (i64)'0');
+    while (i < len && s[i] >= u8('0') && s[i] <= u8('9')) {
+        v = v * 10 + (i64(s[i]) - i64('0'));
         i += 1;
     }
     return v;
@@ -278,15 +278,15 @@ impl Drop for H2Connection {
 
 /// Write a 9-byte frame header (24-bit length, type, flags, 31-bit stream id).
 void h2_put_header(u8* h, i64 len, i64 ftype, i64 flags, i64 stream_id) {
-    h[0] = (u8)((len >> 16) & 0xFF);
-    h[1] = (u8)((len >> 8) & 0xFF);
-    h[2] = (u8)(len & 0xFF);
-    h[3] = (u8)ftype;
-    h[4] = (u8)flags;
-    h[5] = (u8)((stream_id >> 24) & 0x7F); // reserved bit is 0
-    h[6] = (u8)((stream_id >> 16) & 0xFF);
-    h[7] = (u8)((stream_id >> 8) & 0xFF);
-    h[8] = (u8)(stream_id & 0xFF);
+    h[0] = u8.low_bits((len >> 16) & 0xFF);
+    h[1] = u8.low_bits((len >> 8) & 0xFF);
+    h[2] = u8.low_bits(len & 0xFF);
+    h[3] = u8.low_bits(ftype);
+    h[4] = u8.low_bits(flags);
+    h[5] = u8.low_bits((stream_id >> 24) & 0x7F); // reserved bit is 0
+    h[6] = u8.low_bits((stream_id >> 16) & 0xFF);
+    h[7] = u8.low_bits((stream_id >> 8) & 0xFF);
+    h[8] = u8.low_bits(stream_id & 0xFF);
 }
 
 /// Read exactly `len` bytes into `buf`. Returns 0 on success, -1 on error/EOF.
@@ -325,7 +325,7 @@ i64 h2_send_frame(H2Connection* c, i64 ftype, i64 flags, i64 stream_id, u8* payl
 
 /// Send the magic client preface and an empty SETTINGS frame.
 i64 h2_send_preface(H2Connection* c) {
-    if (h2_write_full(&c.io, (u8*)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN) != 0) { return -1; }
+    if (h2_write_full(&c.io, Ptr<u8>(H2_CLIENT_PREFACE), H2_CLIENT_PREFACE_LEN) != 0) { return -1; }
     return h2_send_frame(c, H2_SETTINGS, 0, 0, null, 0);
 }
 
@@ -337,10 +337,10 @@ i64 h2_send_settings_ack(H2Connection* c) {
 /// Send a WINDOW_UPDATE for `increment` on `stream_id`.
 i64 h2_send_window_update(H2Connection* c, i64 stream_id, i64 increment) {
     u8 payload[4];
-    payload[0] = (u8)((increment >> 24) & 0x7F);
-    payload[1] = (u8)((increment >> 16) & 0xFF);
-    payload[2] = (u8)((increment >> 8) & 0xFF);
-    payload[3] = (u8)(increment & 0xFF);
+    payload[0] = u8.low_bits((increment >> 24) & 0x7F);
+    payload[1] = u8.low_bits((increment >> 16) & 0xFF);
+    payload[2] = u8.low_bits((increment >> 8) & 0xFF);
+    payload[3] = u8.low_bits(increment & 0xFF);
     return h2_send_frame(c, H2_WINDOW_UPDATE, 0, stream_id, &payload[0], 4);
 }
 
@@ -349,9 +349,9 @@ i64 h2_apply_settings(H2Connection* c, u8* payload, i64 len) {
     if (len % 6 != 0) { return -1; }
     i64 i = 0;
     while (i < len) {
-        i64 id = ((i64)payload[i] << 8) | (i64)payload[i + 1];
-        i64 value = ((i64)payload[i + 2] << 24) | ((i64)payload[i + 3] << 16)
-                  | ((i64)payload[i + 4] << 8) | (i64)payload[i + 5];
+        i64 id = (i64(payload[i]) << 8) | i64(payload[i + 1]);
+        i64 value = (i64(payload[i + 2]) << 24) | (i64(payload[i + 3]) << 16)
+                  | (i64(payload[i + 4]) << 8) | i64(payload[i + 5]);
         if (id == H2_SET_HEADER_TABLE_SIZE) {
             hpack_set_max_size(&c.hpack, value);
         } else if (id == H2_SET_INITIAL_WINDOW_SIZE) {
@@ -372,7 +372,7 @@ i64 h2_apply_settings(H2Connection* c, u8* payload, i64 len) {
 
 /// Internal: a big-endian u32.
 private i64 h2_read_u32(u8* p) {
-    return ((i64)p[0] << 24) | ((i64)p[1] << 16) | ((i64)p[2] << 8) | (i64)p[3];
+    return (i64(p[0]) << 24) | (i64(p[1]) << 16) | (i64(p[2]) << 8) | i64(p[3]);
 }
 
 /// Internal: reads one frame from the transport into `payload` (16 KiB), with
@@ -382,9 +382,9 @@ private i64 h2_read_u32(u8* p) {
 private i64 h2_read_transport_frame(H2Connection* c, u8* payload, i64* len, i64* kind, i64* flags, i64* sid) {
     u8 fh[9];
     if (h2_read_full(&c.io, &fh[0], 9) != 0) { return -1; }
-    *len = ((i64)fh[0] << 16) | ((i64)fh[1] << 8) | (i64)fh[2];
-    *kind = (i64)fh[3];
-    *flags = (i64)fh[4];
+    *len = (i64(fh[0]) << 16) | (i64(fh[1]) << 8) | i64(fh[2]);
+    *kind = i64(fh[3]);
+    *flags = i64(fh[4]);
     *sid = h2_read_u32(&fh[5]) & 0x7FFFFFFF;
     if (*len > H2_DEFAULT_MAX_FRAME) {
         h2_send_goaway(c, *sid, 0x6); // FRAME_SIZE_ERROR
@@ -402,7 +402,7 @@ private i64 h2_read_transport_frame(H2Connection* c, u8* payload, i64* len, i64*
     if ((*flags & H2_FLAG_PADDED) != 0) {
         if (*len < 1) { return -1; }
         start = 1;
-        padding = (i64)payload[0];
+        padding = i64(payload[0]);
     }
     if (*kind == H2_HEADERS && (*flags & H2_FLAG_PRIORITY) != 0) { start += 5; }
     if (start + padding > *len) { return -1; }
@@ -446,24 +446,24 @@ private bool h2_take_queued(H2Connection* c, i64 wanted, bool is_sending,
     i64 pos = c.queue_pos;
     while (pos < c.queue.len && !found) {
         u8* h = &c.queue.data[pos];
-        i64 size = ((i64)h[0] << 16) | ((i64)h[1] << 8) | (i64)h[2];
-        i64 type_id = (i64)h[3];
+        i64 size = (i64(h[0]) << 16) | (i64(h[1]) << 8) | i64(h[2]);
+        i64 type_id = i64(h[3]);
         i64 stream = h2_read_u32(&h[5]);
         if (type_id != H2_TAKEN && (wanted == 0 || stream == wanted)
             && (!is_sending || type_id == H2_WINDOW_UPDATE || type_id == H2_RST_STREAM)) {
             *len = size;
             *kind = type_id;
-            *flags = (i64)h[4];
+            *flags = i64(h[4]);
             *sid = stream;
             if (size > 0) { silver_rt_memcpy(payload, &h[9], size); }
-            h[3] = (u8)H2_TAKEN;
+            h[3] = u8.low_bits(H2_TAKEN);
             found = true;
         } else if (type_id == H2_HEADERS) {
             c.headers_waiting = true;
         }
         bool is_first = pos == c.queue_pos;
         pos += 9 + size;
-        if (is_first && h[3] == (u8)H2_TAKEN) { c.queue_pos = pos; }
+        if (is_first && h[3] == u8.low_bits(H2_TAKEN)) { c.queue_pos = pos; }
     }
     if (c.queue_pos >= c.queue.len) {
         c.queue.clear();
@@ -590,7 +590,7 @@ private i64 h2_decode_block(H2Connection* c, u8* block, i64 len, H2Response* res
     resp.header_count = n;
     i64 i = 0;
     while (i < n) {
-        if (strcmp((str)resp.headers[i].name, ":status") == 0) {
+        if (strcmp(str(resp.headers[i].name), ":status") == 0) {
             resp.status = h2_parse_int(resp.headers[i].value, resp.headers[i].value_len);
         }
         i += 1;
@@ -684,14 +684,14 @@ i64 h2_build_headers(str method, str scheme, str authority, str path,
                      HpackField* extra, i64 n_extra, u8* out, i64 cap) {
     HpackField req[36];
     i64 nreq = 0;
-    req[0].name = (u8*)":method";   req[0].name_len = 7;
-    req[0].value = (u8*)method;     req[0].value_len = strlen(method);
-    req[1].name = (u8*)":scheme";   req[1].name_len = 7;
-    req[1].value = (u8*)scheme;     req[1].value_len = strlen(scheme);
-    req[2].name = (u8*)":authority"; req[2].name_len = 10;
-    req[2].value = (u8*)authority;  req[2].value_len = strlen(authority);
-    req[3].name = (u8*)":path";     req[3].name_len = 5;
-    req[3].value = (u8*)path;       req[3].value_len = strlen(path);
+    req[0].name = Ptr<u8>(":method");   req[0].name_len = 7;
+    req[0].value = Ptr<u8>(method);     req[0].value_len = strlen(method);
+    req[1].name = Ptr<u8>(":scheme");   req[1].name_len = 7;
+    req[1].value = Ptr<u8>(scheme);     req[1].value_len = strlen(scheme);
+    req[2].name = Ptr<u8>(":authority"); req[2].name_len = 10;
+    req[2].value = Ptr<u8>(authority);  req[2].value_len = strlen(authority);
+    req[3].name = Ptr<u8>(":path");     req[3].name_len = 5;
+    req[3].value = Ptr<u8>(path);       req[3].value_len = strlen(path);
     nreq = 4;
     i64 i = 0;
     while (i < n_extra && nreq < 36) {
@@ -730,17 +730,17 @@ i64 h2_send_request_frames(H2Connection* c, str method, str scheme, str authorit
     i64 hlen = h2_build_headers(method, scheme, authority, path, extra, n_extra,
                                 hpack_buf, H2_MAX_HEADER_BLOCK);
     if (hlen < 0) {
-        free((void*)hpack_buf);
+        free(Ptr<void>(hpack_buf));
         return -1;
     }
     i64 sid = c.next_stream_id;
     c.next_stream_id += 2;
 
     if (h2_send_header_block(c, sid, hpack_buf, hlen, body_len == 0) != 0) {
-        free((void*)hpack_buf);
+        free(Ptr<void>(hpack_buf));
         return -1;
     }
-    free((void*)hpack_buf);
+    free(Ptr<void>(hpack_buf));
 
     h2_open_stream(c, sid);
     // A server may answer, and reset the stream, before it has the whole body.
@@ -873,7 +873,7 @@ i64 h2_wait_all(H2Connection* c) {
 bool h2_check_client_preface(StreamIo* io) {
     u8 magic[24];
     if (h2_read_full(io, &magic[0], H2_CLIENT_PREFACE_LEN) != 0) { return false; }
-    return memcmp((const void*)&magic[0], (const void*)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN) == 0;
+    return memcmp(Ptr<const void>(&magic[0]), Ptr<const void>(H2_CLIENT_PREFACE), H2_CLIENT_PREFACE_LEN) == 0;
 }
 
 /// Send the server's initial SETTINGS frame (RFC 9113 §6.5).
@@ -914,31 +914,31 @@ i64 h2_send_response_headers(H2Connection* c, i64 stream_id, i32 status, str hea
     i64 nfields = 1;
 
     u8 status_buf[8];
-    status_buf[0] = (u8)('0' + ((status / 100) % 10));
-    status_buf[1] = (u8)('0' + ((status / 10) % 10));
-    status_buf[2] = (u8)('0' + (status % 10));
-    status_buf[3] = (u8)0;
+    status_buf[0] = u8.low_bits('0' + ((status / 100) % 10));
+    status_buf[1] = u8.low_bits('0' + ((status / 10) % 10));
+    status_buf[2] = u8.low_bits('0' + (status % 10));
+    status_buf[3] = 0;
 
-    fields[0].name = (u8*)":status";
+    fields[0].name = Ptr<u8>(":status");
     fields[0].name_len = 7;
     fields[0].value = &status_buf[0];
     fields[0].value_len = 3;
 
     if (headers_wire != null && strlen(headers_wire) > 0) {
-        u8* hdata = (u8*)headers_wire;
+        u8* hdata = Ptr<u8>(headers_wire);
         i64 hlen = strlen(headers_wire);
         i64 pos = 0;
         while (pos < hlen && nfields < 36) {
             i64 end = pos;
-            while (end + 1 < hlen && !(hdata[end] == (u8)'\r' && hdata[end + 1] == (u8)'\n')) {
+            while (end + 1 < hlen && !(hdata[end] == u8('\r') && hdata[end + 1] == u8('\n'))) {
                 end += 1;
             }
             if (end >= hlen) { break; }
             i64 colon = pos;
-            while (colon < end && hdata[colon] != (u8)':') { colon += 1; }
+            while (colon < end && hdata[colon] != u8(':')) { colon += 1; }
             if (colon > pos && colon < end) {
                 i64 vstart = colon + 1;
-                while (vstart < end && (hdata[vstart] == (u8)' ' || hdata[vstart] == (u8)'\t')) {
+                while (vstart < end && (hdata[vstart] == u8(' ') || hdata[vstart] == u8('\t'))) {
                     vstart += 1;
                 }
                 if (!h2_is_connection_header(&hdata[pos], colon - pos)) {
@@ -956,12 +956,12 @@ i64 h2_send_response_headers(H2Connection* c, i64 stream_id, i32 status, str hea
     u8* hpack_buf = alloc<u8>(H2_MAX_HEADER_BLOCK);
     i64 hlen = hpack_encode(&fields[0], nfields, hpack_buf, H2_MAX_HEADER_BLOCK);
     if (hlen < 0) {
-        free((void*)hpack_buf);
+        free(Ptr<void>(hpack_buf));
         return H2_ERR_HEADERS_TOO_LARGE;
     }
 
     i64 r = h2_send_header_block(c, stream_id, hpack_buf, hlen, end_stream);
-    free((void*)hpack_buf);
+    free(Ptr<void>(hpack_buf));
     return r;
 }
 

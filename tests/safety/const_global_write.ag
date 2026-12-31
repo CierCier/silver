@@ -11,5 +11,5 @@ const i64 G[3] = { 1, 2, 3 };
 i32 main() {
     Slice<i64> s = G[:];
     s[0] = 9;
-    return (i32)G[0];
+    return i32.low_bits(G[0]);
 }

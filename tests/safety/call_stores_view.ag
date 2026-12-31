@@ -220,7 +220,7 @@ i64 destructor() {
 }
 
 i32 main() {
-    return (i32)(method() + function() + nested_call() + recursion() + generic() + trait_impl()
+    return i32.low_bits(method() + function() + nested_call() + recursion() + generic() + trait_impl()
         + trait_bound() + function_pointer() + raw_pointer() + lambda() + passed_lambda()
         + inner_reference() + argument() + receiver() + items() + destructor());
 }

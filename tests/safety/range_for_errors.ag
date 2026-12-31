@@ -23,9 +23,9 @@ i32 main() {
     for x in false..=true {}
     for x in "a".."z" {}
     for x in Color.Red..Color.Blue {}
-    for x in n..(u8)9 {}
-    let p = (i32*)&n..=(i32*)&n;
+    for x in n..u8(9) {}
+    let p = &n..=&n;
     char letter = 'a';
-    let c = letter..(u8)9;
+    let c = letter..u8(9);
     return 0;
 }

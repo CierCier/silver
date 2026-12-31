@@ -35,5 +35,5 @@ i32 main() {
     Local<Aligned> bad = { .tag = 1, .value = { .a = 1, .b = 2 } };
     Holder<Aligned>* holder = null;
     if (holder != null || body_size(bad.value) == 0) { return 1; }
-    return bad.value.b - (i32)fine.value;
+    return bad.value.b - i32.low_bits(fine.value);
 }

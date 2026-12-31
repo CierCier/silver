@@ -68,8 +68,8 @@ Uuid from_urn    = Uuid.must_parse("urn:uuid:550e8400-e29b-41d4-a716-44665544000
 ```silver
 u8 buf[37];
 id_v7.write_buf(&buf[0]);
-buf[36] = (u8)0;
-str text = (str)&buf[0];
+buf[36] = u8(0);
+str text = str(&buf[0]);
 // Use text directly without heap allocations
 ```
 

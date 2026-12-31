@@ -616,7 +616,7 @@ fn an_item_named_where_keeps_the_next_item() {
 /// A retired form is an error at its first token that names the replacement.
 #[test]
 fn retired_forms_name_their_replacement() {
-    use msg::retired;
+    use msg::retired::{self, CastForm};
     for (source, message, at) in [
         ("&i32 same<'a>(&'a i32 x) { return x; }", retired::LIFETIME.to_string(), "'a"),
         ("struct View { &'a i32 value; }", retired::LIFETIME.to_string(), "'a"),
@@ -681,6 +681,24 @@ fn retired_forms_name_their_replacement() {
         ("void f(i32 n) { ++n; }", retired::INCREMENT.to_string(), "++"),
         ("i32 f(i32 n) { return --n; }", retired::DECREMENT.to_string(), "--"),
         ("void f(i32 n) { for (i32 i = 0; i < n; i--) {} }", retired::DECREMENT.to_string(), "--"),
+        ("u8 f(i32 n) { return (u8)n; }", retired::cast("u8", CastForm::Integer), "(u8)"),
+        ("bool f(i32 n) { return (bool)n; }", retired::cast("bool", CastForm::Bool), "(bool)"),
+        ("f32 f(f64 x) { return (f32)-x; }", retired::cast("f32", CastForm::Other), "(f32)"),
+        (
+            "void f(i64 at) { let p = (const Node*)at; }",
+            retired::cast("const Node*", CastForm::Pointer("const Node".into())),
+            "(const Node*)",
+        ),
+        (
+            "void f(i64* p) { let r = (&i64)p; }",
+            retired::cast("&i64", CastForm::Reference),
+            "(&i64)",
+        ),
+        (
+            "void f(i64 at) { let g = (i32(u8*, i32))at; }",
+            retired::cast("i32(u8*, i32)", CastForm::Function),
+            "(i32(u8*, i32))",
+        ),
     ] {
         let error = parse(source).expect_err(source);
         assert_eq!(error.message, message, "{source}");

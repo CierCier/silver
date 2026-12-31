@@ -15,5 +15,5 @@ i32 main() {
     &Holder q = &h;
     n = 3;
     if (*q.r != 2 || seen != 1) { return 1; }
-    return (i32)(q.count - 4);
+    return i32.low_bits(q.count - 4);
 }

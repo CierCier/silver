@@ -12,5 +12,5 @@ i32 main() {
     i64 a[2] = { 1, 2 };
     Slice<i64> view = a[:];
     set(&mut view);
-    return (i32)(first(&view) + kept()[1] - 9);
+    return i32.low_bits(first(&view) + kept()[1] - 9);
 }

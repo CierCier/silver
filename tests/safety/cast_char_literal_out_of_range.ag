@@ -5,5 +5,5 @@
 // type's range covers it: '€' would truncate to 172 in a u8 (#216).
 i32 main() {
     u8 byte = '€';
-    return (i32)byte;
+    return i32(byte);
 }

@@ -35,7 +35,7 @@ str __silver_asan_default_options() {
 private i64 san_cstr_len(const u8* s) {
     if (s == null) { return 0; }
     i64 n = 0;
-    while (s[n] != (u8)0) { n = n + 1; }
+    while (s[n] != 0) { n = n + 1; }
     return n;
 }
 
@@ -43,14 +43,14 @@ private i64 san_cstr_len(const u8* s) {
 #[no_sanitize("address")]
 private void san_write_bytes(const u8* ptr, i64 len) {
     if (ptr == null || len <= 0) { return; }
-    sys_write(2, (i64)ptr, len);
+    sys_write(2, i64(ptr), len);
 }
 
 /// Internal: writes a NUL-terminated string to stderr without allocating.
 #[no_sanitize("address")]
 private void san_write_str(str s) {
     if (s == null) { return; }
-    san_write_bytes((const u8*)s, san_cstr_len((const u8*)s));
+    san_write_bytes(Ptr<const u8>(s), san_cstr_len(Ptr<const u8>(s)));
 }
 
 /// Internal: writes an i64 in decimal to stderr without allocating.
@@ -63,11 +63,11 @@ private void san_write_i64(i64 value) {
         value = 0 - value;
     }
     if (value == 0) {
-        buf[0] = (u8)'0';
+        buf[0] = u8('0');
         n = 1;
     } else {
         while (value > 0 && n < 24) {
-            buf[n] = (u8)((u8)'0' + (u8)(value % 10));
+            buf[n] = u8('0') + u8.low_bits(value % 10);
             n = n + 1;
             value = value / 10;
         }
@@ -85,7 +85,7 @@ private void san_write_i64(i64 value) {
 /// Internal: true when `hay[pos..]` starts with NUL-terminated `needle`.
 #[no_sanitize("address")]
 private bool san_starts_at(const u8* hay, i64 hay_len, i64 pos, str needle) {
-    const u8* n = (const u8*)needle;
+    const u8* n = Ptr<const u8>(needle);
     i64 nlen = san_cstr_len(n);
     if (nlen == 0 || pos < 0 || pos + nlen > hay_len) { return false; }
     i64 i = 0;
@@ -99,7 +99,7 @@ private bool san_starts_at(const u8* hay, i64 hay_len, i64 pos, str needle) {
 /// Internal: finds first occurrence of `needle` in `hay[from..hay_len)`, or -1.
 #[no_sanitize("address")]
 private i64 san_find(const u8* hay, i64 hay_len, i64 from, str needle) {
-    const u8* n = (const u8*)needle;
+    const u8* n = Ptr<const u8>(needle);
     i64 nlen = san_cstr_len(n);
     if (nlen == 0 || from < 0) { return -1; }
     i64 i = from;
@@ -121,7 +121,7 @@ private i64 san_copy_slice(const u8* src, i64 start, i64 end, u8* dst, i64 cap) 
         dst[i] = src[start + i];
         i = i + 1;
     }
-    dst[n] = (u8)0;
+    dst[n] = 0;
     return n;
 }
 
@@ -130,8 +130,8 @@ private i64 san_copy_slice(const u8* src, i64 start, i64 end, u8* dst, i64 cap) 
 private i64 san_parse_dec(const u8* s, i64 len, i64 pos) {
     i64 v = 0;
     i64 i = pos;
-    while (i < len && s[i] >= (u8)'0' && s[i] <= (u8)'9') {
-        v = v * 10 + (i64)(s[i] - (u8)'0');
+    while (i < len && s[i] >= u8('0') && s[i] <= u8('9')) {
+        v = v * 10 + i64(s[i] - u8('0'));
         i = i + 1;
     }
     return v;
@@ -162,7 +162,7 @@ private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
     i64 pos = start;
     while (pos < end) {
         i64 line_end = pos;
-        while (line_end < end && report[line_end] != (u8)'\n') {
+        while (line_end < end && report[line_end] != u8('\n')) {
             line_end = line_end + 1;
         }
         // Look for stack frame lines containing " #" and ".ag:".
@@ -178,14 +178,14 @@ private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
             if (in_pos >= 0) {
                 fn_s = in_pos + 4;
                 fn_e = fn_s;
-                while (fn_e < ag_pos && report[fn_e] != (u8)' ') {
+                while (fn_e < ag_pos && report[fn_e] != u8(' ')) {
                     fn_e = fn_e + 1;
                 }
                 i64 after_fn = fn_e;
-                while (after_fn < ag_pos && report[after_fn] == (u8)' ') {
+                while (after_fn < ag_pos && report[after_fn] == u8(' ')) {
                     after_fn = after_fn + 1;
                 }
-                if (after_fn < ag_pos && report[after_fn] == (u8)'(') {
+                if (after_fn < ag_pos && report[after_fn] == u8('(')) {
                     after_fn = after_fn + 1;
                 }
                 if (after_fn <= ag_pos) {
@@ -195,17 +195,17 @@ private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
             if (p_start < 0) {
                 // No ` in <fn> ` prefix: prefer `(` before `.ag:`, else skip `#N <addr> `.
                 i64 scan = hash + 2;
-                while (scan < ag_pos && report[scan] != (u8)'(') {
+                while (scan < ag_pos && report[scan] != u8('(')) {
                     scan = scan + 1;
                 }
-                if (scan < ag_pos && report[scan] == (u8)'(') {
+                if (scan < ag_pos && report[scan] == u8('(')) {
                     p_start = scan + 1;
                 } else {
                     i64 cur = hash + 2;
-                    while (cur < ag_pos && report[cur] != (u8)' ') { cur = cur + 1; }
-                    while (cur < ag_pos && report[cur] == (u8)' ') { cur = cur + 1; }
-                    while (cur < ag_pos && report[cur] != (u8)' ') { cur = cur + 1; }
-                    while (cur < ag_pos && report[cur] == (u8)' ') { cur = cur + 1; }
+                    while (cur < ag_pos && report[cur] != u8(' ')) { cur = cur + 1; }
+                    while (cur < ag_pos && report[cur] == u8(' ')) { cur = cur + 1; }
+                    while (cur < ag_pos && report[cur] != u8(' ')) { cur = cur + 1; }
+                    while (cur < ag_pos && report[cur] == u8(' ')) { cur = cur + 1; }
                     p_start = cur;
                 }
             }
@@ -225,7 +225,7 @@ private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
                     if (fn_s >= 0 && fn_e > fn_s) {
                         san_copy_slice(report, fn_s, fn_e, out_fn, fn_cap);
                     } else {
-                        out_fn[0] = (u8)0;
+                        out_fn[0] = 0;
                     }
                     return true;
                 }
@@ -239,7 +239,7 @@ private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
         if (fallback_fn_start >= 0 && fallback_fn_end > fallback_fn_start) {
             san_copy_slice(report, fallback_fn_start, fallback_fn_end, out_fn, fn_cap);
         } else {
-            out_fn[0] = (u8)0;
+            out_fn[0] = 0;
         }
         return true;
     }
@@ -260,7 +260,7 @@ private void san_print_target_line(u8* line_buf, i64 line_len, i64 line, str lab
     san_write_bytes(line_buf, line_len);
     san_write_str("\n");
     i64 indent = 0;
-    while (indent < line_len && (line_buf[indent] == (u8)' ' || line_buf[indent] == (u8)'\t')) {
+    while (indent < line_len && (line_buf[indent] == u8(' ') || line_buf[indent] == u8('\t'))) {
         indent = indent + 1;
     }
     i64 span_len = line_len - indent;
@@ -273,7 +273,7 @@ private void san_print_target_line(u8* line_buf, i64 line_len, i64 line, str lab
     san_write_str("^");
     s = 1;
     while (s < span_len) { san_write_str("~"); s = s + 1; }
-    if (label != null && san_cstr_len((const u8*)label) > 0) {
+    if (label != null && san_cstr_len(Ptr<const u8>(label)) > 0) {
         san_write_str(" ");
         san_write_str(label);
     }
@@ -286,9 +286,9 @@ private void san_print_target_line(u8* line_buf, i64 line_len, i64 line, str lab
 #[no_sanitize("address")]
 private bool san_print_source_snippet(const u8* path, i64 target_line, str label,
                                       bool color, u8* out_line_text, i64 line_cap) {
-    out_line_text[0] = (u8)0;
-    if (path == null || path[0] == (u8)0 || target_line <= 0) { return false; }
-    i64 fd = sys_open((i64)path, 0, 0);
+    out_line_text[0] = 0;
+    if (path == null || path[0] == 0 || target_line <= 0) { return false; }
+    i64 fd = sys_open(i64(path), 0, 0);
     if (fd < 0) { return false; }
 
     u8 chunk[4096];
@@ -299,12 +299,12 @@ private bool san_print_source_snippet(const u8* path, i64 target_line, str label
     bool printed_target = false;
 
     while (true) {
-        i64 n = sys_read(fd, (i64)&chunk[0], 4096);
+        i64 n = sys_read(fd, i64(&chunk[0]), 4096);
         if (n <= 0) { break; }
         i64 i = 0;
         while (i < n) {
             u8 ch = chunk[i];
-            if (ch == (u8)'\n') {
+            if (ch == u8('\n')) {
                 if (cur_line >= target_line - 1 && cur_line <= target_line + 1) {
                     if (cur_line == target_line) {
                         san_print_target_line(&line_buf[0], line_len, cur_line, label, color,
@@ -324,7 +324,7 @@ private bool san_print_source_snippet(const u8* path, i64 target_line, str label
                 cur_line = cur_line + 1;
                 line_len = 0;
                 if (cur_line > target_line + 1) { break; }
-            } else if (ch != (u8)'\r') {
+            } else if (ch != u8('\r')) {
                 if (line_len < 511) {
                     line_buf[line_len] = ch;
                     line_len = line_len + 1;
@@ -468,32 +468,32 @@ void __silver_asan_report_cb(const u8* report) {
 
     // 1. Extract error kind after "ERROR: AddressSanitizer: ".
     u8 kind[128];
-    kind[0] = (u8)0;
+    kind[0] = 0;
     i64 kind_len = 0;
     i64 err_pos = san_find(report, len, 0, "ERROR: AddressSanitizer: ");
     if (err_pos >= 0) {
         i64 k_start = err_pos + 25;
         i64 k_end = k_start;
-        while (k_end < len && report[k_end] != (u8)'\n' && report[k_end] != (u8)'(') {
+        while (k_end < len && report[k_end] != u8('\n') && report[k_end] != u8('(')) {
             if (san_starts_at(report, len, k_end, " on ")) { break; }
             k_end = k_end + 1;
         }
-        while (k_end > k_start && report[k_end - 1] == (u8)' ') { k_end = k_end - 1; }
+        while (k_end > k_start && report[k_end - 1] == u8(' ')) { k_end = k_end - 1; }
         kind_len = san_copy_slice(report, k_start, k_end, &kind[0], 128);
     }
     if (kind_len == 0) {
-        kind_len = san_copy_slice((const u8*)"memory-error", 0, 12, &kind[0], 128);
+        kind_len = san_copy_slice(Ptr<const u8>("memory-error"), 0, 12, &kind[0], 128);
     }
 
     // 2. Extract access summary ("READ of size N" / "WRITE of size N").
     u8 op[64];
-    op[0] = (u8)0;
+    op[0] = 0;
     i64 op_len = 0;
     i64 op_pos = san_find(report, len, 0, "WRITE of size ");
     if (op_pos < 0) { op_pos = san_find(report, len, 0, "READ of size "); }
     if (op_pos >= 0) {
         i64 op_end = op_pos;
-        while (op_end < len && report[op_end] != (u8)'\n' && !san_starts_at(report, len, op_end, " at ")) {
+        while (op_end < len && report[op_end] != u8('\n') && !san_starts_at(report, len, op_end, " at ")) {
             op_end = op_end + 1;
         }
         op_len = san_copy_slice(report, op_pos, op_end, &op[0], 64);
@@ -501,15 +501,15 @@ void __silver_asan_report_cb(const u8* report) {
 
     // 3. Extract overflowed stack/global variable name if present.
     u8 var_name[128];
-    var_name[0] = (u8)0;
+    var_name[0] = 0;
     i64 var_len = 0;
     i64 arrow = san_find(report, len, 0, "' <== Memory access");
     if (arrow > 0) {
         i64 v_start = arrow - 1;
-        while (v_start > 0 && report[v_start] != (u8)'\'' && report[v_start] != (u8)'\n') {
+        while (v_start > 0 && report[v_start] != u8('\'') && report[v_start] != u8('\n')) {
             v_start = v_start - 1;
         }
-        if (report[v_start] == (u8)'\'') {
+        if (report[v_start] == u8('\'')) {
             var_len = san_copy_slice(report, v_start + 1, arrow, &var_name[0], 128);
         }
     } else {
@@ -517,7 +517,7 @@ void __silver_asan_report_cb(const u8* report) {
         if (gvar >= 0) {
             i64 vs = gvar + 17;
             i64 ve = vs;
-            while (ve < len && report[ve] != (u8)'\'' && report[ve] != (u8)'\n') { ve = ve + 1; }
+            while (ve < len && report[ve] != u8('\'') && report[ve] != u8('\n')) { ve = ve + 1; }
             var_len = san_copy_slice(report, vs, ve, &var_name[0], 128);
         }
     }
@@ -556,7 +556,7 @@ void __silver_asan_report_cb(const u8* report) {
     san_write_str("\n");
 
     u8 fault_src[512];
-    fault_src[0] = (u8)0;
+    fault_src[0] = 0;
     if (has_fault) {
         if (color) { san_write_str("\x1b[1;34m"); }
         san_write_str(" --> ");
@@ -564,7 +564,7 @@ void __silver_asan_report_cb(const u8* report) {
         san_write_bytes(&fault_path[0], san_cstr_len(&fault_path[0]));
         san_write_str(":");
         san_write_i64(fault_line);
-        if (fault_fn[0] != (u8)0) {
+        if (fault_fn[0] != 0) {
             san_write_str(" in `");
             if (san_starts_at(&fault_fn[0], san_cstr_len(&fault_fn[0]), 0, "__silver_main")
                 && san_cstr_len(&fault_fn[0]) == 13) {

@@ -12,5 +12,5 @@ i64 grow<T{Copy}>(&T value, i32 n) {
 
 i32 main() {
     i32 start = 1;
-    return (i32)grow(&start, 2);
+    return i32.low_bits(grow(&start, 2));
 }

@@ -34,7 +34,7 @@ impl Socket {
             Socket s = { .fd = -1, .is_open = false };
             return s;
         }
-        Socket s = { .fd = (i32)r.value(), .is_open = true };
+        Socket s = { .fd = i32.low_bits(r.value()), .is_open = true };
         return s;
     }
 
@@ -59,28 +59,28 @@ impl Socket {
     void set_recv_timeout(*self, i64 sec) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = sec, .tv_usec = 0 };
-        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, Ptr<void>(&tv), 16);
     }
 
     /// Request a receive timeout (best effort) in milliseconds.
     void set_recv_timeout_ms(*self, i64 ms) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
-        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, Ptr<void>(&tv), 16);
     }
 
     /// Request a send timeout (best effort) in seconds (SO_SNDTIMEO).
     void set_send_timeout(*self, i64 sec) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = sec, .tv_usec = 0 };
-        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, Ptr<void>(&tv), 16);
     }
 
     /// Request a send timeout (best effort) in milliseconds (SO_SNDTIMEO).
     void set_send_timeout_ms(*self, i64 ms) {
         if (self.invalid()) { return; }
         Timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
-        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, (void*)&tv, 16);
+        self.set_opt(SocketOptionLevel.SOCKET, SocketOption.SNDTIMEO, Ptr<void>(&tv), 16);
     }
 
     /// Close the socket. Idempotent.
@@ -105,19 +105,19 @@ impl Drop for Socket {
 /// Reads the raw socket address the kernel wrote into `storage`. Returns false,
 /// leaving `*out` unchanged, for an unknown family.
 private bool socket_decode_addr(u8* storage, SocketAddr* out) {
-    u16* fptr = (u16*)storage;
+    u16* fptr = Ptr<u16>(storage);
     u16 family = *fptr;
-    if (family == (u16)AddressFamily.INET) {
+    if (family == u16(AddressFamily.INET)) {
         SockAddrIn sa;
-        memcpy((void*)&sa, (const void*)storage, 16);
+        memcpy(Ptr<void>(&sa), Ptr<const void>(storage), 16);
         *out = SocketAddr.V4(sa);
-    } else if (family == (u16)AddressFamily.INET6) {
+    } else if (family == u16(AddressFamily.INET6)) {
         SockAddrIn6 sa6;
-        memcpy((void*)&sa6, (const void*)storage, 28);
+        memcpy(Ptr<void>(&sa6), Ptr<const void>(storage), 28);
         *out = SocketAddr.V6(sa6);
-    } else if (family == (u16)AddressFamily.UNIX) {
+    } else if (family == u16(AddressFamily.UNIX)) {
         SockAddrUn sun;
-        memcpy((void*)&sun, (const void*)storage, 110);
+        memcpy(Ptr<void>(&sun), Ptr<const void>(storage), 110);
         *out = SocketAddr.Unix(sun);
     } else {
         return false;
@@ -173,9 +173,9 @@ impl UdpSocket {
     bool bind(*self, SocketAddr* addr) {
         if (self.sock.invalid()) { return false; }
         Result<i64, Error> r = match *addr {
-            V4(sa) : try_bind(self.sock.fd, (void*)&sa, 16),
-            V6(sa) : try_bind(self.sock.fd, (void*)&sa, 28),
-            Unix(sa) : try_bind(self.sock.fd, (void*)&sa, sockaddr_un_len((SockAddrUn*)&sa))
+            V4(sa) : try_bind(self.sock.fd, Ptr<void>(&sa), 16),
+            V6(sa) : try_bind(self.sock.fd, Ptr<void>(&sa), 28),
+            Unix(sa) : try_bind(self.sock.fd, Ptr<void>(&sa), sockaddr_un_len(Ptr<SockAddrUn>(&sa)))
         };
         return r.is_ok();
     }
@@ -186,9 +186,9 @@ impl UdpSocket {
     bool connect(*self, SocketAddr* addr) {
         if (self.sock.invalid()) { return false; }
         Result<i64, Error> r = match *addr {
-            V4(sa) : try_connect(self.sock.fd, (void*)&sa, 16),
-            V6(sa) : try_connect(self.sock.fd, (void*)&sa, 28),
-            Unix(sa) : try_connect(self.sock.fd, (void*)&sa, sockaddr_un_len((SockAddrUn*)&sa))
+            V4(sa) : try_connect(self.sock.fd, Ptr<void>(&sa), 16),
+            V6(sa) : try_connect(self.sock.fd, Ptr<void>(&sa), 28),
+            Unix(sa) : try_connect(self.sock.fd, Ptr<void>(&sa), sockaddr_un_len(Ptr<SockAddrUn>(&sa)))
         };
         return r.is_ok();
     }
@@ -196,7 +196,7 @@ impl UdpSocket {
     /// Send `len` bytes to the connected peer address.
     i64 send(*self, u8* buf, i64 len) {
         if (self.sock.invalid()) { return -EINVAL; }
-        Result<i64, Error> r = try_sendto(self.sock.fd, (void*)buf, len, 0, null, 0);
+        Result<i64, Error> r = try_sendto(self.sock.fd, Ptr<void>(buf), len, 0, null, 0);
         if (r.is_err()) { return -r.errno(); }
         return r.value();
     }
@@ -204,7 +204,7 @@ impl UdpSocket {
     /// Receive up to `len` bytes from the connected peer address.
     i64 recv(*self, u8* buf, i64 len) {
         if (self.sock.invalid()) { return -EINVAL; }
-        Result<i64, Error> r = try_recvfrom(self.sock.fd, (void*)buf, len, 0, null, null);
+        Result<i64, Error> r = try_recvfrom(self.sock.fd, Ptr<void>(buf), len, 0, null, null);
         if (r.is_err()) { return -r.errno(); }
         return r.value();
     }
@@ -213,11 +213,11 @@ impl UdpSocket {
     i64 send_to(*self, u8* buf, i64 len, SocketAddr* dst) {
         if (self.sock.invalid()) { return -EINVAL; }
         Result<i64, Error> r = match *dst {
-            V4(sa) : try_sendto(self.sock.fd, (void*)buf, len, 0, (void*)&sa, 16),
-            V6(sa) : try_sendto(self.sock.fd, (void*)buf, len, 0, (void*)&sa, 28),
+            V4(sa) : try_sendto(self.sock.fd, Ptr<void>(buf), len, 0, Ptr<void>(&sa), 16),
+            V6(sa) : try_sendto(self.sock.fd, Ptr<void>(buf), len, 0, Ptr<void>(&sa), 28),
             Unix(sa) : try_sendto(
-                self.sock.fd, (void*)buf, len, 0, (void*)&sa,
-                sockaddr_un_len((SockAddrUn*)&sa))
+                self.sock.fd, Ptr<void>(buf), len, 0, Ptr<void>(&sa),
+                sockaddr_un_len(Ptr<SockAddrUn>(&sa)))
         };
         if (r.is_err()) { return -r.errno(); }
         return r.value();
@@ -230,7 +230,7 @@ impl UdpSocket {
         u8 storage[128];
         u32 addr_len = 128;
         Result<i64, Error> r = try_recvfrom(
-            self.sock.fd, (void*)buf, len, 0, (void*)&storage[0], &addr_len);
+            self.sock.fd, Ptr<void>(buf), len, 0, Ptr<void>(&storage[0]), &addr_len);
         if (r.is_err()) { return -r.errno(); }
         if (src != null && addr_len >= 2) {
             socket_decode_addr(&storage[0], src);
@@ -243,7 +243,7 @@ impl UdpSocket {
         if (self.sock.invalid()) { return Err(EINVAL, "invalid socket"); }
         u8 storage[128];
         u32 len = 128;
-        Result<i64, Error> r = try_getsockname(self.sock.fd, (void*)&storage[0], &len);
+        Result<i64, Error> r = try_getsockname(self.sock.fd, Ptr<void>(&storage[0]), &len);
         if (r.is_err()) { return Err(r.errno(), "getsockname failed"); }
         SocketAddr addr;
         if (socket_decode_addr(&storage[0], &addr)) {
@@ -257,7 +257,7 @@ impl UdpSocket {
         if (self.sock.invalid()) { return Err(EINVAL, "invalid socket"); }
         u8 storage[128];
         u32 len = 128;
-        Result<i64, Error> r = try_getpeername(self.sock.fd, (void*)&storage[0], &len);
+        Result<i64, Error> r = try_getpeername(self.sock.fd, Ptr<void>(&storage[0]), &len);
         if (r.is_err()) { return Err(r.errno(), "getpeername failed"); }
         SocketAddr addr;
         if (socket_decode_addr(&storage[0], &addr)) {
@@ -272,9 +272,9 @@ impl UdpSocket {
             Ok(addr) : match addr {
                 V4(sa) : ntoh16(sa.sin_port),
                 V6(sa) : ntoh16(sa.sin6_port),
-                Unix(sa) : (u16)0
+                Unix(sa) : 0
             },
-            Err(e) : (u16)0
+            Err(e) : 0
         };
     }
 
@@ -293,7 +293,7 @@ impl UdpSocket {
         if (self.sock.invalid()) { return false; }
         i32 val = on ? 1 : 0;
         Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.SOCKET, SocketOption.BROADCAST, (void*)&val, 4);
+            self.sock.fd, SocketOptionLevel.SOCKET, SocketOption.BROADCAST, Ptr<void>(&val), 4);
         return r.is_ok();
     }
 

@@ -11,4 +11,4 @@ i64 read(Reply reply) {
     };
 }
 
-i32 main() { return (i32)read(Reply.Value(3)); }
+i32 main() { return i32.low_bits(read(Reply.Value(3))); }

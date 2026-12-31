@@ -10,5 +10,5 @@ i64 accept<T{S}>(T value) { return 0; }
 
 i32 main() {
     S s = { .n = 1 };
-    return (i32)accept(s);
+    return i32.low_bits(accept(s));
 }

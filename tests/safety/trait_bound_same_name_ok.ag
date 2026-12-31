@@ -20,7 +20,7 @@ impl Other for S { i64 name(&self) { return 30 + self.n; } }
 impl Bump for S { void bump(&mut self, i64 delta) { self.n += delta; } }
 impl Consume for S { i64 take(self) { return 40 + self.n; } }
 impl Convert<i64> for S { i64 convert(&self) { return self.n * 2; } }
-impl Convert<f64> for S { f64 convert(&self) { return (f64)self.n + 0.5; } }
+impl Convert<f64> for S { f64 convert(&self) { return f64(self.n) + 0.5; } }
 impl Display for S { void fmt(&self, BufWriter* w) { w.write_str("display"); } }
 
 struct Boxed<T> { T v; }
@@ -35,7 +35,7 @@ i64 pick_both<T{Named, Other}>(&T x) { return Named.name(x) * 1000 + Other.name(
 i64 pick_convert<T{Convert<i64>, Convert<f64>}>(&T x) {
     i64 a = Convert<i64>.convert(x);
     f64 b = Convert<f64>.convert(x);
-    return a + (i64)(b * 2.0);
+    return a + i64(b * 2.0).unwrap();
 }
 
 i32 main() {

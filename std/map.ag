@@ -30,9 +30,9 @@ struct HashMap<K, V> {
 /// Number of buckets allocated by the first insert.
 const i64 INITIAL_CAPACITY = 16;
 /// Control byte for an empty bucket.
-const u8 CTRL_EMPTY = (u8)0x80;
+const u8 CTRL_EMPTY = 0x80;
 /// Control byte for a deleted bucket (tombstone).
-const u8 CTRL_DELETED = (u8)0xFE;
+const u8 CTRL_DELETED = 0xFE;
 
 /// Max live entries for `cap` at 7/8 load, via integer math: `cap - cap/8`
 /// replaces the old f64 `len/cap > 0.875` division on the insert hot path.
@@ -42,8 +42,8 @@ i64 map_max_load(i64 cap) {
 
 /// Extract 7-bit fingerprint (h2) in [0, 127].
 u8 h2_fingerprint(i64 hash) {
-    i64 h = (hash >> 57) & (i64)0x7F;
-    return (u8)h;
+    i64 h = (hash >> 57) & 0x7F;
+    return u8.low_bits(h);
 }
 
 /// Match 16 control bytes against target h2 fingerprint using SSE2.
@@ -54,7 +54,7 @@ i64 probe_group_match(u8* ctrl_ptr, u8 h2) {
         i64 i = 0;
         while (i < 16) {
             if (ctrl_ptr[i] == h2) {
-                mask = mask | ((i64)1 << i);
+                mask = mask | (i64(1) << i);
             }
             i = i + 1;
         }
@@ -71,7 +71,7 @@ i64 probe_group_match(u8* ctrl_ptr, u8 h2) {
         pcmpeqb %xmm0, %xmm1
         pmovmskb %xmm1, %eax
         movzwq %ax, %rax
-    ", [ctrl_ptr, (i64)h2], ["rdx", "r8", "xmm0", "xmm1"]);
+    ", [ctrl_ptr, i64(h2)], ["rdx", "r8", "xmm0", "xmm1"]);
 }
 
 /// Match 16 control bytes against EMPTY (0x80) using SSE2.
@@ -81,8 +81,8 @@ i64 probe_group_empty(u8* ctrl_ptr) {
         i64 mask = 0;
         i64 i = 0;
         while (i < 16) {
-            if (ctrl_ptr[i] == (u8)0x80) {
-                mask = mask | ((i64)1 << i);
+            if (ctrl_ptr[i] == 0x80) {
+                mask = mask | (i64(1) << i);
             }
             i = i + 1;
         }
@@ -106,8 +106,8 @@ i64 probe_group_free(u8* ctrl_ptr) {
         i64 mask = 0;
         i64 i = 0;
         while (i < 16) {
-            if ((ctrl_ptr[i] & (u8)0x80) != (u8)0) {
-                mask = mask | ((i64)1 << i);
+            if ((ctrl_ptr[i] & 0x80) != 0) {
+                mask = mask | (i64(1) << i);
             }
             i = i + 1;
         }
@@ -185,7 +185,7 @@ impl<K, V> HashMap<K, V> {
         V* new_vals = alloc_uninit_n<V>(new_cap);
         // +16 for SIMD control byte padding
         u8* new_ctrl = alloc_uninit_n<u8>(new_cap + 16);
-        silver_rt_memset(new_ctrl, (u8)CTRL_EMPTY, new_cap + 16);
+        silver_rt_memset(new_ctrl, CTRL_EMPTY, new_cap + 16);
 
         // Rehash existing entries — move owned K/V via Place Index so non-Copy
         // (String, Vec) transfers ownership (`new[slot]=move old[i]`) and the
@@ -194,7 +194,7 @@ impl<K, V> HashMap<K, V> {
         if (self.ctrl != null) {
             i64 mask = new_cap - 1;
             for (i64 i = 0; i < self.capacity; i = i + 1) {
-                if (self.ctrl[i] < (u8)0x80) {
+                if (self.ctrl[i] < 0x80) {
                     K key = move self.keys[i];
                     V val = move self.values[i];
                     i64 h = @hash(key);
@@ -430,7 +430,7 @@ impl<K, V> HashMap<K, V> {
         if (self.ctrl != null) {
             i64 i = 0;
             while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
+                if (self.ctrl[i] < 0x80) {
                     @drop_in_place(&self.keys[i], 1);
                     @drop_in_place(&self.values[i], 1);
                 }
@@ -513,7 +513,7 @@ impl<K{Clone}, V{Clone}> Clone for HashMap<K, V> {
         HashMap<K, V> copy = HashMap<K, V>.new();
         copy.reserve(self.len);
         for i in 0..self.capacity {
-            if (self.ctrl[i] < (u8)0x80) {
+            if (self.ctrl[i] < 0x80) {
                 copy.insert(self.keys[i].clone(), self.values[i].clone());
             }
         }
@@ -564,7 +564,7 @@ impl<K, V> Drop for HashMapIntoIter<K, V> {
         if (self.ctrl != null) {
             i64 i = self.idx;
             while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
+                if (self.ctrl[i] < 0x80) {
                     @drop_in_place(&self.keys[i], 1);
                     @drop_in_place(&self.values[i], 1);
                 }
@@ -600,7 +600,7 @@ impl<K, V> Iterator for HashMapIntoIter<K, V> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 HashMapEntry<K, V> e;
                 e.key = move self.keys[self.idx];
                 e.value = move self.values[self.idx];
@@ -666,7 +666,7 @@ impl<K, V> Iterator for HashMapPairs<K, V> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 K k = self.keys[self.idx];
                 V v = self.values[self.idx];
                 self.idx = self.idx + 1;
@@ -756,7 +756,7 @@ impl<K, V> Iterator for HashMapIter<K, V> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 HashMapEntry<K, V> e;
                 e.key = self.keys[self.idx];
                 e.value = self.values[self.idx];
@@ -792,7 +792,7 @@ impl<K, V> Iterator for HashMapKeysIter<K, V> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 K k = self.keys[self.idx];
                 self.idx = self.idx + 1;
                 return Optional<K>.some(k);
@@ -825,7 +825,7 @@ impl<K, V> Iterator for HashMapValuesIter<K, V> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 V v = self.values[self.idx];
                 self.idx = self.idx + 1;
                 return Optional<V>.some(v);
@@ -859,7 +859,7 @@ impl<K, V> Iterator for HashMapIterMut<K, V> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 V v = self.values[self.idx];
                 self.idx = self.idx + 1;
                 return Optional<V>.some(v);
@@ -883,7 +883,7 @@ impl<K, V> Drop for HashMapDrain<K, V> {
         if (self.ctrl != null) {
             i64 i = self.idx;
             while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
+                if (self.ctrl[i] < 0x80) {
                     @drop_in_place(&self.keys[i], 1);
                     @drop_in_place(&self.values[i], 1);
                 }
@@ -918,7 +918,7 @@ impl<K, V> Iterator for HashMapDrain<K, V> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 K k = move self.keys[self.idx];
                 V v = move self.values[self.idx];
                 self.idx = self.idx + 1;

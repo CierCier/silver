@@ -9,5 +9,5 @@ i64* advance(i64* items, i64 count) {
 i32 main() {
     i64[2] values = { 1, 2 };
     i64* end = advance(&values[0], 2);
-    return end == (i64*)0 ? 1 : 0;
+    return end == null ? 1 : 0;
 }

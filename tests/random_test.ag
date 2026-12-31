@@ -10,7 +10,7 @@ i32 main() {
 
     bool non_zero = false;
     for (i64 i = 0; i < 32; i = i + 1) {
-        if (buf[i] != (u8)0) {
+        if (buf[i] != 0) {
             non_zero = true;
             break;
         }
@@ -27,16 +27,16 @@ i32 main() {
     }
 
     // Deterministic PRNG test
-    Rng prng1 = Rng.from_seed((u64)12345);
-    Rng prng2 = Rng.from_seed((u64)12345);
+    Rng prng1 = Rng.from_seed(u64(12345));
+    Rng prng2 = Rng.from_seed(u64(12345));
 
     u64 s1_a = prng1.next_u64();
     u64 s2_a = prng2.next_u64();
-    assert_eq_i64((i64)s1_a, (i64)s2_a, "identical seed produces identical 1st output");
+    assert_eq_i64(i64.same_bits(s1_a), i64.same_bits(s2_a), "identical seed produces identical 1st output");
 
     u64 s1_b = prng1.next_u64();
     u64 s2_b = prng2.next_u64();
-    assert_eq_i64((i64)s1_b, (i64)s2_b, "identical seed produces identical 2nd output");
+    assert_eq_i64(i64.same_bits(s1_b), i64.same_bits(s2_b), "identical seed produces identical 2nd output");
 
     for (i64 m = 0; m < 50; m = m + 1) {
         i64 bounded = prng1.next_range(1000, 2000);

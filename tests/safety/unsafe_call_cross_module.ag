@@ -10,5 +10,5 @@ import tests.safety.modules.raw_reader;
 
 i32 main() {
     i64 value = 1;
-    return (i32)(peek(&value) - peek_own());
+    return i32.low_bits(peek(&value) - peek_own());
 }

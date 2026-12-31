@@ -39,5 +39,5 @@ i32 main() {
     h.count = 3;
     h.view = a[:];
     Holder back = wrap_holder(h);
-    return (i32)(got[1] + got.len() + back.view[0] + back.count) - 16;
+    return i32.low_bits(got[1] + got.len() + back.view[0] + back.count) - 16;
 }

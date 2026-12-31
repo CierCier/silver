@@ -18,5 +18,5 @@ i32 main() {
         r = &a;
         n += 1;
     }
-    return (i32)(total - 6);
+    return i32.low_bits(total - 6);
 }

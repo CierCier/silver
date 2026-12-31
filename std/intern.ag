@@ -28,7 +28,7 @@ impl Interner {
         if (found.is_some()) {
             return found.unwrap();
         }
-        u32 id = (u32)self.values.len();
+        u32 id = u32.low_bits(self.values.len());
         self.ids.insert(String.from_str(text), id);
         self.values.push(String.from_str(text));
         return id;
@@ -37,10 +37,10 @@ impl Interner {
     /// Returns the string for `id`, borrowed from the interner (valid until it is
     /// dropped). Returns "" for an unknown id.
     str get(Interner* self, u32 id) {
-        if ((i64)id >= self.values.len()) {
+        if (i64(id) >= self.values.len()) {
             return "";
         }
-        return self.values.get_ptr((i64)id).to_str();
+        return self.values.get_ptr(i64(id)).to_str();
     }
 
     /// Returns the number of distinct interned strings.
@@ -60,7 +60,7 @@ impl Clone for Interner {
         Interner copy = Interner.new();
         i64 i = 0;
         while (i < self.values.len()) {
-            u32 id = (u32)i;
+            u32 id = u32.low_bits(i);
             str value = self.values.get_ptr(i).to_str();
             copy.values.push(String.from_str(value));
             copy.ids.insert(String.from_str(value), id);

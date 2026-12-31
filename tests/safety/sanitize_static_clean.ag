@@ -16,12 +16,12 @@ i32* make_heap_value() {
 
 i32* heap_field_ptr() {
     Record* r = alloc<Record>(1);
-    return (i32*)&r.field;
+    return &r.field;
 }
 
 i32* static_local_ptr() {
     static i32 counter = 1;
-    return (i32*)&counter;
+    return &counter;
 }
 
 void shadowed_free(void(i32*) free, i32* x) {
@@ -32,12 +32,12 @@ void shadowed_free(void(i32*) free, i32* x) {
 i32 main() {
     i32 arr[3] = { 1, 2, 3 };
     i32 ok = arr[2];
-    i32 wrapped = arr[(u8)256];
+    i32 wrapped = arr[u8.low_bits(i32(256))];
 
     // Short-circuit null guard prevents false null-deref.
-    i32* np = (i32*)0;
-    bool safe_and = np != (i32*)0 && *np == 1;
-    bool safe_or = np == (i32*)0 || *np == 1;
+    i32* np = null;
+    bool safe_and = np != null && *np == 1;
+    bool safe_or = np == null || *np == 1;
     // Double free of null is a no-op.
     free(np);
     free(np);
@@ -68,14 +68,14 @@ i32 main() {
     i32* live = alloc<i32>(1);
     *live = 5;
     match (ok) {
-        _: { i32* live = (i32*)0; },
+        _: { i32* live = null; },
     };
     i32 _after = *live;
     free(live);
 
     // Early return on null-check path does not report a leak.
     i32* checked = alloc<i32>(1);
-    if (checked == (i32*)0) { return 0; }
+    if (checked == null) { return 0; }
     free(checked);
     return 0;
 }

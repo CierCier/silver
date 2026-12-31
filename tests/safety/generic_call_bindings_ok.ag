@@ -53,7 +53,7 @@ i32 main() {
     Owned owned = { .n = 1 };
     if (bounded(&owned) != 4) { return 6; }
     i64 offset = 5;
-    if (passed_on((i32 x) => (i64)x + offset, 2) != 7) { return 7; }
+    if (passed_on((i32 x) => i64(x) + offset, 2) != 7) { return 7; }
     Source source = { .n = 1 };
     Tag<i32> from_method = source.blank();
     Tag<i16> from_static = Tag.make();

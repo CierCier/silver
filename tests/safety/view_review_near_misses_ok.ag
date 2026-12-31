@@ -74,6 +74,6 @@ i32 main() {
     &i64[2] r = &a;
     let q = &r;
     // 6 + 28 + 25 + 3 + 2 + 6 = 70
-    return (i32)(deferred_read() + sibling_fields() + repeated_closure() + c.n + named.n
+    return i32.low_bits(deferred_read() + sibling_fields() + repeated_closure() + c.n + named.n
                  + q[1] - 70);
 }

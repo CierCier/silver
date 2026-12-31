@@ -5,7 +5,7 @@ import std.term.raw;
 import std.sys.result;
 
 bool lflag_has(Termios* t, u32 bit) {
-    return (t.c_lflag & bit) != (u32)0;
+    return (t.c_lflag & bit) != 0;
 }
 
 i32 main() {
@@ -15,7 +15,7 @@ i32 main() {
         assert_true(!term_is_tty(-1), "bad fd is not a tty");
         Result<i64, Error> r = try_open("/dev/ptmx", O_RDWR, 0);
         assert_true(r.is_ok(), "open ptmx");
-        i32 fd = (i32)r.value();
+        i32 fd = i32.low_bits(r.value());
         assert_true(term_is_tty(fd), "ptmx master is a tty");
         @assert(try_close(fd).is_ok());
     }
@@ -24,7 +24,7 @@ i32 main() {
     {
         Result<i64, Error> r = try_open("/dev/ptmx", O_RDWR, 0);
         assert_true(r.is_ok(), "open ptmx");
-        i32 fd = (i32)r.value();
+        i32 fd = i32.low_bits(r.value());
 
         // Establish a known cooked state first.
         Termios cooked;
@@ -41,8 +41,8 @@ i32 main() {
             assert_true(!lflag_has(&cur, ICANON), "ICANON cleared");
             assert_true(!lflag_has(&cur, ECHO), "ECHO cleared");
             assert_true(!lflag_has(&cur, ISIG), "ISIG cleared");
-            assert_eq_i64(1, (i64)cur.c_cc[VMIN], "VMIN is 1");
-            assert_eq_i64(0, (i64)cur.c_cc[VTIME], "VTIME is 0");
+            assert_eq_i64(1, i64(cur.c_cc[VMIN]), "VMIN is 1");
+            assert_eq_i64(0, i64(cur.c_cc[VTIME]), "VTIME is 0");
             // guard drops here: restore runs at scope exit.
         }
 

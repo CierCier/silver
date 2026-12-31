@@ -7,5 +7,5 @@ bool flag() { return true; }
 i32 main() {
     bool f = flag();
     u8 n = 200 / (f ? 1 : 0) + 100;
-    return (i32)n;
+    return i32(n);
 }

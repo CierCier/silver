@@ -22,7 +22,7 @@ i64 g_status;
 void hung_server_main(i64 unused) {
     Result<i64, Error> a = g_listener.accept();
     if (a.failed()) { g_status = 6; return; }
-    TcpStream s = TcpStream.from_fd((i32)a.value());
+    TcpStream s = TcpStream.from_fd(i32.low_bits(a.value()));
     u8 byte[1];
     i64 hlen = 0;
     while (true) {
@@ -39,7 +39,7 @@ void hung_server_main(i64 unused) {
 void fast_server_main(i64 unused) {
     Result<i64, Error> a = g_listener.accept();
     if (a.failed()) { g_status = 6; return; }
-    TcpStream s = TcpStream.from_fd((i32)a.value());
+    TcpStream s = TcpStream.from_fd(i32.low_bits(a.value()));
     // Consume the request head so the close below does not RST the exchange.
     // Consume the full request head (CRLFCRLF) so the close below does not
     // RST the exchange.
@@ -52,15 +52,15 @@ void fast_server_main(i64 unused) {
         if (r.is_err() || r.value() == 0) { closed = true; break; }
         prev[hlen % 4] = byte[0];
         hlen = hlen + 1;
-        if (hlen >= 4 && prev[(hlen - 1) % 4] == (u8)'\n'
-            && prev[(hlen - 2) % 4] == (u8)'\r'
-            && prev[(hlen - 3) % 4] == (u8)'\n'
-            && prev[(hlen - 4) % 4] == (u8)'\r') { break; }
+        if (hlen >= 4 && prev[(hlen - 1) % 4] == u8('\n')
+            && prev[(hlen - 2) % 4] == u8('\r')
+            && prev[(hlen - 3) % 4] == u8('\n')
+            && prev[(hlen - 4) % 4] == u8('\r')) { break; }
         if (hlen >= 2048) { closed = true; break; }
     }
     if (closed) { g_status = 8; return; }
     Result<i64, Error> w = s.write(
-        (u8*)"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        Ptr<u8>("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
         strlen("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"));
     if (w.failed()) { g_status = 7; return; }
     s.close();
@@ -69,7 +69,7 @@ void fast_server_main(i64 unused) {
 
 i32 bind_loopback(TcpListener* listener, u16* port) {
     Result<SocketAddr, AddrError> bind_result =
-        SocketAddr.v4("127.0.0.1", (u16)0);
+        SocketAddr.v4("127.0.0.1", u16(0));
     @assert(!(bind_result.failed()), "bind_result.failed()");
     SocketAddr bind_addr = bind_result.unwrap();
     *listener = TcpListener.bind(&bind_addr, 1);
@@ -77,7 +77,7 @@ i32 bind_loopback(TcpListener* listener, u16* port) {
     SockAddrIn sa;
     u32 len = 16;
     Result<i64, Error> name_result =
-        try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+        try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len);
     @assert(!(name_result.failed()), "name_result.failed()");
     *port = ntoh16(sa.sin_port);
     return 0;
@@ -86,7 +86,7 @@ i32 bind_loopback(TcpListener* listener, u16* port) {
 String build_url(u16 port, str path) {
     String url = String.from_str("http://127.0.0.1:");
     u8 digits[8];
-    i64 n = itoa((i64)port, &digits[0]);
+    i64 n = itoa(i64(port), &digits[0]);
     i64 i = 0;
     while (i < n) { url.push(digits[i]); i = i + 1; }
     url.push_str(path);
@@ -95,7 +95,7 @@ String build_url(u16 port, str path) {
 
 i64 now_millis() {
     Timespec ts;
-    sys_clock_gettime(CLOCK_MONOTONIC, (i64)&ts);
+    sys_clock_gettime(CLOCK_MONOTONIC, i64(&ts));
     return ts.sec * 1000 + ts.nsec / 1000000;
 }
 
@@ -116,7 +116,7 @@ i32 main() {
             client.set_timeout(1);
             String url = build_url(port, "/hang");
             i64 start = now_millis();
-            Result<HttpResponse, Error> r1 = client.get((str)url.data);
+            Result<HttpResponse, Error> r1 = client.get(str(url.data));
             url.drop();
             i64 elapsed = now_millis() - start;
             assert_true(r1.failed(), "hung request fails");
@@ -141,7 +141,7 @@ i32 main() {
             HttpClient client = HttpClient.new();
             client.set_timeout(2);
             String url = build_url(port, "/fast");
-            Result<HttpResponse, Error> r1 = client.get((str)url.data);
+            Result<HttpResponse, Error> r1 = client.get(str(url.data));
             url.drop();
             assert_true(!r1.failed(), "fast request succeeds");
             if (!r1.failed()) {

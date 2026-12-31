@@ -15,5 +15,5 @@ i32 main() {
     i64 arr[1] = { 7 };
     Holder h = { .a = v.as_slice(), .b = arr[:] };
     v.drop();
-    return (i32)h.a[0];
+    return i32.low_bits(h.a[0]);
 }

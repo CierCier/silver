@@ -15,5 +15,5 @@ i64 relay_renamed<U>() { let tag = renamed(); return tag.n; }
 
 i32 main() {
     i64 sizes = relay_same<i32>() + relay_same<i64>() + relay_renamed<i32>() + relay_renamed<i64>();
-    return (i32)(sizes + unused());
+    return i32.low_bits(sizes + unused());
 }

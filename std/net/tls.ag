@@ -176,7 +176,7 @@ i64 g_server_ctx = 0;
 i64 ssl_make_client_ctx(bool verify, str ca_file) {
     i64 ctx = ssl_ctx_new(ssl_tls_client_method());
     if (ctx == 0) { return 0; }
-    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, (i64)TLS1_2_VERSION, null);
+    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, i64(TLS1_2_VERSION), null);
     if (verify) {
         ssl_ctx_set_verify(ctx, SSL_VERIFY_PEER, null);
         if (ca_file != null && strlen(ca_file) > 0) {
@@ -205,13 +205,13 @@ i64 ssl_client_ctx(bool verify, str ca_file) {
 
 /// Internal: server ALPN preference list, `h2` then `http/1.1`.
 u8 g_server_alpn_protos[12] = {
-    (u8)2, (u8)'h', (u8)'2',
-    (u8)8, (u8)'h', (u8)'t', (u8)'t', (u8)'p', (u8)'/', (u8)'1', (u8)'.', (u8)'1'
+    2, u8('h'), u8('2'),
+    8, u8('h'), u8('t'), u8('t'), u8('p'), u8('/'), u8('1'), u8('.'), u8('1')
 };
 
 /// Internal: server ALPN callback; selects from `g_server_alpn_protos`.
 i32 ssl_server_alpn_select_cb(i64 _ssl, void* out, void* outlen, u8* in_protos, u32 inlen, void* _arg) {
-    ssl_select_next_proto(out, outlen, &g_server_alpn_protos[0], (u32)12, in_protos, inlen);
+    ssl_select_next_proto(out, outlen, &g_server_alpn_protos[0], u32(12), in_protos, inlen);
     return 0;
 }
 
@@ -220,8 +220,8 @@ i32 ssl_server_alpn_select_cb(i64 _ssl, void* out, void* outlen, u8* in_protos, 
 i64 ssl_make_server_ctx(str cert_file, str key_file) {
     i64 ctx = ssl_ctx_new(ssl_tls_server_method());
     if (ctx == 0) { return 0; }
-    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, (i64)TLS1_2_VERSION, null);
-    ssl_ctx_set_alpn_select_cb(ctx, (void*)ssl_server_alpn_select_cb, null);
+    ssl_ctx_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, i64(TLS1_2_VERSION), null);
+    ssl_ctx_set_alpn_select_cb(ctx, Ptr<void>(ssl_server_alpn_select_cb), null);
     if (ssl_ctx_use_certificate_file(ctx, cert_file, SSL_FILETYPE_PEM) != 1
         || ssl_ctx_use_private_key_file(ctx, key_file, SSL_FILETYPE_PEM) != 1) {
         ssl_ctx_free(ctx);
@@ -276,12 +276,12 @@ impl TlsStream {
             *err = Error.new(TLS_ERR, "TLS socket setup failed");
             return false;
         }
-        ssl_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_HOST_NAME, (void*)host);
+        ssl_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_HOST_NAME, Ptr<void>(host));
         if (verify) { ssl_set1_host(ssl, host); }
         u8 alpn[12];
-        alpn[0] = (u8)2; alpn[1] = (u8)'h'; alpn[2] = (u8)'2';
-        alpn[3] = (u8)8; alpn[4] = (u8)'h'; alpn[5] = (u8)'t'; alpn[6] = (u8)'t';
-        alpn[7] = (u8)'p'; alpn[8] = (u8)'/'; alpn[9] = (u8)'1'; alpn[10] = (u8)'.'; alpn[11] = (u8)'1';
+        alpn[0] = 2; alpn[1] = u8('h'); alpn[2] = u8('2');
+        alpn[3] = 8; alpn[4] = u8('h'); alpn[5] = u8('t'); alpn[6] = u8('t');
+        alpn[7] = u8('p'); alpn[8] = u8('/'); alpn[9] = u8('1'); alpn[10] = u8('.'); alpn[11] = u8('1');
         ssl_set_alpn_protos(ssl, &alpn[0], 12);
         if (ssl_connect(ssl) != 1) {
             ssl_free(ssl);
@@ -301,9 +301,9 @@ impl TlsStream {
         if (!self.active || self.ssl == 0) { return false; }
         u8* proto = null;
         u32 plen = 0;
-        ssl_get0_alpn_selected(self.ssl, (void*)&proto, (void*)&plen);
+        ssl_get0_alpn_selected(self.ssl, Ptr<void>(&proto), Ptr<void>(&plen));
         if (proto == null || plen != 2) { return false; }
-        return proto[0] == (u8)'h' && proto[1] == (u8)'2';
+        return proto[0] == u8('h') && proto[1] == u8('2');
     }
 
     /// Server handshake (used by local TLS test servers): loads the PEM
@@ -351,8 +351,8 @@ impl TlsStream {
         if (!self.active || self.ssl == 0) {
             return Err(TLS_ERR, "TLS stream is closed");
         }
-        i32 r = ssl_read(self.ssl, (void*)buf, (i32)len);
-        if (r > 0) { return Ok((i64)r); }
+        i32 r = ssl_read(self.ssl, Ptr<void>(buf), i32.low_bits(len));
+        if (r > 0) { return Ok(i64(r)); }
         if (r == 0) { return Ok(0); }
         i32 e = ssl_get_error(self.ssl, r);
         if (e == SSL_ERROR_ZERO_RETURN) { return Ok(0); }
@@ -367,7 +367,7 @@ impl TlsStream {
     i64 pending(*self) {
         if (!self.active || self.ssl == 0) { return 0; }
         u8 next = 0;
-        i32 r = ssl_peek(self.ssl, (void*)&next, 1);
+        i32 r = ssl_peek(self.ssl, Ptr<void>(&next), 1);
         if (r > 0) { return 1; }
         return ssl_get_error(self.ssl, r) == SSL_ERROR_WANT_READ ? -1 : 0;
     }
@@ -381,13 +381,13 @@ impl TlsStream {
         }
         i64 done = 0;
         while (done < len) {
-            i32 r = ssl_write(self.ssl, (void*)((i64)buf + done), (i32)(len - done));
+            i32 r = ssl_write(self.ssl, Ptr<void>(i64(buf) + done), i32.low_bits(len - done));
             if (r <= 0) {
                 if (done > 0) { return Ok(done); }
                 if (ssl_get_error(self.ssl, r) == SSL_ERROR_WANT_WRITE) { return Err(EAGAIN, "TLS write timed out"); }
                 return Err(TLS_ERR, "TLS write error");
             }
-            done = done + (i64)r;
+            done = done + i64(r);
         }
         return Ok(done);
     }
@@ -395,7 +395,7 @@ impl TlsStream {
     /// Negotiated protocol version ("TLSv1.3", "TLSv1.2", ...) or "unknown".
     str version(*self) {
         if (!self.active || self.ssl == 0) { return "unknown"; }
-        return (str)ssl_get_version(self.ssl);
+        return str(Ptr<u8>(ssl_get_version(self.ssl)));
     }
 
     /// Tear down the TLS session; the socket fd is owned by the caller.
@@ -425,49 +425,49 @@ impl Drop for TlsStream {
 
 /// TLS provider callback: client handshake on `fd` into the stream at `state`.
 bool tls_provider_handshake(void* state, i32 fd, str host, bool verify, str ca_file, Error* err) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     return tls.connect(fd, host, verify, ca_file, err);
 }
 
 /// TLS provider callback: reads from the stream at `state`.
 Result<i64, Error> tls_provider_read(void* state, u8* buf, i64 len) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     return tls.read(buf, len);
 }
 
 /// TLS provider callback: `TlsStream.pending` of the stream at `state`.
 i64 tls_provider_pending(void* state) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     return tls.pending();
 }
 
 /// TLS provider callback: writes to the stream at `state`.
 Result<i64, Error> tls_provider_write(void* state, u8* buf, i64 len) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     return tls.write(buf, len);
 }
 
 /// TLS provider callback: closes the session at `state` (not the socket).
 void tls_provider_close(void* state) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     tls.close();
 }
 
 /// TLS provider callback: true when ALPN chose HTTP/2.
 bool tls_provider_is_h2(void* state) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     return tls.is_h2();
 }
 
 /// TLS provider callback: server handshake on `fd` into the stream at `state`.
 bool tls_provider_accept(void* state, i32 fd, str cert_file, str key_file, Error* err) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     return tls.accept(fd, cert_file, key_file, err);
 }
 
 /// TLS provider callback: the negotiated protocol version name.
 str tls_provider_version(void* state) {
-    TlsStream* tls = (TlsStream*)state;
+    TlsStream* tls = Ptr<TlsStream>(state);
     return tls.version();
 }
 

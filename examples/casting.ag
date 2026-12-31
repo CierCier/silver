@@ -14,15 +14,15 @@ impl Point {
 
 i32 main() {
     i32 x = 42;
-    f64 y = (f64)x;
+    f64 y = f64(x);
     @println("i32 {} as f64: {}", x, y);
 
     f64 z = 3.14159;
-    i32 w = (i32)z;
+    i32 w = i32(z) ? 0; // Not every f64 fits, so this one can fail.
     @println("f64 {} as i32: {}", z, w);
 
     Point p = { .x = 3.0, .y = 4.0 };
-    f64 mag = (f64)p;
+    f64 mag = f64(p);
     @println("Point(3,4) magnitude: {}", mag);
 
     return 0;

@@ -46,6 +46,34 @@ pub mod retired {
         )
     }
 
+    /// What replaces `(T)value`, by the kind of `T`.
+    pub enum CastForm {
+        /// With the type it points to, as written.
+        Pointer(String),
+        Reference,
+        Function,
+        Bool,
+        Integer,
+        Other,
+    }
+
+    /// `(T)value`, with `ty` as written.
+    pub fn cast(ty: &str, form: CastForm) -> String {
+        let form = match form {
+            CastForm::Pointer(pointee) => format!("write `Ptr<{pointee}>(value)`"),
+            CastForm::Reference => "write `&*value` to borrow what a pointer points to".into(),
+            CastForm::Function => {
+                format!("name the type with `type Name = {ty};` and write `Name(value)`")
+            }
+            CastForm::Bool => "write `value != 0`".into(),
+            CastForm::Integer => format!(
+                "write `{ty}(value)`, which gives a `Result` where the value may not fit, or `{ty}.low_bits(value)` or `{ty}.same_bits(value)` to keep its bits"
+            ),
+            CastForm::Other => format!("write `{ty}(value)`"),
+        };
+        format!("the cast `({ty})value` was removed: {form}")
+    }
+
     /// `T a = 1, b;` with `ty` as written.
     pub fn declarator_list(ty: &str) -> String {
         format!(
@@ -977,11 +1005,6 @@ pub fn function_without_address(function: &impl Display) -> String {
 pub fn invalid_cast(from: &impl Display, to: &impl Display) -> String {
     format!("invalid cast: {from} -> {to}")
 }
-pub fn unchecked_domain_cast(from: &impl Display, to: &impl Display) -> String {
-    format!(
-        "unchecked cast from {from} to {to} is not allowed; use '{to}(value)' for a checked conversion"
-    )
-}
 pub const MOVE_OPERAND_PLACE: &str =
     "move operand must be a place (identifier, field, index, or dereference)";
 pub fn unknown_task_method(method: &str) -> String {
@@ -1347,30 +1370,47 @@ pub fn where_bound_set_separator() -> String {
 pub fn mixed_numeric_operands(left: impl Display, right: impl Display) -> String {
     format!(
         "mixed numeric operands {left} and {right}: neither converts to the other without loss, \
-         convert one explicitly with a `(T)value` cast"
+         convert one with a cast, as in `{left}(value)`"
     )
 }
 
-pub fn lossy_conversion_note(from: impl Display, to: impl Display, reason: &str) -> String {
-    format!(
-        "; implicit conversion from {from} to {to} is not allowed because {reason}, write `({to})value`"
-    )
+/// How a cast changes a number into a type that cannot hold all its values.
+pub enum LossyCast {
+    /// `T(value)` always gives a value: 1 or 0 for a `bool`, or the nearest float.
+    Total,
+    /// An integer that keeps the low bits of a wider one.
+    LowBits,
+    /// An integer of the same width and the other signedness.
+    SameBits,
+    /// Only a checked cast does it.
+    Checked,
+    /// A number that becomes a `bool`.
+    Test,
+    /// A `bool` that becomes a float.
+    Choice,
 }
 
-pub fn checked_conversion_note(from: impl Display, to: impl Display, reason: &str) -> String {
-    format!(
-        "; implicit conversion from {from} to {to} is not allowed because {reason}, use `{to}(value)` (which returns a `Result`)"
-    )
+pub fn lossy_conversion_note(
+    from: impl Display,
+    to: impl Display,
+    reason: &str,
+    cast: LossyCast,
+) -> String {
+    let checked = format!("write `{to}(value)`, which gives a `Result`");
+    let form = match cast {
+        LossyCast::Total => format!("write `{to}(value)`"),
+        LossyCast::LowBits => format!("{checked}, or `{to}.low_bits(value)` to cut it off"),
+        LossyCast::SameBits => format!("{checked}, or `{to}.same_bits(value)` to keep its bits"),
+        LossyCast::Checked => checked,
+        LossyCast::Test => "write `value != 0`".to_string(),
+        LossyCast::Choice => "write `value ? 1.0 : 0.0`".to_string(),
+    };
+    format!("; implicit conversion from {from} to {to} is not allowed because {reason}, {form}")
 }
 
 pub fn enum_integer_conversion_note(to: impl Display, to_is_enum: bool) -> String {
-    if to_is_enum {
-        format!(
-            "; enums and integers convert only explicitly, use `{to}(value)` (which returns a `Result`)"
-        )
-    } else {
-        format!("; enums and integers convert only explicitly, write `({to})value`")
-    }
+    let result = if to_is_enum { ", which gives a `Result`" } else { "" };
+    format!("; enums and integers convert only explicitly, write `{to}(value)`{result}")
 }
 
 pub fn integer_literal_not_exact(negated: bool, magnitude: u128, ty: impl Display) -> String {

@@ -892,7 +892,7 @@ fn uncast(expression: &Expression) -> &Expression {
 }
 
 /// Whether `expression` is a `T(value)` that keeps its operand's address, as
-/// `(T)value` does.
+/// `Ptr<T>(value)` does.
 fn is_value_cast(expression: &Expression) -> bool {
     matches!(
         expression.ty.numeric_cast.borrow().as_deref(),
@@ -905,15 +905,16 @@ fn is_pointer(expression: &Expression) -> bool {
 }
 
 fn is_zero(expression: &Expression) -> bool {
-    matches!(uncast(expression).kind.as_ref(), E::Literal(ast::Literal::Integer(0)))
+    matches!(
+        uncast(expression).kind.as_ref(),
+        E::Literal(ast::Literal::Integer(0) | ast::Literal::Null)
+    )
 }
 
-/// `null` or `(T*)0`.
+/// `null`, or a cast of it or of 0.
 fn is_null(expression: &Expression) -> bool {
     matches!(expression.kind.as_ref(), E::Literal(ast::Literal::Null))
-        || (matches!(expression.kind.as_ref(), E::Cast { .. })
-            && is_pointer(expression)
-            && is_zero(expression))
+        || (is_pointer(expression) && is_zero(expression))
 }
 
 #[cfg(test)]
@@ -990,7 +991,7 @@ mod tests {
     #[test]
     fn loops_carry_state_around_the_back_edge() {
         assert_clean(
-            "void f(i32 n) { i32* p = (i32*)0; while (n > 0) { if (p != (i32*)0) { *p = 1; free(p); } p = malloc(4); n -= 1; } free(p); }",
+            "void f(i32 n) { i32* p = null; while (n > 0) { if (p != null) { *p = 1; free(p); } p = malloc(4); n -= 1; } free(p); }",
         );
         assert_clean(
             "void f(i32 n) { i32* p = malloc(4); while (n > 0) { free(p); p = malloc(4); n -= 1; } free(p); }",
@@ -1017,10 +1018,10 @@ mod tests {
         assert_clean(
             "void f(bool c, i32* other) { i32* p = malloc(4); i32* q = c ? p : other; free(q); }",
         );
-        assert_clean("void take(i32** at) {} void f() { i32* p = (i32*)0; take(&p); i32 v = *p; }");
+        assert_clean("void take(i32** at) {} void f() { i32* p = null; take(&p); i32 v = *p; }");
         assert_clean(
-            "void f() { static i32* cache = (i32*)0; if ((i64)cache != 0) { *cache = 1; } cache = malloc(4); }",
+            "void f() { static i32* cache = null; if (i64(cache) != 0) { *cache = 1; } cache = malloc(4); }",
         );
-        assert_clean("void f() { i32* p = malloc(4); if (p == (i32*)0) { return; } free(p); }");
+        assert_clean("void f() { i32* p = malloc(4); if (p == null) { return; } free(p); }");
     }
 }

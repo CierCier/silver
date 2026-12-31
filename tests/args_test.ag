@@ -13,7 +13,7 @@ i32 main() {
     test_start("std.args: structured Args access");
     Args s_args = Args.new();
     assert_true(s_args.len() >= 1, "Args struct len >= 1");
-    assert_eq_i64(s_args.len(), (i64)s_args.argc(), "argc matches len");
+    assert_eq_i64(s_args.len(), i64(s_args.argc()), "argc matches len");
     String s_prog = s_args.get(0);
     assert_true(s_prog.len() > 0, "Args.get(0) is non-empty");
 

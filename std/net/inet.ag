@@ -31,11 +31,11 @@ struct SockAddrIn {
 /// `sin_addr` is the network-order field value.
 private SockAddrIn inet_sockaddr(u16 port, u32 sin_addr) {
     SockAddrIn sa;
-    sa.sin_family = (u16)AddressFamily.INET;
+    sa.sin_family = u16(AddressFamily.INET);
     sa.sin_port = hton16(port);
     sa.sin_addr = sin_addr;
-    sa.sin_zero_1 = (u32)0;
-    sa.sin_zero_2 = (u32)0;
+    sa.sin_zero_1 = 0;
+    sa.sin_zero_2 = 0;
     return sa;
 }
 
@@ -45,7 +45,7 @@ impl SockAddrIn {
     /// An invalid address string silently yields 0.0.0.0; use `SocketAddr.v4`
     /// to get an error instead.
     SockAddrIn v4(u16 port, str addr_str) {
-        return inet_sockaddr(port, ntoh32((u32)inet_addr(addr_str)));
+        return inet_sockaddr(port, ntoh32(u32.low_bits(inet_addr(addr_str))));
     }
 }
 
@@ -54,12 +54,12 @@ impl SockAddrIn {
 /// symmetric, so the same helpers convert back for printing.
 impl Display for SockAddrIn {
     void fmt(*self, BufWriter* out) {
-        i64 addr = (i64)ntoh32(self.sin_addr);
-        i64 a = (addr >> (i64)24) & (i64)0xFF;
-        i64 b = (addr >> (i64)16) & (i64)0xFF;
-        i64 c = (addr >> (i64)8) & (i64)0xFF;
-        i64 d = addr & (i64)0xFF;
-        i64 port = (i64)ntoh16(self.sin_port);
+        i64 addr = i64(ntoh32(self.sin_addr));
+        i64 a = (addr >> 24) & 0xFF;
+        i64 b = (addr >> 16) & 0xFF;
+        i64 c = (addr >> 8) & 0xFF;
+        i64 d = addr & 0xFF;
+        i64 port = i64(ntoh16(self.sin_port));
         @fprint(out, "{}.{}.{}.{}:{}", a, b, c, d, port);
     }
 }
@@ -75,9 +75,9 @@ impl Display for SockAddrIn {
 
 /// Host byte order -> network byte order (16-bit).
 u16 hton16(u16 host) {
-    i64 h = (i64)host;
-    i64 r = ((h & (i64)0xFF) << (i64)8) | ((h >> (i64)8) & (i64)0xFF);
-    return (u16)r;
+    i64 h = i64(host);
+    i64 r = ((h & 0xFF) << 8) | ((h >> 8) & 0xFF);
+    return u16.low_bits(r);
 }
 
 /// Network byte order -> host byte order (16-bit). Symmetric for 16-bit.
@@ -87,12 +87,12 @@ u16 ntoh16(u16 net) {
 
 /// Host byte order -> network byte order (32-bit).
 u32 hton32(u32 host) {
-    i64 h = (i64)host;
-    i64 r = ((h & (i64)0xFF) << (i64)24)
-          | ((h & (i64)0xFF00) << (i64)8)
-          | ((h >> (i64)8) & (i64)0xFF00)
-          | ((h >> (i64)24) & (i64)0xFF);
-    return (u32)r;
+    i64 h = i64(host);
+    i64 r = ((h & 0xFF) << 24)
+          | ((h & 0xFF00) << 8)
+          | ((h >> 8) & 0xFF00)
+          | ((h >> 24) & 0xFF);
+    return u32.low_bits(r);
 }
 
 /// Network byte order -> host byte order (32-bit). Symmetric for 32-bit.
@@ -107,13 +107,13 @@ u32 ntoh32(u32 net) {
 /// Parses a decimal port (0-65535) from a NUL-terminated string. Returns -1
 /// for an empty string, a non-digit, more than five digits, or overflow.
 i64 inet_parse_port(u8* p) {
-    if (p == null || p[0] == (u8)0) { return -1; }
+    if (p == null || p[0] == 0) { return -1; }
     i64 value = 0;
     i64 i = 0;
-    while (p[i] != (u8)0) {
+    while (p[i] != 0) {
         u8 c = p[i];
-        if (c < (u8)48 || c > (u8)57) { return -1; }
-        value = value * 10 + (i64)(c - (u8)48);
+        if (c < 48 || c > 57) { return -1; }
+        value = value * 10 + i64(c - 48);
         if (value > 65535) { return -1; }
         i += 1;
         if (i > 5) { return -1; }
@@ -126,12 +126,12 @@ i64 inet_parse_port(u8* p) {
 private i64 inet_parse_port_field(u8* p) {
     u8 port[6];
     i64 n = 0;
-    while (p[n] != (u8)0) {
+    while (p[n] != 0) {
         if (n >= 5) { return -1; }
         port[n] = p[n];
         n += 1;
     }
-    port[n] = (u8)0;
+    port[n] = 0;
     return inet_parse_port(port);
 }
 
@@ -143,7 +143,7 @@ private i64 inet_parse_port_field(u8* p) {
 /// input (leading zeros are accepted).
 bool inet_pton4(str s, u32* out) {
     if (s == null || out == null) { return false; }
-    u8* p = (u8*)s;
+    u8* p = Ptr<u8>(s);
     i64 result = 0;
     i64 octet = 0;
     i64 shift = 24;
@@ -151,21 +151,21 @@ bool inet_pton4(str s, u32* out) {
     i64 i = 0;
     while (i < 16) {
         u8 c = p[i];
-        if (c == (u8)0) {
+        if (c == 0) {
             if (dots != 3 || octet > 255) { return false; }
             result = result | (octet << shift);
-            *out = (u32)result;
+            *out = u32.low_bits(result);
             return true;
         }
-        if (c == (u8)46) {
+        if (c == 46) {
             if (dots >= 3 || octet > 255) { return false; }
             result = result | (octet << shift);
             octet = 0;
             shift -= 8;
             dots += 1;
         } else {
-            if (c >= (u8)48 && c <= (u8)57) {
-                octet = octet * 10 + ((i64)c - 48);
+            if (c >= 48 && c <= 57) {
+                octet = octet * 10 + (i64(c) - 48);
                 if (octet > 255) { return false; }
             } else {
                 return false;
@@ -181,8 +181,8 @@ bool inet_pton4(str s, u32* out) {
 /// is indistinguishable from 0.0.0.0.
 i64 inet_addr(str s) {
     u32 out;
-    if (!inet_pton4(s, &out)) { return (i64)0; }
-    return (i64)out;
+    if (!inet_pton4(s, &out)) { return 0; }
+    return i64(out);
 }
 
 // ---------------------------------------------------------------------------
@@ -203,15 +203,15 @@ impl SockAddrIn6 {
     /// Construct from port and colon-hex address string ("::1", "2001:db8::1", etc.).
     SockAddrIn6 v6(u16 port, str addr_str) {
         SockAddrIn6 sa;
-        sa.sin6_family = (u16)AddressFamily.INET6;
+        sa.sin6_family = u16(AddressFamily.INET6);
         sa.sin6_port = hton16(port);
-        sa.sin6_flowinfo = (u32)0;
+        sa.sin6_flowinfo = 0;
         i64 i = 0;
         while (i < 16) {
-            sa.sin6_addr[i] = (u8)0;
+            sa.sin6_addr[i] = 0;
             i += 1;
         }
-        sa.sin6_scope_id = (u32)0;
+        sa.sin6_scope_id = 0;
         inet_pton6(addr_str, &sa.sin6_addr[0]);
         return sa;
     }
@@ -227,7 +227,7 @@ impl SockAddrIn6 {
 /// Returns true on success.
 bool inet_pton6(str s, u8* out_bytes) {
     if (s == null || out_bytes == null) { return false; }
-    u8* p = (u8*)s;
+    u8* p = Ptr<u8>(s);
 
     // 8 × 16-bit hextets stored in host order during parse.
     u16 hextets[8];
@@ -235,17 +235,17 @@ bool inet_pton6(str s, u8* out_bytes) {
     i64 compress = -1; // index where :: was seen (-1 = none)
 
     i64 i = 0;
-    while (p[i] != (u8)0 && hpos < 8) {
-        if (p[i] == (u8)58) {  // ':'
-            if (i > 0 && p[i-1] == (u8)58) {  // "::"
+    while (p[i] != 0 && hpos < 8) {
+        if (p[i] == 58) {  // ':'
+            if (i > 0 && p[i-1] == 58) {  // "::"
                 if (compress != -1) { return false; }  // only one ::
                 compress = hpos;
                 i += 1;
-                if (p[i] == (u8)0) { break; }  // trailing ::
+                if (p[i] == 0) { break; }  // trailing ::
                 continue;
             }
             if (i == 0) {  // leading ':' without second ':' is invalid
-                if (p[i+1] != (u8)58) { return false; }
+                if (p[i+1] != 58) { return false; }
                 i += 1;
                 continue;
             }
@@ -256,18 +256,18 @@ bool inet_pton6(str s, u8* out_bytes) {
         // Parse a hex hextet.
         u16 val = 0;
         i64 digits = 0;
-        while (p[i] != (u8)0 && p[i] != (u8)58 && digits < 4) {
+        while (p[i] != 0 && p[i] != 58 && digits < 4) {
             u8 c = p[i];
             u8 d;
-            if (c >= (u8)48 && c <= (u8)57)       { d = c - (u8)48; }
+            if (c >= 48 && c <= 57)       { d = c - 48; }
             else {
-                if (c >= (u8)65 && c <= (u8)70)   { d = c - (u8)65 + (u8)10; }
+                if (c >= 65 && c <= 70)   { d = c - 65 + 10; }
                 else {
-                    if (c >= (u8)97 && c <= (u8)102) { d = c - (u8)97 + (u8)10; }
+                    if (c >= 97 && c <= 102) { d = c - 97 + 10; }
                     else { return false; }
                 }
             }
-            val = (val << (u16)4) | (u16)d;
+            val = (val << 4) | u16(d);
             digits += 1;
             i += 1;
         }
@@ -276,7 +276,7 @@ bool inet_pton6(str s, u8* out_bytes) {
         hpos += 1;
     }
 
-    if (hpos >= 8 && p[i] != (u8)0) { return false; }
+    if (hpos >= 8 && p[i] != 0) { return false; }
 
     // Expand :: compression.
     u16 out[8];
@@ -286,7 +286,7 @@ bool inet_pton6(str s, u8* out_bytes) {
         i64 j = 0;
         i64 k = 0;
         while (j < compress)    { out[k] = hextets[j]; k += 1; j += 1; }
-        while (gap > 0)         { out[k] = (u16)0;     k += 1; gap -= 1; }
+        while (gap > 0)         { out[k] = 0;     k += 1; gap -= 1; }
         while (j < hpos)        { out[k] = hextets[j]; k += 1; j += 1; }
     } else {
         if (hpos != 8) { return false; }  // need exactly 8 hextets without ::
@@ -297,9 +297,9 @@ bool inet_pton6(str s, u8* out_bytes) {
     // Write 16 bytes in network byte order (big-endian).
     i64 j = 0;
     while (j < 8) {
-        i64 h = (i64)out[j];
-        out_bytes[j * 2] = (u8)((h >> 8) & 255);
-        out_bytes[j * 2 + 1] = (u8)(h & 255);
+        i64 h = i64(out[j]);
+        out_bytes[j * 2] = u8.low_bits((h >> 8) & 255);
+        out_bytes[j * 2 + 1] = u8.low_bits(h & 255);
         j += 1;
     }
 
@@ -338,27 +338,27 @@ impl SocketAddr {
         if (!inet_pton4(ip, &addr)) {
             return Err(AddrError.InvalidAddress);
         }
-        return Ok(SocketAddr.V4(inet_sockaddr(port, (u32)ntoh32(addr))));
+        return Ok(SocketAddr.V4(inet_sockaddr(port, ntoh32(addr))));
     }
     /// Builds an IPv4 address from `addr` in the numeric form returned by
     /// `inet_pton4` and the resolver, and a host-order port.
     Result<SocketAddr, AddrError> v4_network(u32 addr, u16 port) {
-        return Ok(SocketAddr.V4(inet_sockaddr(port, (u32)ntoh32(addr))));
+        return Ok(SocketAddr.V4(inet_sockaddr(port, ntoh32(addr))));
     }
 
     /// Builds an IPv6 address from a textual literal (no brackets, no zone id)
     /// and a host-order port. Fails with `InvalidAddress` for a bad literal.
     Result<SocketAddr, AddrError> v6(str ip, u16 port) {
         SockAddrIn6 sa;
-        sa.sin6_family = (u16)AddressFamily.INET6;
+        sa.sin6_family = u16(AddressFamily.INET6);
         sa.sin6_port = hton16(port);
-        sa.sin6_flowinfo = (u32)0;
+        sa.sin6_flowinfo = 0;
         i64 i = 0;
         while (i < 16) {
-            sa.sin6_addr[i] = (u8)0;
+            sa.sin6_addr[i] = 0;
             i += 1;
         }
-        sa.sin6_scope_id = (u32)0;
+        sa.sin6_scope_id = 0;
         if (!inet_pton6(ip, &sa.sin6_addr[0])) {
             return Err(AddrError.InvalidAddress);
         }
@@ -369,17 +369,17 @@ impl SocketAddr {
     /// namespace. Fails with `InvalidFormat` for an empty path and `PathTooLong`
     /// above 107 bytes.
     Result<SocketAddr, AddrError> unix(str path) {
-        u8* p = (u8*)path;
-        if (path == null || p[0] == (u8)0) {
+        u8* p = Ptr<u8>(path);
+        if (path == null || p[0] == 0) {
             return Err(AddrError.InvalidFormat);
         }
 
-        bool abstract_ns = p[0] == (u8)64; // '@' spelling for Linux abstract names
+        bool abstract_ns = p[0] == 64; // '@' spelling for Linux abstract names
         i64 start = 0;
         if (abstract_ns) { start = 1; }
 
         i64 n = 0;
-        while (p[start + n] != (u8)0) {
+        while (p[start + n] != 0) {
             n += 1;
             if (n > 107) {
                 return Err(AddrError.PathTooLong);
@@ -390,10 +390,10 @@ impl SocketAddr {
         }
 
         SockAddrUn sa;
-        sa.sun_family = (u16)AddressFamily.UNIX;
+        sa.sun_family = u16(AddressFamily.UNIX);
         i64 i = 0;
         while (i < 108) {
-            sa.sun_path[i] = (u8)0;
+            sa.sun_path[i] = 0;
             i += 1;
         }
 
@@ -419,18 +419,18 @@ impl SocketAddr {
         if (endpoint == null) {
             return Err(AddrError.InvalidFormat);
         }
-        u8* p = (u8*)endpoint;
+        u8* p = Ptr<u8>(endpoint);
 
-        if (p[0] == (u8)117 && p[1] == (u8)110 && p[2] == (u8)105
-            && p[3] == (u8)120 && p[4] == (u8)58) {
-            return SocketAddr.unix((str)&p[5]);
+        if (p[0] == 117 && p[1] == 110 && p[2] == 105
+            && p[3] == 120 && p[4] == 58) {
+            return SocketAddr.unix(str(&p[5]));
         }
 
-        if (p[0] == (u8)91) { // '[' — bracketed IPv6 endpoint
+        if (p[0] == 91) { // '[' — bracketed IPv6 endpoint
             u8 host[64];
             i64 i = 1;
             i64 n = 0;
-            while (p[i] != (u8)0 && p[i] != (u8)93) {
+            while (p[i] != 0 && p[i] != 93) {
                 if (n >= 63) {
                     return Err(AddrError.InvalidAddress);
                 }
@@ -438,23 +438,23 @@ impl SocketAddr {
                 n += 1;
                 i += 1;
             }
-            if (p[i] != (u8)93 || n == 0 || p[i + 1] != (u8)58) {
+            if (p[i] != 93 || n == 0 || p[i + 1] != 58) {
                 return Err(AddrError.InvalidFormat);
             }
-            host[n] = (u8)0;
+            host[n] = 0;
 
             i64 port_value = inet_parse_port_field(&p[i + 2]);
             if (port_value < 0) {
                 return Err(AddrError.InvalidPort);
             }
-            return SocketAddr.v6((str)&host, (u16)port_value);
+            return SocketAddr.v6(str(Ptr<u8>(&host)), u16.low_bits(port_value));
         }
 
         // Unbracketed endpoints are IPv4 only.
         u8 host[16];
         i64 i = 0;
         i64 n = 0;
-        while (p[i] != (u8)0 && p[i] != (u8)58) {
+        while (p[i] != 0 && p[i] != 58) {
             if (n >= 15) {
                 return Err(AddrError.InvalidAddress);
             }
@@ -462,16 +462,16 @@ impl SocketAddr {
             n += 1;
             i += 1;
         }
-        if (p[i] != (u8)58 || n == 0) {
+        if (p[i] != 58 || n == 0) {
             return Err(AddrError.InvalidFormat);
         }
-        host[n] = (u8)0;
+        host[n] = 0;
 
         i64 port_value = inet_parse_port_field(&p[i + 1]);
         if (port_value < 0) {
             return Err(AddrError.InvalidPort);
         }
-        return SocketAddr.v4((str)&host, (u16)port_value);
+        return SocketAddr.v4(str(Ptr<u8>(&host)), u16.low_bits(port_value));
     }
 }
 
@@ -479,12 +479,12 @@ impl SocketAddr {
 /// Abstract addresses count the leading NUL and the name, with no trailing
 /// NUL; filesystem paths include the terminating NUL.
 i64 sockaddr_un_len(SockAddrUn* self) {
-    if (self.sun_path[0] == (u8)0) {
+    if (self.sun_path[0] == 0) {
         i64 n = 1;
-        while (n < 108 && self.sun_path[n] != (u8)0) { n += 1; }
+        while (n < 108 && self.sun_path[n] != 0) { n += 1; }
         return 2 + n;
     }
     i64 n = 0;
-    while (n < 108 && self.sun_path[n] != (u8)0) { n += 1; }
+    while (n < 108 && self.sun_path[n] != 0) { n += 1; }
     return 2 + n + 1;
 }

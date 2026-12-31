@@ -59,7 +59,7 @@ i32 main() {
     i32 arr[3] = { 1, 2, 3 };
     i32 oob = arr[5];
 
-    i32* np = (i32*)0;
+    i32* np = null;
     i32 nv = *np;
 
     i32* u = alloc<i32>(1);

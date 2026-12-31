@@ -1,0 +1,10 @@
+// safety: compile-fail
+// syntax-error
+// error: the cast `(u8)value` was removed: write `u8(value)`, which gives a `Result` where the value may not fit, or `u8.low_bits(value)` or `u8.same_bits(value)` to keep its bits
+//
+// A cast is a call of its type (`conv.call`), so that the reader sees whether it can fail.
+i32 main() {
+    i32 n = 300;
+    u8 low = (u8)n;
+    return i32(low);
+}

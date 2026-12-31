@@ -11,5 +11,5 @@ i32 main() {
     { defer { for x in a { t += x; } } }
     { defer { while (true) { t += 1; if (t > 8) { break; } continue; } } }
     { defer { for (i64 i = 0; i < 3; i += 1) { if (i == 1) { continue; } t += 10; } } }
-    return (i32)(t - 29);
+    return i32.low_bits(t - 29);
 }

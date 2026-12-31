@@ -20,7 +20,7 @@ i32 collect_bytes(void* userdata, const RustFfiSlice* chunk) {
     if (userdata == null || chunk == null) {
         return 1;
     }
-    i64* total = (i64*)userdata;
+    i64* total = Ptr<i64>(userdata);
     *total = *total + chunk.len;
     return 0;
 }
@@ -55,21 +55,21 @@ i32 main() {
     RustFfiBuffer output = rust_ffi_buffer_new();
 
     assert_eq_i32(SILVER_FFI_OK,
-        silver_fs_write_file((const RustFfiSlice*)&path,
-            (const RustFfiSlice*)&text, &error), "write file");
+        silver_fs_write_file(Ptr<const RustFfiSlice>(&path),
+            Ptr<const RustFfiSlice>(&text), &error), "write file");
 
     i32 exists = 0;
     assert_eq_i32(SILVER_FFI_OK,
-        silver_fs_exists((const RustFfiSlice*)&path, &exists, &error),
+        silver_fs_exists(Ptr<const RustFfiSlice>(&path), &exists, &error),
         "exists call");
     assert_eq_i32(1, exists, "file exists");
     i32(const RustFfiSlice*, i32*, RustFfiError*) exists_fn = silver_fs_exists;
     exists = 0;
-    assert_eq_i32(SILVER_FFI_OK, exists_fn((const RustFfiSlice*)&path, &exists, &error),
+    assert_eq_i32(SILVER_FFI_OK, exists_fn(Ptr<const RustFfiSlice>(&path), &exists, &error),
         "indirect C pointer-to-aggregate arguments");
     assert_eq_i32(1, exists, "indirect C writes output pointer");
     exists = 0;
-    if (exists_fn((const RustFfiSlice*)&path, &exists, &error) != SILVER_FFI_OK
+    if (exists_fn(Ptr<const RustFfiSlice>(&path), &exists, &error) != SILVER_FFI_OK
         || exists != 1) { return 1; }
     i32(&RustFfiSlice, &mut i32, &mut RustFfiError) exists_ref = rust_ffi_exists_ref;
     exists = 0;
@@ -81,46 +81,46 @@ i32 main() {
         || exists != 1) { return 1; }
 
     assert_eq_i32(SILVER_FFI_OK,
-        silver_fs_read_file((const RustFfiSlice*)&path, &output, &error),
+        silver_fs_read_file(Ptr<const RustFfiSlice>(&path), &output, &error),
         "read file");
     assert_eq_i64(text.len, output.len, "owned buffer length");
 
     g_callback_bytes = 0;
     assert_eq_i32(SILVER_FFI_OK,
-        silver_fs_read_file_callback((const RustFfiSlice*)&path, collect_bytes,
-            (void*)&g_callback_bytes, &error), "callback read");
+        silver_fs_read_file_callback(Ptr<const RustFfiSlice>(&path), collect_bytes,
+            Ptr<void>(&g_callback_bytes), &error), "callback read");
     assert_eq_i64(text.len, g_callback_bytes, "callback byte count");
     i32(const RustFfiSlice*, i32(void*, const RustFfiSlice*), void*, RustFfiError*)
         read_callback = silver_fs_read_file_callback;
     g_callback_bytes = 0;
     assert_eq_i32(SILVER_FFI_OK,
-        read_callback((const RustFfiSlice*)&path, collect_bytes,
-            (void*)&g_callback_bytes, &error), "indirect C call with scalar callback");
+        read_callback(Ptr<const RustFfiSlice>(&path), collect_bytes,
+            Ptr<void>(&g_callback_bytes), &error), "indirect C call with scalar callback");
     assert_eq_i64(text.len, g_callback_bytes, "indirect callback byte count");
     g_callback_bytes = 0;
-    if (read_callback((const RustFfiSlice*)&path, collect_bytes,
-            (void*)&g_callback_bytes, &error) != SILVER_FFI_OK
+    if (read_callback(Ptr<const RustFfiSlice>(&path), collect_bytes,
+            Ptr<void>(&g_callback_bytes), &error) != SILVER_FFI_OK
         || g_callback_bytes != text.len) { return 1; }
 
     RustFfiBuffer joined = rust_ffi_buffer_new();
     RustFfiSlice base = rust_ffi_text("/tmp");
     RustFfiSlice child = rust_ffi_text("silver");
     assert_eq_i32(SILVER_FFI_OK,
-        silver_path_join((const RustFfiSlice*)&base,
-            (const RustFfiSlice*)&child, &joined, &error), "path join");
+        silver_path_join(Ptr<const RustFfiSlice>(&base),
+            Ptr<const RustFfiSlice>(&child), &joined, &error), "path join");
     assert_eq_i64(11, joined.len, "joined path length");
 
     RustFfiBuffer environment = rust_ffi_buffer_new();
     RustFfiSlice key = rust_ffi_text("PATH");
     assert_eq_i32(SILVER_FFI_OK,
-        silver_env_get((const RustFfiSlice*)&key, &environment, &error),
+        silver_env_get(Ptr<const RustFfiSlice>(&key), &environment, &error),
         "environment lookup");
     assert_true(environment.len > 0, "environment value is non-empty");
 
     RustFfiProcess process = rust_ffi_process_new();
     // `sh -c true` instead of a hardcoded /bin/true on Unix; cmd.exe on Windows.
     RustFfiSlice program = rust_ffi_text("sh");
-    RustFfiSlice* argv = (RustFfiSlice*)malloc(@size(RustFfiSlice) * 2);
+    RustFfiSlice* argv = Ptr<RustFfiSlice>(malloc(@size(RustFfiSlice) * 2));
     if (@cfg(os.windows)) {
         program = rust_ffi_text("cmd.exe");
         argv[0] = rust_ffi_text("/c");
@@ -130,8 +130,8 @@ i32 main() {
         argv[1] = rust_ffi_text("true");
     }
     assert_eq_i32(SILVER_FFI_OK,
-        silver_process_spawn((const RustFfiSlice*)&program,
-            (const RustFfiSlice*)argv, (i64)2,
+        silver_process_spawn(Ptr<const RustFfiSlice>(&program),
+            Ptr<const RustFfiSlice>(argv), i64(2),
             &process.handle, &error), "process spawn");
     free(argv);
     i32 exit_code = -1;
@@ -144,7 +144,7 @@ i32 main() {
         "wait is one-shot");
 
     assert_eq_i32(SILVER_FFI_OK,
-        silver_fs_remove_file((const RustFfiSlice*)&path, &error),
+        silver_fs_remove_file(Ptr<const RustFfiSlice>(&path), &error),
         "remove file");
 
     // --- Native-ergonomic layer ---------------------------------------
@@ -189,7 +189,7 @@ i32 main() {
         "SILVER_FFI_ABSENT_VARIABLE");
     assert_true(env_missing.is_err(), "native env missing is err");
     Error env_error = env_missing.unwrap_err();
-    assert_eq_i64((i64)SILVER_FFI_ERR_NOT_FOUND, env_error.code,
+    assert_eq_i64(i64(SILVER_FFI_ERR_NOT_FOUND), env_error.code,
         "native env missing code");
 
     Result<String, Error> cwd = rust_ffi_current_dir();
@@ -220,7 +220,7 @@ i32 main() {
     Result<i32, Error> joined_twice = arg_child.join();
     assert_true(joined_twice.is_err(), "native join is one-shot");
     Error join_error = joined_twice.unwrap_err();
-    assert_eq_i64((i64)SILVER_FFI_ERR_INVALID_HANDLE, join_error.code,
+    assert_eq_i64(i64(SILVER_FFI_ERR_INVALID_HANDLE), join_error.code,
         "native one-shot join code");
 
     Vec<str> plain_args = Vec<str>.new();
@@ -238,7 +238,7 @@ i32 main() {
         "/definitely/not/a/program");
     assert_true(bad_spawn.is_err(), "native spawn of missing program fails");
     Error spawn_error = bad_spawn.unwrap_err();
-    assert_eq_i64((i64)SILVER_FFI_ERR_NOT_FOUND, spawn_error.code,
+    assert_eq_i64(i64(SILVER_FFI_ERR_NOT_FOUND), spawn_error.code,
         "native spawn missing program code");
     return done();
 }

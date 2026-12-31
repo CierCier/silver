@@ -14,5 +14,5 @@ i32 main() {
         let f = () => a[:];
         s = f();
     }
-    return (i32)s[0];
+    return i32.low_bits(s[0]);
 }

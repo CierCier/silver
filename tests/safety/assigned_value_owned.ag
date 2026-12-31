@@ -20,5 +20,5 @@ i32 main() {
     D c = b.id > 1 ? (a = { .id = 6 }) : { .id = 7 };
     Slot s = Slot.Full(a = { .id = 8 });
     D e = generic(move a, move b);
-    return (i32)(e = { .id = 9 }).get();
+    return i32.low_bits((e = { .id = 9 }).get());
 }

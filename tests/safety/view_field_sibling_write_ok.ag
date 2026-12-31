@@ -14,5 +14,5 @@ i32 main() {
     h.a = G[:];
     h.b = w[:];
     h.b[0] = 5;
-    return (i32)(w[0] + h.a[0]) - 6;
+    return i32.low_bits(w[0] + h.a[0]) - 6;
 }

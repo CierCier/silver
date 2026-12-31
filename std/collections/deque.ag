@@ -46,7 +46,7 @@ impl<T> Deque<T> {
             while (cap < capacity) {
                 cap = cap * 2;
             }
-            d.data = (T*)silver_rt_alloc(@size(T) * cap, @align(T));
+            d.data = Ptr<T>(silver_rt_alloc(@size(T) * cap, @align(T)));
             d.cap = cap;
         } else {
             d.data = null;
@@ -89,17 +89,17 @@ impl<T> Deque<T> {
             new_cap = new_cap * 2;
         }
         i64 old_cap = self.cap;
-        T* new_data = (T*)silver_rt_alloc(@size(T) * new_cap, @align(T));
+        T* new_data = Ptr<T>(silver_rt_alloc(@size(T) * new_cap, @align(T)));
         if (old_cap > 0 && self.len > 0) {
             i64 first = old_cap - self.head;
             if (first > self.len) {
                 first = self.len;
             }
-            silver_rt_memcpy((u8*)new_data, (u8*)&self.data[self.head], first * @size(T));
+            silver_rt_memcpy(Ptr<u8>(new_data), Ptr<u8>(&self.data[self.head]), first * @size(T));
             if (first < self.len) {
                 silver_rt_memcpy(
-                    (u8*)&new_data[first],
-                    (u8*)self.data,
+                    Ptr<u8>(&new_data[first]),
+                    Ptr<u8>(self.data),
                     (self.len - first) * @size(T));
             }
         }

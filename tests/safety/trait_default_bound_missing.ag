@@ -1,6 +1,6 @@
 // safety: compile-fail
 // error: 16:39: `T` does not implement `Mark`, which `marked` requires of `T`
-// error: 21:18: `i64` does not implement `Mark`, which `marked` requires of `T`
+// error: 21:25: `i64` does not implement `Mark`, which `marked` requires of `T`
 //
 // A default whose bound names the impl's own parameter exists only for the
 // types that meet it.
@@ -18,5 +18,5 @@ i64 open<T>(&Box<T> b, &T x) { return b.marked(x); }
 i32 main() {
     Box<i64> b = { .value = 1 };
     i64 n = 2;
-    return (i32)(b.marked(&n) + open(&b, &n));
+    return i32.low_bits(b.marked(&n) + open(&b, &n));
 }

@@ -82,14 +82,14 @@ void tls_provider_register(bool(void*, i32, str, bool, str, Error*) handshake,
 /// its end, -1 for nothing yet. The socket must be non-blocking.
 i64 transport_tls_pending(void* state) {
     i64(void*) f = g_tls_provider.pending;
-    return (i64)f == 0 ? 0 : f(state);
+    return i64(f) == 0 ? 0 : f(state);
 }
 
 /// Returns true when the TLS session negotiated HTTP/2 via ALPN. False when
 /// no provider is registered.
 bool transport_tls_is_h2(void* state) {
     bool(void*) f = g_tls_provider.is_h2;
-    if ((i64)f != 0) { return f(state); }
+    if (i64(f) != 0) { return f(state); }
     return false;
 }
 
@@ -98,7 +98,7 @@ bool transport_tls_is_h2(void* state) {
 /// when no provider is registered (code -7). Blocks until done.
 bool transport_tls_handshake(void* state, i32 fd, str host, bool verify, str ca_file, Error* err) {
     bool(void*, i32, str, bool, str, Error*) f = g_tls_provider.handshake;
-    if ((i64)f == 0) {
+    if (i64(f) == 0) {
         *err = Error.new(-7, "TLS not initialized: import std.net.tls and call tls_init()");
         return false;
     }
@@ -119,7 +119,7 @@ StreamIo transport_tls_io(void* state) {
 /// resources). Does not close the socket. No-op without a provider.
 void transport_tls_close(void* state) {
     void(void*) f = g_tls_provider.close;
-    if ((i64)f != 0) { f(state); }
+    if (i64(f) != 0) { f(state); }
 }
 
 /// Runs a server TLS handshake on accepted socket `fd`, loading the PEM
@@ -127,7 +127,7 @@ void transport_tls_close(void* state) {
 /// including when no provider is registered (code -7). Blocks until done.
 bool transport_tls_accept(void* state, i32 fd, str cert_file, str key_file, Error* err) {
     bool(void*, i32, str, str, Error*) f = g_tls_provider.accept;
-    if ((i64)f == 0) {
+    if (i64(f) == 0) {
         *err = Error.new(-7, "TLS not initialized: import std.net.tls and call tls_init()");
         return false;
     }
@@ -137,6 +137,6 @@ bool transport_tls_accept(void* state, i32 fd, str cert_file, str key_file, Erro
 /// Returns the negotiated TLS version name, or "" without a provider.
 str transport_tls_version(void* state) {
     str(void*) f = g_tls_provider.version;
-    if ((i64)f != 0) { return f(state); }
+    if (i64(f) != 0) { return f(state); }
     return "";
 }

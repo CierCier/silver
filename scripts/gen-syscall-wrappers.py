@@ -208,13 +208,13 @@ def generate_wrappers(
             n = 6
             args = [f"a{i}" for i in range(1, n + 1)]
             params = ", ".join(f"i64 a{i}" for i in range(1, n + 1))
-            call_args = ", ".join([f"(i64){enum_name}.{name.upper()}"] + args)
+            call_args = ", ".join([f"i64({enum_name}.{name.upper()})"] + args)
             comment = "  // arg count guessed"
         else:
             n = arg_count
             params = ", ".join(f"i64 a{i}" for i in range(1, n + 1))
             call_args = ", ".join(
-                [f"(i64){enum_name}.{name.upper()}"]
+                [f"i64({enum_name}.{name.upper()})"]
                 + [f"a{i}" for i in range(1, n + 1)]
             )
             comment = ""
@@ -228,7 +228,7 @@ def generate_wrappers(
         if extra is not None:
             params = ", ".join(f"i64 a{i}" for i in range(1, extra + 1))
             call_args = ", ".join(
-                [f"(i64){enum_name}.{name.upper()}"]
+                [f"i64({enum_name}.{name.upper()})"]
                 + [f"a{i}" for i in range(1, extra + 1)]
             )
             lines += wrapper_doc(name, syscalls[name], extra)

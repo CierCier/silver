@@ -22,5 +22,5 @@ i32 main() {
     Slice<i64> t = b.items.as_slice();
     i64 y = t[0];
     b.items.drop();
-    return (i32)(x + y - 8);
+    return i32.low_bits(x + y - 8);
 }

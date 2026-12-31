@@ -13,7 +13,7 @@ i32 main() {
     UdpSocket server = UdpSocket.new();
     assert_true(server.valid(), "server socket valid");
     Result<SocketAddr, AddrError> bind_result =
-        SocketAddr.v4("127.0.0.1", (u16)0);
+        SocketAddr.v4("127.0.0.1", u16(0));
     assert_true(!bind_result.failed(), "v4 address");
     SocketAddr bind_addr = bind_result.unwrap();
     assert_true(server.bind(&bind_addr), "bind server");
@@ -23,7 +23,7 @@ i32 main() {
     SockAddrIn sa;
     u32 len = 16;
     Result<i64, Error> name_result =
-        try_getsockname(server.sock.fd, (void*)&sa, &len);
+        try_getsockname(server.sock.fd, Ptr<void>(&sa), &len);
     assert_true(!name_result.failed(), "getsockname");
     u16 port = ntoh16(sa.sin_port);
     Result<SocketAddr, AddrError> server_addr_result =
@@ -35,7 +35,7 @@ i32 main() {
     UdpSocket client = UdpSocket.new();
     assert_true(client.valid(), "client socket valid");
     client.set_recv_timeout(2);
-    i64 sent = client.send_to((u8*)"ping!", 5, &server_addr);
+    i64 sent = client.send_to(Ptr<u8>("ping!"), 5, &server_addr);
     assert_eq_i64(sent, 5, "client sent 5 bytes");
 
     // Server receives it with the sender address.
@@ -44,7 +44,7 @@ i32 main() {
     i64 got = server.recv_from(&buf[0], 16, &from);
     assert_eq_i64(got, 5, "server received 5 bytes");
     if (got == 5) {
-        assert_true(memcmp(&buf[0], (const void*)"ping!", 5) == 0, "payload matches");
+        assert_true(memcmp(&buf[0], Ptr<const void>("ping!"), 5) == 0, "payload matches");
     }
 
     // Server echoes back to the sender (validating the reported address).
@@ -55,7 +55,7 @@ i32 main() {
     i64 back = client.recv_from(&buf[0], 16, null);
     assert_eq_i64(back, 5, "client received echo");
     if (back == 5) {
-        assert_true(memcmp(&buf[0], (const void*)"ping!", 5) == 0, "echo matches");
+        assert_true(memcmp(&buf[0], Ptr<const void>("ping!"), 5) == 0, "echo matches");
     }
 
     // Connected UDP test (POSIX / RFC 768)
@@ -68,13 +68,13 @@ i32 main() {
     Result<SocketAddr, Error> l_res = client.local_addr();
     assert_true(l_res.success(), "client local_addr ok");
 
-    i64 c_sent = client.send((u8*)"connected", 9);
+    i64 c_sent = client.send(Ptr<u8>("connected"), 9);
     assert_eq_i64(9, c_sent, "connected send 9 bytes");
 
     u8 c_buf[32];
     i64 s_got = server.recv(&c_buf[0], 32);
     assert_eq_i64(9, s_got, "connected recv 9 bytes");
-    assert_true(memcmp(&c_buf[0], (const void*)"connected", 9) == 0, "connected payload matches");
+    assert_true(memcmp(&c_buf[0], Ptr<const void>("connected"), 9) == 0, "connected payload matches");
 
     // Socket options test
     test_start("udp socket options");

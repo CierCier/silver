@@ -2,7 +2,7 @@
 import std.result;
 
 i32 main() {
-    Result<i32, str> res = Result.Ok((i32)42);
+    Result<i32, str> res = Result.Ok(42);
     str _err = res.unwrap_err();
     return 0;
 }

@@ -15,5 +15,5 @@ i32 main() {
     Slice<i64> live = counts[:];
     live[1] = 5;
     counts.reverse();
-    return (i32)(total + counts[1] - 11);
+    return i32.low_bits(total + counts[1] - 11);
 }

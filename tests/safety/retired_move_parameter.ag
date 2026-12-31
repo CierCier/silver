@@ -7,5 +7,5 @@ import std.string;
 
 i32 main() {
     let consume = (move String value) => value.len();
-    return (i32)consume(String.from_str(""));
+    return i32.low_bits(consume(String.from_str("")));
 }

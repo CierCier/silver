@@ -23,14 +23,14 @@ i64 thread_available_parallelism() {
     i64 count = 1;
     if (@cfg(os.linux)) {
         u8 mask[1024];
-        i64 bytes = sys_sched_getaffinity(0, 1024, (i64)&mask[0]);
+        i64 bytes = sys_sched_getaffinity(0, 1024, i64(&mask[0]));
         if (bytes > 0) {
             count = 0;
             i64 i = 0;
             while (i < bytes) {
                 u8 bits = mask[i];
                 while (bits != 0) {
-                    count += (i64)(bits & (u8)1);
+                    count += i64(bits & 1);
                     bits = bits >> 1;
                 }
                 i += 1;
@@ -64,14 +64,16 @@ if (@cfg(os.linux)) {
     }
 }
 
+private type ThreadMain = void(i64);
+
 /// Child entry. arg is a TaskRecord* owned by the parent registry. Calls the
 /// user function, signals completion (release store + futex wake so a joining
 /// thread sleeps instead of spinning), then exits the thread.
 /// Internal: the spawn trampoline target; not for direct calls. It never
 /// returns, and it also flushes this thread's allocator cache.
 private void thread_entry(i64 arg) {
-    TaskRecord* rec = (TaskRecord*)arg;
-    void(i64) fn = (void(i64))rec.fn;
+    TaskRecord* rec = Ptr<TaskRecord>(arg);
+    ThreadMain fn = ThreadMain(rec.fn);
     fn(rec.arg);
     mem_tcache_exit();
     __atomic_store_i64(&rec.done, 1, ATOMIC_RELEASE);
@@ -108,7 +110,7 @@ private TaskRecord* thread_start(i64 fn, i64 arg, i64 pack, i64 scoped) {
     rec.scoped = scoped;
     thread_lock_release();
 
-    i64 tid = thread_spawn_claimed(rec, (i64)thread_entry);
+    i64 tid = thread_spawn_claimed(rec, i64(thread_entry));
     if (tid <= 0) {
         thread_spawn_cleanup(rec);
         return null;
@@ -125,10 +127,10 @@ private TaskRecord* thread_start(i64 fn, i64 arg, i64 pack, i64 scoped) {
 /// v1: no lazy slot-reap — a slot is reclaimed only by `__silver_wait_done`
 /// or `join_all` at process exit, keeping the returned rec stable.
 i64 __silver_launch(void(i64) tramp, u8* pack) {
-    if ((i64)tramp == 0 || (i64)pack == 0) {
+    if (i64(tramp) == 0 || i64(pack) == 0) {
         return 0;
     }
-    TaskRecord* rec = thread_start((i64)tramp, (i64)pack, (i64)pack, 0);
+    TaskRecord* rec = thread_start(i64(tramp), i64(pack), i64(pack), 0);
     if (rec == null) {
         return 0;
     }
@@ -139,10 +141,10 @@ i64 __silver_launch(void(i64) tramp, u8* pack) {
 /// The compiler joins such a task before its borrows end: an unwaited handle
 /// is joined by `__silver_task_join_scoped` when it leaves scope.
 i64 __silver_launch_scoped(void(i64) tramp, u8* pack) {
-    if ((i64)tramp == 0 || (i64)pack == 0) {
+    if (i64(tramp) == 0 || i64(pack) == 0) {
         return 0;
     }
-    TaskRecord* rec = thread_start((i64)tramp, (i64)pack, (i64)pack, 1);
+    TaskRecord* rec = thread_start(i64(tramp), i64(pack), i64(pack), 1);
     if (rec == null) {
         return 0;
     }
@@ -161,7 +163,7 @@ private i64 thread_spawn_claimed(TaskRecord* rec, i64 fn) {
             rec.ctid = 0;
             mem_mark_multithreaded();
             i64 handle = 0;
-            i32 err = __san_pthread_create(&handle, null, fn, (i64)rec);
+            i32 err = __san_pthread_create(&handle, null, fn, i64(rec));
             if (err != 0) { return 0; }
             __san_pthread_detach(handle);
             return handle > 0 ? handle : 1;
@@ -181,12 +183,12 @@ private i64 thread_spawn_claimed(TaskRecord* rec, i64 fn) {
         } else {
             stack = rec.stack;
         }
-        top = (u8*)((i64)stack + THREAD_STACK_SIZE);
+        top = Ptr<u8>(i64(stack) + THREAD_STACK_SIZE);
     }
     rec.ctid = 1;
     // Any spawn ends single-threaded allocator mode (see mem_mark_multithreaded).
     mem_mark_multithreaded();
-    i64 tid = thread_spawn_raw(THREAD_CLONE_FLAGS, top, fn, (i64)rec, &rec.ctid);
+    i64 tid = thread_spawn_raw(THREAD_CLONE_FLAGS, top, fn, i64(rec), &rec.ctid);
     if (tid <= 0 && stack != null) {
         mem_sys_free(stack, THREAD_STACK_SIZE);
         rec.stack = null;

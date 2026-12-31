@@ -10,5 +10,5 @@ i64 needs_named<T{Named}>(&T x) { return x.id(); }
 i64 forward<U>(&U u) { return needs_named(u); }
 i32 main() {
     Cat c = { .n = 2 };
-    return (i32)forward(&c);
+    return i32.low_bits(forward(&c));
 }

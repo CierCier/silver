@@ -13,5 +13,5 @@ i32 main() {
     Slice<i64> s = v.as_slice();
     let read_view = () => s[0];
     v.drop();
-    return (i32)read_view();
+    return i32.low_bits(read_view());
 }

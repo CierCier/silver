@@ -17,5 +17,5 @@ i32 main() {
     i64 n = 2;
     View v = { .at = &n };
     View d = v.dangling();
-    return (i32)*d.at;
+    return i32.low_bits(*d.at);
 }

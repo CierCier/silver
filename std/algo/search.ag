@@ -106,7 +106,7 @@ i64 find_i64_v256(i64* data, i64 key, i64 blocks) {
         addq %rdx, %rax
         vzeroupper
         3:
-    ", [blocks, (u8*)data, key], ["rbx", "rdx", "r8", "r9", "xmm0", "xmm1"]);
+    ", [blocks, Ptr<u8>(data), key], ["rbx", "rdx", "r8", "r9", "xmm0", "xmm1"]);
 }
 
 }
@@ -209,7 +209,7 @@ i64 sum_i64_v256(i64* data, i64 blocks) {
         vpaddq %xmm1, %xmm0, %xmm0
         vmovq %xmm0, %rax
         vzeroupper
-    ", [blocks, (u8*)data], ["rbx", "rdx", "r8", "r9", "xmm0", "xmm1"]);
+    ", [blocks, Ptr<u8>(data)], ["rbx", "rdx", "r8", "r9", "xmm0", "xmm1"]);
 }
 
 }
@@ -260,8 +260,8 @@ f64 sum_f64_v256(f64* data, i64 blocks) {
         vaddsd %xmm1, %xmm0, %xmm0
         vmovq %xmm0, %rax
         vzeroupper
-    ", [blocks, (u8*)data], ["rbx", "rdx", "r8", "r9", "xmm0", "xmm1"]);
-    f64* ptr = (f64*)(&bits);
+    ", [blocks, Ptr<u8>(data)], ["rbx", "rdx", "r8", "r9", "xmm0", "xmm1"]);
+    f64* ptr = Ptr<f64>(&bits);
     return *ptr;
 }
 

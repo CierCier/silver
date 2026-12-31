@@ -312,11 +312,11 @@ i32 main() {
 
         // Homogeneous bracket tuple literals (`SYNTAX.md` §4) destructure cleanly.
         let [lx, ly] = [10, 20];
-        assert_eq_i64(30, (i64)(lx + ly), "homogeneous bracket literal destructuring");
+        assert_eq_i64(30, i64(lx + ly), "homogeneous bracket literal destructuring");
         let [lf, _, ll] = [1, 2, 3];
-        assert_eq_i64(4, (i64)(lf + ll), "homogeneous bracket literal with wildcard");
+        assert_eq_i64(4, i64(lf + ll), "homogeneous bracket literal with wildcard");
         let [[na, nb], nc] = [[4, 5], 6];
-        assert_eq_i64(15, (i64)(na + nb + nc), "nested homogeneous bracket literal");
+        assert_eq_i64(15, i64(na + nb + nc), "nested homogeneous bracket literal");
     }
 
     // A string-matched call still writes its out-parameter.
@@ -326,7 +326,7 @@ i32 main() {
             "seven" : 1,
             _ : 0,
         };
-        assert_eq_i64(6, (i64)filled.len() + hit, "string-matched call initializes its out-parameter");
+        assert_eq_i64(6, filled.len() + hit, "string-matched call initializes its out-parameter");
         filled.drop();
     }
 

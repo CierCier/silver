@@ -95,6 +95,36 @@ impl Parser<'_> {
         Err(ParseError { message: retired::POINTER_BINDING.to_string(), span: self.here() })
     }
 
+    /// `(T)value`, at the `(` that `close` ends.
+    pub(super) fn retired_cast<T>(&self, close: usize, ty: &ast::Type) -> Result<T, ParseError> {
+        use ast::PrimitiveType as P;
+        let spelling = |from: usize, to: usize| {
+            let tokens = self.tokens[from..to].iter().map(|token| token.text.as_str());
+            let text = tokens.collect::<Vec<_>>().join(" ");
+            text.replace("& ", "&")
+                .replace(" *", "*")
+                .replace(" (", "(")
+                .replace("( ", "(")
+                .replace(" )", ")")
+                .replace(" ,", ",")
+        };
+        let open = self.pos + 1;
+        let written = spelling(open, close);
+        let form = match ty.kind.as_ref() {
+            ast::TypeKind::Pointer(_) => retired::CastForm::Pointer(spelling(open, close - 1)),
+            ast::TypeKind::Reference(_) => retired::CastForm::Reference,
+            ast::TypeKind::Function(_) => retired::CastForm::Function,
+            ast::TypeKind::Primitive(primitive) => match primitive {
+                P::Bool => retired::CastForm::Bool,
+                P::F32 | P::F64 | P::F80 | P::Char | P::Str | P::Void => retired::CastForm::Other,
+                _ => retired::CastForm::Integer,
+            },
+            _ => retired::CastForm::Other,
+        };
+        let span = self.here().with_end(self.tokens[close].span.end);
+        Err(ParseError { message: retired::cast(&written, form), span })
+    }
+
     /// The attribute named `name`, at the cursor, when only a retired form
     /// spells it.
     pub(super) fn retired_attribute(&self, name: &str) -> Result<(), ParseError> {

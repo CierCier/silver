@@ -17,5 +17,5 @@ i32 main() {
     match saved { Some(move token): take(move token), None: {} };
     Task<void> task = launch take(spare);
     wait task;
-    return (i32)peek();
+    return i32.low_bits(peek());
 }

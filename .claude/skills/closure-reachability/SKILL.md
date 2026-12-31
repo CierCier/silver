@@ -66,7 +66,7 @@ i32 main() {
     i64 c = 0;
     i64 d = 0;
     apply((i64 x) => { c += x; }, &mut d);
-    return (i32)(c + d - 8);
+    return i32.low_bits(c + d - 8);
 }
 ```
 
@@ -79,7 +79,7 @@ i32 main() {
     Holder h = { .r = &n };
     let f = () => *h.r;
     n = 2;
-    return (i32)f();
+    return i32.low_bits(f());
 }
 ```
 
@@ -96,7 +96,7 @@ i32 main() {
     let set = (&i64 x) => { h.r = x; };
     set(&b);
     b = 3;
-    return (i32)*h.r;
+    return i32.low_bits(*h.r);
 }
 ```
 
@@ -111,7 +111,7 @@ i32 main() {
     i64 a = 1;
     Holder h = { .r = &a };
     { i64 b = 2; Setter s = { .h = &mut h, .value = &b }; s.set(); }
-    return (i32)*h.r;
+    return i32.low_bits(*h.r);
 }
 ```
 
@@ -170,7 +170,7 @@ i32 main() {
     [i64] s = v.as_slice();
     [i64] t = s;
     eat(move v);
-    return (i32)(t[0] - 3);
+    return i32.low_bits(t[0] - 3);
 }
 ```
 
@@ -185,7 +185,7 @@ i32 main() {
     Task<void> b = launch write(&mut x);
     i64 r = wait a;
     wait b;
-    return (i32)(r - 1);
+    return i32.low_bits(r - 1);
 }
 ```
 
@@ -195,7 +195,7 @@ i32 main() {
     i64 x = 1;
     Task<i64> a = launch read(&x);
     Task<i64> b = launch read(&x);
-    return (i32)(wait a + wait b - 2);
+    return i32.low_bits(wait a + wait b - 2);
 }
 ```
 
@@ -219,7 +219,7 @@ i32 main() {
     i64 a = 4;
     let f = same(() => a);
     a = 5;
-    return (i32)(f() - 5);
+    return i32.low_bits(f() - 5);
 }
 ```
 

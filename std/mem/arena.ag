@@ -32,7 +32,7 @@ impl Arena {
     /// Allocate a new arena with `capacity` bytes.
     Arena new(i64 capacity) {
         Arena a;
-        a.base = (u8*)malloc(capacity);
+        a.base = Ptr<u8>(malloc(capacity));
         a.capacity = capacity;
         a.offset = 0;
         return a;
@@ -76,7 +76,7 @@ private i64 arena_offset<T>(Arena* a) {
     if (alignment < 16) {
         alignment = 16;
     }
-    i64 base = (i64)a.base;
+    i64 base = i64(a.base);
     return align_up(base + a.offset, alignment) - base;
 }
 
@@ -89,9 +89,9 @@ T* arena_alloc<T>(Arena* a) {
     if (new_offset > a.capacity) {
         return null;
     }
-    i64 addr = (i64)a.base + aligned_offset;
+    i64 addr = i64(a.base) + aligned_offset;
     a.offset = new_offset;
-    return (T*)addr;
+    return Ptr<T>(addr);
 }
 
 /// Allocate space for `count` elements of `T` from arena `a`.
@@ -102,7 +102,7 @@ T* arena_alloc_n<T>(Arena* a, i64 count) {
     if (new_offset > a.capacity) {
         return null;
     }
-    i64 addr = (i64)a.base + aligned_offset;
+    i64 addr = i64(a.base) + aligned_offset;
     a.offset = new_offset;
-    return (T*)addr;
+    return Ptr<T>(addr);
 }

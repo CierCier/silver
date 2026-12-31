@@ -220,7 +220,7 @@ i64 wasi_err(i32 e) {
     if (e == 0) {
         return 0;
     }
-    i64 linux = (i64)e;
+    i64 linux = i64(e);
     if (e == 6) {
         linux = 11;
     } else if (e == 44) {
@@ -247,7 +247,7 @@ i64 wasi_err(i32 e) {
 
 /// Little-endian 32-bit load.
 i64 wasi_le32(u8* b, i64 off) {
-    return (i64)b[off] | ((i64)b[off + 1] << 8) | ((i64)b[off + 2] << 16) | ((i64)b[off + 3] << 24);
+    return i64(b[off]) | (i64(b[off + 1]) << 8) | (i64(b[off + 2]) << 16) | (i64(b[off + 3]) << 24);
 }
 
 /// Little-endian 64-bit load.
@@ -255,7 +255,7 @@ i64 wasi_le64(u8* b, i64 off) {
     i64 v = 0;
     i64 i = 7;
     while (i >= 0) {
-        v = (v << 8) | (i64)b[off + i];
+        v = (v << 8) | i64(b[off + i]);
         i = i - 1;
     }
     return v;
@@ -265,7 +265,7 @@ i64 wasi_le64(u8* b, i64 off) {
 void wasi_st64(u8* b, i64 off, i64 v) {
     i64 i = 0;
     while (i < 8) {
-        b[off + i] = (u8)(v >> (i * 8));
+        b[off + i] = u8.low_bits(v >> (i * 8));
         i = i + 1;
     }
 }
@@ -273,14 +273,14 @@ void wasi_st64(u8* b, i64 off, i64 v) {
 /// Zero-fills `n` bytes.
 private void wasi_zero(u8* p, i64 n) {
     for (i64 i = 0; i < n; i += 1) {
-        p[i] = (u8)0;
+        p[i] = 0;
     }
 }
 
 /// NUL-terminated byte length.
 i64 wasi_strlen(u8* p) {
     i64 n = 0;
-    while (p[n] != (u8)0) {
+    while (p[n] != 0) {
         n = n + 1;
     }
     return n;
@@ -291,8 +291,8 @@ i64 wasi_strlen(u8* p) {
 /// preopens the working directory as `.`, and wasi-libc's convention is that
 /// `/` is a valid preopen name too). Relative paths pass through unchanged.
 u8* wasi_rel_path(i64 path) {
-    u8* p = (u8*)path;
-    while (p[0] == (u8)47) {
+    u8* p = Ptr<u8>(path);
+    while (p[0] == 47) {
         p = p + 1;
     }
     return p;
@@ -320,7 +320,7 @@ i32 wasi_preopen_fd() {
         u8 pre[8];
         wasi_zero(&pre[0], 8);
         i32 e = wasi_fd_prestat_get(fd, &pre[0]);
-        if (e == 0 && pre[0] == (u8)0) {
+        if (e == 0 && pre[0] == 0) {
             g_wasi_preopen_fd = fd;
             g_wasi_preopen_state = 1;
             return fd;
@@ -336,7 +336,7 @@ i32 wasi_base_fd(i64 dirfd) {
     if (dirfd < 0) {
         return wasi_preopen_fd();
     }
-    return (i32)dirfd;
+    return i32.low_bits(dirfd);
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +349,7 @@ i64 g_wasi_brk;
 /// Internal: returns the bump pointer, initializing it from `__heap_base`.
 i64 wasi_brk_init() {
     if (g_wasi_brk == 0) {
-        i64 base = (i64)&__heap_base;
+        i64 base = i64(&__heap_base);
         g_wasi_brk = (base + 15) & -16;
     }
     return g_wasi_brk;
@@ -370,10 +370,10 @@ i64 sys_mmap(i64 addr, i64 len, i64 prot, i64 flags, i64 fd, i64 off) {
     }
     i64 start = (wasi_brk_init() + 4095) & -4096;
     i64 end = start + len;
-    i64 mem_bytes = ((i64)@wasm_memory_size()) * 65536;
+    i64 mem_bytes = (i64(@wasm_memory_size())) * 65536;
     if (end > mem_bytes) {
         i64 need_pages = (end - mem_bytes + 65535) / 65536;
-        i32 grew = @wasm_memory_grow((i32)need_pages);
+        i32 grew = @wasm_memory_grow(i32.low_bits(need_pages));
         if (grew < 0) {
             return -WASI_ENOMEM;
         }
@@ -409,8 +409,8 @@ i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr
     if (fresh < 0) {
         return fresh;
     }
-    u8* src = (u8*)old_addr;
-    u8* dst = (u8*)fresh;
+    u8* src = Ptr<u8>(old_addr);
+    u8* dst = Ptr<u8>(fresh);
     i64 i = 0;
     while (i < old_size) {
         dst[i] = src[i];
@@ -430,14 +430,14 @@ i64 sys_write(i64 fd, i64 buf, i64 len) {
     }
     // ciovec { const u8* buf; size_t buf_len; } — two 32-bit words on wasm32.
     i32 iov[2];
-    iov[0] = (i32)buf;
-    iov[1] = (i32)len;
+    iov[0] = i32.low_bits(buf);
+    iov[1] = i32.low_bits(len);
     i32 nwritten = 0;
-    i32 e = wasi_fd_write((i32)fd, (u8*)&iov[0], 1, &nwritten);
+    i32 e = wasi_fd_write(i32.low_bits(fd), Ptr<u8>(&iov[0]), 1, &nwritten);
     if (e != 0) {
         return wasi_err(e);
     }
-    return (i64)nwritten;
+    return i64(nwritten);
 }
 
 /// Seam: reads up to `len` bytes with `fd_read`. Returns the count, 0 at EOF,
@@ -449,11 +449,11 @@ i64 sys_read(i64 fd, i64 buf, i64 len) {
         return 0;
     }
     i32 iov[2];
-    iov[0] = (i32)buf;
-    iov[1] = (i32)len;
+    iov[0] = i32.low_bits(buf);
+    iov[1] = i32.low_bits(len);
     while (true) {
         i32 nread = 0;
-        i32 e = wasi_fd_read((i32)fd, (u8*)&iov[0], 1, &nread);
+        i32 e = wasi_fd_read(i32.low_bits(fd), Ptr<u8>(&iov[0]), 1, &nread);
         if (e == 6 && fd == 0) {
             // Node's WASI preview1 implementation may return EAGAIN on a
             // piped stdin between writer chunks; wait until readable or EOF.
@@ -466,14 +466,14 @@ i64 sys_read(i64 fd, i64 buf, i64 len) {
         if (e != 0) {
             return wasi_err(e);
         }
-        return (i64)nread;
+        return i64(nread);
     }
     return 0;
 }
 
 /// Seam: closes `fd`. Returns 0 or -errno.
 i64 sys_close(i64 fd) {
-    return wasi_err(wasi_fd_close((i32)fd));
+    return wasi_err(wasi_fd_close(i32.low_bits(fd)));
 }
 
 /// Seam: seeks with `fd_seek` (whence values match Linux). Returns the new
@@ -490,7 +490,7 @@ i64 sys_lseek(i64 fd, i64 off, i64 whence) {
         return -22; // EINVAL
     }
     i64 new_off = 0;
-    i32 e = wasi_fd_seek((i32)fd, off, (i32)whence, &new_off);
+    i32 e = wasi_fd_seek(i32.low_bits(fd), off, i32.low_bits(whence), &new_off);
     if (e != 0) {
         return wasi_err(e);
     }
@@ -509,7 +509,7 @@ private bool wasi_at_preopen(i64 path, i32* base, u8** rel, i32* len) {
         return false;
     }
     *rel = wasi_rel_path(path);
-    *len = (i32)wasi_strlen(*rel);
+    *len = i32.low_bits(wasi_strlen(*rel));
     return true;
 }
 
@@ -539,7 +539,7 @@ i64 sys_openat(i64 dirfd, i64 path, i64 flags, i64 mode) {
         return -WASI_ENOENT;
     }
     u8* p = wasi_rel_path(path);
-    i32 plen = (i32)wasi_strlen(p);
+    i32 plen = i32.low_bits(wasi_strlen(p));
     if (plen == 0) {
         return -WASI_ENOENT;
     }
@@ -560,7 +560,7 @@ i64 sys_openat(i64 dirfd, i64 path, i64 flags, i64 mode) {
     if (e != 0) {
         return wasi_err(e);
     }
-    return (i64)opened;
+    return i64(opened);
 }
 
 /// Seam: opens `path` relative to the preopened directory (see `sys_openat`).
@@ -574,11 +574,11 @@ i64 sys_fcntl(i64 fd, i64 cmd, i64 arg) {
         // F_GETFL: translate WASI fdflags back to Linux O_* bits.
         u8 st[24];
         wasi_zero(&st[0], 24);
-        i32 e = wasi_fd_fdstat_get((i32)fd, &st[0]);
+        i32 e = wasi_fd_fdstat_get(i32.low_bits(fd), &st[0]);
         if (e != 0) {
             return wasi_err(e);
         }
-        i32 wflags = (i32)((i64)st[2] | ((i64)st[3] << 8));
+        i32 wflags = i32.low_bits(i64(st[2]) | (i64(st[3]) << 8));
         i64 out = 0;
         if ((wflags & WASI_FD_APPEND) != 0) { out = out | LINUX_O_APPEND; }
         if ((wflags & WASI_FD_NONBLOCK) != 0) { out = out | LINUX_O_NONBLOCK; }
@@ -589,7 +589,7 @@ i64 sys_fcntl(i64 fd, i64 cmd, i64 arg) {
         i32 wflags = 0;
         if ((arg & LINUX_O_APPEND) != 0) { wflags = wflags | WASI_FD_APPEND; }
         if ((arg & LINUX_O_NONBLOCK) != 0) { wflags = wflags | WASI_FD_NONBLOCK; }
-        return wasi_err(wasi_fd_fdstat_set_flags((i32)fd, wflags));
+        return wasi_err(wasi_fd_fdstat_set_flags(i32.low_bits(fd), wflags));
     }
     return 0;
 }
@@ -605,12 +605,12 @@ i64 sys_stat(i64 path, i64 buf) {
     }
     i64 size = wasi_le64(st, 32);
     i64 mtim = wasi_le64(st, 48);
-    i32 ftype = (i32)st[16];
+    i32 ftype = i32(st[16]);
     i64 mode = LINUX_S_IFREG;
     if (ftype == WASI_FILETYPE_DIRECTORY) {
         mode = LINUX_S_IFDIR;
     }
-    u8* out = (u8*)buf;
+    u8* out = Ptr<u8>(buf);
     wasi_st64(out, 24, mode);
     wasi_st64(out, 48, size);
     wasi_st64(out, 88, mtim / 1000000000);
@@ -666,7 +666,7 @@ i64 sys_rename(i64 from, i64 to) {
     }
     u8* a = wasi_rel_path(from);
     u8* b = wasi_rel_path(to);
-    return wasi_err(wasi_path_rename(base, a, (i32)wasi_strlen(a), base, b, (i32)wasi_strlen(b)));
+    return wasi_err(wasi_path_rename(base, a, i32.low_bits(wasi_strlen(a)), base, b, i32.low_bits(wasi_strlen(b))));
 }
 
 /// NUL-separated directory listing, mirroring the Linux getdents64 seam.
@@ -679,7 +679,7 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
         return -WASI_ENOENT;
     }
     u8* p = wasi_rel_path(path);
-    i32 plen = (i32)wasi_strlen(p);
+    i32 plen = i32.low_bits(wasi_strlen(p));
     i32 opened = -1;
     i32 oe = wasi_path_open(base, 0, p, plen, WASI_O_DIRECTORY, WASI_RIGHTS_DIR, WASI_RIGHTS_DIR, 0, &opened);
     if (oe != 0) {
@@ -701,15 +701,15 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
         }
         i64 bpos = 0;
         bool progressed = false;
-        while (bpos + 24 <= (i64)bufused) {
+        while (bpos + 24 <= i64(bufused)) {
             i64 dnext = wasi_le64(db, bpos);
             i64 namlen = wasi_le32(db, bpos + 16);
-            if (bpos + 24 + namlen > (i64)bufused) {
+            if (bpos + 24 + namlen > i64(bufused)) {
                 break; // truncated trailing entry: re-read from `cookie`
             }
-            u8* name = (u8*)&db[0] + bpos + 24;
-            bool dot = namlen == 1 && name[0] == (u8)46;
-            bool dotdot = namlen == 2 && name[0] == (u8)46 && name[1] == (u8)46;
+            u8* name = &db[0] + bpos + 24;
+            bool dot = namlen == 1 && name[0] == 46;
+            bool dotdot = namlen == 2 && name[0] == 46 && name[1] == 46;
             if (!dot && !dotdot) {
                 if (off + namlen + 1 > cap) {
                     wasi_fd_close(opened);
@@ -720,7 +720,7 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
                     buf[off + k] = name[k];
                     k = k + 1;
                 }
-                buf[off + namlen] = (u8)0;
+                buf[off + namlen] = 0;
                 off = off + namlen + 1;
                 count = count + 1;
             }
@@ -756,7 +756,7 @@ i64 sys_clock_gettime(i64 clk, i64 ts) {
     if (e != 0) {
         return wasi_err(e);
     }
-    i64* out = (i64*)ts;
+    i64* out = Ptr<i64>(ts);
     out[0] = nanos / 1000000000;
     out[1] = nanos % 1000000000;
     return 0;
@@ -764,7 +764,7 @@ i64 sys_clock_gettime(i64 clk, i64 ts) {
 
 /// Sleep via a relative MONOTONIC clock subscription on poll_oneoff.
 i64 sys_nanosleep(i64 req, i64 rem) {
-    i64* r = (i64*)req;
+    i64* r = Ptr<i64>(req);
     i64 sec = r[0];
     i64 nsec = r[1];
     if (sec < 0) { sec = 0; }
@@ -774,8 +774,8 @@ i64 sys_nanosleep(i64 req, i64 rem) {
     wasi_zero(&sub[0], 48);
     // subscription { userdata u64, type u8, ..., clock { id u32, ..., timeout u64, precision u64, flags u16 } }
     wasi_st64(sub, 0, 1);              // userdata
-    sub[8] = (u8)0;                    // type = clock
-    i32* idp = (i32*)((u8*)&sub[0] + 16);
+    sub[8] = 0;                    // type = clock
+    i32* idp = Ptr<i32>(&sub[0] + 16);
     idp[0] = 1;                        // MONOTONIC
     wasi_st64(sub, 24, timeout);
     wasi_st64(sub, 32, 1000);          // precision
@@ -793,7 +793,7 @@ i64 sys_getrandom(i64 buf, i64 len, i64 flags) {
     if (len <= 0) {
         return 0;
     }
-    i32 e = wasi_random_get((u8*)buf, (i32)len);
+    i32 e = wasi_random_get(Ptr<u8>(buf), i32.low_bits(len));
     if (e != 0) {
         return wasi_err(e);
     }
@@ -806,13 +806,13 @@ i64 sys_getrandom(i64 buf, i64 len, i64 flags) {
 
 /// Seam: ends the process with `code` (`proc_exit`). Never returns.
 i64 sys_exit_group(i64 code) {
-    wasi_proc_exit((i32)code);
+    wasi_proc_exit(i32.low_bits(code));
     return code;
 }
 
 /// Seam: ends the process: WASI has no per-thread exit.
 i64 sys_exit(i64 code) {
-    wasi_proc_exit((i32)code);
+    wasi_proc_exit(i32.low_bits(code));
     return code;
 }
 
@@ -834,7 +834,7 @@ i64 sys_kill(i64 pid, i64 sig) {
 
 /// Seam: ends the process: WASI has no threads.
 void thread_exit(i64 code) {
-    wasi_proc_exit((i32)code);
+    wasi_proc_exit(i32.low_bits(code));
 }
 
 /// Seam: no-op (single-threaded).
@@ -870,11 +870,11 @@ i64 sys_console_size(i64 fd, i64 rows_ptr, i64 cols_ptr) {
 i64 sys_is_tty(i64 fd) {
     u8 st[24];
     wasi_zero(&st[0], 24);
-    i32 e = wasi_fd_fdstat_get((i32)fd, &st[0]);
+    i32 e = wasi_fd_fdstat_get(i32.low_bits(fd), &st[0]);
     if (e != 0) {
         return 0;
     }
-    return st[0] == (u8)2 ? 1 : 0; // CHARACTER_DEVICE
+    return st[0] == 2 ? 1 : 0; // CHARACTER_DEVICE
 }
 
 /// Seam: always -ENOTTY; WASI has no termios.
@@ -895,16 +895,16 @@ i64 sys_wait_readable(i64 fd, i64 timeout_ms) {
     wasi_zero(&subs[0], 96);
     wasi_zero(&events[0], 64);
     // Subscription 0: fd_read.
-    subs[8] = (u8)1; // type = fd_read
-    i32* fdp = (i32*)(&subs[0] + 16);
-    fdp[0] = (i32)fd;
+    subs[8] = 1; // type = fd_read
+    i32* fdp = Ptr<i32>(&subs[0] + 16);
+    fdp[0] = i32.low_bits(fd);
     i32 nsubs = 1;
     if (timeout_ms >= 0) {
         // Subscription 1: relative MONOTONIC clock.
         u8* s2 = &subs[0] + 48;
         wasi_st64(s2, 0, 2);
-        s2[8] = (u8)0;
-        i32* idp = (i32*)(s2 + 16);
+        s2[8] = 0;
+        i32* idp = Ptr<i32>(s2 + 16);
         idp[0] = 1;
         wasi_st64(s2, 24, timeout_ms * 1000000);
         wasi_st64(s2, 32, 1000);
@@ -916,10 +916,10 @@ i64 sys_wait_readable(i64 fd, i64 timeout_ms) {
         return wasi_err(e);
     }
     i64 k = 0;
-    while (k < (i64)nevents) {
+    while (k < i64(nevents)) {
         u8* ev = &events[0] + k * 32;
-        i32 err = (i32)((i64)ev[8] | ((i64)ev[9] << 8));
-        i32 evtype = (i32)ev[10];
+        i32 err = i32.low_bits(i64(ev[8]) | (i64(ev[9]) << 8));
+        i32 evtype = i32(ev[10]);
         if (err == 0 && evtype == 1) {
             return 1;
         }

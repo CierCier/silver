@@ -30,14 +30,14 @@ bool same(i64* left, i64* right) {
 i32 main() {
     i64 value = 1;
     i64* p = &value;
-    i64* none = (i64*)0;
-    void* erased = (void*)p;
-    i64 address = (i64)p;
+    i64* none = null;
+    void* erased = Ptr<void>(p);
+    i64 address = i64(p);
     Counter counter = { .n = 0 };
     counter.bump();
     shared i64 sum = 0;
     add(&sum, 2);
-    bool ok = same(p, p) && none == (i64*)0 && erased != (void*)0 && address != 0
+    bool ok = same(p, p) && none == null && erased != null && address != 0
         && counter.get() == 1;
     return ok ? 0 : 1;
 }

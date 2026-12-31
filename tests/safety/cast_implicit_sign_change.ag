@@ -6,4 +6,4 @@ u32 to_unsigned(i32 value) {
     return value;
 }
 
-i32 main() { return (i32)to_unsigned(1); }
+i32 main() { return i32.same_bits(to_unsigned(1)); }

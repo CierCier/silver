@@ -15,5 +15,5 @@ i64 relay<T{Copy}>(&S s, T x) { return s.grow(x, 3); }
 i32 main() {
     S s = { .n = 1 };
     i64 x = 5;
-    return (i32)relay(&s, x);
+    return i32.low_bits(relay(&s, x));
 }

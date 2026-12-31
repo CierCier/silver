@@ -8,4 +8,4 @@ i64 total(i32 signed_part, u32 unsigned_part) {
     return sum;
 }
 
-i32 main() { return (i32)total(1, 2); }
+i32 main() { return i32.low_bits(total(1, 2)); }

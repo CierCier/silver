@@ -14,7 +14,7 @@ i64 run(bool flag) {
     Owner c = { .id = 10 }; Owner d = { .id = 20 };
     let argument = () => { return number(flag ? c : d); };
     Owner e = { .id = 100 }; Owner f = { .id = 200 };
-    let written = () => { return (i64)(flag ? e : f); };
+    let written = () => { return i64(flag ? e : f); };
     Owner g = { .id = 1000 }; Owner h = { .id = 2000 };
     let field = () => { return (flag ? g : h).id; };
     return in_tuple() + argument() + written() + field();

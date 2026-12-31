@@ -292,7 +292,7 @@ struct SplitWhitespaceIter {
 }
 
 private bool is_ascii_space(u8 b) {
-    return b == (u8)' ' || b == (u8)'\t' || b == (u8)'\n' || b == (u8)'\r';
+    return b == u8(' ') || b == u8('\t') || b == u8('\n') || b == u8('\r');
 }
 
 impl Iterator for SplitWhitespaceIter {
@@ -333,7 +333,7 @@ impl Slice<u8> {
         i64 tlen = strlen(text);
         if (self.len != tlen) { return false; }
         if (self.len == 0) { return true; }
-        return memcmp((const void*)self.data, (const void*)text, tlen) == 0;
+        return memcmp(Ptr<const void>(self.data), Ptr<const void>(text), tlen) == 0;
     }
 
     /// Equality operator against string literal / C-string.
@@ -352,14 +352,14 @@ impl Slice<u8> {
         i64 plen = strlen(prefix);
         if (plen == 0) { return true; }
         if (self.len < plen) { return false; }
-        return memcmp((const void*)self.data, (const void*)prefix, plen) == 0;
+        return memcmp(Ptr<const void>(self.data), Ptr<const void>(prefix), plen) == 0;
     }
 
     /// Returns true if this slice starts with the byte slice `prefix`.
     bool starts_with_slice(&self, Slice<u8> prefix) {
         if (prefix.len == 0) { return true; }
         if (self.len < prefix.len) { return false; }
-        return memcmp((const void*)self.data, (const void*)prefix.data, prefix.len) == 0;
+        return memcmp(Ptr<const void>(self.data), Ptr<const void>(prefix.data), prefix.len) == 0;
     }
 
     /// Returns true if this slice ends with the C-string `suffix`.
@@ -368,14 +368,14 @@ impl Slice<u8> {
         i64 slen = strlen(suffix);
         if (slen == 0) { return true; }
         if (self.len < slen) { return false; }
-        return memcmp((const void*)&self.data[self.len - slen], (const void*)suffix, slen) == 0;
+        return memcmp(Ptr<const void>(&self.data[self.len - slen]), Ptr<const void>(suffix), slen) == 0;
     }
 
     /// Returns true if this slice ends with the byte slice `suffix`.
     bool ends_with_slice(&self, Slice<u8> suffix) {
         if (suffix.len == 0) { return true; }
         if (self.len < suffix.len) { return false; }
-        return memcmp((const void*)&self.data[self.len - suffix.len], (const void*)suffix.data, suffix.len) == 0;
+        return memcmp(Ptr<const void>(&self.data[self.len - suffix.len]), Ptr<const void>(suffix.data), suffix.len) == 0;
     }
 
     /// Returns the first index of byte `b`, or -1 if not found.
@@ -397,7 +397,7 @@ impl Slice<u8> {
         i64 limit = self.len - nlen;
         i64 i = 0;
         while (i <= limit) {
-            if (memcmp((const void*)&self.data[i], (const void*)needle, nlen) == 0) {
+            if (memcmp(Ptr<const void>(&self.data[i]), Ptr<const void>(needle), nlen) == 0) {
                 return i;
             }
             i = i + 1;
@@ -412,7 +412,7 @@ impl Slice<u8> {
         i64 limit = self.len - needle.len;
         i64 i = 0;
         while (i <= limit) {
-            if (memcmp((const void*)&self.data[i], (const void*)needle.data, needle.len) == 0) {
+            if (memcmp(Ptr<const void>(&self.data[i]), Ptr<const void>(needle.data), needle.len) == 0) {
                 return i;
             }
             i = i + 1;
@@ -435,7 +435,7 @@ impl Slice<u8> {
         i64 start = 0;
         while (start < self.len) {
             u8 b = self.data[start];
-            if (b != (u8)' ' && b != (u8)'\t' && b != (u8)'\n' && b != (u8)'\r') {
+            if (b != u8(' ') && b != u8('\t') && b != u8('\n') && b != u8('\r')) {
                 break;
             }
             start = start + 1;
@@ -448,7 +448,7 @@ impl Slice<u8> {
         i64 end = self.len;
         while (end > 0) {
             u8 b = self.data[end - 1];
-            if (b != (u8)' ' && b != (u8)'\t' && b != (u8)'\n' && b != (u8)'\r') {
+            if (b != u8(' ') && b != u8('\t') && b != u8('\n') && b != u8('\r')) {
                 break;
             }
             end = end - 1;
@@ -468,7 +468,7 @@ impl Slice<u8> {
         i64 plen = strlen(prefix);
         if (plen == 0) { return Some(*self); }
         if (self.len < plen) { return None; }
-        if (memcmp((const void*)self.data, (const void*)prefix, plen) != 0) { return None; }
+        if (memcmp(Ptr<const void>(self.data), Ptr<const void>(prefix), plen) != 0) { return None; }
         return Some(self.sub_slice(plen, self.len - plen));
     }
 
@@ -479,7 +479,7 @@ impl Slice<u8> {
         i64 slen = strlen(suffix);
         if (slen == 0) { return Some(*self); }
         if (self.len < slen) { return None; }
-        if (memcmp((const void*)&self.data[self.len - slen], (const void*)suffix, slen) != 0) { return None; }
+        if (memcmp(Ptr<const void>(&self.data[self.len - slen]), Ptr<const void>(suffix), slen) != 0) { return None; }
         return Some(self.sub_slice(0, self.len - slen));
     }
 
@@ -524,15 +524,15 @@ impl Slice<u8> {
     Optional<i64> parse_i64(&self) {
         if (self.len == 0) { return None; }
         i64 i = 0;
-        while (i < self.len && (self.data[i] == (u8)' ' || self.data[i] == (u8)'\t')) {
+        while (i < self.len && (self.data[i] == u8(' ') || self.data[i] == u8('\t'))) {
             i = i + 1;
         }
         if (i == self.len) { return None; }
         bool negative = false;
-        if (self.data[i] == (u8)'-') {
+        if (self.data[i] == u8('-')) {
             negative = true;
             i = i + 1;
-        } else if (self.data[i] == (u8)'+') {
+        } else if (self.data[i] == u8('+')) {
             i = i + 1;
         }
         if (i == self.len) { return None; }
@@ -540,15 +540,15 @@ impl Slice<u8> {
         i64 digits = 0;
         while (i < self.len) {
             u8 c = self.data[i];
-            if (c >= (u8)'0' && c <= (u8)'9') {
-                val = val * 10 + (i64)(c - (u8)'0');
+            if (c >= u8('0') && c <= u8('9')) {
+                val = val * 10 + i64(c - u8('0'));
                 digits = digits + 1;
                 i = i + 1;
             } else {
                 break;
             }
         }
-        while (i < self.len && (self.data[i] == (u8)' ' || self.data[i] == (u8)'\t' || self.data[i] == (u8)'\r' || self.data[i] == (u8)'\n')) {
+        while (i < self.len && (self.data[i] == u8(' ') || self.data[i] == u8('\t') || self.data[i] == u8('\r') || self.data[i] == u8('\n'))) {
             i = i + 1;
         }
         if (digits == 0 || i != self.len) {

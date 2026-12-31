@@ -80,34 +80,34 @@ bool ws_parse_url(str url, WsUrl* out) {
     else if (len >= 5 && http_equal_ci(p, 0, 5, "ws://")) { i = 5; }
     else { return false; }
     i64 host_start = i;
-    while (i < len && p[i] != (u8)':' && p[i] != (u8)'/') { i = i + 1; }
+    while (i < len && p[i] != u8(':') && p[i] != u8('/')) { i = i + 1; }
     i64 host_len = i - host_start;
     if (host_len == 0 || host_len >= 255) { return false; }
     i64 j = 0;
     while (j < host_len) {
         u8 ch = p[host_start + j];
-        if (ch < (u8)0x21 || ch > (u8)0x7e) { return false; }
+        if (ch < 0x21 || ch > 0x7e) { return false; }
         out.host[j] = ch;
         j = j + 1;
     }
-    out.host[j] = (u8)0;
+    out.host[j] = 0;
     u16 port = tls ? 443 : 80;
-    if (i < len && p[i] == (u8)':') {
+    if (i < len && p[i] == u8(':')) {
         i = i + 1;
         i64 port_start = i;
-        while (i < len && p[i] >= (u8)'0' && p[i] <= (u8)'9') { i = i + 1; }
-        if (i == port_start || i >= len || p[i] != (u8)'/') { return false; }
+        while (i < len && p[i] >= u8('0') && p[i] <= u8('9')) { i = i + 1; }
+        if (i == port_start || i >= len || p[i] != u8('/')) { return false; }
         i64 value = 0;
         j = port_start;
         while (j < i) {
-            value = value * 10 + (i64)(p[j] - (u8)'0');
+            value = value * 10 + i64(p[j] - u8('0'));
             j = j + 1;
         }
         if (value <= 0 || value > 65535) { return false; }
-        port = (u16)value;
+        port = u16.low_bits(value);
     }
-    if (i < len && p[i] == (u8)'/') {
-        out.path = (str)((i64)p + i);
+    if (i < len && p[i] == u8('/')) {
+        out.path = str(Ptr<u8>(i64(p) + i));
     } else {
         out.path = "/";
     }
@@ -127,26 +127,26 @@ String ws_base64(u8* data, i64 len) {
     u8* alpha = WS_B64_ALPHABET;
     i64 i = 0;
     while (i + 3 <= len) {
-        u32 trio = ((u32)data[i] << 16) | ((u32)data[i + 1] << 8) | (u32)data[i + 2];
-        out.push((u8)alpha[(trio >> 18) & 0x3f]);
-        out.push((u8)alpha[(trio >> 12) & 0x3f]);
-        out.push((u8)alpha[(trio >> 6) & 0x3f]);
-        out.push((u8)alpha[trio & 0x3f]);
+        u32 trio = (u32(data[i]) << 16) | (u32(data[i + 1]) << 8) | u32(data[i + 2]);
+        out.push(alpha[(trio >> 18) & 0x3f]);
+        out.push(alpha[(trio >> 12) & 0x3f]);
+        out.push(alpha[(trio >> 6) & 0x3f]);
+        out.push(alpha[trio & 0x3f]);
         i = i + 3;
     }
     i64 rem = len - i;
     if (rem == 1) {
-        u32 trio = (u32)data[i] << 16;
-        out.push((u8)alpha[(trio >> 18) & 0x3f]);
-        out.push((u8)alpha[(trio >> 12) & 0x3f]);
-        out.push((u8)'=');
-        out.push((u8)'=');
+        u32 trio = u32(data[i]) << 16;
+        out.push(alpha[(trio >> 18) & 0x3f]);
+        out.push(alpha[(trio >> 12) & 0x3f]);
+        out.push(u8('='));
+        out.push(u8('='));
     } else if (rem == 2) {
-        u32 trio = ((u32)data[i] << 16) | ((u32)data[i + 1] << 8);
-        out.push((u8)alpha[(trio >> 18) & 0x3f]);
-        out.push((u8)alpha[(trio >> 12) & 0x3f]);
-        out.push((u8)alpha[(trio >> 6) & 0x3f]);
-        out.push((u8)'=');
+        u32 trio = (u32(data[i]) << 16) | (u32(data[i + 1]) << 8);
+        out.push(alpha[(trio >> 18) & 0x3f]);
+        out.push(alpha[(trio >> 12) & 0x3f]);
+        out.push(alpha[(trio >> 6) & 0x3f]);
+        out.push(u8('='));
     }
     return out;
 }
@@ -165,10 +165,10 @@ bool ws_ci_eq(str a, str b) {
     while (true) {
         u8 ca = pa[0];
         u8 cb = pb[0];
-        if (ca >= (u8)'A' && ca <= (u8)'Z') { ca = (u8)(ca + 32); }
-        if (cb >= (u8)'A' && cb <= (u8)'Z') { cb = (u8)(cb + 32); }
+        if (ca >= u8('A') && ca <= u8('Z')) { ca = ca + 32; }
+        if (cb >= u8('A') && cb <= u8('Z')) { cb = cb + 32; }
         if (ca != cb) { return false; }
-        if (ca == (u8)0) { return true; }
+        if (ca == 0) { return true; }
         pa = pa + 1;
         pb = pb + 1;
     }
@@ -187,21 +187,21 @@ bool ws_header_has_token(str value, str token) {
     i64 i = 0;
     while (i <= vlen) {
         i64 j = i;
-        while (j < vlen && v[j] != (u8)',') { j = j + 1; }
+        while (j < vlen && v[j] != u8(',')) { j = j + 1; }
         i64 part = j - i;
         // Trim leading/trailing spaces from the token part.
         i64 s = i;
         i64 e = j;
-        while (s < e && (v[s] == (u8)' ' || v[s] == (u8)'\t')) { s = s + 1; }
-        while (e > s && (v[e - 1] == (u8)' ' || v[e - 1] == (u8)'\t')) { e = e - 1; }
+        while (s < e && (v[s] == u8(' ') || v[s] == u8('\t'))) { s = s + 1; }
+        while (e > s && (v[e - 1] == u8(' ') || v[e - 1] == u8('\t'))) { e = e - 1; }
         if (e - s == tlen) {
             bool same = true;
             i64 k = 0;
             while (k < tlen) {
                 u8 ca = v[s + k];
                 u8 cb = t[k];
-                if (ca >= (u8)'A' && ca <= (u8)'Z') { ca = (u8)(ca + 32); }
-                if (cb >= (u8)'A' && cb <= (u8)'Z') { cb = (u8)(cb + 32); }
+                if (ca >= u8('A') && ca <= u8('Z')) { ca = ca + 32; }
+                if (cb >= u8('A') && cb <= u8('Z')) { cb = cb + 32; }
                 if (ca != cb) { same = false; break; }
                 k = k + 1;
             }
@@ -279,14 +279,14 @@ impl WebSocket {
         if (!ws_parse_url(url, &parsed)) {
             return Err(WS_ERR_MALFORMED, "malformed websocket URL");
         }
-        Result<HttpConnection, Error> opened = http_open((str)&parsed.host[0], parsed.port, timeout_secs);
+        Result<HttpConnection, Error> opened = http_open(str(&parsed.host[0]), parsed.port, timeout_secs);
         if (opened.failed()) { return Err(opened.get_error()); }
         HttpConnection conn = opened.unwrap();
         if (timeout_secs > 0) { conn.set_timeout(timeout_secs); }
         if (parsed.tls) {
             Error err;
             bool ok = transport_tls_handshake(&conn.tls_state[0], conn.stream.sock.fd,
-                (str)&parsed.host[0], true, ca_file, &err);
+                str(&parsed.host[0]), true, ca_file, &err);
             if (!ok) {
                 conn.close();
                 return Err(move err);
@@ -303,16 +303,16 @@ impl WebSocket {
         String key_b64 = ws_base64(&key_bytes[0], 16);
 
         String host_hdr = String.new();
-        host_hdr.push_str((str)&parsed.host[0]);
+        host_hdr.push_str(str(&parsed.host[0]));
         if ((parsed.tls && parsed.port != 443) || (!parsed.tls && parsed.port != 80)) {
-            host_hdr.push((u8)':');
-            i64 port = (i64)parsed.port;
+            host_hdr.push(u8(':'));
+            i64 port = i64(parsed.port);
             host_hdr.push_display(&port);
         }
 
-        HttpRequest req = HttpRequest.new(HttpVersion.Http11, "GET", parsed.path, (str)host_hdr.data);
+        HttpRequest req = HttpRequest.new(HttpVersion.Http11, "GET", parsed.path, str(host_hdr.data));
         req.headers.push_str("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
-        req.headers.push_str((str)key_b64.data);
+        req.headers.push_str(str(key_b64.data));
         req.headers.push_str("\r\nSec-WebSocket-Version: 13\r\n");
 
         StreamIo io = http_transport_io(&conn);
@@ -344,12 +344,12 @@ impl WebSocket {
         String upgrade = head.get_header("Upgrade");
         String connection = head.get_header("Connection");
         String accept = head.get_header("Sec-WebSocket-Accept");
-        bool ok = ws_ci_eq((str)upgrade.data, "websocket")
-            && ws_header_has_token((str)connection.data, "upgrade");
+        bool ok = ws_ci_eq(str(upgrade.data), "websocket")
+            && ws_header_has_token(str(connection.data), "upgrade");
 
         // Expected accept: base64(SHA-1(key + GUID)).
         String expected = String.new();
-        expected.push_str((str)key_b64.data);
+        expected.push_str(str(key_b64.data));
         expected.push_str(WS_GUID);
         u8 digest[20];
         sha1(expected.data, expected.len, &digest[0]);
@@ -419,8 +419,8 @@ impl WebSocket {
             return Err(WS_ERR_LIMIT, "close reason longer than 123 bytes");
         }
         u8 payload[125];
-        payload[0] = (u8)((code >> 8) & 0xff);
-        payload[1] = (u8)(code & 0xff);
+        payload[0] = u8.low_bits((code >> 8) & 0xff);
+        payload[1] = u8.low_bits(code & 0xff);
         u8* rp = reason;
         i64 k = 0;
         while (k < rlen) {
@@ -449,20 +449,20 @@ impl WebSocket {
         }
         StreamIo io = http_transport_io(&self.conn);
         u8 hdr[14];
-        hdr[0] = (u8)((fin ? 0x80 : 0) | (opcode & 0x0f));
+        hdr[0] = u8.low_bits((fin ? 0x80 : 0) | (opcode & 0x0f));
         i64 hdr_len = 2;
         if (len < 126) {
-            hdr[1] = (u8)(0x80 | len);
+            hdr[1] = u8.low_bits(0x80 | len);
         } else if (len <= 0xffff) {
-            hdr[1] = (u8)(0x80 | 126);
-            hdr[2] = (u8)((len >> 8) & 0xff);
-            hdr[3] = (u8)(len & 0xff);
+            hdr[1] = u8.low_bits(0x80 | 126);
+            hdr[2] = u8.low_bits((len >> 8) & 0xff);
+            hdr[3] = u8.low_bits(len & 0xff);
             hdr_len = 4;
         } else {
-            hdr[1] = (u8)(0x80 | 127);
+            hdr[1] = u8.low_bits(0x80 | 127);
             i64 k = 0;
             while (k < 8) {
-                hdr[2 + k] = (u8)((len >> ((7 - k) * 8)) & 0xff);
+                hdr[2 + k] = u8.low_bits((len >> ((7 - k) * 8)) & 0xff);
                 k = k + 1;
             }
             hdr_len = 10;
@@ -527,7 +527,7 @@ impl WebSocket {
                     m.code = 1005;
                     m.payload = Bytes.new();
                     if (f.payload.len >= 2) {
-                        m.code = ((i64)f.payload.data[0] << 8) | (i64)f.payload.data[1];
+                        m.code = (i64(f.payload.data[0]) << 8) | i64(f.payload.data[1]);
                         m.payload.extend(&f.payload.data[2], f.payload.len - 2);
                     }
                     ws_nul_terminate(&m.payload);
@@ -605,7 +605,7 @@ impl WebSocket {
             if (!ws_read_bytes(&io, &e[0], 2)) {
                 return Err(WS_ERR_IO, "connection closed");
             }
-            len = ((i64)e[0] << 8) | (i64)e[1];
+            len = (i64(e[0]) << 8) | i64(e[1]);
         } else {
             u8 e[8];
             if (!ws_read_bytes(&io, &e[0], 8)) {
@@ -614,7 +614,7 @@ impl WebSocket {
             len = 0;
             i64 k = 0;
             while (k < 8) {
-                len = (len << 8) | (i64)e[k];
+                len = (len << 8) | i64(e[k]);
                 k = k + 1;
             }
             if (len < 0) {
@@ -674,7 +674,7 @@ WsMessage ws_message_from(i64 opcode, Bytes payload) {
 
 /// Append a NUL so `data` casts to str (length stays payload.len).
 void ws_nul_terminate(Bytes* payload) {
-    payload.push((u8)0);
+    payload.push(u8(0));
     payload.len = payload.len - 1;
 }
 
@@ -690,7 +690,7 @@ bool ws_read_byte(StreamIo* io, u8* out) {
 /// Internal: reads exactly `len` bytes through the connection buffer,
 /// blocking as needed. Returns false when the transport fails or closes.
 bool ws_read_bytes(StreamIo* io, u8* out, i64 len) {
-    HttpConnection* conn = (HttpConnection*)io.ctx;
+    HttpConnection* conn = Ptr<HttpConnection>(io.ctx);
     i64 got = 0;
     while (got < len) {
         i64 avail = conn.read_buf_len - conn.read_buf_pos;

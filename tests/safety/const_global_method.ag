@@ -8,5 +8,5 @@ const i64 G[3] = { 1, 2, 3 };
 
 i32 main() {
     G.reverse();
-    return (i32)G[0];
+    return i32.low_bits(G[0]);
 }

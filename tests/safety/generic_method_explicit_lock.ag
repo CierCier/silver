@@ -9,5 +9,5 @@ impl Gate { i64 lock(&self) { return self.n; } }
 i64 pick<T>(T a) { return a.lock(); }
 i32 main() {
     Gate g = { .n = 1 };
-    return (i32)pick(g);
+    return i32.low_bits(pick(g));
 }

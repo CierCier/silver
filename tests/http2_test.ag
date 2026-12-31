@@ -18,12 +18,12 @@ import std.sys.entry;
 import std.test;
 
 Result<i64, Error> tcp_io_read(void* ctx, u8* buf, i64 len) {
-    TcpStream* s = (TcpStream*)ctx;
+    TcpStream* s = Ptr<TcpStream>(ctx);
     return s.read(buf, len);
 }
 
 Result<i64, Error> tcp_io_write(void* ctx, u8* buf, i64 len) {
-    TcpStream* s = (TcpStream*)ctx;
+    TcpStream* s = Ptr<TcpStream>(ctx);
     return s.write(buf, len);
 }
 
@@ -44,7 +44,7 @@ void server_worker(i32 fd) {
     Result<i64, Error> a = listener.accept();
 	match a {
 		Ok(v) : {
-			TcpStream stream = TcpStream.from_fd((i32)v);
+			TcpStream stream = TcpStream.from_fd(i32.low_bits(v));
 			s.serve_conn(move stream);
 			s.drop();
 		},
@@ -64,7 +64,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
+    @assert(try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i32 lfd = listener.take_fd();
@@ -78,7 +78,7 @@ i32 main() {
     assert_true(cr.success(), "h2c connect ok");
     TcpStream s = cr.unwrap();
     StreamIo io;
-    io.ctx = (void*)&s;
+    io.ctx = Ptr<void>(&s);
     io.read = tcp_io_read;
     io.write = tcp_io_write;
 
@@ -88,9 +88,9 @@ i32 main() {
 
     String auth = String.from_str("127.0.0.1:");
     u8 digits[8];
-    i64 n = itoa((i64)port, &digits[0]);
+    i64 n = itoa(i64(port), &digits[0]);
     for (i64 i = 0; i < n; i = i + 1) { auth.push(digits[i]); }
-    str authority = (str)auth.data;
+    str authority = str(auth.data);
 
     H2Response resp;
     i64 rc = h2_request(&c, "GET", "http", authority, "/hello", null, 0, &resp);
@@ -98,14 +98,14 @@ i32 main() {
     assert_eq_i64(200, resp.status, ":status is 200");
     assert_eq_i64(8, resp.body_len, "body length");
     assert_true(resp.body != null, "body present");
-    assert_true(memcmp((const void*)resp.body, (const void*)"hello h2", 8) == 0, "body is hello h2");
+    assert_true(memcmp(Ptr<const void>(resp.body), Ptr<const void>("hello h2"), 8) == 0, "body is hello h2");
 
     // check a decoded header (content-type)
     bool found_ct = false;
     i64 i = 0;
     while (i < resp.header_count) {
-        if (strcmp((str)resp.headers[i].name, "content-type") == 0) {
-            assert_eq_str("text/plain", (str)resp.headers[i].value, "content-type value");
+        if (strcmp(str(resp.headers[i].name), "content-type") == 0) {
+            assert_eq_str("text/plain", str(resp.headers[i].value), "content-type value");
             found_ct = true;
         }
         i += 1;
@@ -131,18 +131,18 @@ i32 main() {
     // POST with a body (DATA frame), echoed by the server
     test_start("http2: h2c POST echo");
     HpackField extra[2];
-    extra[0].name = (u8*)"content-type";   extra[0].name_len = 12;
-    extra[0].value = (u8*)"text/plain";    extra[0].value_len = 10;
-    extra[1].name = (u8*)"content-length"; extra[1].name_len = 14;
-    extra[1].value = (u8*)"10";            extra[1].value_len = 2;
-    u8* body = (u8*)"hello post";
+    extra[0].name = Ptr<u8>("content-type");   extra[0].name_len = 12;
+    extra[0].value = Ptr<u8>("text/plain");    extra[0].value_len = 10;
+    extra[1].name = Ptr<u8>("content-length"); extra[1].name_len = 14;
+    extra[1].value = Ptr<u8>("10");            extra[1].value_len = 2;
+    u8* body = Ptr<u8>("hello post");
     H2Response resp3;
     rc = h2_request_body(&c, "POST", "http", authority, "/echo",
                          &extra[0], 2, body, 10, &resp3);
     assert_eq_i64(0, rc, "POST succeeded");
     assert_eq_i64(200, resp3.status, "POST status 200");
     assert_eq_i64(10, resp3.body_len, "echo length");
-    assert_true(memcmp((const void*)resp3.body, (const void*)"hello post", 10) == 0, "echo body");
+    assert_true(memcmp(Ptr<const void>(resp3.body), Ptr<const void>("hello post"), 10) == 0, "echo body");
     free(resp3.body);
     hpack_free_fields(&resp3.headers[0], resp3.header_count);
 
@@ -150,10 +150,10 @@ i32 main() {
     test_start("http2: h2c CONTINUATION frames");
     c.peer_max_frame_size = 64;
     HpackField cont_extra[2];
-    cont_extra[0].name = (u8*)"x-long-custom-header"; cont_extra[0].name_len = 20;
-    cont_extra[0].value = (u8*)"some-long-value-that-exceeds-the-tiny-frame-size-limit"; cont_extra[0].value_len = 53;
-    cont_extra[1].name = (u8*)"x-second-header"; cont_extra[1].name_len = 15;
-    cont_extra[1].value = (u8*)"another-value-to-ensure-continuation"; cont_extra[1].value_len = 36;
+    cont_extra[0].name = Ptr<u8>("x-long-custom-header"); cont_extra[0].name_len = 20;
+    cont_extra[0].value = Ptr<u8>("some-long-value-that-exceeds-the-tiny-frame-size-limit"); cont_extra[0].value_len = 53;
+    cont_extra[1].name = Ptr<u8>("x-second-header"); cont_extra[1].name_len = 15;
+    cont_extra[1].value = Ptr<u8>("another-value-to-ensure-continuation"); cont_extra[1].value_len = 36;
     H2Response resp_cont;
     rc = h2_request(&c, "GET", "http", authority, "/hello", &cont_extra[0], 2, &resp_cont);
     assert_eq_i64(0, rc, "h2 request with CONTINUATION succeeded");
@@ -178,7 +178,7 @@ i32 main() {
         else { idx = s2; }
         assert_eq_i64(200, c.streams[idx].resp.status, "mux status 200");
         assert_eq_i64(8, c.streams[idx].resp.body_len, "mux body length");
-        assert_true(memcmp((const void*)c.streams[idx].resp.body, (const void*)"hello h2", 8) == 0, "mux body");
+        assert_true(memcmp(Ptr<const void>(c.streams[idx].resp.body), Ptr<const void>("hello h2"), 8) == 0, "mux body");
         mi += 1;
     }
 

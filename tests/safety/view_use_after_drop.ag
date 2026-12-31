@@ -10,5 +10,5 @@ i32 main() {
     values.push(7);
     Slice<i64> s = values.as_slice();
     values.drop();
-    return (i32)s[0];
+    return i32.low_bits(s[0]);
 }

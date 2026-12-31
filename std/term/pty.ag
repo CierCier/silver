@@ -83,9 +83,9 @@ impl Pty {
         if (r.is_err()) {
             return Err(r.errno(), "open ptmx failed");
         }
-        i32 master = (i32)r.value();
+        i32 master = i32.low_bits(r.value());
         i32 lck = 0;
-        i64 u = sys_ioctl((i64)master, TIOCSPTLCK, (i64)&lck);
+        i64 u = sys_ioctl(i64(master), TIOCSPTLCK, i64(&lck));
         if (u != 0) {
             let _ = try_close(master);
             return Err(-u, "unlock ptmx failed");
@@ -115,7 +115,7 @@ impl Pty {
 
         // Slave path: /dev/pts/N from the pty number.
         i32 num = 0;
-        i64 g = sys_ioctl((i64)master, TIOCGPTN, (i64)&num);
+        i64 g = sys_ioctl(i64(master), TIOCGPTN, i64(&num));
         if (g != 0) {
             p.drop();
             return Err(-g, "pty number failed");
@@ -128,12 +128,12 @@ impl Pty {
             p.drop();
             return Err(s.errno(), "open pty slave failed");
         }
-        i32 slave = (i32)s.value();
+        i32 slave = i32.low_bits(s.value());
 
         if (rows > 0 && cols > 0) {
             Result<i64, Error> sz = term_set_size(master, rows, cols);
             if (sz.is_err()) {
-                sys_close((i64)slave);
+                sys_close(i64(slave));
                 p.drop();
                 return Err(sz.errno(), "pty size failed");
             }
@@ -141,7 +141,7 @@ impl Pty {
 
         i64 pid = sys_fork();
         if (pid < 0) {
-            sys_close((i64)slave);
+            sys_close(i64(slave));
             p.drop();
             return Err(-pid, "fork failed");
         }
@@ -150,38 +150,38 @@ impl Pty {
             if (sys_setsid() < 0) {
                 sys_exit(127);
             }
-            if (sys_ioctl((i64)slave, TIOCSCTTY, 0) != 0) {
+            if (sys_ioctl(i64(slave), TIOCSCTTY, 0) != 0) {
                 sys_exit(127);
             }
-            if (sys_dup2((i64)slave, 0) < 0) {
+            if (sys_dup2(i64(slave), 0) < 0) {
                 sys_exit(127);
             }
-            if (sys_dup2((i64)slave, 1) < 0) {
+            if (sys_dup2(i64(slave), 1) < 0) {
                 sys_exit(127);
             }
-            if (sys_dup2((i64)slave, 2) < 0) {
+            if (sys_dup2(i64(slave), 2) < 0) {
                 sys_exit(127);
             }
             if (slave > 2) {
-                sys_close((i64)slave);
+                sys_close(i64(slave));
             }
             if (master > 2) {
-                sys_close((i64)master);
+                sys_close(i64(master));
             }
             i64 argc = args.len() + 2;
-            str* argv = (str*)alloc<str>(argc);
+            str* argv = alloc<str>(argc);
             argv[0] = prog;
             for (i64 i = 0; i < args.len(); i = i + 1) {
                 String* a = args.get_ptr(i);
                 argv[i + 1] = a.to_str();
             }
             argv[argc - 1] = null;
-            str* envp = (str*)silver_envp();
-            sys_execve((i64)prog, (i64)&argv[0], (i64)envp);
+            str* envp = Ptr<str>(silver_envp());
+            sys_execve(i64(Ptr<u8>(prog)), i64(&argv[0]), i64(envp));
             sys_exit(127);
         }
         // Parent: the slave belongs to the child now.
-        sys_close((i64)slave);
+        sys_close(i64(slave));
         p.child_pid = pid;
         return Ok(move p);
     }
@@ -234,7 +234,7 @@ impl Pty {
             return true;
         }
         i32 status = 0;
-        i64 r = sys_wait4(self.child_pid, (i64)&status, WNOHANG, 0);
+        i64 r = sys_wait4(self.child_pid, i64(&status), WNOHANG, 0);
         if (r == 0) {
             return false;
         }

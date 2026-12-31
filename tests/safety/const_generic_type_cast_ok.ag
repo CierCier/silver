@@ -1,0 +1,41 @@
+// safety: run-pass
+// `T(value)` in a const-generic function runs the `cast` block that gives a
+// `T`, whatever `T` stands for, and keeps a value that is a `T` already.
+struct Pair { i64 a; i64 b; }
+struct Step { i64 n; }
+impl Step { cast Step(Step self) { return { .n = self.n + 1 }; } }
+enum Color { Red; Green; }
+struct Box<T> { i64 pad; T value; }
+impl<T> Box<T> { cast T(Box<T> self) { return self.value; } }
+
+i64 width<T>(&T _value) { return @size(T); }
+i64 opened<T, const i64 N>(Box<T> box) {
+    let value = T(box);
+    return width(&value) + N;
+}
+T kept<T, const i64 N>(T[N] items) {
+    let first = T(items[0]);
+    let again = T(((first)));
+    return again;
+}
+
+i32 main() {
+    Box<Pair> pair = { .pad = 0, .value = { .a = 7, .b = 1 } };
+    if (opened<Pair, 2>(pair) != 18) { return 1; }
+    Box<Box<Pair>> nested = { .pad = 0, .value = pair };
+    if (opened<Box<Pair>, 2>(nested) != 26) { return 2; }
+    Box<i32> number = { .pad = 0, .value = 5 };
+    if (opened<i32, 2>(number) != 6) { return 3; }
+    Box<Color> color = { .pad = 0, .value = Color.Green };
+    if (opened<Color, 0>(color) != @size(Color)) { return 4; }
+    Box<i64*> address = { .pad = 0, .value = null };
+    if (opened<i64*, 2>(address) != 10) { return 5; }
+
+    Step[1] steps = { { .n = 3 } };
+    if (kept<Step, 1>(steps).n != 3) { return 6; }
+    Color[1] colors = { Color.Green };
+    if (kept<Color, 1>(colors) != Color.Green) { return 7; }
+    Box<Pair>[1] boxes = { pair };
+    if (kept<Box<Pair>, 1>(boxes).value.a != 7) { return 8; }
+    return 0;
+}

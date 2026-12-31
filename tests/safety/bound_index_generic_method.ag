@@ -13,5 +13,5 @@ impl Idx for Bag {
 i64 at<T{Idx}>(T value) { return value[0]; }
 i32 main() {
     Bag bag = { .n = 11 };
-    return at(bag) == (i64)11 ? 0 : 1;
+    return at(bag) == 11 ? 0 : 1;
 }

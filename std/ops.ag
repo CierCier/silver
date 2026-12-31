@@ -32,7 +32,7 @@ trait Shr<B>        { Self __shr(self, B other); }
 /// Overloads unary `~a`. Takes the operand by value.
 trait BitNot        { Self __bitnot(self); }
 
-/// Primitive numeric types: `(T)0`, `(T)1`, `+` and `*` work on them.
+/// Primitive numeric types: `T(0)`, `T(1)`, `+` and `*` work on them.
 /// `Iterator.sum` and `Iterator.product` need it.
 trait Numeric {}
 impl Numeric for i8 {}

@@ -9,4 +9,4 @@ Level level_from(i64 raw) {
     return raw;
 }
 
-i32 main() { return (i32)level_from(1); }
+i32 main() { return i32(level_from(1)); }

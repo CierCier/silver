@@ -5,5 +5,5 @@
 // type: '€' would store 172 in a u8 slot (#216).
 i32 main() {
     u8 bytes[2] = { 'é', '€' };
-    return (i32)bytes[1];
+    return i32(bytes[1]);
 }

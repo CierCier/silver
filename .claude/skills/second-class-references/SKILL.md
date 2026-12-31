@@ -68,7 +68,7 @@ i32 main() {
     i64 x = 1;
     i64 y = 4;
     Holder h = { .r = larger(&x, &y) };
-    return (i32)(*h.r - 4);
+    return i32.low_bits(*h.r - 4);
 }
 ```
 
@@ -81,7 +81,7 @@ Holder make() {
 }
 i32 main() {
     Holder h = make();
-    return (i32)(*h.r - 4);
+    return i32.low_bits(*h.r - 4);
 }
 ```
 
@@ -105,7 +105,7 @@ i32 main() {
     i64 a = 1;
     H h = { .r = &a };
     { i64 b = 2; put(&mut h, &b); }
-    return (i32)(*h.r - 2);
+    return i32.low_bits(*h.r - 2);
 }
 ```
 

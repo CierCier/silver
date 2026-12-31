@@ -26,4 +26,4 @@ i64 grown() {
     return *p.r;
 }
 
-i32 main() { return (i32)(assigned() + grown()); }
+i32 main() { return i32.low_bits(assigned() + grown()); }

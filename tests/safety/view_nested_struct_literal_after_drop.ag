@@ -15,5 +15,5 @@ i32 main() {
     i64 w[1] = { 4 };
     Out h = { .inner = { .a = va.as_slice(), .b = w[:] } };
     va.drop();
-    return (i32)h.inner.a[0];
+    return i32.low_bits(h.inner.a[0]);
 }

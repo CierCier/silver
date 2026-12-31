@@ -72,5 +72,5 @@ i32 main() {
         held.push(inner[:]);
     }
     held.drop();
-    return (i32)(total + a[0] - 39);
+    return i32.low_bits(total + a[0] - 39);
 }

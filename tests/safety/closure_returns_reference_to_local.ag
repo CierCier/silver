@@ -16,4 +16,4 @@
     return read();
 }
 
-i32 main() { return (i32)(*leak() + *leak_match(true)); }
+i32 main() { return i32.low_bits(*leak() + *leak_match(true)); }

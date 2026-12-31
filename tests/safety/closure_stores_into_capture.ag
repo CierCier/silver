@@ -119,6 +119,6 @@ i32 main() {
     i64 a = 1;
     Holder h = { .r = &a };
     into_parameter(&mut h);
-    return (i32)(capture_to_capture() + argument_to_capture() + through_generic()
+    return i32.low_bits(capture_to_capture() + argument_to_capture() + through_generic()
         + through_lambda() + behind_reference() + iterator_items() + into_one_field() + into_next_node() + *h.r);
 }

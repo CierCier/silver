@@ -224,7 +224,7 @@ trait Named { i64 name(&self); }
 struct S { i64 n; }
 impl S { i64 name(&self) { return 1; } }
 impl Named for S { i64 name(&self) { return 2; } }
-i32 main() { S s = { .n = 1 }; return (i32)s.name(); }
+i32 main() { S s = { .n = 1 }; return i32.low_bits(s.name()); }
 ```
 
 An integer type's built-in methods, the `checked_*` ones it has (`expr.checked-arith`)
@@ -322,7 +322,7 @@ i64 depth<T{Copy}>(&T value, i32 n) {
 
 i32 main() {
     i32 start = 1;
-    return (i32)depth(&start, 3);
+    return i32.low_bits(depth(&start, 3));
 }
 ```
 
@@ -355,7 +355,7 @@ i64 relay<T>() {
     return tag.size + other.size;
 }
 
-i32 main() { return (i32)relay<i32>(); }
+i32 main() { return i32.low_bits(relay<i32>()); }
 ```
 
 Tests: `generic_call_bindings_ok`, `generic_call_uninferred`,

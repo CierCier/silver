@@ -5,5 +5,5 @@
 i32 main() {
     [i64, i64] p = [1, 2];
     let [a b] = p;
-    return (i32)(a + b);
+    return i32.low_bits(a + b);
 }

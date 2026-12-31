@@ -57,7 +57,7 @@ f32 add(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b) {
 }
 
 private f32 inv_rms(f32 squares, i64 width) {
-    return 1.0 / sqrtf(squares / (f32)width + 0.00001);
+    return 1.0 / sqrtf(squares / f32(width) + 0.00001);
 }
 
 #[kernel]
@@ -80,7 +80,7 @@ f32 rmsnorm_bwd_x(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g, Input<f32, 2> d
         dot += z * dy[{ k.row(), j }] * g[{ j }];
     }
     f32 inv = inv_rms(squares, x.dim(1));
-    return inv * (dy[k] * g[{ k.col() }] - x[k] * inv * inv * dot / (f32)x.dim(1));
+    return inv * (dy[k] * g[{ k.col() }] - x[k] * inv * inv * dot / f32(x.dim(1)));
 }
 
 #[kernel]
@@ -102,7 +102,7 @@ f32 causal_attn_fwd(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
                     Input<f32, 2> v, i64 n_heads) {
     i64 width = q.dim(1) / n_heads;
     i64 start = k.col() / width * width;
-    f32 scale = 1.0 / sqrtf((f32)width);
+    f32 scale = 1.0 / sqrtf(f32(width));
     i64 t = k.row();
     f32 peak = 0.0;
     for (i64 j = 0; j <= t; j += 1) {
@@ -136,7 +136,7 @@ f32 causal_attn_bwd_q(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
                       Input<f32, 2> v, Input<f32, 2> dout, i64 n_heads) {
     i64 width = q.dim(1) / n_heads;
     i64 start = k.col() / width * width;
-    f32 scale = 1.0 / sqrtf((f32)width);
+    f32 scale = 1.0 / sqrtf(f32(width));
     i64 t = k.row();
     f32 grad = 0.0;
     f32 peak = 0.0;
@@ -200,7 +200,7 @@ void causal_attn_bwd_kv(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
                        Output<f32, 2> dk, Output<f32, 2> dv, i64 n_heads) {
     i64 width = q.dim(1) / n_heads;
     i64 start = k.col() / width * width;
-    f32 scale = 1.0 / sqrtf((f32)width);
+    f32 scale = 1.0 / sqrtf(f32(width));
     f32 key_grad = 0.0;
     f32 value_grad = 0.0;
     // Gather from every query that can see this key.

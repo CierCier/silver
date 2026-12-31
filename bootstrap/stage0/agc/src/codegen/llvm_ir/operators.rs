@@ -1076,7 +1076,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Used for `str == str` and `str != str` comparisons.
     ///
     /// If either operand is a null pointer, falls back to pointer equality
-    /// (null check semantics like `other == (str)0`).
+    /// (null check semantics like `other == null`).
     pub(crate) fn emit_strcmp_comparison(
         &mut self,
         lhs: BasicValueEnum<'ctx>,
@@ -2914,7 +2914,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Like `cast_value_to_ast_type`, but widens integer values from an
     /// *unsigned* source with zero-extension. LLVM integer types are signless,
     /// and the generic int cast sign-extends, which corrupts e.g.
-    /// `(i32)(u8)255`. Widen an integer value to a wider type, zero- or
+    /// `i32(u8(255))`. Widen an integer value to a wider type, zero- or
     /// sign-extending according to the operand's unsignedness (u8/u16 and
     /// chars widen by zero; signed ints by sign — identical for values that
     /// fit).

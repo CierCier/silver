@@ -36,7 +36,7 @@ impl ByteStream {
     /// May block to refill the buffer.
     i32 read_byte(*self) {
         if (self.pos < self.len) {
-            i32 result = (i32)self.buf[self.pos];
+            i32 result = i32(self.buf[self.pos]);
             self.pos = self.pos + 1;
             return result;
         }
@@ -57,7 +57,7 @@ impl ByteStream {
         }
         self.len = r.value();
         self.pos = 1;
-        return (i32)self.buf[0];
+        return i32(self.buf[0]);
     }
 
     /// Copies up to `dst_len` bytes into `dst`, using buffered bytes first.
@@ -82,7 +82,7 @@ impl ByteStream {
             }
             self.pos = self.pos + to_copy;
             total = total + to_copy;
-            dst = (u8*)((i64)dst + to_copy);
+            dst = Ptr<u8>(i64(dst) + to_copy);
             dst_len = dst_len - to_copy;
         }
         // If more bytes are needed, refill and copy again.
@@ -110,7 +110,7 @@ impl ByteStream {
             }
             self.pos = to_copy;
             total = total + to_copy;
-            dst = (u8*)((i64)dst + to_copy);
+            dst = Ptr<u8>(i64(dst) + to_copy);
             dst_len = dst_len - to_copy;
         }
         return total;
@@ -142,7 +142,7 @@ impl ByteStream {
                 }
                 break;
             }
-            s.push((u8)b);
+            s.push(u8.low_bits(b));
             if (b == 10) {
                 break;
             }
@@ -245,7 +245,7 @@ impl File {
             i64 start = self.read_pos;
             i64 found = -1;
             for (i64 i = start; i < self.read_len; i = i + 1) {
-                if (self.read_buf[i] == (u8)10) {
+                if (self.read_buf[i] == 10) {
                     found = i;
                     break;
                 }

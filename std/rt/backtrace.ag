@@ -85,8 +85,8 @@ i64 bt_read_rbp() {
 /// Write a NUL-terminated string to fd via raw write(2).
 void bt_write_cstr(i64 fd, u8* s) {
     i64 len = 0;
-    while (s[len] != (u8)0) { len = len + 1; }
-    sys_write(fd, (i64)s, len);
+    while (s[len] != 0) { len = len + 1; }
+    sys_write(fd, i64(s), len);
 }
 
 /// Write `value` in decimal to fd.
@@ -94,18 +94,18 @@ void bt_write_dec(i64 fd, i64 value) {
     u8 buf[20];
     i64 at = 20;
     // Work on the magnitude as a u64, which the lowest i64 fits.
-    u64 rest = value < 0 ? (u64)0 - (u64)value : (u64)value;
+    u64 rest = value < 0 ? 0 - u64.same_bits(value) : u64.same_bits(value);
     while (true) {
         at = at - 1;
-        buf[at] = (u8)'0' + (u8)(rest % 10);
+        buf[at] = u8('0') + u8.low_bits(rest % 10);
         rest = rest / 10;
         if (rest == 0) { break; }
     }
     if (value < 0) {
         at = at - 1;
-        buf[at] = (u8)'-';
+        buf[at] = u8('-');
     }
-    sys_write(fd, (i64)&buf[at], 20 - at);
+    sys_write(fd, i64(&buf[at]), 20 - at);
 }
 
 /// Writes the little-endian integer at `slot` in decimal. Negative `bytes` mean
@@ -134,28 +134,28 @@ void bt_write_slot(i64 fd, u8* slot, i64 bytes) {
         at -= 1;
         buf[at] = '-';
     }
-    sys_write(fd, (i64)&buf[at], 40 - at);
+    sys_write(fd, i64(&buf[at]), 40 - at);
 }
 
 /// Write `value` as `0x<16 hex digits>` to fd.
 void bt_write_hex(i64 fd, i64 value) {
     u8 buf[19];
-    buf[0] = (u8)'0';
-    buf[1] = (u8)'x';
+    buf[0] = u8('0');
+    buf[1] = u8('x');
     i64 i = 0;
-    i64 shift = (i64)60;
+    i64 shift = 60;
     while (i < 16) {
-        i64 digit = (value >> shift) & (i64)0xF;
-        if (digit < (i64)10) {
-            buf[i + 2] = (u8)((u8)'0' + (u8)digit);
+        i64 digit = (value >> shift) & 0xF;
+        if (digit < 10) {
+            buf[i + 2] = u8('0') + u8.low_bits(digit);
         } else {
-            buf[i + 2] = (u8)((u8)'a' + (u8)(digit - (i64)10));
+            buf[i + 2] = u8('a') + u8.low_bits(digit - 10);
         }
-        shift = shift - (i64)4;
+        shift = shift - 4;
         i = i + 1;
     }
-    buf[18] = (u8)0;
-    sys_write(fd, (i64)&buf[0], 18);
+    buf[18] = 0;
+    sys_write(fd, i64(&buf[0]), 18);
 }
 
 // -- Lazy sort + binary search ----------------------------------------------
@@ -463,21 +463,21 @@ void bt_print_args(i64 fd, i64 callee_rbp, i64 fn_addr) {
             i = i + 1;
             continue;
         }
-        bt_write_cstr(fd, (u8*)"  args: ");
+        bt_write_cstr(fd, Ptr<u8>("  args: "));
         i64 j = 0;
         while (j < fa.count) {
             BtArg a = fa.args[j];
             bt_write_cstr(fd, a.name);
-            bt_write_cstr(fd, (u8*)"=");
+            bt_write_cstr(fd, Ptr<u8>("="));
             if (a.size == 0) {
                 bt_write_cstr(fd, "?");
             } else {
                 bt_write_slot(fd, Ptr<u8>(callee_rbp + a.fbreg), a.size);
             }
             j = j + 1;
-            if (j < fa.count) { bt_write_cstr(fd, (u8*)" "); }
+            if (j < fa.count) { bt_write_cstr(fd, Ptr<u8>(" ")); }
         }
-        bt_write_cstr(fd, (u8*)"\n");
+        bt_write_cstr(fd, Ptr<u8>("\n"));
         return;
     }
 }
@@ -493,8 +493,8 @@ if (@cfg(os.linux)) {
 #[no_sanitize("address")]
 void silver_print_backtrace(i64 skip) {
     i64 fd = 2;
-    bt_write_cstr(fd, (u8*)"backtrace:
-");
+    bt_write_cstr(fd, Ptr<u8>("backtrace:
+"));
     i64 rbp = bt_read_rbp();
     i64 frame = 0;
     i64 printed = 0;
@@ -504,9 +504,9 @@ void silver_print_backtrace(i64 skip) {
         // that resolves to no Silver function is the boundary to foreign
         // (native/FFI) code — stop there rather than trust an incompatible
         // foreign frame layout.
-        i64* saved_ptr = (i64*)rbp;
+        i64* saved_ptr = Ptr<i64>(rbp);
         i64 s = *saved_ptr;
-        i64* ret_ptr = (i64*)(rbp + 8);
+        i64* ret_ptr = Ptr<i64>(rbp + 8);
         i64 r = *ret_ptr;
         i64 callee_rbp = 0;
         i64 ret_addr = 0;
@@ -519,36 +519,36 @@ void silver_print_backtrace(i64 skip) {
         }
         if (frame >= skip) {
             i64 idx = bt_resolve(ret_addr);
-            bt_write_cstr(fd, (u8*)"  #");
+            bt_write_cstr(fd, Ptr<u8>("  #"));
             bt_write_dec(fd, printed);
             if (idx >= 0) {
-                bt_write_cstr(fd, (u8*)"  ");
+                bt_write_cstr(fd, Ptr<u8>("  "));
                 BtEntry e = __silver_bt_entries[idx];
                 bt_write_cstr(fd, e.name);
                 u8* line_file = null;
                 i64 line_num = 0;
                 bt_line_lookup(e.addr, ret_addr, &line_file, &line_num);
                 if (line_num > 0 && line_file != null) {
-                    bt_write_cstr(fd, (u8*)" at ");
+                    bt_write_cstr(fd, Ptr<u8>(" at "));
                     bt_write_cstr(fd, line_file);
-                    bt_write_cstr(fd, (u8*)":");
+                    bt_write_cstr(fd, Ptr<u8>(":"));
                     bt_write_dec(fd, line_num);
                 } else {
-                    bt_write_cstr(fd, (u8*)" at ");
+                    bt_write_cstr(fd, Ptr<u8>(" at "));
                     bt_write_cstr(fd, e.file);
-                    bt_write_cstr(fd, (u8*)":");
+                    bt_write_cstr(fd, Ptr<u8>(":"));
                     bt_write_dec(fd, e.line);
                 }
-                bt_write_cstr(fd, (u8*)" (");
+                bt_write_cstr(fd, Ptr<u8>(" ("));
                 bt_write_hex(fd, ret_addr);
-                bt_write_cstr(fd, (u8*)")
-");
+                bt_write_cstr(fd, Ptr<u8>(")
+"));
                 bt_print_args(fd, callee_rbp, e.addr);
             } else {
-                bt_write_cstr(fd, (u8*)"  <unknown> (");
+                bt_write_cstr(fd, Ptr<u8>("  <unknown> ("));
                 bt_write_hex(fd, ret_addr);
-                bt_write_cstr(fd, (u8*)")
-");
+                bt_write_cstr(fd, Ptr<u8>(")
+"));
             }
             printed = printed + 1;
         }
@@ -585,7 +585,7 @@ extern "C" {
 
 /// Internal: reads Rip from a captured `CONTEXT`.
 i64 ctx_get_rip(u8* ctx) {
-    i64* q = (i64*)ctx;
+    i64* q = Ptr<i64>(ctx);
     return q[CTX_RIP / 8];
 }
 
@@ -593,12 +593,12 @@ i64 ctx_get_rip(u8* ctx) {
 /// `skip` frames from the top. Does not allocate; does not exit.
 void silver_print_backtrace(i64 skip) {
     i64 fd = 2;
-    bt_write_cstr(fd, (u8*)"backtrace:
-");
+    bt_write_cstr(fd, Ptr<u8>("backtrace:
+"));
     // CONTEXT (1232 bytes) must be 16-byte aligned; over-allocate and mask.
     u8 ctxbuf[1248];
-    i64 ctx_addr = (((i64)&ctxbuf[0]) + 15) & -16;
-    u8* ctx = (u8*)ctx_addr;
+    i64 ctx_addr = ((i64(&ctxbuf[0])) + 15) & -16;
+    u8* ctx = Ptr<u8>(ctx_addr);
     i64 zi = 0;
     while (zi < CTX_SIZE) {
         ctx[zi] = 0;
@@ -616,7 +616,7 @@ void silver_print_backtrace(i64 skip) {
         // frame-pointer=all — is exactly the rebased rbp the args table's
         // fbreg offsets are relative to.
         u64 imgbase = 0;
-        void* fn_entry = win_RtlLookupFunctionEntry((u64)rip, &imgbase, null);
+        void* fn_entry = win_RtlLookupFunctionEntry(u64.same_bits(rip), &imgbase, null);
         i64 establisher = 0;
         if (fn_entry == null) {
             // Leaf frame without unwind info: the return address into its
@@ -624,27 +624,27 @@ void silver_print_backtrace(i64 skip) {
             // Rsp past the return-address slot, and continue with the
             // caller's identity (there is no established frame pointer, so
             // no args are recoverable for this frame).
-            i64* rsp_q = (i64*)(ctx + CTX_RSP);
+            i64* rsp_q = Ptr<i64>(ctx + CTX_RSP);
             i64 rsp_val = *rsp_q;
-            i64* ret_ptr = (i64*)rsp_val;
+            i64* ret_ptr = Ptr<i64>(rsp_val);
             i64 ret = *ret_ptr;
             if (ret == 0) {
                 break;
             }
             if (frame >= skip) {
                 i64 idx = bt_resolve(rip);
-                bt_write_cstr(fd, (u8*)"  #");
+                bt_write_cstr(fd, Ptr<u8>("  #"));
                 bt_write_dec(fd, printed);
                 if (idx >= 0) {
-                    bt_write_cstr(fd, (u8*)"  ");
+                    bt_write_cstr(fd, Ptr<u8>("  "));
                     BtEntry e = __silver_bt_entries[idx];
                     bt_write_cstr(fd, e.name);
                 } else {
-                    bt_write_cstr(fd, (u8*)"  <unknown>");
+                    bt_write_cstr(fd, Ptr<u8>("  <unknown>"));
                 }
-                bt_write_cstr(fd, (u8*)" (");
+                bt_write_cstr(fd, Ptr<u8>(" ("));
                 bt_write_hex(fd, rip);
-                bt_write_cstr(fd, (u8*)")\n");
+                bt_write_cstr(fd, Ptr<u8>(")\n"));
                 printed = printed + 1;
             }
             *rsp_q = rsp_val + 8;
@@ -654,42 +654,42 @@ void silver_print_backtrace(i64 skip) {
         }
         void* handler_data = null;
         u64 establisher_frame = 0;
-        win_RtlVirtualUnwind(0, imgbase, (u64)rip, fn_entry, ctx, &handler_data, &establisher_frame, null);
+        win_RtlVirtualUnwind(0, imgbase, u64.same_bits(rip), fn_entry, ctx, &handler_data, &establisher_frame, null);
         // The Windows DWARF emits fbreg relative to the CFA, which equals
         // the caller's rsp restored by the unwind (post-unwind Rsp).
-        i64* rsp_q = (i64*)ctx;
+        i64* rsp_q = Ptr<i64>(ctx);
         establisher = rsp_q[CTX_RSP / 8];
 
         if (frame >= skip) {
             i64 idx = bt_resolve(rip);
-            bt_write_cstr(fd, (u8*)"  #");
+            bt_write_cstr(fd, Ptr<u8>("  #"));
             bt_write_dec(fd, printed);
             if (idx >= 0) {
-                bt_write_cstr(fd, (u8*)"  ");
+                bt_write_cstr(fd, Ptr<u8>("  "));
                 BtEntry e = __silver_bt_entries[idx];
                 bt_write_cstr(fd, e.name);
                 u8* line_file = null;
                 i64 line_num = 0;
                 bt_line_lookup(e.addr, rip, &line_file, &line_num);
                 if (line_num > 0 && line_file != null) {
-                    bt_write_cstr(fd, (u8*)" at ");
+                    bt_write_cstr(fd, Ptr<u8>(" at "));
                     bt_write_cstr(fd, line_file);
-                    bt_write_cstr(fd, (u8*)":");
+                    bt_write_cstr(fd, Ptr<u8>(":"));
                     bt_write_dec(fd, line_num);
                 } else {
-                    bt_write_cstr(fd, (u8*)" at ");
+                    bt_write_cstr(fd, Ptr<u8>(" at "));
                     bt_write_cstr(fd, e.file);
-                    bt_write_cstr(fd, (u8*)":");
+                    bt_write_cstr(fd, Ptr<u8>(":"));
                     bt_write_dec(fd, e.line);
                 }
-                bt_write_cstr(fd, (u8*)" (");
+                bt_write_cstr(fd, Ptr<u8>(" ("));
                 bt_write_hex(fd, rip);
-                bt_write_cstr(fd, (u8*)")\n");
+                bt_write_cstr(fd, Ptr<u8>(")\n"));
                 bt_print_args(fd, establisher, e.addr);
             } else {
-                bt_write_cstr(fd, (u8*)"  <unknown> (");
+                bt_write_cstr(fd, Ptr<u8>("  <unknown> ("));
                 bt_write_hex(fd, rip);
-                bt_write_cstr(fd, (u8*)")\n");
+                bt_write_cstr(fd, Ptr<u8>(")\n"));
             }
             printed = printed + 1;
         }
@@ -714,6 +714,6 @@ if (@cfg(os.wasi)) {
 /// Prints only a notice that backtraces are unavailable; does not exit.
 void silver_print_backtrace(i64 skip) {
     i64 fd = 2;
-    bt_write_cstr(fd, (u8*)"backtrace: unavailable on WebAssembly (use a host debugger or the module names section)\n");
+    bt_write_cstr(fd, Ptr<u8>("backtrace: unavailable on WebAssembly (use a host debugger or the module names section)\n"));
 }
 }

@@ -1,8 +1,8 @@
 // safety: run-pass
 // A call to an overloaded generic function runs the overload the checker chose,
 // with written type arguments, and in every instance of a generic body.
-i64 pick<T>(T _v, i32 _tag) { return 100 + (i64)@size(T); }
-i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
+i64 pick<T>(T _v, i32 _tag) { return 100 + @size(T); }
+i64 pick<T>(T _v, bool _tag) { return 200 + @size(T); }
 // Told apart by the number of type parameters and by the result.
 i64 count<T>(T _v) { return 1; }
 i32 count<T, U>(T _v) { return 2; }
@@ -28,8 +28,8 @@ i32 main() {
     if (small.inferred() != 204104 || wide.inferred() != 208108) { return 3; }
     if (small.written() != 204104 || wide.written() != 208108) { return 4; }
     i64 n = 1;
-    if (inferred((i32)1) != 204104 || inferred(n) != 208108) { return 5; }
-    if (written((i32)1) != 204104 || written(n) != 208108) { return 6; }
+    if (inferred(i32(1)) != 204104 || inferred(n) != 208108) { return 5; }
+    if (written(i32(1)) != 204104 || written(n) != 208108) { return 6; }
     if (wide.counted() != 2 || count<i32, bool>(1) != 2 || count<i32>(1) != 1) { return 7; }
     if (small.nested() != 204 || wide.nested() != 208) { return 8; }
     return 0;

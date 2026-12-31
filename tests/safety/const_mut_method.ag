@@ -12,5 +12,5 @@ impl Counter {
 i32 main() {
     const Counter c = { .n = 1 };
     c.bump();
-    return (i32)c.n;
+    return i32.low_bits(c.n);
 }

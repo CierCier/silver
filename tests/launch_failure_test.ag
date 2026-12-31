@@ -54,5 +54,5 @@ i32 main() {
     // regression that started it reaches the returns below.
     i64 never = wait failed;
     if (status != 0) { return status; }
-    return (i32)never + 5;
+    return i32.low_bits(never) + 5;
 }

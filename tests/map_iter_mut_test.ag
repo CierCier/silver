@@ -13,9 +13,9 @@ i32 main() {
     STDOUT.write_str("--- iter_mut ---\n");
     {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
-        m.insert(1, (i64)10);
-        m.insert(2, (i64)20);
-        m.insert(3, (i64)30);
+        m.insert(1, i64(10));
+        m.insert(2, i64(20));
+        m.insert(3, i64(30));
 
         HashMapIterMut<i32, i64> it = m.iter_mut();
         i64 sum = 0;
@@ -36,9 +36,9 @@ i32 main() {
     STDOUT.write_str("\n--- keys ---\n");
     {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
-        m.insert(7, (i64)0);
-        m.insert(8, (i64)0);
-        m.insert(9, (i64)0);
+        m.insert(7, i64(0));
+        m.insert(8, i64(0));
+        m.insert(9, i64(0));
 
         HashMapKeysIter<i32, i64> kit = m.keys();
         i32 sum = 0;
@@ -47,7 +47,7 @@ i32 main() {
             if (opt.is_none()) { break; }
             sum = sum + opt.unwrap();
         }
-        assert_eq_i64((i64)sum, 24, "keys sum is 7+8+9 = 24");
+        assert_eq_i64(i64(sum), 24, "keys sum is 7+8+9 = 24");
         m.drop();
     }
 
@@ -55,9 +55,9 @@ i32 main() {
     STDOUT.write_str("\n--- values ---\n");
     {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
-        m.insert(1, (i64)100);
-        m.insert(2, (i64)200);
-        m.insert(3, (i64)300);
+        m.insert(1, i64(100));
+        m.insert(2, i64(200));
+        m.insert(3, i64(300));
 
         HashMapValuesIter<i32, i64> vit = m.values();
         i64 sum = 0;
@@ -76,7 +76,7 @@ i32 main() {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
         i32 i = 0;
         while (i < 50) {
-            m.insert(i, (i64)i);
+            m.insert(i, i64(i));
             i = i + 1;
         }
         assert_eq_i64(m.len(), 50, "len=50 after 50 inserts");

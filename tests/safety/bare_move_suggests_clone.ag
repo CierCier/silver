@@ -46,5 +46,5 @@ i32 main() {
     take(shared_text);
     take(move moved);
     take(received.unwrap());
-    return (i32)length;
+    return i32.low_bits(length);
 }

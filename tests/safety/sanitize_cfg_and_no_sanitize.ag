@@ -17,7 +17,7 @@ T raw_identity<T>(T value) {
 i32 main() {
     if (@cfg(sanitize.address) && @cfg(sanitize.leak)) {
         i64 wide = raw_identity<i64>(1);
-        return raw_helper(raw_identity<i32>(0)) - (i32)wide;
+        return raw_helper(raw_identity<i32>(0)) - i32.low_bits(wide);
     } else {
         // Dead branch is pruned before typeck only when both cfg keys are active.
         return missing_sanitize_cfg_keys();

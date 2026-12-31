@@ -80,7 +80,7 @@ i32 main() {
     STDOUT.write_str("\n--- try_write ---\n");
     {
         str msg = "  [info] hello from try_write\n";
-        Result<i64, Error> w = try_write(STDOUT_FD, (u8*)msg, strlen(msg));
+        Result<i64, Error> w = try_write(STDOUT_FD, Ptr<u8>(msg), strlen(msg));
         assert_true(w.is_ok(), "write to stdout succeeds");
         assert_eq_i64(w.value(), 30, "write returns byte count");
         assert_true(w.err_name() == "EOK", "err_name on success is EOK");
@@ -96,7 +96,7 @@ i32 main() {
         assert_eq_i64(pid2.value(), pid.value(), "getpid is stable");
 
         // kill(pid, 0) probes existence without sending a signal.
-        Result<i64, Error> k = try_kill((i32)pid.value(), 0);
+        Result<i64, Error> k = try_kill(i32.low_bits(pid.value()), 0);
         assert_true(k.is_ok(), "kill(self, 0) succeeds");
     }
 
@@ -110,21 +110,21 @@ i32 main() {
         assert_eq_i64(m.value() % 4096, 0, "mmap address is page-aligned");
 
         // The mapping must be readable and writable.
-        u8* page = (u8*)m.value();
-        page[0] = (u8)65;
-        page[4095] = (u8)90;
-        assert_true(page[0] == (u8)65, "first byte of mapping writable");
-        assert_true(page[4095] == (u8)90, "last byte of mapping writable");
+        u8* page = Ptr<u8>(m.value());
+        page[0] = 65;
+        page[4095] = 90;
+        assert_true(page[0] == 65, "first byte of mapping writable");
+        assert_true(page[4095] == 90, "last byte of mapping writable");
 
         // Grow the mapping to two pages (may move).
-        Result<i64, Error> grown = try_mremap((void*)m.value(), 4096, 8192, MREMAP_MAYMOVE);
+        Result<i64, Error> grown = try_mremap(Ptr<void>(m.value()), 4096, 8192, MREMAP_MAYMOVE);
         assert_true(grown.is_ok(), "mremap to two pages succeeds");
-        u8* big = (u8*)grown.value();
-        assert_true(big[0] == (u8)65, "contents preserved across mremap");
-        big[8191] = (u8)33;
-        assert_true(big[8191] == (u8)33, "grown region writable");
+        u8* big = Ptr<u8>(grown.value());
+        assert_true(big[0] == 65, "contents preserved across mremap");
+        big[8191] = 33;
+        assert_true(big[8191] == 33, "grown region writable");
 
-        Result<i64, Error> um = try_munmap((void*)grown.value(), 8192);
+        Result<i64, Error> um = try_munmap(Ptr<void>(grown.value()), 8192);
         assert_true(um.is_ok(), "munmap succeeds");
         assert_eq_i64(um.value(), 0, "munmap returns 0");
     }
@@ -139,7 +139,7 @@ i32 main() {
         Result<i64, Error> o = try_open(null_device(), O_RDONLY, 0);
         assert_true(o.is_ok(), "open /dev/null succeeds");
         assert_true(o.value() >= 0, "open returns a valid fd");
-        i32 fd = (i32)o.value();
+        i32 fd = i32.low_bits(o.value());
 
         u8* buffer = alloc<u8>(16);
         Result<i64, Error> r = try_read(fd, buffer, 16);
@@ -154,18 +154,18 @@ i32 main() {
         assert_true(c.is_ok(), "close succeeds");
         assert_eq_i64(c.value(), 0, "close returns 0");
 
-        Result<i64, Error> oat = try_openat((i32)AT_FDCWD, zero_device(), O_RDONLY, 0);
+        Result<i64, Error> oat = try_openat(i32.low_bits(AT_FDCWD), zero_device(), O_RDONLY, 0);
         assert_true(oat.is_ok(), "openat(AT_FDCWD, /dev/zero) succeeds");
-        i32 zfd = (i32)oat.value();
+        i32 zfd = i32.low_bits(oat.value());
         u8* zbuf = alloc<u8>(8);
-        zbuf[0] = (u8)255;
+        zbuf[0] = 255;
         Result<i64, Error> zr = try_read(zfd, zbuf, 8);
         // /dev/zero's zero-fill semantics have no Windows analogue (NUL
         // reads return EOF), so the byte-count asserts are Linux-only.
         if (@cfg(os.linux)) {
             assert_true(zr.is_ok(), "read from /dev/zero succeeds");
             assert_eq_i64(zr.value(), 8, "read from /dev/zero returns 8 bytes");
-            assert_true(zbuf[0] == (u8)0, "/dev/zero reads zeroes");
+            assert_true(zbuf[0] == 0, "/dev/zero reads zeroes");
         }
         free(zbuf);
         @assert(try_close(zfd).is_ok());
@@ -190,7 +190,7 @@ i32 main() {
 
         // write on a bad fd -> EBADF
         str msg = "x";
-        Result<i64, Error> w = try_write(-1, (u8*)msg, strlen(msg));
+        Result<i64, Error> w = try_write(-1, Ptr<u8>(msg), strlen(msg));
         assert_true(w.err_is(EBADF), "write on bad fd errno == EBADF");
 
         // open of a missing path -> ENOENT
@@ -212,11 +212,11 @@ i32 main() {
         assert_eq_i64(m.errno(), EINVAL, "mmap without sharing flags errno == EINVAL");
 
         // munmap with an unaligned address -> EINVAL
-        Result<i64, Error> um = try_munmap((void*)4097, 4096);
+        Result<i64, Error> um = try_munmap(Ptr<void>(4097), 4096);
         assert_true(um.err_is(EINVAL), "munmap of unaligned address errno == EINVAL");
 
         // mremap with an unaligned old address -> EINVAL
-        Result<i64, Error> mr = try_mremap((void*)4097, 4096, 8192, MREMAP_MAYMOVE);
+        Result<i64, Error> mr = try_mremap(Ptr<void>(4097), 4096, 8192, MREMAP_MAYMOVE);
         assert_true(mr.err_is(EINVAL), "mremap of unaligned address errno == EINVAL");
 
         // kill of an out-of-range pid -> ESRCH

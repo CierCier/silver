@@ -113,7 +113,7 @@ void cli_append_styled(&mut String output, str value, CliStyle style, bool color
     if (color) {
         output.push_str("\x1b[");
         output.push_str(cli_style_code(style));
-        output.push((u8)'m');
+        output.push(u8('m'));
     }
     output.push_str(value);
     if (color) { output.push_str("\x1b[0m"); }
@@ -124,7 +124,7 @@ void cli_append_padding(&mut String output, i64 width, i64 current) {
     i64 spaces = width - current;
     if (spaces < 2) { spaces = 2; }
     while (spaces > 0) {
-        output.push((u8)' ');
+        output.push(u8(' '));
         spaces = spaces - 1;
     }
 }
@@ -224,9 +224,9 @@ impl CliParser {
     /// is already taken.
     bool add_option_spec(&mut self, str name, str short_name, str value_name, str help,
         CliValueKind kind, bool repeatable) {
-        if (name == null || strlen(name) == 0 || name[0] == (u8)'-') { return false; }
+        if (name == null || strlen(name) == 0 || name[0] == u8('-')) { return false; }
         if (short_name != null && strlen(short_name) > 0
-            && (strlen(short_name) != 1 || short_name[0] == (u8)'-')) { return false; }
+            && (strlen(short_name) != 1 || short_name[0] == u8('-'))) { return false; }
         if (self.find_long_option(name) >= 0) { return false; }
         if (short_name != null && strlen(short_name) == 1
             && self.find_short_option(short_name) >= 0) { return false; }
@@ -249,7 +249,7 @@ impl CliParser {
     /// Add an alternate complete spelling such as `-g0` or `--clean-cache`.
     bool add_alias(&mut self, str option_name, str token) {
         if (self.find_long_option(option_name) < 0 || token == null
-            || strlen(token) < 2 || token[0] != (u8)'-') {
+            || strlen(token) < 2 || token[0] != u8('-')) {
             return false;
         }
         if (self.find_alias(token) >= 0) { return false; }
@@ -305,7 +305,7 @@ impl CliParser {
     /// True when `argument` starts with `-x` for a registered value-taking short
     /// option `x`, so the rest of the argument is that option's attached value.
     bool short_takes_attached_value(&self, str argument) {
-        if (strlen(argument) < 3 || argument[0] != (u8)'-' || argument[1] == (u8)'-') { return false; }
+        if (strlen(argument) < 3 || argument[0] != u8('-') || argument[1] == u8('-')) { return false; }
         i64 i = 0;
         while (i < self.options.len()) {
             CliOptionSpec* spec = self.options.get_ptr(i);
@@ -356,13 +356,13 @@ impl CliParser {
             output.push_str(" - ");
             output.push_str(self.description.to_str());
         }
-        output.push((u8)'\n');
+        output.push(u8('\n'));
         cli_append_styled(&mut output, "Usage:", CliStyle.Heading, self.color);
-        output.push((u8)' ');
+        output.push(u8(' '));
         String usage = self.usage();
         output.push_str(usage.to_str());
         usage.drop();
-        output.push((u8)'\n');
+        output.push(u8('\n'));
         output.push_str("Use '");
         output.push_str(self.name.to_str());
         output.push_str(" --help' for commands, options, and examples.\n");
@@ -380,14 +380,14 @@ impl CliParser {
         }
         output.push_str("\n\n");
         cli_append_styled(&mut output, "Usage:", CliStyle.Heading, self.color);
-        output.push((u8)' ');
+        output.push(u8(' '));
         String usage = self.usage();
         output.push_str(usage.to_str());
         usage.drop();
         output.push_str("\n");
 
         if (self.commands.len() > 0) {
-            output.push((u8)'\n');
+            output.push(u8('\n'));
             cli_append_styled(&mut output, "Commands", CliStyle.Heading, self.color);
             output.push_str(":\n");
             i64 command_index = 0;
@@ -402,13 +402,13 @@ impl CliParser {
                 cli_append_styled(&mut output, label.to_str(), CliStyle.Command, self.color);
                 cli_append_padding(&mut output, 24, label.len());
                 output.push_str(command.help.to_str());
-                output.push((u8)'\n');
+                output.push(u8('\n'));
                 label.drop();
                 command_index = command_index + 1;
             }
         }
 
-        output.push((u8)'\n');
+        output.push(u8('\n'));
         cli_append_styled(&mut output, "Options", CliStyle.Heading, self.color);
         output.push_str(":\n");
         i64 option_index = 0;
@@ -420,7 +420,7 @@ impl CliParser {
             }
             String label = String.new();
             if (option.short_name.len() > 0) {
-                label.push((u8)'-');
+                label.push(u8('-'));
                 label.push_str(option.short_name.to_str());
                 label.push_str(", ");
             }
@@ -438,31 +438,31 @@ impl CliParser {
             if (option.kind == CliValueKind.Required) {
                 label.push_str(" <");
                 label.push_str(option.value_name.to_str());
-                label.push((u8)'>');
+                label.push(u8('>'));
             } else if (option.kind == CliValueKind.OptionalValue) {
                 label.push_str(" [");
                 label.push_str(option.value_name.to_str());
-                label.push((u8)']');
+                label.push(u8(']'));
             }
             if (option.repeatable) { label.push_str("..."); }
             output.push_str("  ");
             cli_append_styled(&mut output, label.to_str(), CliStyle.Option, self.color);
             cli_append_padding(&mut output, 30, label.len());
             output.push_str(option.help.to_str());
-            output.push((u8)'\n');
+            output.push(u8('\n'));
             label.drop();
             option_index = option_index + 1;
         }
 
         if (self.examples.len() > 0) {
-            output.push((u8)'\n');
+            output.push(u8('\n'));
             cli_append_styled(&mut output, "Examples", CliStyle.Heading, self.color);
             output.push_str(":\n");
             i64 example_index = 0;
             while (example_index < self.examples.len()) {
                 output.push_str("  ");
                 cli_append_styled(&mut output, self.examples.get_ptr(example_index).to_str(), CliStyle.Example, self.color);
-                output.push((u8)'\n');
+                output.push(u8('\n'));
                 example_index = example_index + 1;
             }
         }

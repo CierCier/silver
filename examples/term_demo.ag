@@ -74,7 +74,7 @@ i32 main() {
         if (e.shift) { out.write_str(" shift"); }
         out.write_str("\r\n");
         out.flush();
-        if (e.kind == KeyKind.Char && e.ctrl && e.codepoint == (u32)113) {
+        if (e.kind == KeyKind.Char && e.ctrl && e.codepoint == 113) {
             break; // Ctrl-Q
         }
     }

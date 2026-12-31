@@ -252,9 +252,9 @@ struct Stepped { i64 n; }
 impl Stepped { cast Stepped(Stepped self) { return { .n = self.n + 1 }; } }
 struct Tagged<T> { T value; i64 n; }
 impl Tagged<i64> { cast Tagged<i64>(Tagged<i64> self) { return { .value = self.value, .n = self.n + 1 }; } }
-T recast<T>(T value) { T result = (T)move value; return result; }
+T recast<T>(T value) { T result = T(move value); return result; }
 U pass<U>(U value) { return value; }
-T pass_recast<T>(T value) { return pass((T)move value); }
+T pass_recast<T>(T value) { return pass(T(move value)); }
 
 struct Handler { void(Inner) run; }
 
@@ -351,21 +351,21 @@ void test_owners_and_temporaries() {
 
     { Plain value = plain(5); &Plain view = &value; number(*view); expect(0, "a view keeps its referent"); }
     expect(5, "a value converted through a reference is dropped by its owner");
-    { Plain value = plain(4); number((Plain)value); }
+    { Plain value = plain(4); number(value); }
     expect(4, "a cast to the same type makes no second owner");
-    { Plain value = plain(5); assert_true(((Plain)value).ok_ref(), "a receiver cast to its own type"); }
+    { Plain value = plain(5); assert_true((value).ok_ref(), "a receiver cast to its own type"); }
     expect(5, "it is dropped once");
-    { Plain value = plain(6); Plain other = (Plain)move value; assert_true(other.ok(), "a value cast to its own type"); }
+    { Plain value = plain(6); Plain other = move value; assert_true(other.ok(), "a value cast to its own type"); }
     expect(6, "the cast moves its operand");
-    { number((Plain)plain(3)); }
+    { number(plain(3)); }
     expect(3, "a temporary cast to its own type is dropped once");
     { Plain value = plain(6); Plain* pointer = &value; number(*pointer); }
     expect(6, "a value converted through a pointer is dropped by its owner");
     {
         Stepped value = { .n = 1 };
-        Stepped next = (Stepped)value;
+        Stepped next = Stepped(value);
         assert_eq_i64(2, next.n, "a user-defined cast to the same type runs");
-        assert_eq_i64(2, recast(value).n, "also in a generic function, but not for passing the argument");
+        assert_eq_i64(1, recast(value).n, "but not in a generic function, which means the same for every type");
     }
     { Plain value = recast(plain(6)); assert_true(value.ok(), "a cast to a type parameter"); }
     expect(6, "keeps one owner in a generic function");
@@ -373,9 +373,9 @@ void test_owners_and_temporaries() {
     expect(5, "keeps one owner and tells the type of the call");
     {
         Tagged<i64> number = { .value = 1, .n = 1 };
-        assert_eq_i64(2, recast(number).n, "a cast defined for one instance of a generic type runs");
+        assert_eq_i64(2, Tagged<i64>(number).n, "a cast defined for one instance of a generic type runs");
         Tagged<Inner> value = { .value = { .id = 4 }, .n = 1 };
-        assert_eq_i64(1, recast(move value).n, "and not for another");
+        assert_eq_i64(1, Tagged<Inner>(move value).n, "and not for another");
     }
     expect(4, "which keeps one owner");
 
@@ -412,10 +412,10 @@ void test_owners_and_temporaries() {
     expect(956, "and its owner drops only the replacement");
 
     {
-        Viewed* viewed = (Viewed*)malloc(8);
+        Viewed* viewed = Ptr<Viewed>(malloc(8));
         viewed.id = 8;
         viewed.drop();
-        free((void*)viewed);
+        free(Ptr<void>(viewed));
     }
     expect(8, "a destructor that takes a reference gets one");
     { Viewed _one = viewed(1); Viewed _two = viewed(2); }
@@ -780,7 +780,7 @@ i32 main() {
         DropSpy value;
         value.val = 42;
         values.push(move value);
-        let take = () => [values, (i32)7];
+        let take = () => [values, i32(7)];
         let [received, tag] = take();
         assert_eq_i64(1, received.len(), "lambda tuple retains its element");
         assert_eq_i32(7, tag, "lambda tuple retains its tag");

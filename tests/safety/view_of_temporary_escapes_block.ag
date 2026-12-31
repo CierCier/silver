@@ -18,5 +18,5 @@ i32 main() {
     {
         s = make().as_slice();
     }
-    return (i32)s[0];
+    return i32.low_bits(s[0]);
 }

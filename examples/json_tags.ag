@@ -63,7 +63,7 @@ i32 main() {
     Result<String, JsonError> decoded_name = @from_json(String, "\"alice\"");
     if (!decoded_name.failed()) {
         String name = decoded_name.unwrap();
-        @println("\nDecoded string: {}", (str)name.to_str());
+        @println("\nDecoded string: {}", name.to_str());
     }
 
     Result<i32, JsonError> decoded_port = @from_json(i32, "8080");

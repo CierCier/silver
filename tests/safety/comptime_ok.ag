@@ -21,8 +21,8 @@ i32 main() {
     const i32 offset = BASE + 1;
     i32 result = comptime twice(offset);
     if (TOTAL != 12 || result != 14) { return 1; }
-    i32 truncated = comptime (i32)3.99;
-    i64 wide = comptime (i64)(offset + 3);
+    i32 truncated = comptime i32.low_bits(i64(4294967299));
+    i64 wide = comptime i64(offset + 3);
     if (truncated != 3 || wide != 10) { return 2; }
     if (bytes<i32, 3>() != 12 || alignment<i32>() != 4) { return 3; }
     i64 size = comptime @size(bump());

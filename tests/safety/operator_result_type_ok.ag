@@ -113,7 +113,7 @@ i32 converted() {
 i32 unsigned_result() {
     Small s = { .v = 100 };
     i64 wide = s + s;
-    if (wide != 200 || (i64)(s + s) != 200) { return 1; }
+    if (wide != 200 || i64(s + s) != 200) { return 1; }
     if ((s + s) < 150 || (s + s) >> 1 != 100) { return 2; }
     Small t = { .v = 200 };
     wide = -t;
@@ -124,7 +124,7 @@ i32 unsigned_result() {
 i32 generic() {
     Cell<i64> c = { .v = 4 };
     if ((c + c) * 10 != 40) { return 1; }
-    if (sized((i64)1) != 18 || sized((i16)1) != 6) { return 2; }
+    if (sized(i64(1)) != 18 || sized(i16(1)) != 6) { return 2; }
     return 0;
 }
 

@@ -33,5 +33,5 @@ if (@cfg(os.unknown_os)) {
 
 i32 main() {
     C c = { .n = 0 };
-    return (i32)c.run();
+    return i32.low_bits(c.run());
 }

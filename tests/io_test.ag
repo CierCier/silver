@@ -19,21 +19,21 @@ void check_vectored_file_io() {
     Result<i64, Error> dst_r = try_open(dst_path, O_RDWR | O_CREAT | O_TRUNC, 420);
     assert_true(src_r.is_ok() && dst_r.is_ok(), "opened scratch files");
     if (src_r.is_err() || dst_r.is_err()) { return; }
-    i32 src = (i32)src_r.value();
-    i32 dst = (i32)dst_r.value();
+    i32 src = i32.low_bits(src_r.value());
+    i32 dst = i32.low_bits(dst_r.value());
 
-    IoVec out[2] = { IoVec.new((void*)"hello ", 6), IoVec.new((void*)"world", 5) };
+    IoVec out[2] = { IoVec.new(Ptr<void>("hello "), 6), IoVec.new(Ptr<void>("world"), 5) };
     assert_eq_i64(11, try_writev(src, &out[0], 2).value(), "writev writes both buffers");
     assert_eq_i64(11, try_lseek(src, 0, SEEK_CUR).value(), "writev advances the position");
 
     @assert(try_lseek(src, 0, SEEK_SET).unwrap() == 0);
     u8 head[6];
     u8 tail[8];
-    IoVec parts[2] = { IoVec.new((void*)&head[0], 6), IoVec.new((void*)&tail[0], 8) };
+    IoVec parts[2] = { IoVec.new(Ptr<void>(&head[0]), 6), IoVec.new(Ptr<void>(&tail[0]), 8) };
     assert_eq_i64(11, try_readv(src, &parts[0], 2).value(), "readv returns the bytes available");
-    tail[5] = (u8)0;
-    assert_true(head[0] == (u8)'h' && head[5] == (u8)' ', "readv fills the first buffer");
-    assert_eq_str("world", (str)&tail[0], "readv scatters the rest into the second");
+    tail[5] = 0;
+    assert_true(head[0] == u8('h') && head[5] == u8(' '), "readv fills the first buffer");
+    assert_eq_str("world", str(&tail[0]), "readv scatters the rest into the second");
 
     // Start away from where the read ends, so a missing restore shows.
     @assert(try_lseek(src, 2, SEEK_SET).unwrap() == 2);
@@ -49,8 +49,8 @@ void check_vectored_file_io() {
     @assert(try_lseek(dst, 0, SEEK_SET).unwrap() == 0);
     u8 copied[17];
     assert_eq_i64(16, try_read(dst, &copied[0], 16).value(), "destination holds both copies");
-    copied[16] = (u8)0;
-    assert_eq_str("worldhello world", (str)&copied[0], "sendfile copied the right bytes");
+    copied[16] = 0;
+    assert_eq_str("worldhello world", str(&copied[0]), "sendfile copied the right bytes");
 
     @assert(try_close(src).is_ok());
     @assert(try_close(dst).is_ok());
@@ -61,29 +61,29 @@ void check_vectored_file_io() {
 void check_float_writer_growth() {
     u8 scratch[64];
     BufWriter writer = {
-        .data = (i64)&scratch[0], .len = 0, .cap = -64, .fd = -1,
+        .data = i64(&scratch[0]), .len = 0, .cap = -64, .fd = -1,
         .list_next = null, .list_prev = null,
         .mode = IOMODE_MEMORY
     };
-    u64 bits = (u64)6103021453049119613;
-    writer.write_f64(*(f64*)&bits);
+    u64 bits = 6103021453049119613;
+    writer.write_f64(*Ptr<f64>(&bits));
     assert_eq_i64(writer.len, 101, "large float grows the writer buffer");
-    u8* data = (u8*)writer.data;
-    bool large_ok = writer.len == 101 && data[0] == (u8)'1';
+    u8* data = Ptr<u8>(writer.data);
+    bool large_ok = writer.len == 101 && data[0] == u8('1');
     for (i64 i = 1; i < writer.len; i += 1) {
-        large_ok = large_ok && data[i] == (u8)'0';
+        large_ok = large_ok && data[i] == u8('0');
     }
     assert_true(large_ok, "large float preserves every digit");
 
     writer.len = 0;
-    bits = (u64)9223372036854775809;
-    writer.write_f64(*(f64*)&bits);
+    bits = 9223372036854775809;
+    writer.write_f64(*Ptr<f64>(&bits));
     assert_eq_i64(writer.len, 327, "negative subnormal grows the writer buffer");
-    data = (u8*)writer.data;
-    bool small_ok = writer.len == 327 && data[0] == (u8)'-'
-        && data[1] == (u8)'0' && data[2] == (u8)'.' && data[326] == (u8)'5';
+    data = Ptr<u8>(writer.data);
+    bool small_ok = writer.len == 327 && data[0] == u8('-')
+        && data[1] == u8('0') && data[2] == u8('.') && data[326] == u8('5');
     for (i64 i = 3; i < writer.len - 1; i += 1) {
-        small_ok = small_ok && data[i] == (u8)'0';
+        small_ok = small_ok && data[i] == u8('0');
     }
     assert_true(small_ok, "negative subnormal preserves every digit");
 }

@@ -11,5 +11,5 @@ Slice<i64> first_two() {
 }
 
 i32 main() {
-    return (i32)first_two().len();
+    return i32.low_bits(first_two().len());
 }

@@ -5,5 +5,5 @@
 // fits: 300 would wrap to 44 in a u8 (#214).
 i32 main() {
     u8 byte = 300;
-    return (i32)byte;
+    return i32(byte);
 }

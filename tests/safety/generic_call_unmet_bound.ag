@@ -20,5 +20,5 @@ i64 needs_source<T{Source<i64>}>(&T x) { return 0; }
 i32 main() {
     Box b = { .v = 1 };
     Cat c = { .n = 2 };
-    return (i32)(needs_named(&b) + needs_person(&c) + needs_source(&c));
+    return i32.low_bits(needs_named(&b) + needs_person(&c) + needs_source(&c));
 }

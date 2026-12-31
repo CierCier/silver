@@ -3,6 +3,6 @@
 
 i32 main() {
     const i32 n = 5;
-    i64 address = comptime (i64)&n;
-    return (i32)address;
+    i64 address = comptime i64(&n);
+    return i32.low_bits(address);
 }

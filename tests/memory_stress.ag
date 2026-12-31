@@ -46,7 +46,7 @@ impl RawNode {
         n.prev = null;
         n.alias = null;
         for (i64 i = 0; i < payload_words; i = i + 1) {
-            n.payload[i] = id * 1000 + (i32)i;
+            n.payload[i] = id * 1000 + i32.low_bits(i);
         }
         return move n;
     }
@@ -72,7 +72,7 @@ impl RawNode {
         if (self.payload[0] != self.id * 1000) {
             return false;
         }
-        if (self.payload[self.payload_words - 1] != self.id * 1000 + (i32)(self.payload_words - 1)) {
+        if (self.payload[self.payload_words - 1] != self.id * 1000 + i32.low_bits(self.payload_words - 1)) {
             return false;
         }
         return true;
@@ -116,13 +116,13 @@ impl OwnedLeaf {
         leaf.bytes = alloc<i8>(len);
         leaf.owns = true;
         for (i64 i = 0; i < len; i = i + 1) {
-            leaf.bytes[i] = (i8)((id + (i32)i) % 127);
+            leaf.bytes[i] = i8.low_bits((id + i32.low_bits(i)) % 127);
         }
         return move leaf;
     }
 
     i32 first(OwnedLeaf* self) {
-        return (i32)(self.bytes[0]);
+        return i32(self.bytes[0]);
     }
 
     bool valid(OwnedLeaf* self) {
@@ -425,7 +425,7 @@ struct Mint { i64 unused; }
 
 impl Mint {
     OwnedLeaf make(&self, i64 id) {
-        return OwnedLeaf.new((i32)id, 2);
+        return OwnedLeaf.new(i32.low_bits(id), 2);
     }
 
     LeafPair make(&self, bool flag) {
@@ -519,7 +519,7 @@ i64 leaf_size(&OwnedLeaf leaf) {
 /// Overloads whose first form returns a Copy value: a borrowed call result
 /// must be spilled with the type of the overload the call resolves to.
 i64 overloaded_leaf(i32 id) {
-    return (i64)id;
+    return i64(id);
 }
 
 OwnedLeaf overloaded_leaf(i32 id, i64 len) {
@@ -530,7 +530,7 @@ struct LeafFactory { i32 base; }
 
 impl LeafFactory {
     i64 make(&self, i32 id) {
-        return (i64)(self.base + id);
+        return i64(self.base + id);
     }
 
     OwnedLeaf make(&self, i32 id, i64 len) {
@@ -569,11 +569,11 @@ void stress_conditional_and_borrowed_transfers() {
     reset_owner_counters();
     {
         i32 i = 0;
-        while (leaf_size(&OwnedLeaf.new(i, 2)) + (i64)i < 5) { i = i + 1; }
+        while (leaf_size(&OwnedLeaf.new(i, 2)) + i64(i) < 5) { i = i + 1; }
         assert_eq_i32(i, 3, "condition saw a fresh temporary each time");
         assert_eq_i32(leaf_drop_count, 4, "condition temporaries drop every iteration");
         i32 implicit = 0;
-        while (leaf_size(OwnedLeaf.new(implicit, 3)) + (i64)implicit < 5) {
+        while (leaf_size(OwnedLeaf.new(implicit, 3)) + i64(implicit) < 5) {
             implicit = implicit + 1;
         }
         assert_eq_i32(leaf_drop_count, 7, "implicit condition borrows drop every iteration");
@@ -582,7 +582,7 @@ void stress_conditional_and_borrowed_transfers() {
         while (k < 4 && (k >= 2 || leaf_size(&OwnedLeaf.new(k, 1)) > 0)) { k = k + 1; }
         assert_eq_i32(leaf_drop_count, 9, "a skipped condition temporary is not dropped");
         i64 sized = 0;
-        for (i32 j = 0; leaf_size(&OwnedLeaf.new(j, 1)) + (i64)j < 3; j = j + 1) {
+        for (i32 j = 0; leaf_size(&OwnedLeaf.new(j, 1)) + i64(j) < 3; j = j + 1) {
             sized = sized + OwnedLeaf.new(j, 1).successor().size();
         }
         assert_eq_i64(sized, 2, "for-loop body saw its own temporaries");
@@ -1036,7 +1036,7 @@ void stress_conditional_and_borrowed_transfers() {
         i32 id = (match pick { Some(n): OwnedLeaf.new(37, 2), None: OwnedLeaf.new(38, 9) }).id;
         Optional<OwnedLeaf> missing = Optional<OwnedLeaf>.None;
         i64 len = (missing ? OwnedLeaf.new(39, 4)).size();
-        assert_eq_i64((i64)id + len, 41, "a match result and a fallback were readable");
+        assert_eq_i64(i64(id) + len, 41, "a match result and a fallback were readable");
         assert_eq_i32(leaf_drop_count, 0, "a match or fallback result lives to the end of its block");
     }
     assert_eq_i32(leaf_drop_count, 2, "a match or fallback result drops once");
@@ -1071,7 +1071,7 @@ void stress_conditional_and_borrowed_transfers() {
         LeafPair rebuilt = { .left = leaf_pair(59).left, .right = OwnedLeaf.new(72, 1) };
         i32 kept = named.first() + returned.first() + assigned.first() + rebuilt.left.first();
         assert_eq_i32(consumed + kept, 301, "each moved field kept its own bytes");
-        assert_eq_i64((i64)id + size, 58, "a Copy field and a borrowed field were readable");
+        assert_eq_i64(i64(id) + size, 58, "a Copy field and a borrowed field were readable");
     }
     assert_eq_i32(leaf_drop_count, 18, "a field moved out of a temporary drops once");
     assert_eq_i64(leaf_bytes_freed, 42, "a field moved out of a temporary frees once");
@@ -1152,33 +1152,33 @@ void stress_large_raw_memory() {
     i64 large_size = 4000000;
     i8* big = alloc<i8>(large_size);
     for (i64 i = 0; i < large_size; i = i + 4096) {
-        big[i] = (i8)((i / 4096) % 127);
+        big[i] = i8.low_bits((i / 4096) % 127);
     }
     big[large_size - 1] = 99;
 
     bool sparse_ok = true;
     for (i64 i = 0; i < large_size; i = i + 4096) {
-        if (big[i] != (i8)((i / 4096) % 127)) {
+        if (big[i] != i8.low_bits((i / 4096) % 127)) {
             sparse_ok = false;
         }
     }
     assert_true(sparse_ok, "sparse writes across 4MB allocation survive");
-    assert_eq_i32((i32)big[large_size - 1], 99, "last byte of 4MB allocation writable");
+    assert_eq_i32(i32(big[large_size - 1]), 99, "last byte of 4MB allocation writable");
 
     big = realloc<i8>(big, 8000000);
     assert_true(big != null, "realloc to 8MB returned non-null");
-    assert_eq_i32((i32)big[large_size - 1], 99, "realloc preserved tail byte");
+    assert_eq_i32(i32(big[large_size - 1]), 99, "realloc preserved tail byte");
     big[7999999] = 77;
-    assert_eq_i32((i32)big[7999999], 77, "new realloc tail byte writable");
+    assert_eq_i32(i32(big[7999999]), 77, "new realloc tail byte writable");
 
     // Overlap move: [0..4095] -> [2048..6143]
     for (i64 i = 0; i < 4096; i = i + 1) {
-        big[i] = (i8)(i % 101);
+        big[i] = i8.low_bits(i % 101);
     }
     memmove(&big[2048], big, 4096);
     bool move_ok = true;
     for (i64 i = 0; i < 4096; i = i + 1) {
-        if (big[2048 + i] != (i8)(i % 101)) {
+        if (big[2048 + i] != i8.low_bits(i % 101)) {
             move_ok = false;
         }
     }
@@ -1454,7 +1454,7 @@ void stress_match_move_ownership() {
     reset_owner_counters();
     {
         PackedLeafHolder holder;
-        holder.pad = (u8)1;
+        holder.pad = 1;
         holder.slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(115, 9));
         i32 packed_id = match holder.slot {
             Some(move leaf): leaf.id,
@@ -1589,8 +1589,8 @@ void stress_match_move_ownership() {
     reset_owner_counters();
     {
         LeafSlot slots[2];
-        slots[0].pair = [OwnedLeaf.new(142, 3), (i64)4];
-        slots[1].pair = [OwnedLeaf.new(143, 5), (i64)6];
+        slots[0].pair = [OwnedLeaf.new(142, 3), 4];
+        slots[1].pair = [OwnedLeaf.new(143, 5), 6];
         i64 tag = move slots[picked_index(1)].pair[1];
         assert_eq_i64(tag, 6, "moving a Copy tuple element at a computed index reads that element");
         assert_eq_i32(leaf_drop_count, 0, "moving a Copy tuple element drops nothing");
@@ -1601,8 +1601,8 @@ void stress_match_move_ownership() {
     reset_owner_counters();
     {
         LeafSlot slots[2];
-        slots[0].pair = [OwnedLeaf.new(144, 3), (i64)4];
-        slots[1].pair = [OwnedLeaf.new(145, 5), (i64)6];
+        slots[0].pair = [OwnedLeaf.new(144, 3), 4];
+        slots[1].pair = [OwnedLeaf.new(145, 5), 6];
         OwnedLeaf taken = move slots[picked_index(1)].pair[0];
         assert_eq_i32(leaf_drop_count, 0, "copying a tuple element at a computed index drops nothing");
     }
@@ -1721,7 +1721,7 @@ void stress_match_move_ownership() {
         OwnedLeaf items[3];
         i64 fill = 0;
         while (fill < 3) {
-            items[fill] = OwnedLeaf.new(171 + (i32)fill, 1 + fill);
+            items[fill] = OwnedLeaf.new(171 + i32.low_bits(fill), 1 + fill);
             fill += 1;
         }
         assert_eq_i32(leaf_drop_count, 0, "filling an array in a loop drops nothing");

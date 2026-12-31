@@ -16,5 +16,5 @@ i32 main() {
     i64 id = file.id;
     Vec<Handle> files = Vec<Handle>.new();
     take_all(files);
-    return (i32)(id + files.len());
+    return i32.low_bits(id + files.len());
 }

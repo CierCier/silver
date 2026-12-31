@@ -9,5 +9,5 @@ void clear_first(&i64[3] a) {
 i32 main() {
     i64[3] a = { 1, 2, 3 };
     clear_first(&a);
-    return (i32)a[0];
+    return i32.low_bits(a[0]);
 }

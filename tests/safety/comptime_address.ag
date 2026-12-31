@@ -3,6 +3,6 @@
 
 i32 main() {
     i32 x = 1;
-    i64 address = comptime (i64)&x;
-    return (i32)address;
+    i64 address = comptime i64(&x);
+    return i32.low_bits(address);
 }

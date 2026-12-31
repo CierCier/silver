@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: 7:22: invalid cast: f64 -> i32*
+// error: 8:21: invalid cast: bool -> i32*
+//
+// A pointer cast takes an address, and a float or a `bool` is none (`conv.cast`).
+i32 main() {
+    let from_float = Ptr<i32>(2.5);
+    let from_bool = Ptr<i32>(true);
+    return 0;
+}

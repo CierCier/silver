@@ -69,13 +69,13 @@ i32 main() {
     if (u128max.checked_add(1).unwrap_err() != MathError.Overflow) { return 47; }
     if (u128(0).checked_sub(1).unwrap_err() != MathError.Underflow) { return 48; }
     if (u128(1).checked_add(u128max).unwrap_err() != MathError.Overflow) { return 49; }
-    u128 p64 = (u128)1 << 64;
+    u128 p64 = u128(1) << 64;
     if (p64.checked_mul(p64).unwrap_err() != MathError.Overflow) { return 50; }
     if ((p64 - 1).checked_mul(p64).unwrap() != (u128max - (p64 - 1))) { return 51; }
-    if (u128(1).checked_shl(127).unwrap() != ((u128)1 << 127)) { return 52; }
+    if (u128(1).checked_shl(127).unwrap() != (u128(1) << 127)) { return 52; }
     if (u128(1).checked_shl(128).unwrap_err() != MathError.Overflow) { return 53; }
 
-    i128 i128min = (i128)(-170141183460469231731687303715884105727) - (i128)1;
+    i128 i128min = -170141183460469231731687303715884105727 - 1;
     i128 i128max = 170141183460469231731687303715884105727;
     if (i128max.checked_add(1).unwrap_err() != MathError.Overflow) { return 54; }
     if (i128min.checked_sub(1).unwrap_err() != MathError.Underflow) { return 55; }
@@ -84,8 +84,8 @@ i32 main() {
     if (i128min.checked_mul(-1).unwrap_err() != MathError.Overflow) { return 58; }
     if (i128min.checked_mul(2).unwrap_err() != MathError.Underflow) { return 59; }
     if (i128min.checked_mul(-2).unwrap_err() != MathError.Overflow) { return 60; }
-    i128 p63 = (i128)1 << 63;
-    i128 neg_p64 = -((i128)1 << 64);
+    i128 p63 = i128(1) << 63;
+    i128 neg_p64 = -(i128(1) << 64);
     if (p63.checked_mul(neg_p64).unwrap() != i128min) { return 61; }
     if (i128min.checked_div(-1).unwrap_err() != MathError.Overflow) { return 62; }
     if (i128min.checked_rem(-1).unwrap_err() != MathError.Overflow) { return 63; }

@@ -5,4 +5,4 @@
 // `static` is for locals (`decl.static`); `private` hides an item (`decl.visibility`).
 static i64 counter = 0;
 
-i32 main() { return (i32)counter; }
+i32 main() { return i32.low_bits(counter); }

@@ -22,5 +22,5 @@ i32 main() {
     [i64, i64] p = c.pair();
     c.bump();
     let [a, b] = p;
-    return (i32)(a + b - 3);
+    return i32.low_bits(a + b - 3);
 }

@@ -797,7 +797,7 @@ impl TypeChecker {
             right_prim.clone()
         };
         // Mixed operands meet only at a type both widen to without loss
-        // (#214): `i32 + u32` and `i64 * f64` need an explicit `as`.
+        // (#214): `i32 + u32` and `i64 * f64` need a cast.
         let lossless = |p: &ast::PrimitiveType| {
             Self::scalar_conversion_loss(p, &common).is_none_or(|loss| loss.is_none())
         };

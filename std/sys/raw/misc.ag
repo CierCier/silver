@@ -202,7 +202,7 @@ enum RAW_MISC {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigaction(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_SIGACTION, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_SIGACTION), a1, a2, a3, a4);
 }
 
 /// Raw `rt_sigprocmask` syscall (number 14). Arguments pass through
@@ -210,7 +210,7 @@ i64 sys_rt_sigaction(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigprocmask(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_SIGPROCMASK, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_SIGPROCMASK), a1, a2, a3, a4);
 }
 
 /// Raw `rt_sigreturn` syscall (number 15). Arguments pass through
@@ -218,7 +218,7 @@ i64 sys_rt_sigprocmask(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigreturn() {
-    return syscall0((i64)RAW_MISC.RT_SIGRETURN);
+    return syscall0(i64(RAW_MISC.RT_SIGRETURN));
 }
 
 /// Raw `pipe` syscall (number 22). Arguments pass through
@@ -227,7 +227,7 @@ i64 sys_rt_sigreturn() {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_pipe` seam in std/sys/os_linux.ag.
 i64 raw_sys_pipe(i64 a1) {
-    return syscall1((i64)RAW_MISC.PIPE, a1);
+    return syscall1(i64(RAW_MISC.PIPE), a1);
 }
 
 /// Raw `msync` syscall (number 26). Arguments pass through
@@ -235,7 +235,7 @@ i64 raw_sys_pipe(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msync(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MSYNC, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MSYNC), a1, a2, a3);
 }
 
 /// Raw `shmget` syscall (number 29). Arguments pass through
@@ -243,7 +243,7 @@ i64 sys_msync(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmget(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SHMGET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SHMGET), a1, a2, a3);
 }
 
 /// Raw `shmat` syscall (number 30). Arguments pass through
@@ -251,7 +251,7 @@ i64 sys_shmget(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmat(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SHMAT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SHMAT), a1, a2, a3);
 }
 
 /// Raw `shmctl` syscall (number 31). Arguments pass through
@@ -259,7 +259,7 @@ i64 sys_shmat(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmctl(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SHMCTL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SHMCTL), a1, a2, a3);
 }
 
 /// Raw `dup` syscall (number 32). Arguments pass through
@@ -267,7 +267,7 @@ i64 sys_shmctl(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_dup(i64 a1) {
-    return syscall1((i64)RAW_MISC.DUP, a1);
+    return syscall1(i64(RAW_MISC.DUP), a1);
 }
 
 /// Raw `dup2` syscall (number 33). Arguments pass through
@@ -276,7 +276,7 @@ i64 sys_dup(i64 a1) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_dup2` seam in std/sys/os_linux.ag.
 i64 raw_sys_dup2(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.DUP2, a1, a2);
+    return syscall2(i64(RAW_MISC.DUP2), a1, a2);
 }
 
 /// Raw `pause` syscall (number 34). Arguments pass through
@@ -284,7 +284,7 @@ i64 raw_sys_dup2(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pause() {
-    return syscall0((i64)RAW_MISC.PAUSE);
+    return syscall0(i64(RAW_MISC.PAUSE));
 }
 
 /// Raw `alarm` syscall (number 37). Arguments pass through
@@ -292,7 +292,7 @@ i64 sys_pause() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_alarm(i64 a1) {
-    return syscall1((i64)RAW_MISC.ALARM, a1);
+    return syscall1(i64(RAW_MISC.ALARM), a1);
 }
 
 /// Raw `vfork` syscall (number 58). Arguments pass through
@@ -300,7 +300,7 @@ i64 sys_alarm(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_vfork() {
-    return syscall0((i64)RAW_MISC.VFORK);
+    return syscall0(i64(RAW_MISC.VFORK));
 }
 
 /// Raw `uname` syscall (number 63). Arguments pass through
@@ -308,7 +308,7 @@ i64 sys_vfork() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_uname(i64 a1) {
-    return syscall1((i64)RAW_MISC.UNAME, a1);
+    return syscall1(i64(RAW_MISC.UNAME), a1);
 }
 
 /// Raw `semget` syscall (number 64). Arguments pass through
@@ -316,7 +316,7 @@ i64 sys_uname(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semget(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SEMGET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SEMGET), a1, a2, a3);
 }
 
 /// Raw `semop` syscall (number 65). Arguments pass through
@@ -324,7 +324,7 @@ i64 sys_semget(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semop(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SEMOP, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SEMOP), a1, a2, a3);
 }
 
 /// Raw `semctl` syscall (number 66). Arguments pass through
@@ -332,7 +332,7 @@ i64 sys_semop(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semctl(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SEMCTL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SEMCTL), a1, a2, a3, a4);
 }
 
 /// Raw `shmdt` syscall (number 67). Arguments pass through
@@ -340,7 +340,7 @@ i64 sys_semctl(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmdt(i64 a1) {
-    return syscall1((i64)RAW_MISC.SHMDT, a1);
+    return syscall1(i64(RAW_MISC.SHMDT), a1);
 }
 
 /// Raw `msgget` syscall (number 68). Arguments pass through
@@ -348,7 +348,7 @@ i64 sys_shmdt(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgget(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.MSGGET, a1, a2);
+    return syscall2(i64(RAW_MISC.MSGGET), a1, a2);
 }
 
 /// Raw `msgsnd` syscall (number 69). Arguments pass through
@@ -356,7 +356,7 @@ i64 sys_msgget(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgsnd(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.MSGSND, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.MSGSND), a1, a2, a3, a4);
 }
 
 /// Raw `msgrcv` syscall (number 70). Arguments pass through
@@ -364,7 +364,7 @@ i64 sys_msgsnd(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgrcv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MSGRCV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MSGRCV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `msgctl` syscall (number 71). Arguments pass through
@@ -372,7 +372,7 @@ i64 sys_msgrcv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgctl(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MSGCTL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MSGCTL), a1, a2, a3);
 }
 
 /// Raw `lchown` syscall (number 94). Arguments pass through
@@ -380,7 +380,7 @@ i64 sys_msgctl(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lchown(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.LCHOWN, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.LCHOWN), a1, a2, a3);
 }
 
 /// Raw `umask` syscall (number 95). Arguments pass through
@@ -388,7 +388,7 @@ i64 sys_lchown(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_umask(i64 a1) {
-    return syscall1((i64)RAW_MISC.UMASK, a1);
+    return syscall1(i64(RAW_MISC.UMASK), a1);
 }
 
 /// Raw `gettimeofday` syscall (number 96). Arguments pass through
@@ -396,7 +396,7 @@ i64 sys_umask(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_gettimeofday(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.GETTIMEOFDAY, a1, a2);
+    return syscall2(i64(RAW_MISC.GETTIMEOFDAY), a1, a2);
 }
 
 /// Raw `getrlimit` syscall (number 97). Arguments pass through
@@ -404,7 +404,7 @@ i64 sys_gettimeofday(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getrlimit(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.GETRLIMIT, a1, a2);
+    return syscall2(i64(RAW_MISC.GETRLIMIT), a1, a2);
 }
 
 /// Raw `sysinfo` syscall (number 99). Arguments pass through
@@ -412,7 +412,7 @@ i64 sys_getrlimit(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sysinfo(i64 a1) {
-    return syscall1((i64)RAW_MISC.SYSINFO, a1);
+    return syscall1(i64(RAW_MISC.SYSINFO), a1);
 }
 
 /// Raw `times` syscall (number 100). Arguments pass through
@@ -420,7 +420,7 @@ i64 sys_sysinfo(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_times(i64 a1) {
-    return syscall1((i64)RAW_MISC.TIMES, a1);
+    return syscall1(i64(RAW_MISC.TIMES), a1);
 }
 
 /// Raw `ptrace` syscall (number 101). Arguments pass through
@@ -428,7 +428,7 @@ i64 sys_times(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ptrace(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PTRACE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PTRACE), a1, a2, a3, a4);
 }
 
 /// Raw `syslog` syscall (number 103). Arguments pass through
@@ -436,7 +436,7 @@ i64 sys_ptrace(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_syslog(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SYSLOG, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SYSLOG), a1, a2, a3);
 }
 
 /// Raw `setreuid` syscall (number 113). Arguments pass through
@@ -444,7 +444,7 @@ i64 sys_syslog(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setreuid(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETREUID, a1, a2);
+    return syscall2(i64(RAW_MISC.SETREUID), a1, a2);
 }
 
 /// Raw `setregid` syscall (number 114). Arguments pass through
@@ -452,7 +452,7 @@ i64 sys_setreuid(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setregid(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETREGID, a1, a2);
+    return syscall2(i64(RAW_MISC.SETREGID), a1, a2);
 }
 
 /// Raw `setfsuid` syscall (number 122). Arguments pass through
@@ -460,7 +460,7 @@ i64 sys_setregid(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setfsuid(i64 a1) {
-    return syscall1((i64)RAW_MISC.SETFSUID, a1);
+    return syscall1(i64(RAW_MISC.SETFSUID), a1);
 }
 
 /// Raw `setfsgid` syscall (number 123). Arguments pass through
@@ -468,7 +468,7 @@ i64 sys_setfsuid(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setfsgid(i64 a1) {
-    return syscall1((i64)RAW_MISC.SETFSGID, a1);
+    return syscall1(i64(RAW_MISC.SETFSGID), a1);
 }
 
 /// Raw `getsid` syscall (number 124). Arguments pass through
@@ -476,7 +476,7 @@ i64 sys_setfsgid(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getsid() {
-    return syscall0((i64)RAW_MISC.GETSID);
+    return syscall0(i64(RAW_MISC.GETSID));
 }
 
 /// Raw `capget` syscall (number 125). Arguments pass through
@@ -484,7 +484,7 @@ i64 sys_getsid() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_capget(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.CAPGET, a1, a2);
+    return syscall2(i64(RAW_MISC.CAPGET), a1, a2);
 }
 
 /// Raw `capset` syscall (number 126). Arguments pass through
@@ -492,7 +492,7 @@ i64 sys_capget(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_capset(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.CAPSET, a1, a2);
+    return syscall2(i64(RAW_MISC.CAPSET), a1, a2);
 }
 
 /// Raw `rt_sigpending` syscall (number 127). Arguments pass through
@@ -500,7 +500,7 @@ i64 sys_capset(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigpending(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.RT_SIGPENDING, a1, a2);
+    return syscall2(i64(RAW_MISC.RT_SIGPENDING), a1, a2);
 }
 
 /// Raw `rt_sigtimedwait` syscall (number 128). Arguments pass through
@@ -508,7 +508,7 @@ i64 sys_rt_sigpending(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigtimedwait(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_SIGTIMEDWAIT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_SIGTIMEDWAIT), a1, a2, a3, a4);
 }
 
 /// Raw `rt_sigqueueinfo` syscall (number 129). Arguments pass through
@@ -516,7 +516,7 @@ i64 sys_rt_sigtimedwait(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigqueueinfo(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.RT_SIGQUEUEINFO, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.RT_SIGQUEUEINFO), a1, a2, a3);
 }
 
 /// Raw `rt_sigsuspend` syscall (number 130). Arguments pass through
@@ -524,7 +524,7 @@ i64 sys_rt_sigqueueinfo(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigsuspend(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.RT_SIGSUSPEND, a1, a2);
+    return syscall2(i64(RAW_MISC.RT_SIGSUSPEND), a1, a2);
 }
 
 /// Raw `sigaltstack` syscall (number 131). Arguments pass through
@@ -532,7 +532,7 @@ i64 sys_rt_sigsuspend(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sigaltstack(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SIGALTSTACK, a1, a2);
+    return syscall2(i64(RAW_MISC.SIGALTSTACK), a1, a2);
 }
 
 /// Raw `mknod` syscall (number 133). Arguments pass through
@@ -540,7 +540,7 @@ i64 sys_sigaltstack(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mknod(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MKNOD, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MKNOD), a1, a2, a3);
 }
 
 /// Raw `uselib` syscall (number 134). Arguments pass through
@@ -548,7 +548,7 @@ i64 sys_mknod(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_uselib(i64 a1) {
-    return syscall1((i64)RAW_MISC.USELIB, a1);
+    return syscall1(i64(RAW_MISC.USELIB), a1);
 }
 
 /// Raw `personality` syscall (number 135). Arguments pass through
@@ -556,7 +556,7 @@ i64 sys_uselib(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_personality(i64 a1) {
-    return syscall1((i64)RAW_MISC.PERSONALITY, a1);
+    return syscall1(i64(RAW_MISC.PERSONALITY), a1);
 }
 
 /// Raw `ustat` syscall (number 136). Arguments pass through
@@ -564,7 +564,7 @@ i64 sys_personality(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ustat(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.USTAT, a1, a2);
+    return syscall2(i64(RAW_MISC.USTAT), a1, a2);
 }
 
 /// Raw `sysfs` syscall (number 139). Arguments pass through
@@ -572,7 +572,7 @@ i64 sys_ustat(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sysfs(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SYSFS, a1, a2);
+    return syscall2(i64(RAW_MISC.SYSFS), a1, a2);
 }
 
 /// Raw `getpriority` syscall (number 140). Arguments pass through
@@ -580,7 +580,7 @@ i64 sys_sysfs(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getpriority(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.GETPRIORITY, a1, a2);
+    return syscall2(i64(RAW_MISC.GETPRIORITY), a1, a2);
 }
 
 /// Raw `setpriority` syscall (number 141). Arguments pass through
@@ -588,7 +588,7 @@ i64 sys_getpriority(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setpriority(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SETPRIORITY, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SETPRIORITY), a1, a2, a3);
 }
 
 /// Raw `sched_get_priority_max` syscall (number 146). Arguments pass through
@@ -596,7 +596,7 @@ i64 sys_setpriority(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_get_priority_max(i64 a1) {
-    return syscall1((i64)RAW_MISC.SCHED_GET_PRIORITY_MAX, a1);
+    return syscall1(i64(RAW_MISC.SCHED_GET_PRIORITY_MAX), a1);
 }
 
 /// Raw `sched_get_priority_min` syscall (number 147). Arguments pass through
@@ -604,7 +604,7 @@ i64 sys_sched_get_priority_max(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_get_priority_min(i64 a1) {
-    return syscall1((i64)RAW_MISC.SCHED_GET_PRIORITY_MIN, a1);
+    return syscall1(i64(RAW_MISC.SCHED_GET_PRIORITY_MIN), a1);
 }
 
 /// Raw `vhangup` syscall (number 153). Arguments pass through
@@ -612,7 +612,7 @@ i64 sys_sched_get_priority_min(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_vhangup() {
-    return syscall0((i64)RAW_MISC.VHANGUP);
+    return syscall0(i64(RAW_MISC.VHANGUP));
 }
 
 /// Raw `modify_ldt` syscall (number 154). Arguments pass through
@@ -620,7 +620,7 @@ i64 sys_vhangup() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_modify_ldt(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MODIFY_LDT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MODIFY_LDT), a1, a2, a3);
 }
 
 /// Raw `pivot_root` syscall (number 155). Arguments pass through
@@ -628,7 +628,7 @@ i64 sys_modify_ldt(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pivot_root(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PIVOT_ROOT, a1, a2);
+    return syscall2(i64(RAW_MISC.PIVOT_ROOT), a1, a2);
 }
 
 /// Raw `_sysctl` syscall (number 156). Arguments pass through
@@ -636,7 +636,7 @@ i64 sys_pivot_root(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys__sysctl(i64 a1) {
-    return syscall1((i64)RAW_MISC._SYSCTL, a1);
+    return syscall1(i64(RAW_MISC._SYSCTL), a1);
 }
 
 /// Raw `setrlimit` syscall (number 160). Arguments pass through
@@ -644,7 +644,7 @@ i64 sys__sysctl(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setrlimit(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETRLIMIT, a1, a2);
+    return syscall2(i64(RAW_MISC.SETRLIMIT), a1, a2);
 }
 
 /// Raw `chroot` syscall (number 161). Arguments pass through
@@ -652,7 +652,7 @@ i64 sys_setrlimit(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_chroot(i64 a1) {
-    return syscall1((i64)RAW_MISC.CHROOT, a1);
+    return syscall1(i64(RAW_MISC.CHROOT), a1);
 }
 
 /// Raw `acct` syscall (number 163). Arguments pass through
@@ -660,7 +660,7 @@ i64 sys_chroot(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_acct(i64 a1) {
-    return syscall1((i64)RAW_MISC.ACCT, a1);
+    return syscall1(i64(RAW_MISC.ACCT), a1);
 }
 
 /// Raw `settimeofday` syscall (number 164). Arguments pass through
@@ -668,7 +668,7 @@ i64 sys_acct(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_settimeofday(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETTIMEOFDAY, a1, a2);
+    return syscall2(i64(RAW_MISC.SETTIMEOFDAY), a1, a2);
 }
 
 /// Raw `mount` syscall (number 165). Arguments pass through
@@ -676,7 +676,7 @@ i64 sys_settimeofday(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MOUNT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MOUNT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `umount2` syscall (number 166). Arguments pass through
@@ -684,7 +684,7 @@ i64 sys_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_umount2(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.UMOUNT2, a1, a2);
+    return syscall2(i64(RAW_MISC.UMOUNT2), a1, a2);
 }
 
 /// Raw `swapon` syscall (number 167). Arguments pass through
@@ -692,7 +692,7 @@ i64 sys_umount2(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_swapon(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SWAPON, a1, a2);
+    return syscall2(i64(RAW_MISC.SWAPON), a1, a2);
 }
 
 /// Raw `swapoff` syscall (number 168). Arguments pass through
@@ -700,7 +700,7 @@ i64 sys_swapon(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_swapoff(i64 a1) {
-    return syscall1((i64)RAW_MISC.SWAPOFF, a1);
+    return syscall1(i64(RAW_MISC.SWAPOFF), a1);
 }
 
 /// Raw `reboot` syscall (number 169). Arguments pass through
@@ -708,7 +708,7 @@ i64 sys_swapoff(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_reboot(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.REBOOT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.REBOOT), a1, a2, a3);
 }
 
 /// Raw `sethostname` syscall (number 170). Arguments pass through
@@ -716,7 +716,7 @@ i64 sys_reboot(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sethostname(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETHOSTNAME, a1, a2);
+    return syscall2(i64(RAW_MISC.SETHOSTNAME), a1, a2);
 }
 
 /// Raw `setdomainname` syscall (number 171). Arguments pass through
@@ -724,7 +724,7 @@ i64 sys_sethostname(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setdomainname(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETDOMAINNAME, a1, a2);
+    return syscall2(i64(RAW_MISC.SETDOMAINNAME), a1, a2);
 }
 
 /// Raw `iopl` syscall (number 172). Arguments pass through
@@ -732,7 +732,7 @@ i64 sys_setdomainname(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_iopl(i64 a1) {
-    return syscall1((i64)RAW_MISC.IOPL, a1);
+    return syscall1(i64(RAW_MISC.IOPL), a1);
 }
 
 /// Raw `ioperm` syscall (number 173). Arguments pass through
@@ -740,7 +740,7 @@ i64 sys_iopl(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ioperm(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.IOPERM, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.IOPERM), a1, a2, a3);
 }
 
 /// Raw `create_module` syscall (number 174). Arguments pass through
@@ -748,7 +748,7 @@ i64 sys_ioperm(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_create_module(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.CREATE_MODULE, a1, a2);
+    return syscall2(i64(RAW_MISC.CREATE_MODULE), a1, a2);
 }
 
 /// Raw `init_module` syscall (number 175). Arguments pass through
@@ -756,7 +756,7 @@ i64 sys_create_module(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_init_module(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.INIT_MODULE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.INIT_MODULE), a1, a2, a3);
 }
 
 /// Raw `delete_module` syscall (number 176). Arguments pass through
@@ -764,7 +764,7 @@ i64 sys_init_module(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_delete_module(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.DELETE_MODULE, a1, a2);
+    return syscall2(i64(RAW_MISC.DELETE_MODULE), a1, a2);
 }
 
 /// Raw `get_kernel_syms` syscall (number 177). Arguments pass through
@@ -772,7 +772,7 @@ i64 sys_delete_module(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_get_kernel_syms(i64 a1) {
-    return syscall1((i64)RAW_MISC.GET_KERNEL_SYMS, a1);
+    return syscall1(i64(RAW_MISC.GET_KERNEL_SYMS), a1);
 }
 
 /// Raw `query_module` syscall (number 178). Arguments pass through
@@ -780,7 +780,7 @@ i64 sys_get_kernel_syms(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_query_module(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.QUERY_MODULE, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.QUERY_MODULE), a1, a2, a3, a4, a5);
 }
 
 /// Raw `quotactl` syscall (number 179). Arguments pass through
@@ -788,7 +788,7 @@ i64 sys_query_module(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_quotactl(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.QUOTACTL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.QUOTACTL), a1, a2, a3, a4);
 }
 
 /// Raw `nfsservctl` syscall (number 180). Arguments pass through
@@ -796,7 +796,7 @@ i64 sys_quotactl(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_nfsservctl(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.NFSSERVCTL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.NFSSERVCTL), a1, a2, a3);
 }
 
 /// Raw `getpmsg` syscall (number 181). Arguments pass through
@@ -804,7 +804,7 @@ i64 sys_nfsservctl(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getpmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.GETPMSG, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.GETPMSG), a1, a2, a3, a4, a5);
 }
 
 /// Raw `putpmsg` syscall (number 182). Arguments pass through
@@ -812,7 +812,7 @@ i64 sys_getpmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_putpmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.PUTPMSG, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.PUTPMSG), a1, a2, a3, a4, a5);
 }
 
 /// Raw `afs_syscall` syscall (number 183). Arguments pass through
@@ -820,7 +820,7 @@ i64 sys_putpmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_afs_syscall() {
-    return syscall0((i64)RAW_MISC.AFS_SYSCALL);
+    return syscall0(i64(RAW_MISC.AFS_SYSCALL));
 }
 
 /// Raw `tuxcall` syscall (number 184). Arguments pass through
@@ -828,7 +828,7 @@ i64 sys_afs_syscall() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_tuxcall() {
-    return syscall0((i64)RAW_MISC.TUXCALL);
+    return syscall0(i64(RAW_MISC.TUXCALL));
 }
 
 /// Raw `security` syscall (number 185). Arguments pass through
@@ -836,7 +836,7 @@ i64 sys_tuxcall() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_security() {
-    return syscall0((i64)RAW_MISC.SECURITY);
+    return syscall0(i64(RAW_MISC.SECURITY));
 }
 
 /// Raw `fsetxattr` syscall (number 190). Arguments pass through
@@ -844,7 +844,7 @@ i64 sys_security() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsetxattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FSETXATTR, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FSETXATTR), a1, a2, a3, a4, a5);
 }
 
 /// Raw `flistxattr` syscall (number 196). Arguments pass through
@@ -852,7 +852,7 @@ i64 sys_fsetxattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_flistxattr(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FLISTXATTR, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FLISTXATTR), a1, a2, a3);
 }
 
 /// Raw `fremovexattr` syscall (number 199). Arguments pass through
@@ -860,7 +860,7 @@ i64 sys_flistxattr(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fremovexattr(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.FREMOVEXATTR, a1, a2);
+    return syscall2(i64(RAW_MISC.FREMOVEXATTR), a1, a2);
 }
 
 /// Raw `time` syscall (number 201). Arguments pass through
@@ -868,7 +868,7 @@ i64 sys_fremovexattr(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_time(i64 a1) {
-    return syscall1((i64)RAW_MISC.TIME, a1);
+    return syscall1(i64(RAW_MISC.TIME), a1);
 }
 
 /// Raw `set_thread_area` syscall (number 205). Arguments pass through
@@ -876,7 +876,7 @@ i64 sys_time(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_set_thread_area(i64 a1) {
-    return syscall1((i64)RAW_MISC.SET_THREAD_AREA, a1);
+    return syscall1(i64(RAW_MISC.SET_THREAD_AREA), a1);
 }
 
 /// Raw `io_setup` syscall (number 206). Arguments pass through
@@ -884,7 +884,7 @@ i64 sys_set_thread_area(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_setup(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.IO_SETUP, a1, a2);
+    return syscall2(i64(RAW_MISC.IO_SETUP), a1, a2);
 }
 
 /// Raw `io_destroy` syscall (number 207). Arguments pass through
@@ -892,7 +892,7 @@ i64 sys_io_setup(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_destroy(i64 a1) {
-    return syscall1((i64)RAW_MISC.IO_DESTROY, a1);
+    return syscall1(i64(RAW_MISC.IO_DESTROY), a1);
 }
 
 /// Raw `io_getevents` syscall (number 208). Arguments pass through
@@ -900,7 +900,7 @@ i64 sys_io_destroy(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_getevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.IO_GETEVENTS, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.IO_GETEVENTS), a1, a2, a3, a4, a5);
 }
 
 /// Raw `io_submit` syscall (number 209). Arguments pass through
@@ -908,7 +908,7 @@ i64 sys_io_getevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_submit(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.IO_SUBMIT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.IO_SUBMIT), a1, a2, a3);
 }
 
 /// Raw `io_cancel` syscall (number 210). Arguments pass through
@@ -916,7 +916,7 @@ i64 sys_io_submit(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_cancel(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.IO_CANCEL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.IO_CANCEL), a1, a2, a3);
 }
 
 /// Raw `get_thread_area` syscall (number 211). Arguments pass through
@@ -924,7 +924,7 @@ i64 sys_io_cancel(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_get_thread_area(i64 a1) {
-    return syscall1((i64)RAW_MISC.GET_THREAD_AREA, a1);
+    return syscall1(i64(RAW_MISC.GET_THREAD_AREA), a1);
 }
 
 /// Raw `lookup_dcookie` syscall (number 212). Arguments pass through
@@ -932,7 +932,7 @@ i64 sys_get_thread_area(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lookup_dcookie(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.LOOKUP_DCOOKIE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.LOOKUP_DCOOKIE), a1, a2, a3);
 }
 
 /// Raw `epoll_ctl_old` syscall (number 214). Arguments pass through
@@ -940,7 +940,7 @@ i64 sys_lookup_dcookie(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_ctl_old(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.EPOLL_CTL_OLD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.EPOLL_CTL_OLD), a1, a2, a3, a4);
 }
 
 /// Raw `epoll_wait_old` syscall (number 215). Arguments pass through
@@ -948,7 +948,7 @@ i64 sys_epoll_ctl_old(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_wait_old(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.EPOLL_WAIT_OLD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.EPOLL_WAIT_OLD), a1, a2, a3, a4);
 }
 
 /// Raw `semtimedop` syscall (number 220). Arguments pass through
@@ -956,7 +956,7 @@ i64 sys_epoll_wait_old(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semtimedop(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SEMTIMEDOP, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SEMTIMEDOP), a1, a2, a3, a4);
 }
 
 /// Raw `fadvise64` syscall (number 221). Arguments pass through
@@ -964,7 +964,7 @@ i64 sys_semtimedop(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fadvise64(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FADVISE64, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FADVISE64), a1, a2, a3, a4);
 }
 
 /// Raw `clock_settime` syscall (number 227). Arguments pass through
@@ -972,7 +972,7 @@ i64 sys_fadvise64(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_settime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.CLOCK_SETTIME, a1, a2);
+    return syscall2(i64(RAW_MISC.CLOCK_SETTIME), a1, a2);
 }
 
 /// Raw `vserver` syscall (number 236). Arguments pass through
@@ -980,7 +980,7 @@ i64 sys_clock_settime(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_vserver() {
-    return syscall0((i64)RAW_MISC.VSERVER);
+    return syscall0(i64(RAW_MISC.VSERVER));
 }
 
 /// Raw `get_mempolicy` syscall (number 239). Arguments pass through
@@ -988,7 +988,7 @@ i64 sys_vserver() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_get_mempolicy(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.GET_MEMPOLICY, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.GET_MEMPOLICY), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mq_open` syscall (number 240). Arguments pass through
@@ -996,7 +996,7 @@ i64 sys_get_mempolicy(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_open(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.MQ_OPEN, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.MQ_OPEN), a1, a2, a3, a4);
 }
 
 /// Raw `mq_unlink` syscall (number 241). Arguments pass through
@@ -1004,7 +1004,7 @@ i64 sys_mq_open(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_unlink(i64 a1) {
-    return syscall1((i64)RAW_MISC.MQ_UNLINK, a1);
+    return syscall1(i64(RAW_MISC.MQ_UNLINK), a1);
 }
 
 /// Raw `mq_timedsend` syscall (number 242). Arguments pass through
@@ -1012,7 +1012,7 @@ i64 sys_mq_unlink(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_timedsend(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MQ_TIMEDSEND, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MQ_TIMEDSEND), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mq_timedreceive` syscall (number 243). Arguments pass through
@@ -1020,7 +1020,7 @@ i64 sys_mq_timedsend(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_timedreceive(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MQ_TIMEDRECEIVE, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MQ_TIMEDRECEIVE), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mq_notify` syscall (number 244). Arguments pass through
@@ -1028,7 +1028,7 @@ i64 sys_mq_timedreceive(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_notify(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.MQ_NOTIFY, a1, a2);
+    return syscall2(i64(RAW_MISC.MQ_NOTIFY), a1, a2);
 }
 
 /// Raw `mq_getsetattr` syscall (number 245). Arguments pass through
@@ -1036,7 +1036,7 @@ i64 sys_mq_notify(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_getsetattr(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MQ_GETSETATTR, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MQ_GETSETATTR), a1, a2, a3);
 }
 
 /// Raw `kexec_load` syscall (number 246). Arguments pass through
@@ -1044,7 +1044,7 @@ i64 sys_mq_getsetattr(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_kexec_load(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.KEXEC_LOAD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.KEXEC_LOAD), a1, a2, a3, a4);
 }
 
 /// Raw `add_key` syscall (number 248). Arguments pass through
@@ -1052,7 +1052,7 @@ i64 sys_kexec_load(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_add_key(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.ADD_KEY, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.ADD_KEY), a1, a2, a3, a4, a5);
 }
 
 /// Raw `request_key` syscall (number 249). Arguments pass through
@@ -1060,7 +1060,7 @@ i64 sys_add_key(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_request_key(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.REQUEST_KEY, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.REQUEST_KEY), a1, a2, a3, a4);
 }
 
 /// Raw `keyctl` syscall (number 250). Arguments pass through
@@ -1068,7 +1068,7 @@ i64 sys_request_key(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_keyctl(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.KEYCTL, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.KEYCTL), a1, a2, a3, a4, a5);
 }
 
 /// Raw `ioprio_set` syscall (number 251). Arguments pass through
@@ -1076,7 +1076,7 @@ i64 sys_keyctl(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ioprio_set(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.IOPRIO_SET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.IOPRIO_SET), a1, a2, a3);
 }
 
 /// Raw `ioprio_get` syscall (number 252). Arguments pass through
@@ -1084,7 +1084,7 @@ i64 sys_ioprio_set(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ioprio_get(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.IOPRIO_GET, a1, a2);
+    return syscall2(i64(RAW_MISC.IOPRIO_GET), a1, a2);
 }
 
 /// Raw `mknodat` syscall (number 259). Arguments pass through
@@ -1092,7 +1092,7 @@ i64 sys_ioprio_get(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mknodat(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.MKNODAT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.MKNODAT), a1, a2, a3, a4);
 }
 
 /// Raw `unshare` syscall (number 272). Arguments pass through
@@ -1100,7 +1100,7 @@ i64 sys_mknodat(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_unshare(i64 a1) {
-    return syscall1((i64)RAW_MISC.UNSHARE, a1);
+    return syscall1(i64(RAW_MISC.UNSHARE), a1);
 }
 
 /// Raw `splice` syscall (number 275). Arguments pass through
@@ -1108,7 +1108,7 @@ i64 sys_unshare(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_splice(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SPLICE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SPLICE), a1, a2, a3, a4);
 }
 
 /// Raw `fallocate` syscall (number 285). Arguments pass through
@@ -1116,7 +1116,7 @@ i64 sys_splice(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fallocate(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FALLOCATE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FALLOCATE), a1, a2, a3, a4);
 }
 
 /// Raw `dup3` syscall (number 292). Arguments pass through
@@ -1124,7 +1124,7 @@ i64 sys_fallocate(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_dup3(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.DUP3, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.DUP3), a1, a2, a3);
 }
 
 /// Raw `pipe2` syscall (number 293). Arguments pass through
@@ -1132,7 +1132,7 @@ i64 sys_dup3(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pipe2(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PIPE2, a1, a2);
+    return syscall2(i64(RAW_MISC.PIPE2), a1, a2);
 }
 
 /// Raw `preadv` syscall (number 295). Arguments pass through
@@ -1140,7 +1140,7 @@ i64 sys_pipe2(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_preadv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.PREADV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.PREADV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `pwritev` syscall (number 296). Arguments pass through
@@ -1148,7 +1148,7 @@ i64 sys_preadv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pwritev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.PWRITEV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.PWRITEV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `rt_tgsigqueueinfo` syscall (number 297). Arguments pass through
@@ -1156,7 +1156,7 @@ i64 sys_pwritev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_tgsigqueueinfo(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_TGSIGQUEUEINFO, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_TGSIGQUEUEINFO), a1, a2, a3, a4);
 }
 
 /// Raw `perf_event_open` syscall (number 298). Arguments pass through
@@ -1164,7 +1164,7 @@ i64 sys_rt_tgsigqueueinfo(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_perf_event_open(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.PERF_EVENT_OPEN, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.PERF_EVENT_OPEN), a1, a2, a3, a4, a5);
 }
 
 /// Raw `prlimit64` syscall (number 302). Arguments pass through
@@ -1172,7 +1172,7 @@ i64 sys_perf_event_open(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_prlimit64(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PRLIMIT64, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PRLIMIT64), a1, a2, a3, a4);
 }
 
 /// Raw `name_to_handle_at` syscall (number 303). Arguments pass through
@@ -1180,7 +1180,7 @@ i64 sys_prlimit64(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_name_to_handle_at(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.NAME_TO_HANDLE_AT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.NAME_TO_HANDLE_AT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `setns` syscall (number 308). Arguments pass through
@@ -1188,7 +1188,7 @@ i64 sys_name_to_handle_at(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setns(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETNS, a1, a2);
+    return syscall2(i64(RAW_MISC.SETNS), a1, a2);
 }
 
 /// Raw `process_vm_readv` syscall (number 310). Arguments pass through
@@ -1196,7 +1196,7 @@ i64 sys_setns(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_vm_readv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PROCESS_VM_READV, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PROCESS_VM_READV), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `process_vm_writev` syscall (number 311). Arguments pass through
@@ -1204,7 +1204,7 @@ i64 sys_process_vm_readv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_vm_writev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PROCESS_VM_WRITEV, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PROCESS_VM_WRITEV), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `kcmp` syscall (number 312). Arguments pass through
@@ -1212,7 +1212,7 @@ i64 sys_process_vm_writev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_kcmp(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.KCMP, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.KCMP), a1, a2, a3, a4, a5);
 }
 
 /// Raw `finit_module` syscall (number 313). Arguments pass through
@@ -1220,7 +1220,7 @@ i64 sys_kcmp(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_finit_module(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FINIT_MODULE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FINIT_MODULE), a1, a2, a3);
 }
 
 /// Raw `sched_setattr` syscall (number 314). Arguments pass through
@@ -1228,7 +1228,7 @@ i64 sys_finit_module(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_setattr(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SCHED_SETATTR, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SCHED_SETATTR), a1, a2, a3);
 }
 
 /// Raw `sched_getattr` syscall (number 315). Arguments pass through
@@ -1236,7 +1236,7 @@ i64 sys_sched_setattr(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SCHED_GETATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SCHED_GETATTR), a1, a2, a3, a4);
 }
 
 /// Raw `seccomp` syscall (number 317). Arguments pass through
@@ -1244,7 +1244,7 @@ i64 sys_sched_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_seccomp(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SECCOMP, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SECCOMP), a1, a2, a3);
 }
 
 /// Raw `getrandom` syscall (number 318). Arguments pass through
@@ -1253,7 +1253,7 @@ i64 sys_seccomp(i64 a1, i64 a2, i64 a3) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_getrandom` seam in std/sys/os_linux.ag.
 i64 raw_sys_getrandom(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.GETRANDOM, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.GETRANDOM), a1, a2, a3);
 }
 
 /// Raw `memfd_create` syscall (number 319). Arguments pass through
@@ -1261,7 +1261,7 @@ i64 raw_sys_getrandom(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_memfd_create(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.MEMFD_CREATE, a1, a2);
+    return syscall2(i64(RAW_MISC.MEMFD_CREATE), a1, a2);
 }
 
 /// Raw `kexec_file_load` syscall (number 320). Arguments pass through
@@ -1269,7 +1269,7 @@ i64 sys_memfd_create(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_kexec_file_load(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.KEXEC_FILE_LOAD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.KEXEC_FILE_LOAD), a1, a2, a3, a4);
 }
 
 /// Raw `bpf` syscall (number 321). Arguments pass through
@@ -1277,7 +1277,7 @@ i64 sys_kexec_file_load(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_bpf(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.BPF, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.BPF), a1, a2, a3);
 }
 
 /// Raw `userfaultfd` syscall (number 323). Arguments pass through
@@ -1285,7 +1285,7 @@ i64 sys_bpf(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_userfaultfd(i64 a1) {
-    return syscall1((i64)RAW_MISC.USERFAULTFD, a1);
+    return syscall1(i64(RAW_MISC.USERFAULTFD), a1);
 }
 
 /// Raw `membarrier` syscall (number 324). Arguments pass through
@@ -1293,7 +1293,7 @@ i64 sys_userfaultfd(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_membarrier(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MEMBARRIER, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MEMBARRIER), a1, a2, a3);
 }
 
 /// Raw `preadv2` syscall (number 327). Arguments pass through
@@ -1301,7 +1301,7 @@ i64 sys_membarrier(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_preadv2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PREADV2, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PREADV2), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `pwritev2` syscall (number 328). Arguments pass through
@@ -1309,7 +1309,7 @@ i64 sys_preadv2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pwritev2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PWRITEV2, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PWRITEV2), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `pkey_mprotect` syscall (number 329). Arguments pass through
@@ -1317,7 +1317,7 @@ i64 sys_pwritev2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pkey_mprotect(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PKEY_MPROTECT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PKEY_MPROTECT), a1, a2, a3, a4);
 }
 
 /// Raw `pkey_alloc` syscall (number 330). Arguments pass through
@@ -1325,7 +1325,7 @@ i64 sys_pkey_mprotect(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pkey_alloc(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PKEY_ALLOC, a1, a2);
+    return syscall2(i64(RAW_MISC.PKEY_ALLOC), a1, a2);
 }
 
 /// Raw `pkey_free` syscall (number 331). Arguments pass through
@@ -1333,7 +1333,7 @@ i64 sys_pkey_alloc(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pkey_free(i64 a1) {
-    return syscall1((i64)RAW_MISC.PKEY_FREE, a1);
+    return syscall1(i64(RAW_MISC.PKEY_FREE), a1);
 }
 
 /// Raw `io_pgetevents` syscall (number 333). Arguments pass through
@@ -1341,7 +1341,7 @@ i64 sys_pkey_free(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_pgetevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.IO_PGETEVENTS, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.IO_PGETEVENTS), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `uretprobe` syscall (number 335). Arguments pass through
@@ -1349,7 +1349,7 @@ i64 sys_io_pgetevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_uretprobe() {
-    return syscall0((i64)RAW_MISC.URETPROBE);
+    return syscall0(i64(RAW_MISC.URETPROBE));
 }
 
 /// Raw `uprobe` syscall (number 336). Arguments pass through
@@ -1357,7 +1357,7 @@ i64 sys_uretprobe() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_uprobe() {
-    return syscall0((i64)RAW_MISC.UPROBE);
+    return syscall0(i64(RAW_MISC.UPROBE));
 }
 
 /// Raw `pidfd_send_signal` syscall (number 424). Arguments pass through
@@ -1365,7 +1365,7 @@ i64 sys_uprobe() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pidfd_send_signal(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PIDFD_SEND_SIGNAL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PIDFD_SEND_SIGNAL), a1, a2, a3, a4);
 }
 
 /// Raw `move_mount` syscall (number 429). Arguments pass through
@@ -1373,7 +1373,7 @@ i64 sys_pidfd_send_signal(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_move_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MOVE_MOUNT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MOVE_MOUNT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `fsopen` syscall (number 430). Arguments pass through
@@ -1381,7 +1381,7 @@ i64 sys_move_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsopen(i64 a1) {
-    return syscall1((i64)RAW_MISC.FSOPEN, a1);
+    return syscall1(i64(RAW_MISC.FSOPEN), a1);
 }
 
 /// Raw `fsconfig` syscall (number 431). Arguments pass through
@@ -1389,7 +1389,7 @@ i64 sys_fsopen(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsconfig(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FSCONFIG, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FSCONFIG), a1, a2, a3, a4, a5);
 }
 
 /// Raw `fsmount` syscall (number 432). Arguments pass through
@@ -1397,7 +1397,7 @@ i64 sys_fsconfig(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsmount(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FSMOUNT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FSMOUNT), a1, a2, a3);
 }
 
 /// Raw `fspick` syscall (number 433). Arguments pass through
@@ -1405,7 +1405,7 @@ i64 sys_fsmount(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fspick(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FSPICK, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FSPICK), a1, a2, a3);
 }
 
 /// Raw `pidfd_open` syscall (number 434). Arguments pass through
@@ -1413,7 +1413,7 @@ i64 sys_fspick(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pidfd_open(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PIDFD_OPEN, a1, a2);
+    return syscall2(i64(RAW_MISC.PIDFD_OPEN), a1, a2);
 }
 
 /// Raw `close_range` syscall (number 436). Arguments pass through
@@ -1421,7 +1421,7 @@ i64 sys_pidfd_open(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_close_range(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.CLOSE_RANGE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.CLOSE_RANGE), a1, a2, a3);
 }
 
 /// Raw `pidfd_getfd` syscall (number 438). Arguments pass through
@@ -1429,7 +1429,7 @@ i64 sys_close_range(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pidfd_getfd(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.PIDFD_GETFD, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.PIDFD_GETFD), a1, a2, a3);
 }
 
 /// Raw `mount_setattr` syscall (number 442). Arguments pass through
@@ -1437,7 +1437,7 @@ i64 sys_pidfd_getfd(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mount_setattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MOUNT_SETATTR, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MOUNT_SETATTR), a1, a2, a3, a4, a5);
 }
 
 /// Raw `quotactl_fd` syscall (number 443). Arguments pass through
@@ -1445,7 +1445,7 @@ i64 sys_mount_setattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_quotactl_fd(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.QUOTACTL_FD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.QUOTACTL_FD), a1, a2, a3, a4);
 }
 
 /// Raw `landlock_create_ruleset` syscall (number 444). Arguments pass through
@@ -1453,7 +1453,7 @@ i64 sys_quotactl_fd(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_landlock_create_ruleset(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.LANDLOCK_CREATE_RULESET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.LANDLOCK_CREATE_RULESET), a1, a2, a3);
 }
 
 /// Raw `landlock_add_rule` syscall (number 445). Arguments pass through
@@ -1461,7 +1461,7 @@ i64 sys_landlock_create_ruleset(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_landlock_add_rule(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LANDLOCK_ADD_RULE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LANDLOCK_ADD_RULE), a1, a2, a3, a4);
 }
 
 /// Raw `landlock_restrict_self` syscall (number 446). Arguments pass through
@@ -1469,7 +1469,7 @@ i64 sys_landlock_add_rule(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_landlock_restrict_self(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.LANDLOCK_RESTRICT_SELF, a1, a2);
+    return syscall2(i64(RAW_MISC.LANDLOCK_RESTRICT_SELF), a1, a2);
 }
 
 /// Raw `memfd_secret` syscall (number 447). Arguments pass through
@@ -1477,7 +1477,7 @@ i64 sys_landlock_restrict_self(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_memfd_secret(i64 a1) {
-    return syscall1((i64)RAW_MISC.MEMFD_SECRET, a1);
+    return syscall1(i64(RAW_MISC.MEMFD_SECRET), a1);
 }
 
 /// Raw `futex_waitv` syscall (number 449). Arguments pass through
@@ -1485,7 +1485,7 @@ i64 sys_memfd_secret(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_waitv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FUTEX_WAITV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FUTEX_WAITV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `set_mempolicy_home_node` syscall (number 450). Arguments pass through
@@ -1493,7 +1493,7 @@ i64 sys_futex_waitv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_set_mempolicy_home_node(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SET_MEMPOLICY_HOME_NODE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SET_MEMPOLICY_HOME_NODE), a1, a2, a3);
 }
 
 /// Raw `cachestat` syscall (number 451). Arguments pass through
@@ -1501,7 +1501,7 @@ i64 sys_set_mempolicy_home_node(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_cachestat(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.CACHESTAT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.CACHESTAT), a1, a2, a3, a4);
 }
 
 /// Raw `fchmodat2` syscall (number 452). Arguments pass through
@@ -1509,7 +1509,7 @@ i64 sys_cachestat(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fchmodat2(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FCHMODAT2, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FCHMODAT2), a1, a2, a3, a4);
 }
 
 /// Raw `map_shadow_stack` syscall (number 453). Arguments pass through
@@ -1517,7 +1517,7 @@ i64 sys_fchmodat2(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_map_shadow_stack(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MAP_SHADOW_STACK, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MAP_SHADOW_STACK), a1, a2, a3);
 }
 
 /// Raw `futex_wake` syscall (number 454). Arguments pass through
@@ -1525,7 +1525,7 @@ i64 sys_map_shadow_stack(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_wake(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FUTEX_WAKE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FUTEX_WAKE), a1, a2, a3);
 }
 
 /// Raw `futex_wait` syscall (number 455). Arguments pass through
@@ -1533,7 +1533,7 @@ i64 sys_futex_wake(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_wait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FUTEX_WAIT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FUTEX_WAIT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `futex_requeue` syscall (number 456). Arguments pass through
@@ -1541,7 +1541,7 @@ i64 sys_futex_wait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_requeue(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.FUTEX_REQUEUE, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.FUTEX_REQUEUE), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `statmount` syscall (number 457). Arguments pass through
@@ -1549,7 +1549,7 @@ i64 sys_futex_requeue(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_statmount(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.STATMOUNT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.STATMOUNT), a1, a2, a3, a4);
 }
 
 /// Raw `listmount` syscall (number 458). Arguments pass through
@@ -1557,7 +1557,7 @@ i64 sys_statmount(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_listmount(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LISTMOUNT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LISTMOUNT), a1, a2, a3, a4);
 }
 
 /// Raw `lsm_get_self_attr` syscall (number 459). Arguments pass through
@@ -1565,7 +1565,7 @@ i64 sys_listmount(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lsm_get_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LSM_GET_SELF_ATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LSM_GET_SELF_ATTR), a1, a2, a3, a4);
 }
 
 /// Raw `lsm_set_self_attr` syscall (number 460). Arguments pass through
@@ -1573,7 +1573,7 @@ i64 sys_lsm_get_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lsm_set_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LSM_SET_SELF_ATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LSM_SET_SELF_ATTR), a1, a2, a3, a4);
 }
 
 /// Raw `lsm_list_modules` syscall (number 461). Arguments pass through
@@ -1581,7 +1581,7 @@ i64 sys_lsm_set_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lsm_list_modules(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.LSM_LIST_MODULES, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.LSM_LIST_MODULES), a1, a2, a3);
 }
 
 /// Raw `mseal` syscall (number 462). Arguments pass through
@@ -1589,7 +1589,7 @@ i64 sys_lsm_list_modules(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mseal(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MSEAL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MSEAL), a1, a2, a3);
 }
 
 /// Raw `setxattrat` syscall (number 463). Arguments pass through
@@ -1597,7 +1597,7 @@ i64 sys_mseal(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.SETXATTRAT, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.SETXATTRAT), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `getxattrat` syscall (number 464). Arguments pass through
@@ -1605,7 +1605,7 @@ i64 sys_setxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.GETXATTRAT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.GETXATTRAT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `listxattrat` syscall (number 465). Arguments pass through
@@ -1613,7 +1613,7 @@ i64 sys_getxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_listxattrat(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LISTXATTRAT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LISTXATTRAT), a1, a2, a3, a4);
 }
 
 /// Raw `removexattrat` syscall (number 466). Arguments pass through
@@ -1621,7 +1621,7 @@ i64 sys_listxattrat(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_removexattrat(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.REMOVEXATTRAT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.REMOVEXATTRAT), a1, a2, a3);
 }
 
 /// Raw `open_tree_attr` syscall (number 467). Arguments pass through
@@ -1629,7 +1629,7 @@ i64 sys_removexattrat(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_open_tree_attr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.OPEN_TREE_ATTR, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.OPEN_TREE_ATTR), a1, a2, a3, a4, a5);
 }
 
 /// Raw `file_getattr` syscall (number 468). Arguments pass through
@@ -1637,7 +1637,7 @@ i64 sys_open_tree_attr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_file_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FILE_GETATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FILE_GETATTR), a1, a2, a3, a4);
 }
 
 /// Raw `file_setattr` syscall (number 469). Arguments pass through
@@ -1645,7 +1645,7 @@ i64 sys_file_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_file_setattr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FILE_SETATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FILE_SETATTR), a1, a2, a3, a4);
 }
 
 /// Raw `listns` syscall (number 470). Arguments pass through
@@ -1654,7 +1654,7 @@ i64 sys_file_setattr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Does not set errno and does not retry on EINTR.
 /// The argument count is unknown, so all six registers are passed.
 i64 sys_listns(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.LISTNS, a1, a2, a3, a4, a5, a6);  // arg count guessed
+    return syscall6(i64(RAW_MISC.LISTNS), a1, a2, a3, a4, a5, a6);  // arg count guessed
 }
 
 /// Raw `rseq_slice_yield` syscall (number 471). Arguments pass through
@@ -1663,7 +1663,7 @@ i64 sys_listns(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Does not set errno and does not retry on EINTR.
 /// The argument count is unknown, so all six registers are passed.
 i64 sys_rseq_slice_yield(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.RSEQ_SLICE_YIELD, a1, a2, a3, a4, a5, a6);  // arg count guessed
+    return syscall6(i64(RAW_MISC.RSEQ_SLICE_YIELD), a1, a2, a3, a4, a5, a6);  // arg count guessed
 }
 }
 
@@ -1829,7 +1829,7 @@ enum RAW_MISC {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_setup(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.IO_SETUP, a1, a2);
+    return syscall2(i64(RAW_MISC.IO_SETUP), a1, a2);
 }
 
 /// Raw `io_destroy` syscall (number 1). Arguments pass through
@@ -1837,7 +1837,7 @@ i64 sys_io_setup(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_destroy(i64 a1) {
-    return syscall1((i64)RAW_MISC.IO_DESTROY, a1);
+    return syscall1(i64(RAW_MISC.IO_DESTROY), a1);
 }
 
 /// Raw `io_submit` syscall (number 2). Arguments pass through
@@ -1845,7 +1845,7 @@ i64 sys_io_destroy(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_submit(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.IO_SUBMIT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.IO_SUBMIT), a1, a2, a3);
 }
 
 /// Raw `io_cancel` syscall (number 3). Arguments pass through
@@ -1853,7 +1853,7 @@ i64 sys_io_submit(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_cancel(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.IO_CANCEL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.IO_CANCEL), a1, a2, a3);
 }
 
 /// Raw `io_getevents` syscall (number 4). Arguments pass through
@@ -1861,7 +1861,7 @@ i64 sys_io_cancel(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_getevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.IO_GETEVENTS, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.IO_GETEVENTS), a1, a2, a3, a4, a5);
 }
 
 /// Raw `fsetxattr` syscall (number 7). Arguments pass through
@@ -1869,7 +1869,7 @@ i64 sys_io_getevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsetxattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FSETXATTR, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FSETXATTR), a1, a2, a3, a4, a5);
 }
 
 /// Raw `flistxattr` syscall (number 13). Arguments pass through
@@ -1877,7 +1877,7 @@ i64 sys_fsetxattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_flistxattr(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FLISTXATTR, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FLISTXATTR), a1, a2, a3);
 }
 
 /// Raw `fremovexattr` syscall (number 16). Arguments pass through
@@ -1885,7 +1885,7 @@ i64 sys_flistxattr(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fremovexattr(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.FREMOVEXATTR, a1, a2);
+    return syscall2(i64(RAW_MISC.FREMOVEXATTR), a1, a2);
 }
 
 /// Raw `lookup_dcookie` syscall (number 18). Arguments pass through
@@ -1893,7 +1893,7 @@ i64 sys_fremovexattr(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lookup_dcookie(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.LOOKUP_DCOOKIE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.LOOKUP_DCOOKIE), a1, a2, a3);
 }
 
 /// Raw `dup` syscall (number 23). Arguments pass through
@@ -1901,7 +1901,7 @@ i64 sys_lookup_dcookie(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_dup(i64 a1) {
-    return syscall1((i64)RAW_MISC.DUP, a1);
+    return syscall1(i64(RAW_MISC.DUP), a1);
 }
 
 /// Raw `dup3` syscall (number 24). Arguments pass through
@@ -1909,7 +1909,7 @@ i64 sys_dup(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_dup3(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.DUP3, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.DUP3), a1, a2, a3);
 }
 
 /// Raw `ioprio_set` syscall (number 30). Arguments pass through
@@ -1917,7 +1917,7 @@ i64 sys_dup3(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ioprio_set(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.IOPRIO_SET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.IOPRIO_SET), a1, a2, a3);
 }
 
 /// Raw `ioprio_get` syscall (number 31). Arguments pass through
@@ -1925,7 +1925,7 @@ i64 sys_ioprio_set(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ioprio_get(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.IOPRIO_GET, a1, a2);
+    return syscall2(i64(RAW_MISC.IOPRIO_GET), a1, a2);
 }
 
 /// Raw `mknodat` syscall (number 33). Arguments pass through
@@ -1933,7 +1933,7 @@ i64 sys_ioprio_get(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mknodat(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.MKNODAT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.MKNODAT), a1, a2, a3, a4);
 }
 
 /// Raw `umount2` syscall (number 39). Arguments pass through
@@ -1941,7 +1941,7 @@ i64 sys_mknodat(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_umount2(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.UMOUNT2, a1, a2);
+    return syscall2(i64(RAW_MISC.UMOUNT2), a1, a2);
 }
 
 /// Raw `mount` syscall (number 40). Arguments pass through
@@ -1949,7 +1949,7 @@ i64 sys_umount2(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MOUNT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MOUNT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `pivot_root` syscall (number 41). Arguments pass through
@@ -1957,7 +1957,7 @@ i64 sys_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pivot_root(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PIVOT_ROOT, a1, a2);
+    return syscall2(i64(RAW_MISC.PIVOT_ROOT), a1, a2);
 }
 
 /// Raw `nfsservctl` syscall (number 42). Arguments pass through
@@ -1965,7 +1965,7 @@ i64 sys_pivot_root(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_nfsservctl(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.NFSSERVCTL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.NFSSERVCTL), a1, a2, a3);
 }
 
 /// Raw `fallocate` syscall (number 47). Arguments pass through
@@ -1973,7 +1973,7 @@ i64 sys_nfsservctl(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fallocate(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FALLOCATE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FALLOCATE), a1, a2, a3, a4);
 }
 
 /// Raw `chroot` syscall (number 51). Arguments pass through
@@ -1981,7 +1981,7 @@ i64 sys_fallocate(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_chroot(i64 a1) {
-    return syscall1((i64)RAW_MISC.CHROOT, a1);
+    return syscall1(i64(RAW_MISC.CHROOT), a1);
 }
 
 /// Raw `vhangup` syscall (number 58). Arguments pass through
@@ -1989,7 +1989,7 @@ i64 sys_chroot(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_vhangup() {
-    return syscall0((i64)RAW_MISC.VHANGUP);
+    return syscall0(i64(RAW_MISC.VHANGUP));
 }
 
 /// Raw `pipe2` syscall (number 59). Arguments pass through
@@ -1997,7 +1997,7 @@ i64 sys_vhangup() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pipe2(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PIPE2, a1, a2);
+    return syscall2(i64(RAW_MISC.PIPE2), a1, a2);
 }
 
 /// Raw `quotactl` syscall (number 60). Arguments pass through
@@ -2005,7 +2005,7 @@ i64 sys_pipe2(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_quotactl(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.QUOTACTL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.QUOTACTL), a1, a2, a3, a4);
 }
 
 /// Raw `preadv` syscall (number 69). Arguments pass through
@@ -2013,7 +2013,7 @@ i64 sys_quotactl(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_preadv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.PREADV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.PREADV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `pwritev` syscall (number 70). Arguments pass through
@@ -2021,7 +2021,7 @@ i64 sys_preadv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pwritev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.PWRITEV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.PWRITEV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `splice` syscall (number 76). Arguments pass through
@@ -2029,7 +2029,7 @@ i64 sys_pwritev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_splice(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SPLICE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SPLICE), a1, a2, a3, a4);
 }
 
 /// Raw `acct` syscall (number 89). Arguments pass through
@@ -2037,7 +2037,7 @@ i64 sys_splice(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_acct(i64 a1) {
-    return syscall1((i64)RAW_MISC.ACCT, a1);
+    return syscall1(i64(RAW_MISC.ACCT), a1);
 }
 
 /// Raw `capget` syscall (number 90). Arguments pass through
@@ -2045,7 +2045,7 @@ i64 sys_acct(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_capget(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.CAPGET, a1, a2);
+    return syscall2(i64(RAW_MISC.CAPGET), a1, a2);
 }
 
 /// Raw `capset` syscall (number 91). Arguments pass through
@@ -2053,7 +2053,7 @@ i64 sys_capget(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_capset(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.CAPSET, a1, a2);
+    return syscall2(i64(RAW_MISC.CAPSET), a1, a2);
 }
 
 /// Raw `personality` syscall (number 92). Arguments pass through
@@ -2061,7 +2061,7 @@ i64 sys_capset(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_personality(i64 a1) {
-    return syscall1((i64)RAW_MISC.PERSONALITY, a1);
+    return syscall1(i64(RAW_MISC.PERSONALITY), a1);
 }
 
 /// Raw `unshare` syscall (number 97). Arguments pass through
@@ -2069,7 +2069,7 @@ i64 sys_personality(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_unshare(i64 a1) {
-    return syscall1((i64)RAW_MISC.UNSHARE, a1);
+    return syscall1(i64(RAW_MISC.UNSHARE), a1);
 }
 
 /// Raw `kexec_load` syscall (number 104). Arguments pass through
@@ -2077,7 +2077,7 @@ i64 sys_unshare(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_kexec_load(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.KEXEC_LOAD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.KEXEC_LOAD), a1, a2, a3, a4);
 }
 
 /// Raw `init_module` syscall (number 105). Arguments pass through
@@ -2085,7 +2085,7 @@ i64 sys_kexec_load(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_init_module(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.INIT_MODULE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.INIT_MODULE), a1, a2, a3);
 }
 
 /// Raw `delete_module` syscall (number 106). Arguments pass through
@@ -2093,7 +2093,7 @@ i64 sys_init_module(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_delete_module(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.DELETE_MODULE, a1, a2);
+    return syscall2(i64(RAW_MISC.DELETE_MODULE), a1, a2);
 }
 
 /// Raw `clock_settime` syscall (number 112). Arguments pass through
@@ -2101,7 +2101,7 @@ i64 sys_delete_module(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_settime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.CLOCK_SETTIME, a1, a2);
+    return syscall2(i64(RAW_MISC.CLOCK_SETTIME), a1, a2);
 }
 
 /// Raw `syslog` syscall (number 116). Arguments pass through
@@ -2109,7 +2109,7 @@ i64 sys_clock_settime(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_syslog(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SYSLOG, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SYSLOG), a1, a2, a3);
 }
 
 /// Raw `ptrace` syscall (number 117). Arguments pass through
@@ -2117,7 +2117,7 @@ i64 sys_syslog(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ptrace(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PTRACE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PTRACE), a1, a2, a3, a4);
 }
 
 /// Raw `sched_get_priority_max` syscall (number 125). Arguments pass through
@@ -2125,7 +2125,7 @@ i64 sys_ptrace(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_get_priority_max(i64 a1) {
-    return syscall1((i64)RAW_MISC.SCHED_GET_PRIORITY_MAX, a1);
+    return syscall1(i64(RAW_MISC.SCHED_GET_PRIORITY_MAX), a1);
 }
 
 /// Raw `sched_get_priority_min` syscall (number 126). Arguments pass through
@@ -2133,7 +2133,7 @@ i64 sys_sched_get_priority_max(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_get_priority_min(i64 a1) {
-    return syscall1((i64)RAW_MISC.SCHED_GET_PRIORITY_MIN, a1);
+    return syscall1(i64(RAW_MISC.SCHED_GET_PRIORITY_MIN), a1);
 }
 
 /// Raw `sigaltstack` syscall (number 132). Arguments pass through
@@ -2141,7 +2141,7 @@ i64 sys_sched_get_priority_min(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sigaltstack(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SIGALTSTACK, a1, a2);
+    return syscall2(i64(RAW_MISC.SIGALTSTACK), a1, a2);
 }
 
 /// Raw `rt_sigsuspend` syscall (number 133). Arguments pass through
@@ -2149,7 +2149,7 @@ i64 sys_sigaltstack(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigsuspend(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.RT_SIGSUSPEND, a1, a2);
+    return syscall2(i64(RAW_MISC.RT_SIGSUSPEND), a1, a2);
 }
 
 /// Raw `rt_sigaction` syscall (number 134). Arguments pass through
@@ -2157,7 +2157,7 @@ i64 sys_rt_sigsuspend(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigaction(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_SIGACTION, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_SIGACTION), a1, a2, a3, a4);
 }
 
 /// Raw `rt_sigprocmask` syscall (number 135). Arguments pass through
@@ -2165,7 +2165,7 @@ i64 sys_rt_sigaction(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigprocmask(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_SIGPROCMASK, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_SIGPROCMASK), a1, a2, a3, a4);
 }
 
 /// Raw `rt_sigpending` syscall (number 136). Arguments pass through
@@ -2173,7 +2173,7 @@ i64 sys_rt_sigprocmask(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigpending(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.RT_SIGPENDING, a1, a2);
+    return syscall2(i64(RAW_MISC.RT_SIGPENDING), a1, a2);
 }
 
 /// Raw `rt_sigtimedwait` syscall (number 137). Arguments pass through
@@ -2181,7 +2181,7 @@ i64 sys_rt_sigpending(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigtimedwait(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_SIGTIMEDWAIT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_SIGTIMEDWAIT), a1, a2, a3, a4);
 }
 
 /// Raw `rt_sigqueueinfo` syscall (number 138). Arguments pass through
@@ -2189,7 +2189,7 @@ i64 sys_rt_sigtimedwait(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigqueueinfo(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.RT_SIGQUEUEINFO, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.RT_SIGQUEUEINFO), a1, a2, a3);
 }
 
 /// Raw `rt_sigreturn` syscall (number 139). Arguments pass through
@@ -2197,7 +2197,7 @@ i64 sys_rt_sigqueueinfo(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_sigreturn() {
-    return syscall0((i64)RAW_MISC.RT_SIGRETURN);
+    return syscall0(i64(RAW_MISC.RT_SIGRETURN));
 }
 
 /// Raw `setpriority` syscall (number 140). Arguments pass through
@@ -2205,7 +2205,7 @@ i64 sys_rt_sigreturn() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setpriority(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SETPRIORITY, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SETPRIORITY), a1, a2, a3);
 }
 
 /// Raw `getpriority` syscall (number 141). Arguments pass through
@@ -2213,7 +2213,7 @@ i64 sys_setpriority(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getpriority(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.GETPRIORITY, a1, a2);
+    return syscall2(i64(RAW_MISC.GETPRIORITY), a1, a2);
 }
 
 /// Raw `reboot` syscall (number 142). Arguments pass through
@@ -2221,7 +2221,7 @@ i64 sys_getpriority(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_reboot(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.REBOOT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.REBOOT), a1, a2, a3);
 }
 
 /// Raw `setregid` syscall (number 143). Arguments pass through
@@ -2229,7 +2229,7 @@ i64 sys_reboot(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setregid(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETREGID, a1, a2);
+    return syscall2(i64(RAW_MISC.SETREGID), a1, a2);
 }
 
 /// Raw `setreuid` syscall (number 145). Arguments pass through
@@ -2237,7 +2237,7 @@ i64 sys_setregid(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setreuid(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETREUID, a1, a2);
+    return syscall2(i64(RAW_MISC.SETREUID), a1, a2);
 }
 
 /// Raw `setfsuid` syscall (number 151). Arguments pass through
@@ -2245,7 +2245,7 @@ i64 sys_setreuid(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setfsuid(i64 a1) {
-    return syscall1((i64)RAW_MISC.SETFSUID, a1);
+    return syscall1(i64(RAW_MISC.SETFSUID), a1);
 }
 
 /// Raw `setfsgid` syscall (number 152). Arguments pass through
@@ -2253,7 +2253,7 @@ i64 sys_setfsuid(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setfsgid(i64 a1) {
-    return syscall1((i64)RAW_MISC.SETFSGID, a1);
+    return syscall1(i64(RAW_MISC.SETFSGID), a1);
 }
 
 /// Raw `times` syscall (number 153). Arguments pass through
@@ -2261,7 +2261,7 @@ i64 sys_setfsgid(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_times(i64 a1) {
-    return syscall1((i64)RAW_MISC.TIMES, a1);
+    return syscall1(i64(RAW_MISC.TIMES), a1);
 }
 
 /// Raw `getsid` syscall (number 156). Arguments pass through
@@ -2269,7 +2269,7 @@ i64 sys_times(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getsid() {
-    return syscall0((i64)RAW_MISC.GETSID);
+    return syscall0(i64(RAW_MISC.GETSID));
 }
 
 /// Raw `uname` syscall (number 160). Arguments pass through
@@ -2277,7 +2277,7 @@ i64 sys_getsid() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_uname(i64 a1) {
-    return syscall1((i64)RAW_MISC.UNAME, a1);
+    return syscall1(i64(RAW_MISC.UNAME), a1);
 }
 
 /// Raw `sethostname` syscall (number 161). Arguments pass through
@@ -2285,7 +2285,7 @@ i64 sys_uname(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sethostname(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETHOSTNAME, a1, a2);
+    return syscall2(i64(RAW_MISC.SETHOSTNAME), a1, a2);
 }
 
 /// Raw `setdomainname` syscall (number 162). Arguments pass through
@@ -2293,7 +2293,7 @@ i64 sys_sethostname(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setdomainname(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETDOMAINNAME, a1, a2);
+    return syscall2(i64(RAW_MISC.SETDOMAINNAME), a1, a2);
 }
 
 /// Raw `getrlimit` syscall (number 163). Arguments pass through
@@ -2301,7 +2301,7 @@ i64 sys_setdomainname(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getrlimit(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.GETRLIMIT, a1, a2);
+    return syscall2(i64(RAW_MISC.GETRLIMIT), a1, a2);
 }
 
 /// Raw `setrlimit` syscall (number 164). Arguments pass through
@@ -2309,7 +2309,7 @@ i64 sys_getrlimit(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setrlimit(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETRLIMIT, a1, a2);
+    return syscall2(i64(RAW_MISC.SETRLIMIT), a1, a2);
 }
 
 /// Raw `umask` syscall (number 166). Arguments pass through
@@ -2317,7 +2317,7 @@ i64 sys_setrlimit(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_umask(i64 a1) {
-    return syscall1((i64)RAW_MISC.UMASK, a1);
+    return syscall1(i64(RAW_MISC.UMASK), a1);
 }
 
 /// Raw `gettimeofday` syscall (number 169). Arguments pass through
@@ -2325,7 +2325,7 @@ i64 sys_umask(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_gettimeofday(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.GETTIMEOFDAY, a1, a2);
+    return syscall2(i64(RAW_MISC.GETTIMEOFDAY), a1, a2);
 }
 
 /// Raw `settimeofday` syscall (number 170). Arguments pass through
@@ -2333,7 +2333,7 @@ i64 sys_gettimeofday(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_settimeofday(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETTIMEOFDAY, a1, a2);
+    return syscall2(i64(RAW_MISC.SETTIMEOFDAY), a1, a2);
 }
 
 /// Raw `sysinfo` syscall (number 179). Arguments pass through
@@ -2341,7 +2341,7 @@ i64 sys_settimeofday(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sysinfo(i64 a1) {
-    return syscall1((i64)RAW_MISC.SYSINFO, a1);
+    return syscall1(i64(RAW_MISC.SYSINFO), a1);
 }
 
 /// Raw `mq_open` syscall (number 180). Arguments pass through
@@ -2349,7 +2349,7 @@ i64 sys_sysinfo(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_open(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.MQ_OPEN, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.MQ_OPEN), a1, a2, a3, a4);
 }
 
 /// Raw `mq_unlink` syscall (number 181). Arguments pass through
@@ -2357,7 +2357,7 @@ i64 sys_mq_open(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_unlink(i64 a1) {
-    return syscall1((i64)RAW_MISC.MQ_UNLINK, a1);
+    return syscall1(i64(RAW_MISC.MQ_UNLINK), a1);
 }
 
 /// Raw `mq_timedsend` syscall (number 182). Arguments pass through
@@ -2365,7 +2365,7 @@ i64 sys_mq_unlink(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_timedsend(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MQ_TIMEDSEND, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MQ_TIMEDSEND), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mq_timedreceive` syscall (number 183). Arguments pass through
@@ -2373,7 +2373,7 @@ i64 sys_mq_timedsend(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_timedreceive(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MQ_TIMEDRECEIVE, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MQ_TIMEDRECEIVE), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mq_notify` syscall (number 184). Arguments pass through
@@ -2381,7 +2381,7 @@ i64 sys_mq_timedreceive(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_notify(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.MQ_NOTIFY, a1, a2);
+    return syscall2(i64(RAW_MISC.MQ_NOTIFY), a1, a2);
 }
 
 /// Raw `mq_getsetattr` syscall (number 185). Arguments pass through
@@ -2389,7 +2389,7 @@ i64 sys_mq_notify(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mq_getsetattr(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MQ_GETSETATTR, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MQ_GETSETATTR), a1, a2, a3);
 }
 
 /// Raw `msgget` syscall (number 186). Arguments pass through
@@ -2397,7 +2397,7 @@ i64 sys_mq_getsetattr(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgget(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.MSGGET, a1, a2);
+    return syscall2(i64(RAW_MISC.MSGGET), a1, a2);
 }
 
 /// Raw `msgctl` syscall (number 187). Arguments pass through
@@ -2405,7 +2405,7 @@ i64 sys_msgget(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgctl(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MSGCTL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MSGCTL), a1, a2, a3);
 }
 
 /// Raw `msgrcv` syscall (number 188). Arguments pass through
@@ -2413,7 +2413,7 @@ i64 sys_msgctl(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgrcv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MSGRCV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MSGRCV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `msgsnd` syscall (number 189). Arguments pass through
@@ -2421,7 +2421,7 @@ i64 sys_msgrcv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msgsnd(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.MSGSND, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.MSGSND), a1, a2, a3, a4);
 }
 
 /// Raw `semget` syscall (number 190). Arguments pass through
@@ -2429,7 +2429,7 @@ i64 sys_msgsnd(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semget(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SEMGET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SEMGET), a1, a2, a3);
 }
 
 /// Raw `semctl` syscall (number 191). Arguments pass through
@@ -2437,7 +2437,7 @@ i64 sys_semget(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semctl(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SEMCTL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SEMCTL), a1, a2, a3, a4);
 }
 
 /// Raw `semtimedop` syscall (number 192). Arguments pass through
@@ -2445,7 +2445,7 @@ i64 sys_semctl(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semtimedop(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SEMTIMEDOP, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SEMTIMEDOP), a1, a2, a3, a4);
 }
 
 /// Raw `semop` syscall (number 193). Arguments pass through
@@ -2453,7 +2453,7 @@ i64 sys_semtimedop(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_semop(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SEMOP, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SEMOP), a1, a2, a3);
 }
 
 /// Raw `shmget` syscall (number 194). Arguments pass through
@@ -2461,7 +2461,7 @@ i64 sys_semop(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmget(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SHMGET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SHMGET), a1, a2, a3);
 }
 
 /// Raw `shmctl` syscall (number 195). Arguments pass through
@@ -2469,7 +2469,7 @@ i64 sys_shmget(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmctl(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SHMCTL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SHMCTL), a1, a2, a3);
 }
 
 /// Raw `shmat` syscall (number 196). Arguments pass through
@@ -2477,7 +2477,7 @@ i64 sys_shmctl(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmat(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SHMAT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SHMAT), a1, a2, a3);
 }
 
 /// Raw `shmdt` syscall (number 197). Arguments pass through
@@ -2485,7 +2485,7 @@ i64 sys_shmat(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shmdt(i64 a1) {
-    return syscall1((i64)RAW_MISC.SHMDT, a1);
+    return syscall1(i64(RAW_MISC.SHMDT), a1);
 }
 
 /// Raw `add_key` syscall (number 217). Arguments pass through
@@ -2493,7 +2493,7 @@ i64 sys_shmdt(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_add_key(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.ADD_KEY, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.ADD_KEY), a1, a2, a3, a4, a5);
 }
 
 /// Raw `request_key` syscall (number 218). Arguments pass through
@@ -2501,7 +2501,7 @@ i64 sys_add_key(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_request_key(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.REQUEST_KEY, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.REQUEST_KEY), a1, a2, a3, a4);
 }
 
 /// Raw `keyctl` syscall (number 219). Arguments pass through
@@ -2509,7 +2509,7 @@ i64 sys_request_key(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_keyctl(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.KEYCTL, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.KEYCTL), a1, a2, a3, a4, a5);
 }
 
 /// Raw `fadvise64` syscall (number 223). Arguments pass through
@@ -2517,7 +2517,7 @@ i64 sys_keyctl(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fadvise64(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FADVISE64, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FADVISE64), a1, a2, a3, a4);
 }
 
 /// Raw `swapon` syscall (number 224). Arguments pass through
@@ -2525,7 +2525,7 @@ i64 sys_fadvise64(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_swapon(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SWAPON, a1, a2);
+    return syscall2(i64(RAW_MISC.SWAPON), a1, a2);
 }
 
 /// Raw `swapoff` syscall (number 225). Arguments pass through
@@ -2533,7 +2533,7 @@ i64 sys_swapon(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_swapoff(i64 a1) {
-    return syscall1((i64)RAW_MISC.SWAPOFF, a1);
+    return syscall1(i64(RAW_MISC.SWAPOFF), a1);
 }
 
 /// Raw `msync` syscall (number 227). Arguments pass through
@@ -2541,7 +2541,7 @@ i64 sys_swapoff(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_msync(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MSYNC, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MSYNC), a1, a2, a3);
 }
 
 /// Raw `get_mempolicy` syscall (number 236). Arguments pass through
@@ -2549,7 +2549,7 @@ i64 sys_msync(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_get_mempolicy(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.GET_MEMPOLICY, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.GET_MEMPOLICY), a1, a2, a3, a4, a5);
 }
 
 /// Raw `rt_tgsigqueueinfo` syscall (number 240). Arguments pass through
@@ -2557,7 +2557,7 @@ i64 sys_get_mempolicy(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_rt_tgsigqueueinfo(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.RT_TGSIGQUEUEINFO, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.RT_TGSIGQUEUEINFO), a1, a2, a3, a4);
 }
 
 /// Raw `perf_event_open` syscall (number 241). Arguments pass through
@@ -2565,7 +2565,7 @@ i64 sys_rt_tgsigqueueinfo(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_perf_event_open(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.PERF_EVENT_OPEN, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.PERF_EVENT_OPEN), a1, a2, a3, a4, a5);
 }
 
 /// Raw `prlimit64` syscall (number 261). Arguments pass through
@@ -2573,7 +2573,7 @@ i64 sys_perf_event_open(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_prlimit64(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PRLIMIT64, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PRLIMIT64), a1, a2, a3, a4);
 }
 
 /// Raw `name_to_handle_at` syscall (number 264). Arguments pass through
@@ -2581,7 +2581,7 @@ i64 sys_prlimit64(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_name_to_handle_at(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.NAME_TO_HANDLE_AT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.NAME_TO_HANDLE_AT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `setns` syscall (number 268). Arguments pass through
@@ -2589,7 +2589,7 @@ i64 sys_name_to_handle_at(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setns(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.SETNS, a1, a2);
+    return syscall2(i64(RAW_MISC.SETNS), a1, a2);
 }
 
 /// Raw `process_vm_readv` syscall (number 270). Arguments pass through
@@ -2597,7 +2597,7 @@ i64 sys_setns(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_vm_readv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PROCESS_VM_READV, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PROCESS_VM_READV), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `process_vm_writev` syscall (number 271). Arguments pass through
@@ -2605,7 +2605,7 @@ i64 sys_process_vm_readv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_vm_writev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PROCESS_VM_WRITEV, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PROCESS_VM_WRITEV), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `kcmp` syscall (number 272). Arguments pass through
@@ -2613,7 +2613,7 @@ i64 sys_process_vm_writev(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_kcmp(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.KCMP, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.KCMP), a1, a2, a3, a4, a5);
 }
 
 /// Raw `finit_module` syscall (number 273). Arguments pass through
@@ -2621,7 +2621,7 @@ i64 sys_kcmp(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_finit_module(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FINIT_MODULE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FINIT_MODULE), a1, a2, a3);
 }
 
 /// Raw `sched_setattr` syscall (number 274). Arguments pass through
@@ -2629,7 +2629,7 @@ i64 sys_finit_module(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_setattr(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SCHED_SETATTR, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SCHED_SETATTR), a1, a2, a3);
 }
 
 /// Raw `sched_getattr` syscall (number 275). Arguments pass through
@@ -2637,7 +2637,7 @@ i64 sys_sched_setattr(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sched_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.SCHED_GETATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.SCHED_GETATTR), a1, a2, a3, a4);
 }
 
 /// Raw `seccomp` syscall (number 277). Arguments pass through
@@ -2645,7 +2645,7 @@ i64 sys_sched_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_seccomp(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SECCOMP, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SECCOMP), a1, a2, a3);
 }
 
 /// Raw `getrandom` syscall (number 278). Arguments pass through
@@ -2654,7 +2654,7 @@ i64 sys_seccomp(i64 a1, i64 a2, i64 a3) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_getrandom` seam in std/sys/os_linux.ag.
 i64 raw_sys_getrandom(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.GETRANDOM, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.GETRANDOM), a1, a2, a3);
 }
 
 /// Raw `memfd_create` syscall (number 279). Arguments pass through
@@ -2662,7 +2662,7 @@ i64 raw_sys_getrandom(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_memfd_create(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.MEMFD_CREATE, a1, a2);
+    return syscall2(i64(RAW_MISC.MEMFD_CREATE), a1, a2);
 }
 
 /// Raw `bpf` syscall (number 280). Arguments pass through
@@ -2670,7 +2670,7 @@ i64 sys_memfd_create(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_bpf(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.BPF, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.BPF), a1, a2, a3);
 }
 
 /// Raw `userfaultfd` syscall (number 282). Arguments pass through
@@ -2678,7 +2678,7 @@ i64 sys_bpf(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_userfaultfd(i64 a1) {
-    return syscall1((i64)RAW_MISC.USERFAULTFD, a1);
+    return syscall1(i64(RAW_MISC.USERFAULTFD), a1);
 }
 
 /// Raw `membarrier` syscall (number 283). Arguments pass through
@@ -2686,7 +2686,7 @@ i64 sys_userfaultfd(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_membarrier(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MEMBARRIER, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MEMBARRIER), a1, a2, a3);
 }
 
 /// Raw `preadv2` syscall (number 286). Arguments pass through
@@ -2694,7 +2694,7 @@ i64 sys_membarrier(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_preadv2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PREADV2, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PREADV2), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `pwritev2` syscall (number 287). Arguments pass through
@@ -2702,7 +2702,7 @@ i64 sys_preadv2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pwritev2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.PWRITEV2, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.PWRITEV2), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `pkey_mprotect` syscall (number 288). Arguments pass through
@@ -2710,7 +2710,7 @@ i64 sys_pwritev2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pkey_mprotect(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PKEY_MPROTECT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PKEY_MPROTECT), a1, a2, a3, a4);
 }
 
 /// Raw `pkey_alloc` syscall (number 289). Arguments pass through
@@ -2718,7 +2718,7 @@ i64 sys_pkey_mprotect(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pkey_alloc(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PKEY_ALLOC, a1, a2);
+    return syscall2(i64(RAW_MISC.PKEY_ALLOC), a1, a2);
 }
 
 /// Raw `pkey_free` syscall (number 290). Arguments pass through
@@ -2726,7 +2726,7 @@ i64 sys_pkey_alloc(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pkey_free(i64 a1) {
-    return syscall1((i64)RAW_MISC.PKEY_FREE, a1);
+    return syscall1(i64(RAW_MISC.PKEY_FREE), a1);
 }
 
 /// Raw `io_pgetevents` syscall (number 292). Arguments pass through
@@ -2734,7 +2734,7 @@ i64 sys_pkey_free(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_pgetevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.IO_PGETEVENTS, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.IO_PGETEVENTS), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `kexec_file_load` syscall (number 294). Arguments pass through
@@ -2742,7 +2742,7 @@ i64 sys_io_pgetevents(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_kexec_file_load(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.KEXEC_FILE_LOAD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.KEXEC_FILE_LOAD), a1, a2, a3, a4);
 }
 
 /// Raw `pidfd_send_signal` syscall (number 424). Arguments pass through
@@ -2750,7 +2750,7 @@ i64 sys_kexec_file_load(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pidfd_send_signal(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.PIDFD_SEND_SIGNAL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.PIDFD_SEND_SIGNAL), a1, a2, a3, a4);
 }
 
 /// Raw `move_mount` syscall (number 429). Arguments pass through
@@ -2758,7 +2758,7 @@ i64 sys_pidfd_send_signal(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_move_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MOVE_MOUNT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MOVE_MOUNT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `fsopen` syscall (number 430). Arguments pass through
@@ -2766,7 +2766,7 @@ i64 sys_move_mount(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsopen(i64 a1) {
-    return syscall1((i64)RAW_MISC.FSOPEN, a1);
+    return syscall1(i64(RAW_MISC.FSOPEN), a1);
 }
 
 /// Raw `fsconfig` syscall (number 431). Arguments pass through
@@ -2774,7 +2774,7 @@ i64 sys_fsopen(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsconfig(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FSCONFIG, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FSCONFIG), a1, a2, a3, a4, a5);
 }
 
 /// Raw `fsmount` syscall (number 432). Arguments pass through
@@ -2782,7 +2782,7 @@ i64 sys_fsconfig(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fsmount(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FSMOUNT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FSMOUNT), a1, a2, a3);
 }
 
 /// Raw `fspick` syscall (number 433). Arguments pass through
@@ -2790,7 +2790,7 @@ i64 sys_fsmount(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fspick(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FSPICK, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FSPICK), a1, a2, a3);
 }
 
 /// Raw `pidfd_open` syscall (number 434). Arguments pass through
@@ -2798,7 +2798,7 @@ i64 sys_fspick(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pidfd_open(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.PIDFD_OPEN, a1, a2);
+    return syscall2(i64(RAW_MISC.PIDFD_OPEN), a1, a2);
 }
 
 /// Raw `close_range` syscall (number 436). Arguments pass through
@@ -2806,7 +2806,7 @@ i64 sys_pidfd_open(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_close_range(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.CLOSE_RANGE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.CLOSE_RANGE), a1, a2, a3);
 }
 
 /// Raw `pidfd_getfd` syscall (number 438). Arguments pass through
@@ -2814,7 +2814,7 @@ i64 sys_close_range(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pidfd_getfd(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.PIDFD_GETFD, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.PIDFD_GETFD), a1, a2, a3);
 }
 
 /// Raw `mount_setattr` syscall (number 442). Arguments pass through
@@ -2822,7 +2822,7 @@ i64 sys_pidfd_getfd(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mount_setattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.MOUNT_SETATTR, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.MOUNT_SETATTR), a1, a2, a3, a4, a5);
 }
 
 /// Raw `quotactl_fd` syscall (number 443). Arguments pass through
@@ -2830,7 +2830,7 @@ i64 sys_mount_setattr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_quotactl_fd(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.QUOTACTL_FD, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.QUOTACTL_FD), a1, a2, a3, a4);
 }
 
 /// Raw `landlock_create_ruleset` syscall (number 444). Arguments pass through
@@ -2838,7 +2838,7 @@ i64 sys_quotactl_fd(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_landlock_create_ruleset(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.LANDLOCK_CREATE_RULESET, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.LANDLOCK_CREATE_RULESET), a1, a2, a3);
 }
 
 /// Raw `landlock_add_rule` syscall (number 445). Arguments pass through
@@ -2846,7 +2846,7 @@ i64 sys_landlock_create_ruleset(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_landlock_add_rule(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LANDLOCK_ADD_RULE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LANDLOCK_ADD_RULE), a1, a2, a3, a4);
 }
 
 /// Raw `landlock_restrict_self` syscall (number 446). Arguments pass through
@@ -2854,7 +2854,7 @@ i64 sys_landlock_add_rule(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_landlock_restrict_self(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MISC.LANDLOCK_RESTRICT_SELF, a1, a2);
+    return syscall2(i64(RAW_MISC.LANDLOCK_RESTRICT_SELF), a1, a2);
 }
 
 /// Raw `memfd_secret` syscall (number 447). Arguments pass through
@@ -2862,7 +2862,7 @@ i64 sys_landlock_restrict_self(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_memfd_secret(i64 a1) {
-    return syscall1((i64)RAW_MISC.MEMFD_SECRET, a1);
+    return syscall1(i64(RAW_MISC.MEMFD_SECRET), a1);
 }
 
 /// Raw `futex_waitv` syscall (number 449). Arguments pass through
@@ -2870,7 +2870,7 @@ i64 sys_memfd_secret(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_waitv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FUTEX_WAITV, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FUTEX_WAITV), a1, a2, a3, a4, a5);
 }
 
 /// Raw `set_mempolicy_home_node` syscall (number 450). Arguments pass through
@@ -2878,7 +2878,7 @@ i64 sys_futex_waitv(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_set_mempolicy_home_node(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.SET_MEMPOLICY_HOME_NODE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.SET_MEMPOLICY_HOME_NODE), a1, a2, a3);
 }
 
 /// Raw `cachestat` syscall (number 451). Arguments pass through
@@ -2886,7 +2886,7 @@ i64 sys_set_mempolicy_home_node(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_cachestat(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.CACHESTAT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.CACHESTAT), a1, a2, a3, a4);
 }
 
 /// Raw `fchmodat2` syscall (number 452). Arguments pass through
@@ -2894,7 +2894,7 @@ i64 sys_cachestat(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fchmodat2(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FCHMODAT2, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FCHMODAT2), a1, a2, a3, a4);
 }
 
 /// Raw `map_shadow_stack` syscall (number 453). Arguments pass through
@@ -2902,7 +2902,7 @@ i64 sys_fchmodat2(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_map_shadow_stack(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MAP_SHADOW_STACK, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MAP_SHADOW_STACK), a1, a2, a3);
 }
 
 /// Raw `futex_wake` syscall (number 454). Arguments pass through
@@ -2910,7 +2910,7 @@ i64 sys_map_shadow_stack(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_wake(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.FUTEX_WAKE, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.FUTEX_WAKE), a1, a2, a3);
 }
 
 /// Raw `futex_wait` syscall (number 455). Arguments pass through
@@ -2918,7 +2918,7 @@ i64 sys_futex_wake(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_wait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.FUTEX_WAIT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.FUTEX_WAIT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `futex_requeue` syscall (number 456). Arguments pass through
@@ -2926,7 +2926,7 @@ i64 sys_futex_wait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_futex_requeue(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.FUTEX_REQUEUE, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.FUTEX_REQUEUE), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `statmount` syscall (number 457). Arguments pass through
@@ -2934,7 +2934,7 @@ i64 sys_futex_requeue(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_statmount(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.STATMOUNT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.STATMOUNT), a1, a2, a3, a4);
 }
 
 /// Raw `listmount` syscall (number 458). Arguments pass through
@@ -2942,7 +2942,7 @@ i64 sys_statmount(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_listmount(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LISTMOUNT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LISTMOUNT), a1, a2, a3, a4);
 }
 
 /// Raw `lsm_get_self_attr` syscall (number 459). Arguments pass through
@@ -2950,7 +2950,7 @@ i64 sys_listmount(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lsm_get_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LSM_GET_SELF_ATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LSM_GET_SELF_ATTR), a1, a2, a3, a4);
 }
 
 /// Raw `lsm_set_self_attr` syscall (number 460). Arguments pass through
@@ -2958,7 +2958,7 @@ i64 sys_lsm_get_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lsm_set_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LSM_SET_SELF_ATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LSM_SET_SELF_ATTR), a1, a2, a3, a4);
 }
 
 /// Raw `lsm_list_modules` syscall (number 461). Arguments pass through
@@ -2966,7 +2966,7 @@ i64 sys_lsm_set_self_attr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_lsm_list_modules(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.LSM_LIST_MODULES, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.LSM_LIST_MODULES), a1, a2, a3);
 }
 
 /// Raw `mseal` syscall (number 462). Arguments pass through
@@ -2974,7 +2974,7 @@ i64 sys_lsm_list_modules(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mseal(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.MSEAL, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.MSEAL), a1, a2, a3);
 }
 
 /// Raw `setxattrat` syscall (number 463). Arguments pass through
@@ -2982,7 +2982,7 @@ i64 sys_mseal(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MISC.SETXATTRAT, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MISC.SETXATTRAT), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `getxattrat` syscall (number 464). Arguments pass through
@@ -2990,7 +2990,7 @@ i64 sys_setxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.GETXATTRAT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.GETXATTRAT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `listxattrat` syscall (number 465). Arguments pass through
@@ -2998,7 +2998,7 @@ i64 sys_getxattrat(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_listxattrat(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.LISTXATTRAT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.LISTXATTRAT), a1, a2, a3, a4);
 }
 
 /// Raw `removexattrat` syscall (number 466). Arguments pass through
@@ -3006,7 +3006,7 @@ i64 sys_listxattrat(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_removexattrat(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MISC.REMOVEXATTRAT, a1, a2, a3);
+    return syscall3(i64(RAW_MISC.REMOVEXATTRAT), a1, a2, a3);
 }
 
 /// Raw `open_tree_attr` syscall (number 467). Arguments pass through
@@ -3014,7 +3014,7 @@ i64 sys_removexattrat(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_open_tree_attr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MISC.OPEN_TREE_ATTR, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MISC.OPEN_TREE_ATTR), a1, a2, a3, a4, a5);
 }
 
 /// Raw `file_getattr` syscall (number 468). Arguments pass through
@@ -3022,7 +3022,7 @@ i64 sys_open_tree_attr(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_file_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FILE_GETATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FILE_GETATTR), a1, a2, a3, a4);
 }
 
 /// Raw `file_setattr` syscall (number 469). Arguments pass through
@@ -3030,6 +3030,6 @@ i64 sys_file_getattr(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_file_setattr(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MISC.FILE_SETATTR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MISC.FILE_SETATTR), a1, a2, a3, a4);
 }
 }

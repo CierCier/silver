@@ -23,5 +23,5 @@ i32 main() {
     sum += *right.p;
     sum += -only;
     sum += *only.p;
-    return (i32)sum;
+    return i32.low_bits(sum);
 }

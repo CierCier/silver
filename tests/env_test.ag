@@ -28,7 +28,7 @@ i32 main() {
         assert_true(cwd.equals("."), "current_dir is . on wasm");
     } else if (@cfg(os.windows)) {
         // Drive-absolute ("C:\...") or UNC ("\\server\...").
-        bool drive = cwd.len() >= 3 && cwd.data[1] == (u8)':' && cwd.data[2] == (u8)'\\';
+        bool drive = cwd.len() >= 3 && cwd.data[1] == u8(':') && cwd.data[2] == u8('\\');
         assert_true(drive || cwd.starts_with("\\\\"), "current_dir is absolute");
     } else {
         assert_true(cwd.starts_with("/"), "current_dir starts with /");
@@ -60,7 +60,7 @@ i32 main() {
     }
     // Long names (past any fixed conversion buffer) stay addressable.
     String long_name = String.from_str("__SILVER_LONG_");
-    for (i64 i = 0; i < 600; i = i + 1) { long_name.push((u8)'N'); }
+    for (i64 i = 0; i < 600; i = i + 1) { long_name.push(u8('N')); }
     set_var(long_name.to_str(), "first");
     set_var(long_name.to_str(), "second");
     Optional<String> long_val = var(long_name.to_str());

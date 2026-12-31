@@ -11,5 +11,5 @@ impl B<i64> for S { i64 b(&self) { return self.n + 1; } }
 
 i32 main() {
     S s = { .n = 1 };
-    return (i32)(s.a() + s.b() - 3);
+    return i32.low_bits(s.a() + s.b() - 3);
 }

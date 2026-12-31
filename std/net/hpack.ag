@@ -53,9 +53,9 @@ struct HpackDecoder {
 
 /// Copy `len` octets from `src` into a malloc'd, null-terminated buffer.
 u8* hpack_dup(u8* src, i64 len) {
-    u8* p = (u8*)malloc(len + 1);
+    u8* p = Ptr<u8>(malloc(len + 1));
     if (len > 0) { silver_rt_memcpy(p, src, len); }
-    p[len] = (u8)0;
+    p[len] = 0;
     return p;
 }
 
@@ -96,7 +96,7 @@ i64 hpack_huff_decode(u8* src, i64 src_len, u8* out, i64 out_cap) {
     i64 nbits = 0; // number of valid bits in acc
     while (true) {
         while (nbits < 30 && src_pos < src_len) {
-            acc = (acc << 8) | (i64)src[src_pos];
+            acc = (acc << 8) | i64(src[src_pos]);
             src_pos += 1;
             nbits += 8;
         }
@@ -105,10 +105,10 @@ i64 hpack_huff_decode(u8* src, i64 src_len, u8* out, i64 out_cap) {
         i64 found_len = 0;
         i64 i = 0;
         while (i <= 256) {
-            i64 L = (i64)hpack_huff_lens[i];
+            i64 L = i64(hpack_huff_lens[i]);
             if (L <= nbits) {
                 i64 top = acc >> (nbits - L);
-                if (top == (i64)hpack_huff_codes[i]) {
+                if (top == i64(hpack_huff_codes[i])) {
                     found = i;
                     found_len = L;
                     break;
@@ -123,7 +123,7 @@ i64 hpack_huff_decode(u8* src, i64 src_len, u8* out, i64 out_cap) {
             return -1;
         }
         if (out_pos >= out_cap) { return -1; }
-        out[out_pos] = (u8)found;
+        out[out_pos] = u8.low_bits(found);
         out_pos += 1;
         acc = acc & ((1 << (nbits - found_len)) - 1);
         nbits -= found_len;
@@ -138,13 +138,13 @@ i64 hpack_huff_decode(u8* src, i64 src_len, u8* out, i64 out_cap) {
 i64 hpack_int_decode(u8* data, i64* pos, i64 len, i64 prefix_bits) {
     if (*pos >= len) { return -1; }
     i64 max_prefix = (1 << prefix_bits) - 1;
-    i64 value = (i64)data[*pos] & max_prefix;
+    i64 value = i64(data[*pos]) & max_prefix;
     *pos += 1;
     if (value < max_prefix) { return value; }
     i64 shift = 0;
     while (true) {
         if (*pos >= len) { return -1; }
-        i64 b = (i64)data[*pos];
+        i64 b = i64(data[*pos]);
         *pos += 1;
         value += (b & 0x7F) << shift;
         if ((b & 0x80) == 0) { break; }
@@ -163,13 +163,13 @@ i64 hpack_huff_encode(u8* src, i64 len, u8* out, i64 out_cap) {
     i64 out_pos = 0;
     i64 i = 0;
     while (i < len) {
-        i64 sym = (i64)src[i];
-        acc = (acc << (i64)hpack_huff_lens[sym]) | (i64)hpack_huff_codes[sym];
-        nbits += (i64)hpack_huff_lens[sym];
+        i64 sym = i64(src[i]);
+        acc = (acc << i64(hpack_huff_lens[sym])) | i64(hpack_huff_codes[sym]);
+        nbits += i64(hpack_huff_lens[sym]);
         while (nbits >= 8) {
             if (out_pos >= out_cap) { return -1; }
             nbits -= 8;
-            out[out_pos] = (u8)((acc >> nbits) & 0xFF);
+            out[out_pos] = u8.low_bits((acc >> nbits) & 0xFF);
             out_pos += 1;
             acc = acc & ((1 << nbits) - 1);
         }
@@ -177,7 +177,7 @@ i64 hpack_huff_encode(u8* src, i64 len, u8* out, i64 out_cap) {
     }
     if (nbits > 0) {
         if (out_pos >= out_cap) { return -1; }
-        out[out_pos] = (u8)((acc << (8 - nbits)) | ((1 << (8 - nbits)) - 1));
+        out[out_pos] = u8.low_bits((acc << (8 - nbits)) | ((1 << (8 - nbits)) - 1));
         out_pos += 1;
     }
     return out_pos;
@@ -188,21 +188,21 @@ i64 hpack_int_encode(u8* out, i64 pos, i64 cap, i64 value, i64 prefix_bits, u8 p
     i64 max_prefix = (1 << prefix_bits) - 1;
     if (value < max_prefix) {
         if (pos + 1 > cap) { return -1; }
-        out[pos] = prefix | (u8)value;
+        out[pos] = prefix | u8.low_bits(value);
         return pos + 1;
     }
     if (pos + 1 > cap) { return -1; }
-    out[pos] = prefix | (u8)max_prefix;
+    out[pos] = prefix | u8.low_bits(max_prefix);
     pos += 1;
     value -= max_prefix;
     while (value >= 128) {
         if (pos + 1 > cap) { return -1; }
-        out[pos] = (u8)((value & 0x7F) | 0x80);
+        out[pos] = u8.low_bits((value & 0x7F) | 0x80);
         pos += 1;
         value = value >> 7;
     }
     if (pos + 1 > cap) { return -1; }
-    out[pos] = (u8)value;
+    out[pos] = u8.low_bits(value);
     return pos + 1;
 }
 
@@ -215,30 +215,30 @@ i64 hpack_string_decode(u8* data, i64* pos, i64 len, u8** out_ptr, i64* out_len)
     u8 first = data[*pos];
     *pos += 1;
     bool huffman = (first & 0x80) != 0;
-    i64 slen = (i64)(first & 0x7F);
+    i64 slen = i64(first & 0x7F);
     if (slen == 0x7F) {
         i64 shift = 0;
         while (true) {
             if (*pos >= len) { return -1; }
             u8 b = data[*pos];
             *pos += 1;
-            slen += ((i64)(b & 0x7F)) << shift;
+            slen += (i64(b & 0x7F)) << shift;
             if ((b & 0x80) == 0) { break; }
             shift += 7;
         }
     }
     if (slen < 0 || *pos + slen > len) { return -1; }
     if (huffman) {
-        u8* buf = (u8*)malloc(slen * 2 + 1);
+        u8* buf = Ptr<u8>(malloc(slen * 2 + 1));
         i64 dlen = hpack_huff_decode(&data[*pos], slen, buf, slen * 2);
         if (dlen < 0) { free(buf); return -1; }
-        buf[dlen] = (u8)0;
+        buf[dlen] = 0;
         *out_ptr = buf;
         *out_len = dlen;
     } else {
-        u8* buf = (u8*)malloc(slen + 1);
+        u8* buf = Ptr<u8>(malloc(slen + 1));
         if (slen > 0) { silver_rt_memcpy(buf, &data[*pos], slen); }
-        buf[slen] = (u8)0;
+        buf[slen] = 0;
         *out_ptr = buf;
         *out_len = slen;
     }
@@ -248,7 +248,7 @@ i64 hpack_string_decode(u8* data, i64* pos, i64 len, u8** out_ptr, i64* out_len)
 
 /// Encode a raw (non-Huffman) string literal. Returns new position, or -1.
 i64 hpack_string_encode(u8* out, i64 pos, i64 cap, u8* s, i64 slen) {
-    i64 p = hpack_int_encode(out, pos, cap, slen, 7, (u8)0);
+    i64 p = hpack_int_encode(out, pos, cap, slen, 7, u8(0));
     if (p < 0) { return -1; }
     if (p + slen > cap) { return -1; }
     if (slen > 0) { silver_rt_memcpy(&out[p], s, slen); }
@@ -317,9 +317,9 @@ bool hpack_resolve(HpackDecoder* d, i64 idx, HpackField* out) {
         str value = hpack_static_values[idx];
         i64 nl = strlen(name);
         i64 vl = strlen(value);
-        out.name = hpack_dup((u8*)name, nl);
+        out.name = hpack_dup(Ptr<u8>(name), nl);
         out.name_len = nl;
-        out.value = hpack_dup((u8*)value, vl);
+        out.value = hpack_dup(Ptr<u8>(value), vl);
         out.value_len = vl;
         return true;
     }
@@ -342,7 +342,7 @@ bool hpack_resolve_name(HpackDecoder* d, i64 idx, HpackField* out) {
     if (idx >= 1 && idx <= HPACK_STATIC_COUNT) {
         str name = hpack_static_names[idx];
         i64 nl = strlen(name);
-        out.name = hpack_dup((u8*)name, nl);
+        out.name = hpack_dup(Ptr<u8>(name), nl);
         out.name_len = nl;
         return true;
     }
@@ -385,7 +385,7 @@ i64 hpack_decode(HpackDecoder* d, u8* data, i64 len, HpackField* out, i64 out_ca
     bool failed = false;
     while (pos < len && !failed) {
         if (count >= out_cap) { failed = true; break; }
-        i64 b = (i64)data[pos];
+        i64 b = i64(data[pos]);
         if ((b & 0x80) != 0) {
             // Indexed header field: 1xxxxxxx (7-bit prefix).
             i64 idx = hpack_int_decode(data, &pos, len, 7);
@@ -436,7 +436,7 @@ i64 hpack_encode(HpackField* fields, i64 n, u8* out, i64 cap) {
     i64 i = 0;
     while (i < n) {
         if (pos + 1 > cap) { return -1; }
-        out[pos] = (u8)0x00; // literal without indexing, index 0 (literal name)
+        out[pos] = 0x00; // literal without indexing, index 0 (literal name)
         pos += 1;
         i64 p = hpack_string_encode(out, pos, cap, fields[i].name, fields[i].name_len);
         if (p < 0) { return -1; }
@@ -456,7 +456,7 @@ i64 hpack_string_encode_huff(u8* out, i64 pos, i64 cap, u8* s, i64 slen) {
     if (slen > 1024) { return -1; }
     i64 hlen = hpack_huff_encode(s, slen, &scratch[0], 1024);
     if (hlen < 0) { return -1; }
-    i64 p = hpack_int_encode(out, pos, cap, hlen, 7, (u8)0x80);
+    i64 p = hpack_int_encode(out, pos, cap, hlen, 7, u8(0x80));
     if (p < 0) { return -1; }
     if (p + hlen > cap) { return -1; }
     silver_rt_memcpy(&out[p], &scratch[0], hlen);
@@ -470,7 +470,7 @@ i64 hpack_encode_huff(HpackField* fields, i64 n, u8* out, i64 cap) {
     i64 i = 0;
     while (i < n) {
         if (pos + 1 > cap) { return -1; }
-        out[pos] = (u8)0x00; // literal without indexing, index 0 (literal name)
+        out[pos] = 0x00; // literal without indexing, index 0 (literal name)
         pos += 1;
         i64 p = hpack_string_encode_huff(out, pos, cap, fields[i].name, fields[i].name_len);
         if (p < 0) { return -1; }

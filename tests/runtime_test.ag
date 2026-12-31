@@ -6,7 +6,7 @@ import std.fmt;
 import std.test;
 
 i32 dispatch_probe(i32 value) { return value + 100; }
-i32 dispatch_probe(i64 value) { return (i32)value + 200; }
+i32 dispatch_probe(i64 value) { return i32.low_bits(value) + 200; }
 
 struct DispatchPrimary { i32 value; }
 struct DispatchSecondary { i32 value; }
@@ -17,11 +17,11 @@ i32 match_dispatch_probe(MatchOther value) { return value.value + 400; }
 
 impl DispatchPrimary {
     i32 dispatch_probe(&self, i32 value) { return self.value + value + 10; }
-    i32 dispatch_probe(&self, i64 value) { return self.value + (i32)value + 20; }
+    i32 dispatch_probe(&self, i64 value) { return self.value + i32.low_bits(value) + 20; }
 }
 
 impl DispatchSecondary {
-    i32 dispatch_probe(&self, i64 value) { return self.value + (i32)value + 30; }
+    i32 dispatch_probe(&self, i64 value) { return self.value + i32.low_bits(value) + 30; }
 }
 
 struct LifetimeDispatchHolder { i64 value; }
@@ -75,7 +75,7 @@ i32 main() {
 
     // 2^64 + 1 has the same low 64 bits as 1.
     assert_eq_i32(match_wide_literal(1), 1, "a 128-bit match finds a small literal");
-    assert_eq_i32(match_wide_literal(((i128)1 << 64) + 1), 2, "a match pattern compares all 128 bits");
+    assert_eq_i32(match_wide_literal((i128(1) << 64) + 1), 2, "a match pattern compares all 128 bits");
 
     assert_eq_i32(1, borrow_forwarding_assignment(),
         "forwarded reference assignment terminates and preserves the owner");
@@ -117,10 +117,10 @@ i32 main() {
     if (!@cfg(os.wasi)) {
         i32 values[4] = { 9, -3, 7, 1 };
         i32(&i32, &i32) compare = compare_reference_values;
-        qsort((void*)&values[0], 4, @size(i32), compare);
+        qsort(Ptr<void>(&values[0]), 4, @size(i32), compare);
         u8* end = null;
         f64 parsed = strtod("123x", &mut end);
-        assert_true(parsed == 123.0 && end[0] == (u8)'x',
+        assert_true(parsed == 123.0 && end[0] == u8('x'),
             "scalar C result does not retain an output-slot borrow");
         end = null;
         assert_eq_i32(-3, values[0], "C reference callback sorts first value");
@@ -137,15 +137,15 @@ i32 main() {
         // Observe C default promotions through sprintf's va_list consumer.
         u8 formatted[64];
         i32 formatted_len = sprintf(&formatted[0], "%d %d %d %d %d %d %.1f %s",
-            true, false, (u8)200, (u16)40000, (i8)-17, (i16)-1234,
-            (f32)2.5, "ok");
+            true, false, u8(200), u16(40000), i8(-17), i16(-1234),
+            f32(2.5), "ok");
         assert_eq_i32(30, formatted_len, "C variadic output length");
-        assert_eq_str("1 0 200 40000 -17 -1234 2.5 ok", (str)&formatted[0],
+        assert_eq_str("1 0 200 40000 -17 -1234 2.5 ok", str(&formatted[0]),
             "C variadic bool, integer, float, and pointer promotions");
         u8 expected[64];
-        sprintf(&expected[0], "%p %d", (void*)&values[0], (i32)42);
-        sprintf(&formatted[0], "%p %d", &values[0], (i32)42);
-        assert_eq_str((str)&expected[0], (str)&formatted[0],
+        sprintf(&expected[0], "%p %d", Ptr<void>(&values[0]), i32(42));
+        sprintf(&formatted[0], "%p %d", &values[0], i32(42));
+        assert_eq_str(str(&expected[0]), str(&formatted[0]),
             "C variadic references occupy one pointer slot");
     }
 

@@ -72,27 +72,27 @@ struct Termios {
 if (@cfg(os.linux)) {
 /// Reads the termios settings of terminal `fd` into `*out`.
 Result<i64, Error> try_tcgetattr(i32 fd, Termios* out) {
-    i64 r = sys_ioctl((i64)fd, TCGETS, (i64)out);
+    i64 r = sys_ioctl(i64(fd), TCGETS, i64(out));
     if (r != 0) {
         return Err(-r, "tcgetattr failed");
     }
-    return Ok((i64)0);
+    return Ok(0);
 }
 
 /// Applies `*t` to terminal `fd`. `action` is `TCSETS`, `TCSETSW`, or `TCSETSF`.
 Result<i64, Error> try_tcsetattr(i32 fd, i64 action, Termios* t) {
-    i64 r = sys_ioctl((i64)fd, action, (i64)t);
+    i64 r = sys_ioctl(i64(fd), action, i64(t));
     if (r != 0) {
         return Err(-r, "tcsetattr failed");
     }
-    return Ok((i64)0);
+    return Ok(0);
 }
 }
 
 /// True when `fd` is a terminal. Portable over the sys_is_tty seam
 /// (TCGETS probe on Linux, GetConsoleMode on Windows).
 bool term_is_tty(i32 fd) {
-    return sys_is_tty((i64)fd) != 0;
+    return sys_is_tty(i64(fd)) != 0;
 }
 
 /// Apply cfmakeraw-equivalent bits to a termios value in place.
@@ -101,8 +101,8 @@ void termios_make_raw(Termios* t) {
     t.c_oflag = t.c_oflag & ~OPOST;
     t.c_cflag = t.c_cflag | CS8;
     t.c_lflag = t.c_lflag & ~(ECHO | ICANON | IEXTEN | ISIG);
-    t.c_cc[VMIN] = (u8)1;
-    t.c_cc[VTIME] = (u8)0;
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
 }
 
 if (@cfg(os.linux)) {
@@ -119,13 +119,13 @@ impl RawMode {
     /// Fails (without touching the fd) when `fd` is not a tty.
     Result<RawMode, Error> enable(i32 fd) {
         Termios cur;
-        i64 r = sys_ioctl((i64)fd, TCGETS, (i64)&cur);
+        i64 r = sys_ioctl(i64(fd), TCGETS, i64(&cur));
         if (r != 0) {
             return Err(-r, "tcgetattr failed");
         }
         Termios saved = cur;
         termios_make_raw(&cur);
-        r = sys_ioctl((i64)fd, TCSETSF, (i64)&cur);
+        r = sys_ioctl(i64(fd), TCSETSF, i64(&cur));
         if (r != 0) {
             return Err(-r, "tcsetattr failed");
         }
@@ -139,7 +139,7 @@ impl RawMode {
     /// Restore the saved termios early; also runs from drop.
     void restore(*self) {
         if (self.active) {
-            sys_ioctl((i64)self.fd, TCSETSW, (i64)&self.saved);
+            sys_ioctl(i64(self.fd), TCSETSW, i64(&self.saved));
             self.active = false;
         }
     }
@@ -169,7 +169,7 @@ impl Drop for RawMode {
             RawMode g;
             g.fd = fd;
             g.active = false;
-            i64 r = sys_raw_enable((i64)fd, (u8*)&g.saved, 60);
+            i64 r = sys_raw_enable(i64(fd), Ptr<u8>(&g.saved), 60);
             if (r != 0) {
                 return Err(-r, "raw mode failed");
             }
@@ -180,7 +180,7 @@ impl Drop for RawMode {
         /// Restore the saved console mode early; also runs from drop.
         void restore(*self) {
             if (self.active) {
-                sys_raw_restore((i64)self.fd, (u8*)&self.saved);
+                sys_raw_restore(i64(self.fd), Ptr<u8>(&self.saved));
                 self.active = false;
             }
         }

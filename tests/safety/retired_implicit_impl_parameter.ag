@@ -26,5 +26,5 @@ impl Box<Item> {
 i32 main() {
     Item it = { .v = 32 };
     Box<Item> b = { .value = it };
-    return (i32)(b.raw() + b.item() - 42);
+    return i32.low_bits(b.raw() + b.item() - 42);
 }

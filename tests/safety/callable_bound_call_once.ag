@@ -14,5 +14,5 @@ i32 main() {
     let once = (i64 x) => { String n = move name; return n.len() + x; };
     i64 total = v.iter().map(once).sum();
     v.drop();
-    return (i32)total;
+    return i32.low_bits(total);
 }

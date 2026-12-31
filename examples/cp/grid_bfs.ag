@@ -16,17 +16,17 @@ struct Point {
 /// passable, and not yet visited.
 bool try_move(Vec<i64>* grid, Vec<i64>* dist, Queue<Point>* q,
               i64 x, i64 y, i64 rows, i64 cols, i64 d) {
-    if (x < (i64)0 || x >= rows || y < (i64)0 || y >= cols) {
+    if (x < 0 || x >= rows || y < 0 || y >= cols) {
         return false;
     }
     i64 idx = x * cols + y;
-    if (grid.data[idx] == (i64)1) {
+    if (grid.data[idx] == 1) {
         return false;
     }
-    if (dist.data[idx] != (i64)-1) {
+    if (dist.data[idx] != -1) {
         return false;
     }
-    dist.set(idx, d + (i64)1);
+    dist.set(idx, d + 1);
     Point p;
     p.x = x;
     p.y = y;
@@ -49,7 +49,7 @@ i32 main() {
     Vec<i64> dist = Vec<i64>.new();
     i = 0;
     while (i < rows * cols) {
-        dist.push((i64)-1);
+        dist.push(i64(-1));
         i = i + 1;
     }
 
@@ -60,18 +60,18 @@ i32 main() {
     dist.set(0, 0);
     q.push(move start);
 
-    i64 answer = (i64)-1;
+    i64 answer = -1;
     while (!q.is_empty()) {
         Point cur = q.pop();
         i64 d = dist.get(cur.x * cols + cur.y);
-        if (cur.x == rows - (i64)1 && cur.y == cols - (i64)1) {
+        if (cur.x == rows - 1 && cur.y == cols - 1) {
             answer = d;
             break;
         }
-        try_move(&grid, &dist, &q, cur.x + (i64)1, cur.y, rows, cols, d);
-        try_move(&grid, &dist, &q, cur.x - (i64)1, cur.y, rows, cols, d);
-        try_move(&grid, &dist, &q, cur.x, cur.y + (i64)1, rows, cols, d);
-        try_move(&grid, &dist, &q, cur.x, cur.y - (i64)1, rows, cols, d);
+        try_move(&grid, &dist, &q, cur.x + 1, cur.y, rows, cols, d);
+        try_move(&grid, &dist, &q, cur.x - 1, cur.y, rows, cols, d);
+        try_move(&grid, &dist, &q, cur.x, cur.y + 1, rows, cols, d);
+        try_move(&grid, &dist, &q, cur.x, cur.y - 1, rows, cols, d);
     }
 
     @println("{}", answer);

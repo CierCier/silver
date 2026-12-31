@@ -41,13 +41,13 @@ const i64 DNS_MAX_NS = 8;
 // ---------------------------------------------------------------------------
 /// Writes `val` big-endian at `buf[pos..pos+2]`. No bounds check.
 void dns_put_u16(u8* buf, i64 pos, u16 val) {
-    buf[pos]     = (u8)((val >> (u16)8) & (u16)0xFF);
-    buf[pos + 1] = (u8)(val & (u16)0xFF);
+    buf[pos]     = u8.low_bits((val >> 8) & 0xFF);
+    buf[pos + 1] = u8.low_bits(val & 0xFF);
 }
 
 /// Reads a big-endian u16 at `buf[pos..pos+2]`. No bounds check.
 u16 dns_get_u16(u8* buf, i64 pos) {
-    return (u16)(((u16)buf[pos] << (u16)8) | (u16)buf[pos + 1]);
+    return (u16(buf[pos]) << 8) | u16(buf[pos + 1]);
 }
 /// The fixed 12-byte DNS message header, in host byte order.
 struct DnsHeader {
@@ -97,29 +97,29 @@ void dns_scan_resolv() {
     File f = File.open_read("/etc/resolv.conf");
     if (!f.valid()) { return; }
     u8 buf[512];
-    i64 n = f.read((void*)&buf, 1, 512);
+    i64 n = f.read(Ptr<void>(&buf), 1, 512);
     f.close();
 
     i64 i = 0;
     while (i + 10 < n && g_ns_count < DNS_MAX_NS) {
-        if (buf[i] != (u8)110) { i += 1; continue; }
+        if (buf[i] != 110) { i += 1; continue; }
         // Compare "nameserver" via explicit byte checks
         bool is_ns = true;
-        u8 ns[10] = { (u8)110,(u8)97,(u8)109,(u8)101,(u8)115,(u8)101,(u8)114,(u8)118,(u8)101,(u8)114 };
+        u8 ns[10] = { 110,97,109,101,115,101,114,118,101,114 };
         i64 k = 0;
         while (k < 10) { if (buf[i+k] != ns[k]) { is_ns = false; break; } k += 1; }
         if (!is_ns) { i += 1; continue; }
 
         i += 10;
-        while (i < n && (buf[i] == (u8)32 || buf[i] == (u8)9)) { i += 1; }
+        while (i < n && (buf[i] == 32 || buf[i] == 9)) { i += 1; }
 
         u8 ip_buf[40];
         k = 0;
-        while (i < n && k < 39 && buf[i] != (u8)10 && buf[i] != (u8)0) { ip_buf[k] = buf[i]; i += 1; k += 1; }
-        ip_buf[k] = (u8)0;
+        while (i < n && k < 39 && buf[i] != 10 && buf[i] != 0) { ip_buf[k] = buf[i]; i += 1; k += 1; }
+        ip_buf[k] = 0;
 
-        i64 ip = inet_addr((str)&ip_buf);
-        if (ip != 0) { g_ns_ips[g_ns_count] = (i32)ip; g_ns_count += 1; }
+        i64 ip = inet_addr(str(Ptr<u8>(&ip_buf)));
+        if (ip != 0) { g_ns_ips[g_ns_count] = i32.low_bits(ip); g_ns_count += 1; }
     }
 }
 
@@ -136,14 +136,14 @@ extern "C" {
 void dns_scan_system() {
     u64 buf[1024]; // 8 KiB, pointer-aligned: FIXED_INFO links its entries
     u32 len = 8192;
-    if (win_GetNetworkParams((u8*)&buf[0], &len) != 0) { return; }
+    if (win_GetNetworkParams(Ptr<u8>(&buf[0]), &len) != 0) { return; }
     // FIXED_INFO (x64): DnsServerList is an IP_ADDR_STRING at offset 272;
     // each entry is { IP_ADDR_STRING* Next; char IpAddress[16]; ... }.
-    u8* entry = (u8*)&buf[0] + 272;
+    u8* entry = Ptr<u8>(&buf[0]) + 272;
     while (entry != null && g_ns_count < DNS_MAX_NS) {
-        i64 ip = inet_addr((str)&entry[8]);
-        if (ip != 0) { g_ns_ips[g_ns_count] = (i32)ip; g_ns_count += 1; }
-        u8** next = (u8**)entry;
+        i64 ip = inet_addr(str(&entry[8]));
+        if (ip != 0) { g_ns_ips[g_ns_count] = i32.low_bits(ip); g_ns_count += 1; }
+        u8** next = Ptr<u8*>(entry);
         entry = next[0];
     }
 }
@@ -166,7 +166,7 @@ void dns_init() {
     } else {
         // 1. systemd-resolved
         ip = inet_addr("127.0.0.53");
-        if (ip != 0 && g_ns_count < DNS_MAX_NS) { g_ns_ips[g_ns_count] = (i32)ip; g_ns_count += 1; }
+        if (ip != 0 && g_ns_count < DNS_MAX_NS) { g_ns_ips[g_ns_count] = i32.low_bits(ip); g_ns_count += 1; }
 
         // 2. /etc/resolv.conf
         dns_scan_resolv();
@@ -174,11 +174,11 @@ void dns_init() {
 
     // 3. Google
     ip = inet_addr("8.8.8.8");
-    if (ip != 0 && g_ns_count < DNS_MAX_NS) { g_ns_ips[g_ns_count] = (i32)ip; g_ns_count += 1; }
+    if (ip != 0 && g_ns_count < DNS_MAX_NS) { g_ns_ips[g_ns_count] = i32.low_bits(ip); g_ns_count += 1; }
 
     // 4. Cloudflare
     ip = inet_addr("1.1.1.1");
-    if (ip != 0 && g_ns_count < DNS_MAX_NS) { g_ns_ips[g_ns_count] = (i32)ip; g_ns_count += 1; }
+    if (ip != 0 && g_ns_count < DNS_MAX_NS) { g_ns_ips[g_ns_count] = i32.low_bits(ip); g_ns_count += 1; }
 
     g_ns_inited = true;
     g_dns_lock.unlock();
@@ -245,10 +245,10 @@ void dns_cache_put(str hostname, i32 ip, i64 ttl_sec) {
     }
     // Evict oldest.
     i64 best = 0; i64 best_exp = g_cache[0].expires;
-    if (best_exp == 0) { best_exp = inst.ts.sec + (i64)86401; }
+    if (best_exp == 0) { best_exp = inst.ts.sec + 86401; }
     i = 1;
     while (i < DNS_CACHE_CAP) {
-        i64 e = g_cache[i].expires; if (e == 0) { e = inst.ts.sec + (i64)86401; }
+        i64 e = g_cache[i].expires; if (e == 0) { e = inst.ts.sec + 86401; }
         if (e < best_exp) { best_exp = e; best = i; }
         i += 1;
     }
@@ -264,16 +264,16 @@ void dns_cache_put(str hostname, i32 ip, i64 ttl_sec) {
 
 /// Encode hostname as DNS labels. "google.com" -> {6,g,o,o,g,l,e,3,c,o,m,0}
 i64 dns_encode_name(u8* buf, str hostname) {
-    u8* p = (u8*)hostname;
+    u8* p = Ptr<u8>(hostname);
     if (p == null) { return 0; }
     i64 wpos = 0;
     i64 seg = 0;
     i64 i = 0;
-    while (p[i] != (u8)0) {
-        if (p[i] == (u8)46) {
+    while (p[i] != 0) {
+        if (p[i] == 46) {
             i64 len = i - seg;
             if (len == 0 || len > 63) { return 0; }
-            buf[wpos] = (u8)len; wpos += 1;
+            buf[wpos] = u8.low_bits(len); wpos += 1;
             i64 k = seg;
             while (k < i) { buf[wpos] = p[k]; wpos += 1; k += 1; }
             seg = i + 1;
@@ -282,34 +282,34 @@ i64 dns_encode_name(u8* buf, str hostname) {
     }
     i64 len = i - seg;
     if (len == 0 || len > 63) { return 0; }
-    buf[wpos] = (u8)len; wpos += 1;
+    buf[wpos] = u8.low_bits(len); wpos += 1;
     i64 k = seg;
     while (k < i) { buf[wpos] = p[k]; wpos += 1; k += 1; }
-    buf[wpos] = (u8)0;
+    buf[wpos] = 0;
     return wpos + 1;
 }
 
 /// Build query into buf; returns total byte length. qtype: 1=A, 28=AAAA.
 i64 dns_build_query_type(u8* buf, str hostname, u16 qtype) {
     i64 pos = 0;
-    u16 txid = (u16)(@hash(hostname) & (i64)0xFFFF);
+    u16 txid = u16.low_bits(@hash(hostname) & 0xFFFF);
     dns_put_u16(buf, pos, txid);         pos += 2;
-    dns_put_u16(buf, pos, (u16)0x0100);  pos += 2;
-    dns_put_u16(buf, pos, (u16)1);       pos += 2;
-    dns_put_u16(buf, pos, (u16)0);       pos += 2;
-    dns_put_u16(buf, pos, (u16)0);       pos += 2;
-    dns_put_u16(buf, pos, (u16)0);       pos += 2;
+    dns_put_u16(buf, pos, u16(0x0100));  pos += 2;
+    dns_put_u16(buf, pos, u16(1));       pos += 2;
+    dns_put_u16(buf, pos, u16(0));       pos += 2;
+    dns_put_u16(buf, pos, u16(0));       pos += 2;
+    dns_put_u16(buf, pos, u16(0));       pos += 2;
     i64 nlen = dns_encode_name(&buf[pos], hostname);
     if (nlen == 0) { return 0; }
     pos = pos + nlen;
     dns_put_u16(buf, pos, qtype);  pos += 2;
-    dns_put_u16(buf, pos, (u16)1); pos += 2;
+    dns_put_u16(buf, pos, u16(1)); pos += 2;
     return pos;
 }
 
 /// Build an A-record query (convenience shim).
 i64 dns_build_query(u8* buf, str hostname) {
-    return dns_build_query_type(buf, hostname, (u16)1);
+    return dns_build_query_type(buf, hostname, u16(1));
 }
 
 /// Offset of the data of the first answer of type `want_type` with
@@ -318,26 +318,26 @@ private i64 dns_find_answer(u8* buf, i64 len, u16 expected_id, u16 want_type, u1
     if (len < 12) { return -1; }
     if (dns_get_u16(buf, 0) != expected_id) { return -1; }
     u16 flags = dns_get_u16(buf, 2);
-    if ((flags & (u16)0x8000) == 0) { return -1; }
-    if ((flags & (u16)0x000F) != 0) { return -1; }
+    if ((flags & 0x8000) == 0) { return -1; }
+    if ((flags & 0x000F) != 0) { return -1; }
     u16 an = dns_get_u16(buf, 6);
     if (an == 0) { return -1; }
 
     // Skip question
     i64 pos = 12;
-    while (pos < len && buf[pos] != (u8)0) {
-        if ((buf[pos] & (u8)0xC0) == (u8)0xC0) { pos += 2; break; }
-        pos = pos + 1 + (i64)buf[pos];
+    while (pos < len && buf[pos] != 0) {
+        if ((buf[pos] & 0xC0) == 0xC0) { pos += 2; break; }
+        pos = pos + 1 + i64(buf[pos]);
     }
-    if (pos < len && buf[pos] == (u8)0) { pos += 1; }
+    if (pos < len && buf[pos] == 0) { pos += 1; }
     pos += 4;
 
     // Scan answers
     u16 record = 0;
     while (record < an) {
         if (pos + 10 > len) { return -1; }
-        if ((buf[pos] & (u8)0xC0) == (u8)0xC0) { pos += 2; }
-        else { while (pos < len && buf[pos] != (u8)0) { pos = pos + 1 + (i64)buf[pos]; if (pos >= len) { return -1; } } pos += 1; }
+        if ((buf[pos] & 0xC0) == 0xC0) { pos += 2; }
+        else { while (pos < len && buf[pos] != 0) { pos = pos + 1 + i64(buf[pos]); if (pos >= len) { return -1; } } pos += 1; }
 
         u16 rtype = dns_get_u16(buf, pos); pos += 2;
         pos += 2;  // CLASS
@@ -347,8 +347,8 @@ private i64 dns_find_answer(u8* buf, i64 len, u16 expected_id, u16 want_type, u1
         if (rtype == want_type && rdlen == want_len) {
             return pos;
         }
-        pos = pos + (i64)rdlen;
-        record = record + (u16)1;
+        pos = pos + i64(rdlen);
+        record = record + 1;
     }
     return -1;
 }
@@ -356,13 +356,13 @@ private i64 dns_find_answer(u8* buf, i64 len, u16 expected_id, u16 want_type, u1
 /// Parse A record from response. Returns the IPv4 address in numeric form
 /// (first octet most significant), 0 on failure.
 i32 dns_parse_a(u8* buf, i64 len, u16 expected_id) {
-    i64 pos = dns_find_answer(buf, len, expected_id, (u16)1, (u16)4);
+    i64 pos = dns_find_answer(buf, len, expected_id, u16(1), u16(4));
     if (pos < 0) { return 0; }
     // Mask each byte to avoid u8->i32 sign-extension on values >127.
-    i32 a = ((i32)buf[pos]   & (i32)0xFF) << (i32)24;
-    i32 b = ((i32)buf[pos+1] & (i32)0xFF) << (i32)16;
-    i32 c = ((i32)buf[pos+2] & (i32)0xFF) << (i32)8;
-    i32 d = ((i32)buf[pos+3] & (i32)0xFF);
+    i32 a = (i32(buf[pos])   & 0xFF) << 24;
+    i32 b = (i32(buf[pos+1]) & 0xFF) << 16;
+    i32 c = (i32(buf[pos+2]) & 0xFF) << 8;
+    i32 d = (i32(buf[pos+3]) & 0xFF);
     return a | b | c | d;
 }
 
@@ -373,7 +373,7 @@ i32 dns_parse_a(u8* buf, i64 len, u16 expected_id) {
 /// Try a single UDP query to one nameserver. Returns IP, 0 on failure.
 i32 dns_try_ns(str hostname, i32 ns_ip, u16 txid, u8* query, i64 qlen) {
     Result<SocketAddr, AddrError> ns_result =
-        SocketAddr.v4_network((u32)ns_ip, (u16)DNS_PORT);
+        SocketAddr.v4_network(u32.same_bits(ns_ip), u16.low_bits(DNS_PORT));
     if (ns_result.failed()) { return 0; }
     SocketAddr ns = ns_result.unwrap();
 
@@ -403,7 +403,7 @@ i32 dns_resolve(str hostname) {
     u8 query[512];
     i64 qlen = dns_build_query(query, hostname);
     if (qlen == 0) { return 0; }
-    u16 txid = (u16)(@hash(hostname) & (i64)0xFFFF);
+    u16 txid = u16.low_bits(@hash(hostname) & 0xFFFF);
 
     i32 result = 0;
     i64 ni = 0;
@@ -421,7 +421,7 @@ i32 dns_resolve(str hostname) {
 str dns_resolve_str(str hostname) {
     i32 ip = dns_resolve(hostname);
     if (ip == 0) { return null; }
-    return ip_to_str((u32)ip);
+    return ip_to_str(u32.same_bits(ip));
 }
 
 /// Static buffer for ip_to_str
@@ -433,12 +433,12 @@ u8 g_ip_str_buf[16];
 /// 104 prints as "104", not "14".
 i64 ip_put_octet(u8* buf, i64 pos, i64 d) {
     if (d >= 100) {
-        buf[pos] = (u8)(48 + d / 100); pos += 1;
-        buf[pos] = (u8)(48 + (d / 10) % 10); pos += 1;
+        buf[pos] = u8.low_bits(48 + d / 100); pos += 1;
+        buf[pos] = u8.low_bits(48 + (d / 10) % 10); pos += 1;
     } else if (d >= 10) {
-        buf[pos] = (u8)(48 + d / 10); pos += 1;
+        buf[pos] = u8.low_bits(48 + d / 10); pos += 1;
     }
-    buf[pos] = (u8)(48 + d % 10);
+    buf[pos] = u8.low_bits(48 + d % 10);
     return pos + 1;
 }
 
@@ -446,17 +446,17 @@ i64 ip_put_octet(u8* buf, i64 pos, i64 d) {
 /// NOT thread-safe.
 str ip_to_str(u32 ip) {
     u8* buf = g_ip_str_buf;
-    i64 raw = (i64)ip;
-    i64 pos = ip_put_octet(buf, 0, (raw >> (i64)24) & (i64)0xFF);
-    buf[pos] = (u8)46; pos += 1;
-    pos = ip_put_octet(buf, pos, (raw >> (i64)16) & (i64)0xFF);
-    buf[pos] = (u8)46; pos += 1;
-    pos = ip_put_octet(buf, pos, (raw >> (i64)8) & (i64)0xFF);
-    buf[pos] = (u8)46; pos += 1;
-    pos = ip_put_octet(buf, pos, raw & (i64)0xFF);
-    buf[pos] = (u8)0;
+    i64 raw = i64(ip);
+    i64 pos = ip_put_octet(buf, 0, (raw >> 24) & 0xFF);
+    buf[pos] = 46; pos += 1;
+    pos = ip_put_octet(buf, pos, (raw >> 16) & 0xFF);
+    buf[pos] = 46; pos += 1;
+    pos = ip_put_octet(buf, pos, (raw >> 8) & 0xFF);
+    buf[pos] = 46; pos += 1;
+    pos = ip_put_octet(buf, pos, raw & 0xFF);
+    buf[pos] = 0;
 
-    return (str)buf;
+    return str(buf);
 }
 
 // ---------------------------------------------------------------------------
@@ -466,19 +466,19 @@ str ip_to_str(u32 ip) {
 /// Parse an AAAA record from a DNS response. Fills `hi` and `lo` with the
 /// 16-byte IPv6 address in network byte order. Returns true on success.
 bool dns_parse_aaaa(u8* buf, i64 len, u16 expected_id, u64* hi, u64* lo) {
-    i64 pos = dns_find_answer(buf, len, expected_id, (u16)28, (u16)16);  // AAAA
+    i64 pos = dns_find_answer(buf, len, expected_id, u16(28), u16(16));  // AAAA
     if (pos < 0) { return false; }
     // Read 16 bytes as two big-endian u64s.
     u64 h = 0;
     u64 l = 0;
     i64 k = 0;
     while (k < 8) {
-        h = (h << (u64)8) | (u64)buf[pos + k];
+        h = (h << 8) | u64(buf[pos + k]);
         k += 1;
     }
     k = 0;
     while (k < 8) {
-        l = (l << (u64)8) | (u64)buf[pos + 8 + k];
+        l = (l << 8) | u64(buf[pos + 8 + k]);
         k += 1;
     }
     *hi = h;
@@ -493,14 +493,14 @@ bool dns_resolve6(str hostname, u64* hi, u64* lo) {
     dns_init();
 
     u8 query[512];
-    i64 qlen = dns_build_query_type(query, hostname, (u16)28);
+    i64 qlen = dns_build_query_type(query, hostname, u16(28));
     if (qlen == 0) { return false; }
-    u16 txid = (u16)(@hash(hostname) & (i64)0xFFFF);
+    u16 txid = u16.low_bits(@hash(hostname) & 0xFFFF);
 
     i64 ni = 0;
     while (ni < g_ns_count) {
         Result<SocketAddr, AddrError> ns_result =
-            SocketAddr.v4_network((u32)g_ns_ips[ni], (u16)DNS_PORT);
+            SocketAddr.v4_network(u32.same_bits(g_ns_ips[ni]), u16.low_bits(DNS_PORT));
         if (ns_result.failed()) { ni += 1; continue; }
         SocketAddr ns = ns_result.unwrap();
 

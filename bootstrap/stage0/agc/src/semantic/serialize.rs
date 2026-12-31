@@ -242,14 +242,17 @@ fn emit_to_json_value(expr: &str, ty: &ast::Type, body: &mut String) {
         return;
     }
     let call = match type_to_canonical_name(ty).as_str() {
-        "i8" | "i16" | "i32" | "i64" => format!("out.write_i64((i64){expr})"),
+        "i8" | "i16" | "i32" => format!("out.write_i64(i64({expr}))"),
+        "i64" => format!("out.write_i64({expr})"),
         "i128" => format!("out.write_i128({expr})"),
-        "u8" | "u16" | "u32" | "u64" => format!("out.write_u64((u64){expr})"),
+        "u8" | "u16" | "u32" => format!("out.write_u64(u64({expr}))"),
+        "u64" => format!("out.write_u64({expr})"),
         "u128" => format!("out.write_u128({expr})"),
-        "f32" | "f64" => format!("out.write_f64((f64){expr})"),
+        "f32" => format!("out.write_f64(f64({expr}))"),
+        "f64" => format!("out.write_f64({expr})"),
         "bool" => format!("out.write_bool({expr})"),
         "str" => format!("out.write_string({expr})"),
-        "String" => format!("out.write_string((str){expr}.data)"),
+        "String" => format!("out.write_string(str({expr}.data))"),
         _ => format!("{expr}.to_json(out)"),
     };
     body.push_str(&format!("        {call};\n"));
@@ -342,12 +345,12 @@ impl Decoder<'_> {
             "i16" => Some(("i64", "0", "read_signed(16, ", true)),
             "i32" => Some(("i64", "0", "read_signed(32, ", true)),
             "i64" => Some(("i64", "0", "read_i64(", false)),
-            "i128" => Some(("i128", "(i128)0", "read_i128(", false)),
+            "i128" => Some(("i128", "0", "read_i128(", false)),
             "u8" => Some(("u64", "0", "read_unsigned(8, ", true)),
             "u16" => Some(("u64", "0", "read_unsigned(16, ", true)),
             "u32" => Some(("u64", "0", "read_unsigned(32, ", true)),
             "u64" => Some(("u64", "0", "read_u64(", false)),
-            "u128" => Some(("u128", "(u128)0", "read_u128(", false)),
+            "u128" => Some(("u128", "0", "read_u128(", false)),
             "f32" => Some(("f32", "0.0", "read_f32(", false)),
             "f64" => Some(("f64", "0.0", "read_f64(", false)),
             "bool" => Some(("bool", "false", "read_bool(", false)),
@@ -356,14 +359,15 @@ impl Decoder<'_> {
         if let Some((read, zero, read_call, cast)) = scalar {
             self.line(16, &format!("{read} {value} = {zero};"));
             self.guard(16, &format!("!input.{read_call}&{value})"));
-            let cast = if cast { format!("({canonical})") } else { String::new() };
-            self.line(16, &format!("{target} = {cast}{value};"));
+            // The read already checked that the value fits.
+            let value = if cast { format!("{canonical}.low_bits({value})") } else { value.into() };
+            self.line(16, &format!("{target} = {value};"));
         } else if canonical == "str" || canonical == "String" {
             self.line(16, &format!("String {value} = input.read_string();"));
             self.guard(16, "input.failed");
             if canonical == "str" {
-                self.line(16, &format!("{target} = (str){value}.data;"));
-                self.line(16, &format!("{value}.data = (u8*)0;"));
+                self.line(16, &format!("{target} = str({value}.data);"));
+                self.line(16, &format!("{value}.data = null;"));
             } else {
                 self.line(16, &format!("{target} = move {value};"));
             }
@@ -414,7 +418,7 @@ fn from_json_source(s: &ast::StructItem) -> String {
         out.line(12, "if (input.at_object_end()) { break; }");
         out.line(12, "String key = input.read_string();");
         out.line(12, "if (input.failed) { break; }");
-        out.guard(12, "!input.expect((u8)58)");
+        out.guard(12, "!input.expect(58)");
         let mut else_prefix = "";
         for field in &s.fields {
             if let Some(key) = json_key(field) {

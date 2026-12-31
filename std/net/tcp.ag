@@ -30,14 +30,14 @@ private bool tcp_set_nonblocking(i32 fd, bool nonblocking) {
 /// Turns a boolean socket option on or off.
 private bool tcp_set_flag(i32 fd, SocketOptionLevel level, SocketOption option, bool on) {
     i32 val = on ? 1 : 0;
-    Result<i64, Error> r = try_setsockopt(fd, level, option, (void*)&val, 4);
+    Result<i64, Error> r = try_setsockopt(fd, level, option, Ptr<void>(&val), 4);
     return r.is_ok();
 }
 
 /// Turns a boolean TCP option on or off.
 private bool tcp_set_tcp_flag(i32 fd, TcpOption option, bool on) {
     i32 val = on ? 1 : 0;
-    Result<i64, Error> r = try_setsockopt(fd, SocketOptionLevel.TCP, option, (void*)&val, 4);
+    Result<i64, Error> r = try_setsockopt(fd, SocketOptionLevel.TCP, option, Ptr<void>(&val), 4);
     return r.is_ok();
 }
 
@@ -49,9 +49,9 @@ struct TcpStream {
 /// Connect `sock` to `addr`. Ok on success; Err carries the errno.
 Result<i64, Error> tcp_connect_raw(Socket* sock, SocketAddr* addr) {
     return match *addr {
-        V4(sa) : try_connect(sock.fd, (void*)&sa, 16),
-        V6(sa) : try_connect(sock.fd, (void*)&sa, 28),
-        Unix(sa) : try_connect(sock.fd, (void*)&sa, sockaddr_un_len((SockAddrUn*)&sa))
+        V4(sa) : try_connect(sock.fd, Ptr<void>(&sa), 16),
+        V6(sa) : try_connect(sock.fd, Ptr<void>(&sa), 28),
+        Unix(sa) : try_connect(sock.fd, Ptr<void>(&sa), sockaddr_un_len(Ptr<SockAddrUn>(&sa)))
     };
 }
 
@@ -107,7 +107,7 @@ impl TcpStream {
         if (fd_r.is_err()) {
             return Err(tcp_syscall_error(fd_r));
         }
-        Socket sock = Socket.from_fd((i32)fd_r.value());
+        Socket sock = Socket.from_fd(i32.low_bits(fd_r.value()));
 
         Result<i64, Error> c = tcp_connect_raw(&sock, addr);
         if (c.is_err()) {
@@ -118,7 +118,7 @@ impl TcpStream {
                     ms = timeout_secs * 1000;
                     if (ms > 2147483647) { ms = 2147483647; }
                 }
-                PollFd pfd = { .fd = sock.fd, .events = (i16)POLLOUT, .revents = 0 };
+                PollFd pfd = { .fd = sock.fd, .events = i16.low_bits(POLLOUT), .revents = 0 };
                 Result<i64, Error> pr = try_poll(&pfd, 1, ms);
                 if (pr.is_err()) {
                     sock.close();
@@ -131,14 +131,14 @@ impl TcpStream {
                 i32 so_error = 0;
                 i64 so_len = 4;
                 Result<i64, Error> g = try_getsockopt(sock.fd, SocketOptionLevel.SOCKET,
-                    SocketOption.SO_ERROR, (void*)&so_error, (void*)&so_len);
+                    SocketOption.SO_ERROR, Ptr<void>(&so_error), Ptr<void>(&so_len));
                 if (g.is_err()) {
                     sock.close();
                     return Err(tcp_syscall_error(g));
                 }
                 if (so_error != 0) {
                     sock.close();
-                    return Err((i64)so_error, errno_name((i64)so_error));
+                    return Err(i64(so_error), errno_name(i64(so_error)));
                 }
             } else {
                 // Immediate failure (refused, unreachable, ...).
@@ -177,12 +177,12 @@ impl TcpStream {
         if (self.invalid()) { return 0; }
         PollFd pfd;
         pfd.fd = self.sock.fd;
-        pfd.events = (i16)POLLIN;
-        pfd.revents = (i16)0;
+        pfd.events = i16.low_bits(POLLIN);
+        pfd.revents = 0;
         Result<i64, Error> polled = try_poll(&pfd, 1, 0);
         if (polled.is_err() || polled.value() == 0) { return -1; }
         u8 next = 0;
-        Result<i64, Error> r = try_recvfrom(self.sock.fd, (void*)&next, 1, MSG_PEEK, null, null);
+        Result<i64, Error> r = try_recvfrom(self.sock.fd, Ptr<void>(&next), 1, MSG_PEEK, null, null);
         return r.is_err() ? 0 : r.value();
     }
 
@@ -196,7 +196,7 @@ impl TcpStream {
         i64 done = 0;
         while (done < len) {
             Result<i64, Error> r =
-                try_sendto(self.sock.fd, (void*)((i64)buf + done), len - done, MSG_NOSIGNAL, null, 0);
+                try_sendto(self.sock.fd, Ptr<void>(i64(buf) + done), len - done, MSG_NOSIGNAL, null, 0);
             if (r.is_err()) {
                 if (r.err_is(EINTR)) { continue; }
                 if (done > 0) { return Ok(done); }
@@ -278,9 +278,9 @@ impl Drop for TcpStream {
 /// Binds and listens on `sock`; a closed listener when either step fails.
 private TcpListener tcp_listen_on(Socket sock, SocketAddr* addr, i64 backlog) {
     Result<i64, Error> b = match *addr {
-        V4(sa) : try_bind(sock.fd, (void*)&sa, 16),
-        V6(sa) : try_bind(sock.fd, (void*)&sa, 28),
-        Unix(sa) : try_bind(sock.fd, (void*)&sa, sockaddr_un_len((SockAddrUn*)&sa))
+        V4(sa) : try_bind(sock.fd, Ptr<void>(&sa), 16),
+        V6(sa) : try_bind(sock.fd, Ptr<void>(&sa), 28),
+        Unix(sa) : try_bind(sock.fd, Ptr<void>(&sa), sockaddr_un_len(Ptr<SockAddrUn>(&sa)))
     };
     if (b.is_err()) {
         sock.close();
@@ -346,7 +346,7 @@ impl TcpListener {
             sock.fd,
             SocketOptionLevel.SOCKET,
             SocketOption.REUSEADDR,
-            (void*)&optval,
+            Ptr<void>(&optval),
             4
         );
         if (so.is_err()) {
@@ -381,8 +381,8 @@ impl TcpListener {
 
         i32 optval = 1;
         // Best effort: a system without one of them can still listen.
-        sock.set_opt(SocketOptionLevel.SOCKET, SocketOption.REUSEADDR, (void*)&optval, 4);
-        sock.set_opt(SocketOptionLevel.SOCKET, SocketOption.REUSEPORT, (void*)&optval, 4);
+        sock.set_opt(SocketOptionLevel.SOCKET, SocketOption.REUSEADDR, Ptr<void>(&optval), 4);
+        sock.set_opt(SocketOptionLevel.SOCKET, SocketOption.REUSEPORT, Ptr<void>(&optval), 4);
 
         return tcp_listen_on(move sock, addr, backlog);
     }

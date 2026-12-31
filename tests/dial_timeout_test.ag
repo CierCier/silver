@@ -16,7 +16,7 @@ import std.time;
 
 i32 main() {
     test_start("dial timeout: refused surfaces ECONNREFUSED");
-    Result<SocketAddr, AddrError> refused_addr = SocketAddr.v4("127.0.0.1", (u16)9999);
+    Result<SocketAddr, AddrError> refused_addr = SocketAddr.v4("127.0.0.1", u16(9999));
     assert_true(refused_addr.success(), "refused address valid");
     SocketAddr refused = refused_addr.unwrap();
     Result<TcpStream, Error> refused_result = TcpStream.connect_timeout(&refused, 2);
@@ -24,14 +24,14 @@ i32 main() {
     Error refused_err = refused_result.get_error();
     assert_eq_i64(ECONNREFUSED, refused_err.code, "refused errno is ECONNREFUSED");
 
-    Result<SocketAddr, AddrError> bind_addr = SocketAddr.v4("127.0.0.1", (u16)0);
+    Result<SocketAddr, AddrError> bind_addr = SocketAddr.v4("127.0.0.1", u16(0));
     assert_true(bind_addr.success(), "bind address valid");
     SocketAddr bind = bind_addr.unwrap();
     TcpListener listener = TcpListener.bind(&bind, 8);
     assert_true(listener.valid(), "listener bind ok");
     SockAddrIn sa;
     u32 len = 16;
-    Result<i64, Error> gn = try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+    Result<i64, Error> gn = try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len);
     assert_true(gn.is_ok(), "getsockname ok");
     Result<SocketAddr, AddrError> conn_addr = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port));
     assert_true(conn_addr.success(), "connect address valid");
@@ -44,7 +44,7 @@ i32 main() {
     assert_true(blocking.success(), "connect_timeout(0) succeeds");
 
     test_start("dial timeout: blackhole trips deadline");
-    Result<SocketAddr, AddrError> blackhole_addr = SocketAddr.v4("10.255.255.1", (u16)81);
+    Result<SocketAddr, AddrError> blackhole_addr = SocketAddr.v4("10.255.255.1", u16(81));
     assert_true(blackhole_addr.success(), "blackhole address valid");
     SocketAddr blackhole = blackhole_addr.unwrap();
     Instant t0 = now();

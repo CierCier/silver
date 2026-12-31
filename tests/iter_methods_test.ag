@@ -123,7 +123,7 @@ i32 main() {
     assert_eq_i64(6, v.iter().take_while(below_four).sum(), "take_while(<4) sums 1+2+3");
     assert_eq_i64(15, v.iter().skip_while(below_four).sum(), "skip_while(<4) sums 4+5+6");
     assert_eq_i64(6, v.iter().filter_map(halve_if_even).sum(), "filter_map halves 2,4,6");
-    assert_eq_i64(121, v.iter().fold((i64)100, add), "fold(100, add) is 121");
+    assert_eq_i64(121, v.iter().fold(i64(100), add), "fold(100, add) is 121");
     assert_eq_i64(0, v.iter().filter(is_even).filter(is_odd_ref).sum(), "empty sum is 0");
     assert_eq_i64(1, v.iter().take(0).product(), "empty product is 1");
 

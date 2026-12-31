@@ -21,5 +21,5 @@ i32 main() {
     counter();
     i64 calls = *counter();
     i64 kept = *keep(Optional<i64>.some(9));
-    return (i32)(calls + kept) - 6;
+    return i32.low_bits(calls + kept) - 6;
 }

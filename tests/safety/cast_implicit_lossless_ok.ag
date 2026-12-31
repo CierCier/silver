@@ -19,11 +19,11 @@ i32 main() {
     u64 size = @size(i64);
     i8 negative = -128;
     f64 two = 2;
-    bool mixed = negative < (i32)half;
-    i64 level = (i64)Level.High;
+    bool mixed = negative < i32(half);
+    i64 level = i64(Level.High);
     bool flag = true;
-    i64 flag_bits = (i64)flag;
-    if (total + level + flag_bits + (i64)size + (i64)next < 0 || !mixed) { return 1; }
+    i64 flag_bits = i64(flag);
+    if (total + level + flag_bits + i64.same_bits(size) + i64(next) < 0 || !mixed) { return 1; }
     if (ratio + small + two < 0.0 || letter == 'x') { return 2; }
     return 0;
 }

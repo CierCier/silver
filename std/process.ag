@@ -104,7 +104,7 @@ if (@cfg(os.linux)) {
                 return st;
             }
             i32 status = 0;
-            i64 r = sys_wait4(self.pid, (i64)&status, 0, 0);
+            i64 r = sys_wait4(self.pid, i64(&status), 0, 0);
             if (r > 0) {
                 self.pid = 0;
                 i32 term_sig = status & 0x7F;
@@ -134,7 +134,7 @@ if (@cfg(os.linux)) {
             }
             i64 h = self.handle;
             if (h <= 0) {
-                h = win_OpenProcess(WIN_PROCESS_WAIT_ACCESS, 0, (u32)self.pid);
+                h = win_OpenProcess(WIN_PROCESS_WAIT_ACCESS, 0, u32.low_bits(self.pid));
                 if (h == 0) {
                     return st;
                 }
@@ -142,7 +142,7 @@ if (@cfg(os.linux)) {
             u32 code = 0;
             if (win_WaitForSingleObject(h, WIN_INFINITE) == 0 && win_GetExitCodeProcess(h, &code) != 0) {
                 st.exited = true;
-                st.code = (i32)code;
+                st.code = i32.same_bits(code);
             }
             win_CloseHandle(h);
             self.handle = 0;
@@ -183,7 +183,7 @@ impl Command {
     /// validate `key`; a key containing `=` produces a malformed entry.
     void env(&mut self, str key, str val) {
         String entry = String.from_str(key);
-        entry.push((u8)'=');
+        entry.push(u8('='));
         entry.push_str(val);
         self.env_vars.push(move entry);
     }
@@ -216,7 +216,7 @@ if (@cfg(os.linux)) {
             if (pid == 0) {
                 // Child process: construct argv
                 i64 argc = self.args.len() + 2;
-                str* argv = (str*)alloc<str>(argc);
+                str* argv = alloc<str>(argc);
                 argv[0] = self.program.to_str();
                 for (i64 i = 0; i < self.args.len(); i = i + 1) {
                     String* s = self.args.get_ptr(i);
@@ -228,17 +228,17 @@ if (@cfg(os.linux)) {
                 str* envp = null;
                 if (self.env_vars.len() > 0) {
                     i64 envc = self.env_vars.len() + 1;
-                    envp = (str*)alloc<str>(envc);
+                    envp = alloc<str>(envc);
                     for (i64 i = 0; i < self.env_vars.len(); i = i + 1) {
                         String* e = self.env_vars.get_ptr(i);
                         envp[i] = e.to_str();
                     }
                     envp[envc - 1] = null;
                 } else if (!self.clear_env) {
-                    envp = (str*)silver_envp();
+                    envp = Ptr<str>(silver_envp());
                 }
 
-                sys_execve((i64)self.program.to_str(), (i64)&argv[0], (i64)envp);
+                sys_execve(i64(Ptr<u8>(self.program.to_str())), i64(&argv[0]), i64(envp));
                 sys_exit(127);
             }
             Child c;
@@ -261,7 +261,7 @@ if (@cfg(os.linux)) {
             String line = String.new();
             win_append_quoted_arg(&mut line, self.program.to_str());
             for (i64 i = 0; i < self.args.len(); i = i + 1) {
-                line.push((u8)' ');
+                line.push(u8(' '));
                 win_append_quoted_arg(&mut line, self.args.get_ptr(i).to_str());
             }
             u16* wline = win_wide_dup(line.to_str());
@@ -270,27 +270,27 @@ if (@cfg(os.linux)) {
             u64 si[13]; // STARTUPINFOW (104 bytes)
             for (i64 i = 0; i < 13; i = i + 1) { si[i] = 0; }
             si[0] = 104;                                    // cb
-            si[7] = (u64)WIN_STARTF_USESTDHANDLES << 32;    // dwFlags at 60
-            si[10] = (u64)win_GetStdHandle(WIN_STD_INPUT);  // hStdInput at 80
-            si[11] = (u64)win_GetStdHandle(WIN_STD_OUTPUT); // hStdOutput at 88
-            si[12] = (u64)win_GetStdHandle(WIN_STD_ERROR);  // hStdError at 96
+            si[7] = u64(WIN_STARTF_USESTDHANDLES) << 32;    // dwFlags at 60
+            si[10] = u64.same_bits(win_GetStdHandle(WIN_STD_INPUT));  // hStdInput at 80
+            si[11] = u64.same_bits(win_GetStdHandle(WIN_STD_OUTPUT)); // hStdOutput at 88
+            si[12] = u64.same_bits(win_GetStdHandle(WIN_STD_ERROR));  // hStdError at 96
             u64 pi[3]; // PROCESS_INFORMATION
             pi[0] = 0;
             pi[1] = 0;
             pi[2] = 0;
 
             i32 ok = win_CreateProcessW(null, wline, null, null, 1,
-                WIN_CREATE_UNICODE_ENVIRONMENT, wenv, null, (u8*)&si[0], (u8*)&pi[0]);
+                WIN_CREATE_UNICODE_ENVIRONMENT, wenv, null, Ptr<u8>(&si[0]), Ptr<u8>(&pi[0]));
             i64 err = win_last_errno();
-            free((void*)wline);
-            free((void*)wenv);
+            free(Ptr<void>(wline));
+            free(Ptr<void>(wenv));
             if (ok == 0) {
                 return Result<Child, i64>.Err(-err);
             }
-            win_CloseHandle((i64)pi[1]); // primary thread handle
+            win_CloseHandle(i64.same_bits(pi[1])); // primary thread handle
             Child c;
-            c.pid = (i64)(pi[2] & 0xFFFFFFFF);
-            c.handle = (i64)pi[0];
+            c.pid = i64.same_bits(pi[2] & 0xFFFFFFFF);
+            c.handle = i64.same_bits(pi[0]);
             return Result<Child, i64>.Ok(move c);
         }
     }
@@ -311,7 +311,7 @@ if (@cfg(sanitize.address) || @cfg(sanitize.leak)) {
 } else {
     /// Terminate the current process immediately with an exit code.
     void exit(i32 code) {
-        sys_exit_group((i64)code);
+        sys_exit_group(i64(code));
     }
 }
 
@@ -333,10 +333,10 @@ if (@cfg(os.linux)) {
         u64 info[6];
         for (i64 i = 0; i < 6; i = i + 1) { info[i] = 0; }
         u32 returned = 0;
-        if (win_NtQueryInformationProcess(win_GetCurrentProcess(), 0, (u8*)&info[0], 48, &returned) != 0) {
+        if (win_NtQueryInformationProcess(win_GetCurrentProcess(), 0, Ptr<u8>(&info[0]), 48, &returned) != 0) {
             return -1;
         }
-        return (i64)info[5];
+        return i64.same_bits(info[5]);
     }
 }
 
@@ -367,8 +367,8 @@ void win_append_quoted_arg(String* line, str arg) {
     i64 len = strlen(arg);
     bool quote = len == 0;
     for (i64 i = 0; i < len; i = i + 1) {
-        u8 c = (u8)arg[i];
-        if (c == (u8)' ' || c == (u8)9 || c == (u8)10 || c == (u8)11 || c == (u8)'"') {
+        u8 c = arg[i];
+        if (c == u8(' ') || c == 9 || c == 10 || c == 11 || c == u8('"')) {
             quote = true;
         }
     }
@@ -376,28 +376,28 @@ void win_append_quoted_arg(String* line, str arg) {
         line.push_str(arg);
         return;
     }
-    line.push((u8)'"');
+    line.push(u8('"'));
     i64 i = 0;
     while (i < len) {
         i64 slashes = 0;
-        while (i < len && (u8)arg[i] == (u8)92) { // backslash
+        while (i < len && arg[i] == 92) { // backslash
             slashes += 1;
             i += 1;
         }
         if (i == len) {
             // Before the closing quote: double them.
-            for (i64 k = 0; k < slashes * 2; k = k + 1) { line.push((u8)92); }
-        } else if ((u8)arg[i] == (u8)'"') {
-            for (i64 k = 0; k < slashes * 2 + 1; k = k + 1) { line.push((u8)92); }
-            line.push((u8)'"');
+            for (i64 k = 0; k < slashes * 2; k = k + 1) { line.push(u8(92)); }
+        } else if (arg[i] == u8('"')) {
+            for (i64 k = 0; k < slashes * 2 + 1; k = k + 1) { line.push(u8(92)); }
+            line.push(u8('"'));
             i += 1;
         } else {
-            for (i64 k = 0; k < slashes; k = k + 1) { line.push((u8)92); }
-            line.push((u8)arg[i]);
+            for (i64 k = 0; k < slashes; k = k + 1) { line.push(u8(92)); }
+            line.push(arg[i]);
             i += 1;
         }
     }
-    line.push((u8)'"');
+    line.push(u8('"'));
 }
 
 /// The UTF-16 environment block ("K=V", NUL-separated, double
@@ -411,7 +411,7 @@ u16* win_env_block(&Command cmd) {
     i8** env = silver_envp();
     if (!cmd.clear_env && env != null) {
         for (i64 i = 0; env[i] != null; i = i + 1) {
-            str entry = (str)env[i];
+            str entry = str(env[i]);
             if (!win_env_overrides(cmd, entry)) {
                 entries.push(String.from_str(entry));
             }
@@ -430,16 +430,16 @@ u16* win_env_block(&Command cmd) {
     }
     i64 units = 2;
     for (i64 i = 0; i < entries.len(); i = i + 1) {
-        units += win_utf16_len((u8*)entries.get_ptr(i).to_str()) + 1;
+        units += win_utf16_len(Ptr<u8>(entries.get_ptr(i).to_str())) + 1;
     }
     u16* block = alloc<u16>(units);
     i64 off = 0;
     for (i64 i = 0; i < entries.len(); i = i + 1) {
-        off += win_utf8_to_utf16((u8*)entries.get_ptr(i).to_str(), &block[off]) + 1;
+        off += win_utf8_to_utf16(Ptr<u8>(entries.get_ptr(i).to_str()), &block[off]) + 1;
     }
     // Final terminator; an empty block needs two.
-    block[off] = (u16)0;
-    block[off + 1] = (u16)0;
+    block[off] = 0;
+    block[off + 1] = 0;
     return block;
 }
 
@@ -455,7 +455,7 @@ i64 win_env_name_len(str entry) {
 
 /// Orders environment entries by name, case-insensitively: -1, 0, or 1.
 i32 win_env_name_compare(str a, str b) {
-    return win_names_compare_ci((u8*)a, win_env_name_len(a), (u8*)b, win_env_name_len(b));
+    return win_names_compare_ci(Ptr<u8>(a), win_env_name_len(a), Ptr<u8>(b), win_env_name_len(b));
 }
 
 /// True when one of `cmd`'s `env` entries names the variable of `entry`
@@ -471,8 +471,8 @@ bool win_env_overrides(&Command cmd, str entry) {
 
 /// Heap UTF-16 copy of NUL-terminated UTF-8 `text`. The caller frees it.
 u16* win_wide_dup(str text) {
-    u16* out = alloc<u16>(win_utf16_len((u8*)text) + 1);
-    win_utf8_to_utf16((u8*)text, out);
+    u16* out = alloc<u16>(win_utf16_len(Ptr<u8>(text)) + 1);
+    win_utf8_to_utf16(Ptr<u8>(text), out);
     return out;
 }
 }

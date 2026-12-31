@@ -190,19 +190,19 @@ struct IoUringCqe {
 /// io_uring_setup(2): creates a ring with `entries` slots and fills `params`.
 /// Returns the ring fd, which the caller owns.
 Result<i64, Error> try_io_uring_setup(u32 entries, IoUringParams* params) {
-    return Result<i64, Error>.from_raw(sys_io_uring_setup((i64)entries, (i64)params));
+    return Result<i64, Error>.from_raw(sys_io_uring_setup(i64(entries), i64(params)));
 }
 
 /// io_uring_enter(2): submits `to_submit` entries and optionally waits for
 /// `min_complete` completions. Blocks when waiting.
 Result<i64, Error> try_io_uring_enter(i32 fd, u32 to_submit, u32 min_complete, u32 flags) {
-    return Result<i64, Error>.from_raw(sys_io_uring_enter6((i64)fd, (i64)to_submit, (i64)min_complete, (i64)flags, 0, 0));
+    return Result<i64, Error>.from_raw(sys_io_uring_enter6(i64(fd), i64(to_submit), i64(min_complete), i64(flags), 0, 0));
 }
 
 /// io_uring_register(2). Known issue: `nr_args` is not passed to the kernel,
 /// because the raw wrapper is generated with three arguments.
 Result<i64, Error> try_io_uring_register(i32 fd, u32 opcode, void* arg, u32 nr_args) {
-    return Result<i64, Error>.from_raw(sys_io_uring_register((i64)fd, (i64)opcode, (i64)arg));
+    return Result<i64, Error>.from_raw(sys_io_uring_register(i64(fd), i64(opcode), i64(arg)));
 }
 
 // High-level RAII io_uring instance
@@ -251,16 +251,16 @@ impl IoUring {
     /// Creates a ring with `entries` submission slots and maps its rings.
     Result<IoUring, Error> new(u32 entries) {
         IoUringParams p;
-        memset((void*)&p, (u8)0, 120);
+        memset(Ptr<void>(&p), u8(0), 120);
 
         Result<i64, Error> r = try_io_uring_setup(entries, &p);
         if (r.is_err()) {
             return Err(r.errno(), "io_uring_setup failed");
         }
-        i32 fd = (i32)r.value();
+        i32 fd = i32.low_bits(r.value());
 
-        i64 sring_sz = (i64)(p.sq_off.array + p.sq_entries * 4);
-        i64 cring_sz = (i64)(p.cq_off.cqes + p.cq_entries * 16);
+        i64 sring_sz = i64(p.sq_off.array + p.sq_entries * 4);
+        i64 cring_sz = i64(p.cq_off.cqes + p.cq_entries * 16);
         bool single_mmap = (p.features & IORING_FEAT_SINGLE_MMAP) != 0;
 
         void* sq_ring = null;
@@ -281,7 +281,7 @@ impl IoUring {
             let _ = try_close(fd);
             return Err(m_sq.errno(), "mmap sq_ring failed");
         }
-        sq_ring = (void*)m_sq.value();
+        sq_ring = Ptr<void>(m_sq.value());
 
         if (single_mmap) {
             cq_ring = sq_ring;
@@ -292,11 +292,11 @@ impl IoUring {
                 let _ = try_close(fd);
                 return Err(m_cq.errno(), "mmap cq_ring failed");
             }
-            cq_ring = (void*)m_cq.value();
+            cq_ring = Ptr<void>(m_cq.value());
         }
 
         // Map SQEs
-        i64 sqes_sz = (i64)(p.sq_entries * 64);
+        i64 sqes_sz = i64(p.sq_entries * 64);
         Result<i64, Error> m_sqes = try_mmap(null, sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
         if (m_sqes.is_err()) {
             if (!single_mmap) {
@@ -306,10 +306,10 @@ impl IoUring {
             let _ = try_close(fd);
             return Err(m_sqes.errno(), "mmap sqes failed");
         }
-        void* sqes_ptr = (void*)m_sqes.value();
+        void* sqes_ptr = Ptr<void>(m_sqes.value());
 
-        u8* sq_base = (u8*)sq_ring;
-        u8* cq_base = (u8*)cq_ring;
+        u8* sq_base = Ptr<u8>(sq_ring);
+        u8* cq_base = Ptr<u8>(cq_ring);
 
         IoUring ring;
         ring.ring_fd = fd;
@@ -324,25 +324,25 @@ impl IoUring {
         ring.cq_ring_sz = cring_sz;
         ring.single_mmap = single_mmap;
 
-        ring.sq_khead = (u32*)(sq_base + (i64)p.sq_off.head);
-        ring.sq_ktail = (u32*)(sq_base + (i64)p.sq_off.tail);
-        ring.sq_kring_mask = (u32*)(sq_base + (i64)p.sq_off.ring_mask);
-        ring.sq_kring_entries = (u32*)(sq_base + (i64)p.sq_off.ring_entries);
-        ring.sq_kflags = (u32*)(sq_base + (i64)p.sq_off.flags);
-        ring.sq_kdropped = (u32*)(sq_base + (i64)p.sq_off.dropped);
-        ring.sq_array = (u32*)(sq_base + (i64)p.sq_off.array);
-        ring.sqes = (IoUringSqe*)sqes_ptr;
+        ring.sq_khead = Ptr<u32>(sq_base + i64(p.sq_off.head));
+        ring.sq_ktail = Ptr<u32>(sq_base + i64(p.sq_off.tail));
+        ring.sq_kring_mask = Ptr<u32>(sq_base + i64(p.sq_off.ring_mask));
+        ring.sq_kring_entries = Ptr<u32>(sq_base + i64(p.sq_off.ring_entries));
+        ring.sq_kflags = Ptr<u32>(sq_base + i64(p.sq_off.flags));
+        ring.sq_kdropped = Ptr<u32>(sq_base + i64(p.sq_off.dropped));
+        ring.sq_array = Ptr<u32>(sq_base + i64(p.sq_off.array));
+        ring.sqes = Ptr<IoUringSqe>(sqes_ptr);
 
         ring.sq_sqe_head = *ring.sq_khead;
         ring.sq_sqe_tail = *ring.sq_ktail;
 
-        ring.cq_khead = (u32*)(cq_base + (i64)p.cq_off.head);
-        ring.cq_ktail = (u32*)(cq_base + (i64)p.cq_off.tail);
-        ring.cq_kring_mask = (u32*)(cq_base + (i64)p.cq_off.ring_mask);
-        ring.cq_kring_entries = (u32*)(cq_base + (i64)p.cq_off.ring_entries);
-        ring.cq_koverflow = (u32*)(cq_base + (i64)p.cq_off.overflow);
-        ring.cqes = (IoUringCqe*)(cq_base + (i64)p.cq_off.cqes);
-        ring.cq_kflags = (u32*)(cq_base + (i64)p.cq_off.flags);
+        ring.cq_khead = Ptr<u32>(cq_base + i64(p.cq_off.head));
+        ring.cq_ktail = Ptr<u32>(cq_base + i64(p.cq_off.tail));
+        ring.cq_kring_mask = Ptr<u32>(cq_base + i64(p.cq_off.ring_mask));
+        ring.cq_kring_entries = Ptr<u32>(cq_base + i64(p.cq_off.ring_entries));
+        ring.cq_koverflow = Ptr<u32>(cq_base + i64(p.cq_off.overflow));
+        ring.cqes = Ptr<IoUringCqe>(cq_base + i64(p.cq_off.cqes));
+        ring.cq_kflags = Ptr<u32>(cq_base + i64(p.cq_off.flags));
 
         return Ok(move ring);
     }
@@ -371,7 +371,7 @@ impl IoUring {
         }
         u32 index = tail & *self.sq_kring_mask;
         IoUringSqe* sqe = &self.sqes[index];
-        memset((void*)sqe, (u8)0, 64);
+        memset(Ptr<void>(sqe), u8(0), 64);
         self.sq_sqe_tail = tail + 1;
         return sqe;
     }
@@ -379,16 +379,16 @@ impl IoUring {
     // SQE preparation helpers
     /// Prepares a no-op entry that completes with `user_data`.
     void prep_nop(*self, IoUringSqe* sqe, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.NOP;
+        sqe.opcode = u8(IoUringOp.NOP);
         sqe.user_data = user_data;
     }
 
     /// Prepares a read of `nbytes` at `offset` into `buf`. `buf` must stay valid
     /// until the completion arrives.
     void prep_read(*self, IoUringSqe* sqe, i32 fd, void* buf, u32 nbytes, u64 offset, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.READ;
+        sqe.opcode = u8(IoUringOp.READ);
         sqe.fd = fd;
-        sqe.addr = (u64)buf;
+        sqe.addr = u64(buf);
         sqe.len = nbytes;
         sqe.off = offset;
         sqe.user_data = user_data;
@@ -397,9 +397,9 @@ impl IoUring {
     /// Prepares a write of `nbytes` at `offset` from `buf`. `buf` must stay
     /// valid until the completion arrives.
     void prep_write(*self, IoUringSqe* sqe, i32 fd, void* buf, u32 nbytes, u64 offset, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.WRITE;
+        sqe.opcode = u8(IoUringOp.WRITE);
         sqe.fd = fd;
-        sqe.addr = (u64)buf;
+        sqe.addr = u64(buf);
         sqe.len = nbytes;
         sqe.off = offset;
         sqe.user_data = user_data;
@@ -408,10 +408,10 @@ impl IoUring {
     /// Prepares an accept on listening socket `fd`. `addr`/`addrlen` may be null
     /// and must stay valid until the completion arrives.
     void prep_accept(*self, IoUringSqe* sqe, i32 fd, void* addr, u32* addrlen, u32 flags, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.ACCEPT;
+        sqe.opcode = u8(IoUringOp.ACCEPT);
         sqe.fd = fd;
-        sqe.addr = (u64)addr;
-        sqe.off = (u64)addrlen;
+        sqe.addr = u64(addr);
+        sqe.off = u64(addrlen);
         sqe.rw_flags = flags;
         sqe.user_data = user_data;
     }
@@ -419,18 +419,18 @@ impl IoUring {
     /// Prepares a connect of socket `fd` to `addr`, which must stay valid until
     /// the completion arrives.
     void prep_connect(*self, IoUringSqe* sqe, i32 fd, void* addr, u32 addrlen, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.CONNECT;
+        sqe.opcode = u8(IoUringOp.CONNECT);
         sqe.fd = fd;
-        sqe.addr = (u64)addr;
-        sqe.off = (u64)addrlen;
+        sqe.addr = u64(addr);
+        sqe.off = u64(addrlen);
         sqe.user_data = user_data;
     }
 
     /// Prepares a send of `len` bytes from `buf`, valid until completion.
     void prep_send(*self, IoUringSqe* sqe, i32 fd, void* buf, u32 len, u32 flags, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.SEND;
+        sqe.opcode = u8(IoUringOp.SEND);
         sqe.fd = fd;
-        sqe.addr = (u64)buf;
+        sqe.addr = u64(buf);
         sqe.len = len;
         sqe.rw_flags = flags;
         sqe.user_data = user_data;
@@ -438,9 +438,9 @@ impl IoUring {
 
     /// Prepares a receive of up to `len` bytes into `buf`, valid until completion.
     void prep_recv(*self, IoUringSqe* sqe, i32 fd, void* buf, u32 len, u32 flags, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.RECV;
+        sqe.opcode = u8(IoUringOp.RECV);
         sqe.fd = fd;
-        sqe.addr = (u64)buf;
+        sqe.addr = u64(buf);
         sqe.len = len;
         sqe.rw_flags = flags;
         sqe.user_data = user_data;
@@ -448,7 +448,7 @@ impl IoUring {
 
     /// Prepares a close of `fd`.
     void prep_close(*self, IoUringSqe* sqe, i32 fd, u64 user_data) {
-        sqe.opcode = (u8)IoUringOp.CLOSE;
+        sqe.opcode = u8(IoUringOp.CLOSE);
         sqe.fd = fd;
         sqe.user_data = user_data;
     }

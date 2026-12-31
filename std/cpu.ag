@@ -69,7 +69,7 @@ i64 cpuid_buf(i64 leaf, i64 subleaf, i64 buf) {
 /// Bit `bit` of cpuid leaf 1 ECX.
 bool cpuid_leaf1_ecx(i64 bit) {
     i64 buf[4];
-    cpuid_buf(1, 0, (i64)&buf[0]);
+    cpuid_buf(1, 0, i64(&buf[0]));
     // Only the low 32 bits of each slot were stored; mask the rest.
     i64 ecx = buf[2] & 0xffffffff;
     return ((ecx >> bit) & 1) == 1;
@@ -78,7 +78,7 @@ bool cpuid_leaf1_ecx(i64 bit) {
 /// Bit `bit` of cpuid leaf 7 EBX.
 bool cpuid_leaf7_ebx(i64 bit) {
     i64 buf[4];
-    cpuid_buf(7, 0, (i64)&buf[0]);
+    cpuid_buf(7, 0, i64(&buf[0]));
     i64 ebx = buf[1] & 0xffffffff;
     return ((ebx >> bit) & 1) == 1;
 }

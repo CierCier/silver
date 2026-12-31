@@ -10,7 +10,7 @@ impl Named for Person { i64 name(&self) { return self.id; } }
 struct Box<T> { T value; i64 size; }
 impl<T{Named}> Box<T> {
     i64 label(&self) { return self.value.name(); }
-    cast i32(Box<T> self) { return (i32)(self.label() + self.doubled()); }
+    cast i32(Box<T> self) { return i32.low_bits(self.label() + self.doubled()); }
 }
 impl<T{Named}> Box<T> { i64 doubled(&self) { return self.value.name() * 2; } }
 impl<U> Box<U> {

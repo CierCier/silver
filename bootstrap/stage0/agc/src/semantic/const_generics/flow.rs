@@ -454,6 +454,30 @@ impl Engine {
                 return Ok(Some(*target_type.clone()));
             }
             E::Call { function, arguments } => {
+                // `T(value)` in an instance is a cast to what `T` stands for.
+                if let E::Identifier(id) = function.kind.as_mut()
+                    && !env.locals.contains_key(&id.name)
+                    && let Some(bound) = env.types.get(&id.name).cloned()
+                    && let [operand] = arguments.as_mut_slice()
+                {
+                    if let K::Primitive(_) = bound.kind.as_ref() {
+                        id.name = Resolved::from_ast(&bound).to_string();
+                    } else {
+                        let from = self.expression(operand, env)?;
+                        let resolved = from.as_ref().map(Resolved::from_ast);
+                        if resolved == Some(Resolved::from_ast(&bound)) {
+                            *x = arguments.remove(0);
+                            return Ok(from);
+                        }
+                        // The type checker knows the operand, and picks the cast.
+                        *function.kind = E::TypeName(bound.clone());
+                        *x.ty.numeric_cast.borrow_mut() =
+                            Some(Box::new(ast::NumericCast::Identity));
+                        // A number may give a `Result` instead.
+                        let number = |ty: &Type| matches!(*ty.kind, K::Primitive(_));
+                        return Ok(from.filter(|ty| !number(ty)).map(|_| bound));
+                    }
+                }
                 if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))
                     || matches!(function.kind.as_ref(), E::Identifier(id) if env.constants.contains(&id.name))
                 {

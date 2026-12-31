@@ -16,7 +16,7 @@
 //     memory, and never pass Silver-heap pointers to libc functions that
 //     free them.
 //   - libc stdio buffers. Silver's _start exits via exit_group directly,
-//     which skips libc's exit-time flush — call c_fflush((void*)0) before
+//     which skips libc's exit-time flush — call c_fflush(null) before
 //     returning from main (or use the runtime's own I/O).
 //   - Do not call libc exit(): it would bypass Silver's deferred drops.
 //     Return from main (or use std.sys exit_group) instead.

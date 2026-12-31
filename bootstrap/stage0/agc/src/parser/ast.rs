@@ -1267,6 +1267,26 @@ impl Expression {
     pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expression)) {
         walk_expression(&mut Children(f), self)
     }
+
+    /// The operand of a `T(value)` that only changes the type of a pointer or a
+    /// number, as `Ptr<T>(value)` does. It moves nothing and calls no function.
+    pub(crate) fn converted(&self) -> Option<&Expression> {
+        let ExpressionKind::Call { arguments, .. } = self.kind.as_ref() else { return None };
+        match *self.ty.numeric_cast.borrow().as_deref()? {
+            NumericCast::Identity
+            | NumericCast::Format
+            | NumericCast::Parse(_)
+            | NumericCast::User => None,
+            NumericCast::GenericLiteral
+            | NumericCast::Direct
+            | NumericCast::Address
+            | NumericCast::UnsignedTag
+            | NumericCast::Integer { .. }
+            | NumericCast::Float { .. }
+            | NumericCast::Scalar
+            | NumericCast::Tags(_) => arguments.first(),
+        }
+    }
 }
 
 impl Block {

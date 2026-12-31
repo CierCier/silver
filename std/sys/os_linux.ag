@@ -71,21 +71,21 @@ i64 sys_fstatat(i64 dirfd, i64 path, i64 buf, i64 flags) {
             //   x86_64:  nlink u64 @16, mode @24, uid @28, gid @32,
             //            rdev @40, blksize i64 @56
             // st_size, st_blocks and the timestamps already agree.
-            u32* words = (u32*)buf;
-            u64* quads = (u64*)buf;
+            u32* words = Ptr<u32>(buf);
+            u64* quads = Ptr<u64>(buf);
             u32 mode = words[4];
             u32 nlink = words[5];
             u32 uid = words[6];
             u32 gid = words[7];
             u64 rdev = quads[4];
-            i32 blksize = (i32)words[14];
-            quads[2] = (u64)nlink;
+            i32 blksize = i32.same_bits(words[14]);
+            quads[2] = u64(nlink);
             words[6] = mode;
             words[7] = uid;
             words[8] = gid;
-            words[9] = (u32)0;
+            words[9] = 0;
             quads[5] = rdev;
-            quads[7] = (u64)(i64)blksize;
+            quads[7] = u64.same_bits(i64(blksize));
         }
     }
     return r;
@@ -138,7 +138,7 @@ i64 sys_poll(i64 fds, i64 nfds, i64 timeout_ms) {
     i64 timeout[2];
     timeout[0] = timeout_ms / 1000;
     timeout[1] = (timeout_ms % 1000) * 1000000;
-    return sys_ppoll(fds, nfds, (i64)&timeout[0], 0, 8);
+    return sys_ppoll(fds, nfds, i64(&timeout[0]), 0, 8);
 }
 
 /// epoll_wait(2) with a millisecond timeout; negative waits forever.
@@ -207,7 +207,7 @@ void thread_yield() {
     // raw/thread.ag's generated wrapper has the same name as this one (and
     // importing that module makes the overload ambiguous), so call the
     // syscall seam directly.
-    syscall0((i64)SYSCALL.SCHED_YIELD);
+    syscall0(i64(SYSCALL.SCHED_YIELD));
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +237,7 @@ i64 thread_spawn_raw(i64 flags, u8* stack_top, i64 fn, i64 arg, i32* ctid) {
             mov x8, #93
             svc #0
             1:
-        ", [(i64)SYSCALL.CLONE, flags, stack_top, 0, fn, (i64)ctid, arg]);
+        ", [i64(SYSCALL.CLONE), flags, stack_top, 0, fn, i64(ctid), arg]);
     }
     // clone(flags, stack, ptid, ctid, tls) in rdi, rsi, rdx, r10, r8; arg in r9.
     return asm("
@@ -250,7 +250,7 @@ i64 thread_spawn_raw(i64 flags, u8* stack_top, i64 fn, i64 arg, i32* ctid) {
         mov $$60, %eax
         syscall
         1:
-    ", [(i64)SYSCALL.CLONE, flags, stack_top, 0, (i64)ctid, fn, arg]);
+    ", [i64(SYSCALL.CLONE), flags, stack_top, 0, i64(ctid), fn, arg]);
 }
 
 // ---------------------------------------------------------------------------
@@ -330,7 +330,7 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
     i64 off = 0;
     i64 count = 0;
     while (true) {
-        i64 nread = sys_getdents64(fd, (i64)&tmp[0], 4096);
+        i64 nread = sys_getdents64(fd, i64(&tmp[0]), 4096);
         if (nread < 0) {
             raw_sys_close(fd);
             return nread;
@@ -340,19 +340,19 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
         }
         i64 bpos = 0;
         while (bpos < nread) {
-            u16 reclen = (u16)tmp[bpos + 16] | ((u16)tmp[bpos + 17] << (u16)8);
-            if (reclen == (u16)0) {
+            u16 reclen = u16(tmp[bpos + 16]) | (u16(tmp[bpos + 17]) << 8);
+            if (reclen == 0) {
                 break;
             }
             u8* name = &tmp[bpos + 19];
             // Measure the NUL-terminated name.
             i64 len = 0;
-            while (name[len] != (u8)0) {
+            while (name[len] != 0) {
                 len += 1;
             }
             // Skip "." and ".." (single/double dot + terminator).
-            bool dot = len == 1 && name[0] == (u8)46;
-            bool dotdot = len == 2 && name[0] == (u8)46 && name[1] == (u8)46;
+            bool dot = len == 1 && name[0] == 46;
+            bool dotdot = len == 2 && name[0] == 46 && name[1] == 46;
             if (!dot && !dotdot) {
                 if (off + len + 1 > cap) {
                     raw_sys_close(fd);
@@ -363,11 +363,11 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
                     buf[off + k] = name[k];
                     k += 1;
                 }
-                buf[off + len] = (u8)0;
+                buf[off + len] = 0;
                 off += len + 1;
                 count += 1;
             }
-            bpos = bpos + (i64)reclen;
+            bpos = bpos + i64(reclen);
         }
     }
     raw_sys_close(fd);
@@ -384,17 +384,17 @@ i64 sys_console_size(i64 fd, i64 rows_ptr, i64 cols_ptr) {
     u8 w[8];
     i64 i = 0;
     while (i < 8) {
-        w[i] = (u8)0;
+        w[i] = 0;
         i += 1;
     }
-    i64 r = sys_ioctl(fd, 0x5413, (i64)&w[0]); // TIOCGWINSZ
+    i64 r = sys_ioctl(fd, 0x5413, i64(&w[0])); // TIOCGWINSZ
     if (r != 0) {
         return r;
     }
-    i64 rows = (i64)w[0] | ((i64)w[1] << 8);
-    i64 cols = (i64)w[2] | ((i64)w[3] << 8);
-    i64* rp = (i64*)rows_ptr;
-    i64* cp = (i64*)cols_ptr;
+    i64 rows = i64(w[0]) | (i64(w[1]) << 8);
+    i64 cols = i64(w[2]) | (i64(w[3]) << 8);
+    i64* rp = Ptr<i64>(rows_ptr);
+    i64* cp = Ptr<i64>(cols_ptr);
     rp[0] = rows;
     cp[0] = cols;
     return 0;
@@ -405,10 +405,10 @@ i64 sys_is_tty(i64 fd) {
     u8 dummy[60];
     i64 i = 0;
     while (i < 60) {
-        dummy[i] = (u8)0;
+        dummy[i] = 0;
         i += 1;
     }
-    return (i64)(sys_ioctl(fd, 0x5401, (i64)&dummy[0]) == 0); // TCGETS probes
+    return i64(sys_ioctl(fd, 0x5401, i64(&dummy[0])) == 0); // TCGETS probes
 }
 
 /// Put `fd` into raw (cfmakeraw-equivalent) mode, saving the previous
@@ -418,39 +418,39 @@ i64 sys_raw_enable(i64 fd, u8* saved, i64 len) {
     if (saved == null || len < 60) {
         return -22; // EINVAL
     }
-    i64 r = sys_ioctl(fd, 0x5401, (i64)saved); // TCGETS
+    i64 r = sys_ioctl(fd, 0x5401, i64(saved)); // TCGETS
     if (r != 0) {
         return r;
     }
     // c_iflag &= ~(BRKINT|ICRNL|INPCK|ISTRIP|IXON); c_oflag &= ~OPOST;
     // c_cflag |= CS8; c_lflag &= ~(ECHO|ICANON|IEXTEN|ISIG).
-    i64 iflag = (i64)saved[0] | ((i64)saved[1] << 8) | ((i64)saved[2] << 16) | ((i64)saved[3] << 24);
-    i64 oflag = (i64)saved[4] | ((i64)saved[5] << 8) | ((i64)saved[6] << 16) | ((i64)saved[7] << 24);
-    i64 cflag = (i64)saved[8] | ((i64)saved[9] << 8) | ((i64)saved[10] << 16) | ((i64)saved[11] << 24);
-    i64 lflag = (i64)saved[12] | ((i64)saved[13] << 8) | ((i64)saved[14] << 16) | ((i64)saved[15] << 24);
+    i64 iflag = i64(saved[0]) | (i64(saved[1]) << 8) | (i64(saved[2]) << 16) | (i64(saved[3]) << 24);
+    i64 oflag = i64(saved[4]) | (i64(saved[5]) << 8) | (i64(saved[6]) << 16) | (i64(saved[7]) << 24);
+    i64 cflag = i64(saved[8]) | (i64(saved[9]) << 8) | (i64(saved[10]) << 16) | (i64(saved[11]) << 24);
+    i64 lflag = i64(saved[12]) | (i64(saved[13]) << 8) | (i64(saved[14]) << 16) | (i64(saved[15]) << 24);
     iflag = iflag & ~0x532;
     oflag = oflag & ~0x1;
     cflag = cflag | 0x30;
     lflag = lflag & ~0x800B;
-    saved[0] = (u8)(iflag & 0xFF);
-    saved[1] = (u8)((iflag >> 8) & 0xFF);
-    saved[2] = (u8)((iflag >> 16) & 0xFF);
-    saved[3] = (u8)((iflag >> 24) & 0xFF);
-    saved[4] = (u8)(oflag & 0xFF);
-    saved[5] = (u8)((oflag >> 8) & 0xFF);
-    saved[6] = (u8)((oflag >> 16) & 0xFF);
-    saved[7] = (u8)((oflag >> 24) & 0xFF);
-    saved[8] = (u8)(cflag & 0xFF);
-    saved[9] = (u8)((cflag >> 8) & 0xFF);
-    saved[10] = (u8)((cflag >> 16) & 0xFF);
-    saved[11] = (u8)((cflag >> 24) & 0xFF);
-    saved[12] = (u8)(lflag & 0xFF);
-    saved[13] = (u8)((lflag >> 8) & 0xFF);
-    saved[14] = (u8)((lflag >> 16) & 0xFF);
-    saved[15] = (u8)((lflag >> 24) & 0xFF);
-    saved[23] = (u8)1; // c_cc[VMIN]
-    saved[22] = (u8)0; // c_cc[VTIME]
-    return sys_ioctl(fd, 0x5404, (i64)saved); // TCSETSF
+    saved[0] = u8.low_bits(iflag & 0xFF);
+    saved[1] = u8.low_bits((iflag >> 8) & 0xFF);
+    saved[2] = u8.low_bits((iflag >> 16) & 0xFF);
+    saved[3] = u8.low_bits((iflag >> 24) & 0xFF);
+    saved[4] = u8.low_bits(oflag & 0xFF);
+    saved[5] = u8.low_bits((oflag >> 8) & 0xFF);
+    saved[6] = u8.low_bits((oflag >> 16) & 0xFF);
+    saved[7] = u8.low_bits((oflag >> 24) & 0xFF);
+    saved[8] = u8.low_bits(cflag & 0xFF);
+    saved[9] = u8.low_bits((cflag >> 8) & 0xFF);
+    saved[10] = u8.low_bits((cflag >> 16) & 0xFF);
+    saved[11] = u8.low_bits((cflag >> 24) & 0xFF);
+    saved[12] = u8.low_bits(lflag & 0xFF);
+    saved[13] = u8.low_bits((lflag >> 8) & 0xFF);
+    saved[14] = u8.low_bits((lflag >> 16) & 0xFF);
+    saved[15] = u8.low_bits((lflag >> 24) & 0xFF);
+    saved[23] = 1; // c_cc[VMIN]
+    saved[22] = 0; // c_cc[VTIME]
+    return sys_ioctl(fd, 0x5404, i64(saved)); // TCSETSF
 }
 
 /// Restore a termios previously saved by sys_raw_enable. 0 on success,
@@ -459,7 +459,7 @@ i64 sys_raw_restore(i64 fd, u8* saved) {
     if (saved == null) {
         return -22; // EINVAL
     }
-    return sys_ioctl(fd, 0x5403, (i64)saved); // TCSETSW
+    return sys_ioctl(fd, 0x5403, i64(saved)); // TCSETSW
 }
 
 /// Block up to `timeout_ms` (>= 0; negative waits forever) for `fd` to
@@ -468,15 +468,15 @@ i64 sys_wait_readable(i64 fd, i64 timeout_ms) {
     u8 pfd[8];
     i64 i = 0;
     while (i < 8) {
-        pfd[i] = (u8)0;
+        pfd[i] = 0;
         i += 1;
     }
-    pfd[0] = (u8)(fd & 0xFF);
-    pfd[1] = (u8)((fd >> 8) & 0xFF);
-    pfd[2] = (u8)((fd >> 16) & 0xFF);
-    pfd[3] = (u8)((fd >> 24) & 0xFF);
-    pfd[4] = (u8)1; // POLLIN
-    i64 r = sys_poll((i64)&pfd[0], 1, timeout_ms);
+    pfd[0] = u8.low_bits(fd & 0xFF);
+    pfd[1] = u8.low_bits((fd >> 8) & 0xFF);
+    pfd[2] = u8.low_bits((fd >> 16) & 0xFF);
+    pfd[3] = u8.low_bits((fd >> 24) & 0xFF);
+    pfd[4] = 1; // POLLIN
+    i64 r = sys_poll(i64(&pfd[0]), 1, timeout_ms);
     if (r < 0) {
         return r;
     }

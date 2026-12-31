@@ -16,23 +16,23 @@
 /// Internal: returns `n / d` and writes `n % d` to `*r_out`. Division by zero
 /// returns 0 with remainder 0 instead of trapping.
 u128 __udivmod_core(u128 n, u128 d, u128* r_out) {
-    if (d == (u128)0) {
+    if (d == 0) {
         // Division by zero is UB in the compiler-rt contract; stay finite.
-        *r_out = (u128)0;
-        return (u128)0;
+        *r_out = 0;
+        return 0;
     }
-    u128 q = (u128)0;
-    u128 r = (u128)0;
-    u128 i = (u128)128;
-    while (i > (u128)0) {
-        i -= (u128)1;
-        r = r << (u128)1;
-        u128 top = n >> (u128)127;
-        r = r | (top & (u128)1);
-        n = n << (u128)1;
+    u128 q = 0;
+    u128 r = 0;
+    u128 i = 128;
+    while (i > 0) {
+        i -= 1;
+        r = r << 1;
+        u128 top = n >> 127;
+        r = r | (top & 1);
+        n = n << 1;
         if (r >= d) {
             r = r - d;
-            q = q | ((u128)1 << i);
+            q = q | (u128(1) << i);
         }
     }
     *r_out = r;
@@ -41,13 +41,13 @@ u128 __udivmod_core(u128 n, u128 d, u128* r_out) {
 
 /// compiler-rt `__udivti3`: unsigned 128-bit quotient; 0 when `b` is 0.
 u128 __udivti3(u128 a, u128 b) {
-    u128 r = (u128)0;
+    u128 r = 0;
     return __udivmod_core(a, b, &r);
 }
 
 /// compiler-rt `__umodti3`: unsigned 128-bit remainder; 0 when `b` is 0.
 u128 __umodti3(u128 a, u128 b) {
-    u128 r = (u128)0;
+    u128 r = 0;
     __udivmod_core(a, b, &r);
     return r;
 }
@@ -55,52 +55,52 @@ u128 __umodti3(u128 a, u128 b) {
 /// compiler-rt `__divti3`: signed 128-bit quotient truncated toward zero;
 /// 0 when `b` is 0.
 i128 __divti3(i128 a, i128 b) {
-    if (b == (i128)0) {
-        return (i128)0;
+    if (b == 0) {
+        return 0;
     }
-    u128 ua = (u128)a;
-    u128 ub = (u128)b;
-    if (a < (i128)0) {
-        ua = (u128)0 - ua;
+    u128 ua = u128.same_bits(a);
+    u128 ub = u128.same_bits(b);
+    if (a < 0) {
+        ua = 0 - ua;
     }
-    if (b < (i128)0) {
-        ub = (u128)0 - ub;
+    if (b < 0) {
+        ub = 0 - ub;
     }
-    u128 r = (u128)0;
+    u128 r = 0;
     u128 q = __udivmod_core(ua, ub, &r);
     i32 neg = 0;
-    if (a < (i128)0) {
+    if (a < 0) {
         neg = 1 - neg;
     }
-    if (b < (i128)0) {
+    if (b < 0) {
         neg = 1 - neg;
     }
     if (neg == 1) {
-        q = (u128)0 - q;
+        q = 0 - q;
     }
-    return (i128)q;
+    return i128.same_bits(q);
 }
 
 /// compiler-rt `__modti3`: signed 128-bit remainder with the dividend's sign;
 /// 0 when `b` is 0.
 i128 __modti3(i128 a, i128 b) {
-    if (b == (i128)0) {
-        return (i128)0;
+    if (b == 0) {
+        return 0;
     }
-    u128 ua = (u128)a;
-    u128 ub = (u128)b;
-    if (a < (i128)0) {
-        ua = (u128)0 - ua;
+    u128 ua = u128.same_bits(a);
+    u128 ub = u128.same_bits(b);
+    if (a < 0) {
+        ua = 0 - ua;
     }
-    if (b < (i128)0) {
-        ub = (u128)0 - ub;
+    if (b < 0) {
+        ub = 0 - ub;
     }
-    u128 r = (u128)0;
+    u128 r = 0;
     __udivmod_core(ua, ub, &r);
-    if (a < (i128)0) {
-        r = (u128)0 - r;
+    if (a < 0) {
+        r = 0 - r;
     }
-    return (i128)r;
+    return i128.same_bits(r);
 }
 
 // ---------------------------------------------------------------------------
@@ -110,46 +110,46 @@ i128 __modti3(i128 a, i128 b) {
 // ---------------------------------------------------------------------------
 /// compiler-rt `__multi3`: the low 128 bits of `a * b` (wrapping).
 u128 __multi3(i128 a, i128 b) {
-    u32 a0 = (u32)(u64)(u128)a;
-    u32 a1 = (u32)((u64)((u128)a >> (u128)32));
-    u32 a2 = (u32)((u64)((u128)a >> (u128)64));
-    u32 a3 = (u32)((u64)((u128)a >> (u128)96));
-    u32 b0 = (u32)(u64)(u128)b;
-    u32 b1 = (u32)((u64)((u128)b >> (u128)32));
-    u32 b2 = (u32)((u64)((u128)b >> (u128)64));
-    u32 b3 = (u32)((u64)((u128)b >> (u128)96));
-    u32 r0 = (u32)0;
-    u32 r1 = (u32)0;
-    u32 r2 = (u32)0;
-    u32 r3 = (u32)0;
+    u32 a0 = u32.low_bits(u64.low_bits(u128.same_bits(a)));
+    u32 a1 = u32.low_bits(u64.low_bits(u128.same_bits(a) >> 32));
+    u32 a2 = u32.low_bits(u64.low_bits(u128.same_bits(a) >> 64));
+    u32 a3 = u32.low_bits(u64.low_bits(u128.same_bits(a) >> 96));
+    u32 b0 = u32.low_bits(u64.low_bits(u128.same_bits(b)));
+    u32 b1 = u32.low_bits(u64.low_bits(u128.same_bits(b) >> 32));
+    u32 b2 = u32.low_bits(u64.low_bits(u128.same_bits(b) >> 64));
+    u32 b3 = u32.low_bits(u64.low_bits(u128.same_bits(b) >> 96));
+    u32 r0 = 0;
+    u32 r1 = 0;
+    u32 r2 = 0;
+    u32 r3 = 0;
     u64 acc = 0;
     // limb k = 0
-    acc = (u64)a0 * (u64)b0 + (u64)r0;
-    r0 = (u32)acc;
-    acc = (acc >> 32) + (u64)a1 * (u64)b0 + (u64)r1;
-    r1 = (u32)acc;
-    acc = (acc >> 32) + (u64)a2 * (u64)b0 + (u64)r2;
-    r2 = (u32)acc;
-    acc = (acc >> 32) + (u64)a3 * (u64)b0 + (u64)r3;
-    r3 = (u32)acc;
+    acc = u64(a0) * u64(b0) + u64(r0);
+    r0 = u32.low_bits(acc);
+    acc = (acc >> 32) + u64(a1) * u64(b0) + u64(r1);
+    r1 = u32.low_bits(acc);
+    acc = (acc >> 32) + u64(a2) * u64(b0) + u64(r2);
+    r2 = u32.low_bits(acc);
+    acc = (acc >> 32) + u64(a3) * u64(b0) + u64(r3);
+    r3 = u32.low_bits(acc);
     // limb k = 1
-    acc = (u64)a0 * (u64)b1 + (u64)r1;
-    r1 = (u32)acc;
-    acc = (acc >> 32) + (u64)a1 * (u64)b1 + (u64)r2;
-    r2 = (u32)acc;
-    acc = (acc >> 32) + (u64)a2 * (u64)b1 + (u64)r3;
-    r3 = (u32)acc;
+    acc = u64(a0) * u64(b1) + u64(r1);
+    r1 = u32.low_bits(acc);
+    acc = (acc >> 32) + u64(a1) * u64(b1) + u64(r2);
+    r2 = u32.low_bits(acc);
+    acc = (acc >> 32) + u64(a2) * u64(b1) + u64(r3);
+    r3 = u32.low_bits(acc);
     // limb k = 2
-    acc = (u64)a0 * (u64)b2 + (u64)r2;
-    r2 = (u32)acc;
-    acc = (acc >> 32) + (u64)a1 * (u64)b2 + (u64)r3;
-    r3 = (u32)acc;
+    acc = u64(a0) * u64(b2) + u64(r2);
+    r2 = u32.low_bits(acc);
+    acc = (acc >> 32) + u64(a1) * u64(b2) + u64(r3);
+    r3 = u32.low_bits(acc);
     // limb k = 3
-    acc = (u64)a0 * (u64)b3 + (u64)r3;
-    r3 = (u32)acc;
-    u128 lo = (u128)(u64)((u128)(u64)r1 << (u128)32) | (u128)(u64)r0;
-    u128 hi = (u128)(u64)((u128)(u64)r3 << (u128)32) | (u128)(u64)r2;
-    return (hi << (u128)64) | lo;
+    acc = u64(a0) * u64(b3) + u64(r3);
+    r3 = u32.low_bits(acc);
+    u128 lo = u128(u64.low_bits(u128(u64(r1)) << 32)) | u128(u64(r0));
+    u128 hi = u128(u64.low_bits(u128(u64(r3)) << 32)) | u128(u64(r2));
+    return (hi << 64) | lo;
 }
 
 // ---------------------------------------------------------------------------
@@ -167,68 +167,68 @@ u128 __multi3(i128 a, i128 b) {
 // ---------------------------------------------------------------------------
 /// compiler-rt `__ashlti3`: 128-bit left shift; counts of 128 or more give 0.
 i128 __ashlti3(i128 a, i32 count) {
-    u64 s = (u32)count;
-    if (s == (u64)0) {
+    u64 s = u32.same_bits(count);
+    if (s == 0) {
         return a;
     }
-    if (s >= (u64)128) {
-        return (i128)0;
+    if (s >= 128) {
+        return 0;
     }
-    u64 lo = (u64)(u128)a;
-    u64 hi = (u64)((u128)a >> (u128)64);
-    if (s >= (u64)64) {
-        hi = lo << (s - (u64)64);
-        lo = (u64)0;
+    u64 lo = u64.low_bits(u128.same_bits(a));
+    u64 hi = u64.low_bits(u128.same_bits(a) >> 64);
+    if (s >= 64) {
+        hi = lo << (s - 64);
+        lo = 0;
     } else {
-        hi = (hi << s) | (lo >> ((u64)64 - s));
+        hi = (hi << s) | (lo >> (64 - s));
         lo = lo << s;
     }
-    return (i128)(((u128)hi << (u128)64) | (u128)lo);
+    return i128.same_bits((u128(hi) << 64) | u128(lo));
 }
 
 /// compiler-rt `__lshrti3`: 128-bit logical right shift; counts of 128 or
 /// more give 0.
 u128 __lshrti3(u128 a, i32 count) {
-    u64 s = (u32)count;
-    if (s == (u64)0) {
+    u64 s = u32.same_bits(count);
+    if (s == 0) {
         return a;
     }
-    if (s >= (u64)128) {
-        return (u128)0;
+    if (s >= 128) {
+        return 0;
     }
-    u64 lo = (u64)a;
-    u64 hi = (u64)(a >> (u128)64);
-    if (s >= (u64)64) {
-        lo = hi >> (s - (u64)64);
-        hi = (u64)0;
+    u64 lo = u64.low_bits(a);
+    u64 hi = u64.low_bits(a >> 64);
+    if (s >= 64) {
+        lo = hi >> (s - 64);
+        hi = 0;
     } else {
-        lo = (lo >> s) | (hi << ((u64)64 - s));
+        lo = (lo >> s) | (hi << (64 - s));
         hi = hi >> s;
     }
-    return ((u128)hi << (u128)64) | (u128)lo;
+    return (u128(hi) << 64) | u128(lo);
 }
 
 /// compiler-rt `__ashrti3`: 128-bit arithmetic right shift; counts of 128 or
 /// more give all sign bits.
 i128 __ashrti3(i128 a, i32 count) {
-    u64 s = (u32)count;
-    if (s == (u64)0) {
+    u64 s = u32.same_bits(count);
+    if (s == 0) {
         return a;
     }
-    u64 lo = (u64)(u128)a;
-    u64 hi = (u64)((u128)a >> (u128)64);
-    if (s >= (u64)128) {
+    u64 lo = u64.low_bits(u128.same_bits(a));
+    u64 hi = u64.low_bits(u128.same_bits(a) >> 64);
+    if (s >= 128) {
         // Shift count consumes the whole value: result is all sign bits.
-        return (i128)((i64)hi >> (i64)63);
+        return i128(i64.same_bits(hi) >> 63);
     }
-    if (s >= (u64)64) {
-        lo = (u64)((i64)hi >> (i64)(s - (u64)64));
-        hi = (u64)((i64)hi >> (i64)63);
+    if (s >= 64) {
+        lo = u64.same_bits(i64.same_bits(hi) >> i64.same_bits(s - 64));
+        hi = u64.same_bits(i64.same_bits(hi) >> 63);
     } else {
-        lo = (lo >> s) | (hi << ((u64)64 - s));
-        hi = (u64)((i64)hi >> (i64)s);
+        lo = (lo >> s) | (hi << (64 - s));
+        hi = u64.same_bits(i64.same_bits(hi) >> i64.same_bits(s));
     }
-    return (i128)(((u128)hi << (u128)64) | (u128)lo);
+    return i128.same_bits((u128(hi) << 64) | u128(lo));
 }
 
 // ---------------------------------------------------------------------------
@@ -236,11 +236,23 @@ i128 __ashrti3(i128 a, i32 count) {
 // never contains an f64 <-> i128 cast (which would recurse into this file).
 // Out-of-range f64 inputs saturate; the compiler-rt contract leaves them UB.
 // ---------------------------------------------------------------------------
+/// The whole part of an `x` from 0 up to 2^64, and 0 for a NaN. It reads the bits,
+/// so the runtime needs no checked cast and its `Result`.
+private u64 __silver_whole_part(f64 x) {
+    if (!(x >= 1.0)) {
+        return 0;
+    }
+    u64 bits = *Ptr<u64>(&x);
+    u64 exponent = (bits >> 52) & 2047;
+    u64 digits = (bits & 4503599627370495) | 4503599627370496; // 52 stored bits and 2^52
+    return exponent < 1075 ? digits >> (1075 - exponent) : digits << (exponent - 1075);
+}
+
 /// compiler-rt `__fixdfti`: f64 to i128, truncating toward zero. Out-of-range
 /// inputs saturate to the i128 minimum or maximum.
 i128 __fixdfti(f64 d) {
     if (d == 0.0) {
-        return (i128)0;
+        return 0;
     }
     i32 neg = 0;
     f64 x = d;
@@ -250,41 +262,41 @@ i128 __fixdfti(f64 d) {
     }
     if (x >= 170141183460469231731687303715884105728.0) { // 2^127
         if (neg == 1) {
-            return (i128)(-170141183460469231731687303715884105727) - (i128)1;
+            return -170141183460469231731687303715884105727 - 1;
         }
-        return (i128)170141183460469231731687303715884105727;
+        return 170141183460469231731687303715884105727;
     }
-    u64 hi = (u64)0;
-    u64 lo = (u64)0;
+    u64 hi = 0;
+    u64 lo = 0;
     if (x >= 18446744073709551616.0) { // 2^64
         f64 scaled = x / 18446744073709551616.0;
-        hi = (u64)scaled;
-        x = x - (f64)hi * 18446744073709551616.0;
+        hi = __silver_whole_part(scaled);
+        x = x - f64(hi) * 18446744073709551616.0;
     }
-    lo = (u64)x;
-    u128 mag = ((u128)hi << (u128)64) | (u128)lo;
+    lo = __silver_whole_part(x);
+    u128 mag = (u128(hi) << 64) | u128(lo);
     if (neg == 1) {
-        mag = (u128)0 - mag;
+        mag = 0 - mag;
     }
-    return (i128)mag;
+    return i128.same_bits(mag);
 }
 
 /// compiler-rt `__floattidf`: i128 to f64. Combines two 64-bit halves, so
 /// the result may differ from correct rounding by one ulp.
 f64 __floattidf(i128 a) {
-    if (a == (i128)0) {
+    if (a == 0) {
         return 0.0;
     }
     i32 neg = 0;
-    u128 mag = (u128)a;
-    if (a < (i128)0) {
+    u128 mag = u128.same_bits(a);
+    if (a < 0) {
         neg = 1;
-        mag = (u128)0 - mag;
+        mag = 0 - mag;
     }
-    u64 hi = (u64)(mag >> (u128)64);
-    u64 lo = (u64)mag;
-    f64 result = (f64)hi * 18446744073709551616.0;
-    result = result + (f64)lo;
+    u64 hi = u64.low_bits(mag >> 64);
+    u64 lo = u64.low_bits(mag);
+    f64 result = f64(hi) * 18446744073709551616.0;
+    result = result + f64(lo);
     if (neg == 1) {
         result = -result;
     }
@@ -299,34 +311,34 @@ f64 __floattidf(i128 a) {
 /// compiler-rt `__floatuntidf`: u128 to f64. Combines two 64-bit halves, so
 /// the result may differ from correct rounding by one ulp.
 f64 __floatuntidf(u128 a) {
-    u64 hi = (u64)(a >> (u128)64);
-    u64 lo = (u64)a;
-    f64 result = (f64)hi * 18446744073709551616.0;
-    return result + (f64)lo;
+    u64 hi = u64.low_bits(a >> 64);
+    u64 lo = u64.low_bits(a);
+    f64 result = f64(hi) * 18446744073709551616.0;
+    return result + f64(lo);
 }
 
 /// compiler-rt `__fixunsdfti`: f64 to u128, truncating toward zero. Values
 /// below 1 give 0 and values of 2^128 or more saturate to the maximum.
 u128 __fixunsdfti(f64 d) {
     if (d < 1.0) {
-        return (u128)0;
+        return 0;
     }
-    u64 hi = (u64)0;
-    u64 lo = (u64)0;
+    u64 hi = 0;
+    u64 lo = 0;
     if (d >= 340282366920938463463374607431768211456.0) { // 2^128: saturate
-        hi = (u64)18446744073709551615;
-        lo = (u64)18446744073709551615;
-        return ((u128)hi << (u128)64) | (u128)lo;
+        hi = 18446744073709551615;
+        lo = 18446744073709551615;
+        return (u128(hi) << 64) | u128(lo);
     }
     if (d >= 18446744073709551616.0) { // 2^64
         f64 scaled = d / 18446744073709551616.0;
-        hi = (u64)scaled;
-        f64 frac = scaled - (f64)hi;
-        lo = (u64)(frac * 18446744073709551616.0);
+        hi = __silver_whole_part(scaled);
+        f64 frac = scaled - f64(hi);
+        lo = __silver_whole_part(frac * 18446744073709551616.0);
     } else {
-        lo = (u64)d;
+        lo = __silver_whole_part(d);
     }
-    return ((u128)hi << (u128)64) | (u128)lo;
+    return (u128(hi) << 64) | u128(lo);
 }
 
 // ---------------------------------------------------------------------------

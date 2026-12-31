@@ -18,12 +18,13 @@ f64 ratio = f64(done) / f64(total);
 String text = String(42);
 ```
 
-`(T)value` is removed. The compiler still recognizes it and names the new form
+`(T)value` was removed. The compiler still recognizes it and names the new form
 (`C4`).
 
 A function cannot have the name of a type, which is already an error. A local can:
-with `struct Node`, `i32 Node = 3;` is valid today. A variable or parameter with the name
-of a visible type becomes an error, so that `Node(x)` always means the cast.
+with `struct Node`, `i32 Node = 3;` is valid, and `Node(x)` then calls the local. Making
+that an error has to wait until a file sees only the types that it imports, because a
+name in a program, such as `enum low`, reaches the parameters of `std` today.
 
 ### 2. The two types decide whether it can fail
 
@@ -51,10 +52,10 @@ can go wrong.
 
 ### 3. Changing a number on purpose has a name that says how
 
-`(u8)hash` cuts bits off today, and `(u32)n` turns -1 into 4294967295. Both become a call
+`(u8)hash` cut bits off, and `(u32)n` turned -1 into 4294967295. Both became a call
 that never fails:
 
-| Call | Meaning | Places today |
+| Call | Meaning | Places |
 | --- | --- | --- |
 | `u8.low_bits(hash)` | Keeps the lowest 8 bits. The source has to be wider | 662 |
 | `u32.same_bits(n)` | The same 32 bits, read as a `u32`. The source has to be as wide | 138 |
@@ -117,7 +118,9 @@ A body has to mean the same for every `T`, so what the type parameter could be d
 - Between pointers, as in `Ptr<T>(malloc(size))`: `Ptr<T>`. These are 118 of the 131 casts
   with a type parameter.
 - A literal, as in `T(0)`: `T`. Each instance checks that it fits.
-- A value to or from a bare `T`: an error in the body, unless both types are the same.
+- A value to or from a bare `T`: an error in the body, unless both types are the same or a
+  `cast` block defines it for every `T`. `T(value)` of a `T` is the value itself, also for a
+  type that defines a cast to itself.
 
 ### 7. Pointers: `Ptr<T>` and `null`
 
@@ -154,20 +157,26 @@ whose text is freed. Once that is fixed, `str(n)` can mean a view of a `String` 
 lives until the end of the enclosing block, and returning it is an error that names
 `String(n)`. Until then `str(n)` is that error.
 
-## What breaks
+## How the code moved
 
-Counted with a compiler that reports each cast in the 695 `.ag` files:
+A compiler that recorded the types of each cast counted 7616 of them, and a script used
+the record to rewrite 6743 of the lines that hold them:
 
-| Kind | Places | Becomes |
-| --- | --- | --- |
-| Of a number literal, `(u8)0` | 2609 | Nothing: a literal takes its type from its use |
-| Null, `(T*)0` and `(str)0` | 918 | `null` |
-| To the same type | 269 | Nothing |
-| Other pointers and `str` | 1309 | `Ptr<T>(p)` |
-| To a wider type, from an enum or a `bool`, to a float | 1584 | `T(x)` |
-| To a type that may not hold the value | 823 | `T.low_bits(x)`, `T.same_bits(x)`, or `T(x)` where a failure is possible |
-| The rest: floats to integers, integers to enums, casts that a type defines | 104 | By hand |
+| Kind | Became |
+| --- | --- |
+| Of a number literal, `(u8)0` | Nothing where its use gives the type, `u8(0)` elsewhere |
+| Null, `(T*)0` and `(str)0` | `null` |
+| To the same type | Nothing |
+| Other pointers and `str` | `Ptr<T>(p)`, `str(p)` |
+| To a wider type, from an enum or a `bool`, to a float | `T(x)` |
+| To a type that may not hold the value | `T.low_bits(x)` or `T.same_bits(x)`, which do what the old cast did |
 
-About half of the 7616 casts go away. A script can rewrite all but the last row. For the
-823 it uses `low_bits` and `same_bits`, which keep what they do today. Which of them
-should fail instead is a review of its own.
+About 220 were rewritten by hand: floats to integers, function types, and code that only
+builds with special flags. The LLVM IR of every function of `std`, the tests and the
+examples was compared before and after. Which of the `low_bits` and `same_bits` should
+check the value instead is a review of its own.
+
+## What is left
+
+- A type's own casts still run on their own (rule 5), and `std.convert` still exists.
+- `cast Result<Port, PortError>(i64 number)` (rule 5).

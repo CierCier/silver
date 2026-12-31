@@ -48,7 +48,7 @@ i32 main() {
     Vec<i64> dist = Vec<i64>.new();
     i = 0;
     while (i < n) {
-        dist.push((i64)-1); // -1 = unreachable
+        dist.push(i64(-1)); // -1 = unreachable
         i = i + 1;
     }
     dist.set(0, 0);
@@ -69,7 +69,7 @@ i32 main() {
             if (edges.data[i].from == cur.id) {
                 i64 to_id = edges.data[i].to;
                 i64 nd = cur.dist + edges.data[i].w;
-                if (dist.data[to_id] == (i64)-1 || nd < dist.data[to_id]) {
+                if (dist.data[to_id] == -1 || nd < dist.data[to_id]) {
                     dist.set(to_id, nd);
                     Node next;
                     next.dist = nd;

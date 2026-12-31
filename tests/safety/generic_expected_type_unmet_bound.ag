@@ -8,5 +8,5 @@ Tag<T> blank<T{Named}>() { return { .n = @size(T) }; }
 
 i32 main() {
     Tag<Plain> tag = blank();
-    return (i32)tag.n;
+    return i32.low_bits(tag.n);
 }

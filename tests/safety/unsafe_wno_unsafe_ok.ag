@@ -9,5 +9,5 @@ i64 first(i64* items) {
 
 i32 main() {
     i64 value = 0;
-    return (i32)first(&value);
+    return i32.low_bits(first(&value));
 }

@@ -1421,6 +1421,9 @@ impl<'a> Walker<'a> {
         if let Some(copied) = self.copied_roots(state, expr) {
             return add_roots(out, &copied);
         }
+        if let Some(operand) = expr.converted() {
+            return self.held_roots(state, operand, out);
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(name) => {
                 if let Some(slot) = self.lookup(&name.name) {
@@ -1679,6 +1682,9 @@ impl<'a> Walker<'a> {
                 _ => Access::Borrow,
             };
             return self.eval_reference(state, expr, access, out);
+        }
+        if let Some(operand) = expr.converted() {
+            return self.inspect(state, operand, out);
         }
         match expr.kind.as_ref() {
             E::Literal(_) | E::TypeName(_) | E::Lambda { .. } => {}

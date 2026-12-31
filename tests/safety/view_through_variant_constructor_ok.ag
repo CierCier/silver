@@ -18,5 +18,5 @@ i32 main() {
     Optional<Slice<i64>> h = head(a[:]);
     i64 u = match h { Some(s) : s[0], None : 0 };
     v.drop();
-    return (i32)(t + u - 12);
+    return i32.low_bits(t + u - 12);
 }

@@ -157,7 +157,7 @@ impl<const i64 D> Kernel<D> {
     /// Coordinate along axis `d`. Aborts outside `[0, D)`.
     #[inline(always)]
     f32 axis_f32(&self, i64 d) {
-        return (f32)self.axis(d);
+        return f32(self.axis(d));
     }
 
     #[inline(always)]
@@ -181,7 +181,7 @@ impl<const i64 D> Kernel<D> {
         if (d < 0 || d >= D || self.shape[d] <= 0) {
             abort();
         }
-        return (f32)self.position[d] / (f32)self.shape[d];
+        return f32(self.position[d]) / f32(self.shape[d]);
     }
 
     /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
@@ -199,7 +199,7 @@ impl<const i64 D> Kernel<D> {
     /// Coordinate along axis `d`. Aborts outside `[0, D)`.
     #[inline(always)]
     f64 axis_f64(&self, i64 d) {
-        return (f64)self.axis(d);
+        return f64(self.axis(d));
     }
 
     #[inline(always)]
@@ -223,7 +223,7 @@ impl<const i64 D> Kernel<D> {
         if (d < 0 || d >= D || self.shape[d] <= 0) {
             abort();
         }
-        return (f64)self.position[d] / (f64)self.shape[d];
+        return f64(self.position[d]) / f64(self.shape[d]);
     }
 
     /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
@@ -369,7 +369,7 @@ private bool kernel_f32_below(f32 value, f32 current) {
         return true;
     }
     if (value == current) {
-        return value == (f32)0.0 && (f32)1.0 / value < (f32)0.0;
+        return value == 0.0 && 1.0 / value < 0.0;
     }
     return !(value <= value) && current <= current;
 }
@@ -382,7 +382,7 @@ private bool kernel_f64_below(f64 value, f64 current) {
         return true;
     }
     if (value == current) {
-        return value == (f64)0.0 && (f64)1.0 / value < (f64)0.0;
+        return value == 0.0 && 1.0 / value < 0.0;
     }
     return !(value <= value) && current <= current;
 }
@@ -429,7 +429,7 @@ impl Accumulate for i64 {
 
 impl Accumulate for u32 {
     u32 accumulate_identity(i64 op) {
-        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? (u32)4294967295 : 0);
+        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? 4294967295 : 0);
     }
 
     #[inline(always)]
@@ -449,7 +449,7 @@ impl Accumulate for u32 {
 
 impl Accumulate for u64 {
     u64 accumulate_identity(i64 op) {
-        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? (u64)18446744073709551615 : 0);
+        return op == KERNEL_ACCUM_ADD ? 0 : (op == KERNEL_ACCUM_MIN ? 18446744073709551615 : 0);
     }
 
     #[inline(always)]
@@ -469,7 +469,7 @@ impl Accumulate for u64 {
 
 impl Accumulate for f32 {
     f32 accumulate_identity(i64 op) {
-        return op == KERNEL_ACCUM_ADD ? (f32)(-0.0) : (op == KERNEL_ACCUM_MIN ? (f32)(1.0 / 0.0) : (f32)(-1.0 / 0.0));
+        return op == KERNEL_ACCUM_ADD ? -0.0 : (op == KERNEL_ACCUM_MIN ? f32(1.0 / 0.0) : f32(-1.0 / 0.0));
     }
 
     #[inline(always)]
@@ -586,7 +586,7 @@ impl<T{Copy, Accumulate}, const i64 D> Accum<T, D> {
         if (n == 0 || n > invocations / KERNEL_ACCUM_PRIVATE_RATIO) {
             return view;
         }
-        T* copy = (T*)silver_rt_alloc(n * @size(T), KERNEL_ACCUM_ALIGN);
+        T* copy = Ptr<T>(silver_rt_alloc(n * @size(T), KERNEL_ACCUM_ALIGN));
         if (copy == null) {
             return view;
         }
@@ -608,7 +608,7 @@ impl<T{Copy, Accumulate}, const i64 D> Accum<T, D> {
         for (i64 i = 0; i < n; i += 1) {
             view.data[i].accumulate(&self.data[i], op, true);
         }
-        silver_rt_dealloc((u8*)view.data, n * @size(T), KERNEL_ACCUM_ALIGN);
+        silver_rt_dealloc(Ptr<u8>(view.data), n * @size(T), KERNEL_ACCUM_ALIGN);
     }
 }
 
@@ -694,7 +694,7 @@ struct KernelBackend {
 /// Allocates and explicitly initializes a `KernelBuf` in the `Zero` state.
 KernelBuf* kernel_buf_new(i64 bytes, i64 align) {
     KernelBuf* buf = alloc_n<KernelBuf>(1);
-    buf.lock = AtomicI64.new((i64)0);
+    buf.lock = AtomicI64.new(i64(0));
     buf.host = null;
     buf.dev_ptr = 0;
     buf.backend = null;
@@ -709,17 +709,17 @@ KernelBuf* kernel_buf_new(i64 bytes, i64 align) {
 }
 
 private void kernel_buf_lock(KernelBuf* buf) {
-    while (!buf.lock.compare_exchange((i64)0, (i64)1)) {
+    while (!buf.lock.compare_exchange(i64(0), i64(1))) {
     }
 }
 
 private void kernel_buf_unlock(KernelBuf* buf) {
-    buf.lock.set((i64)0);
+    buf.lock.set(i64(0));
 }
 
 private void* kernel_buf_ensure_host_locked(KernelBuf* buf) {
     if (buf.host == null) {
-        void* ptr = (void*)silver_rt_alloc_zeroed(buf.bytes, buf.align);
+        void* ptr = Ptr<void>(silver_rt_alloc_zeroed(buf.bytes, buf.align));
         if (ptr == null) {
             abort();
         }
@@ -782,7 +782,7 @@ Result<i64, KernelError> kernel_buf_sync_host(KernelBuf* buf) {
     if (r.is_err()) {
         return Result<i64, KernelError>.Err(r.unwrap_err());
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 private Result<void*, KernelError> kernel_buf_host_write_prep_ptr(KernelBuf* buf, bool full_overwrite) {
@@ -811,7 +811,7 @@ Result<i64, KernelError> kernel_buf_host_write_prep(KernelBuf* buf, bool full_ov
     if (r.is_err()) {
         return Result<i64, KernelError>.Err(r.unwrap_err());
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 /// A fresh device allocation of `buf.bytes` on `target`.
@@ -853,7 +853,7 @@ private Result<i64, KernelError> kernel_buf_fill_device(
         buf.uploads += 1;
     }
     buf.state = KernelBufState.Synced;
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 /// Caller holds `buf.lock`, `buf != null && buf.bytes > 0`, and either
@@ -966,7 +966,7 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
         return Result<i64, KernelError>.Err(KernelError.Device("null tensor buffer"));
     }
     if (buf.bytes <= 0) {
-        return Result<i64, KernelError>.Ok((i64)0);
+        return Result<i64, KernelError>.Ok(0);
     }
     kernel_buf_lock_for_target(buf, target);
     defer kernel_buf_unlock(buf);
@@ -981,7 +981,7 @@ private Result<i64, KernelError> kernel_buf_pin_device_preserving(
         return Result<i64, KernelError>.Err(KernelError.Device("null tensor buffer"));
     }
     if (buf.bytes <= 0) {
-        return Result<i64, KernelError>.Ok((i64)0);
+        return Result<i64, KernelError>.Ok(0);
     }
     kernel_buf_lock_for_target(buf, target);
     defer kernel_buf_unlock(buf);
@@ -1020,7 +1020,7 @@ void kernel_buf_drop(KernelBuf* buf) {
     if (buf.host != null) {
         free(buf.host);
     }
-    free((void*)buf);
+    free(Ptr<void>(buf));
 }
 
 /// Rejects any launch where two entries share a `KernelBuf*` and at least one
@@ -1036,7 +1036,7 @@ Result<i64, KernelError> kernel_check_aliasing(KernelBuffer* bufs, i64 n) {
             }
         }
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 /// The host pointer with current bytes. Aborts when syncing fails.
@@ -1104,7 +1104,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         }
         Tensor<T, D> t = Tensor<T, D>.new(shape);
         if (count > 0) {
-            T* ptr = (T*)kernel_write_host(t.buf, true);
+            T* ptr = Ptr<T>(kernel_write_host(t.buf, true));
             for (i64 i = 0; i < count; i += 1) {
                 ptr[i] = values.data[i];
             }
@@ -1160,7 +1160,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
     /// dirty device buffer fails (call `sync()` first to handle errors).
     T get(&self, i64[D] position) {
         i64 off = kernel_offset(self.dims, position);
-        T* ptr = (T*)kernel_read_host(self.buf);
+        T* ptr = Ptr<T>(kernel_read_host(self.buf));
         return ptr[off];
     }
 
@@ -1168,7 +1168,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
     /// dirty device buffer fails.
     void set(&mut self, i64[D] position, T value) {
         i64 off = kernel_offset(self.dims, position);
-        T* ptr = (T*)kernel_write_host(self.buf, false);
+        T* ptr = Ptr<T>(kernel_write_host(self.buf, false));
         ptr[off] = value;
     }
 
@@ -1187,7 +1187,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (index < 0 || index >= self.len()) {
             abort();
         }
-        T* ptr = (T*)kernel_read_host(self.buf);
+        T* ptr = Ptr<T>(kernel_read_host(self.buf));
         return ptr[index];
     }
 
@@ -1196,7 +1196,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (index < 0 || index >= self.len()) {
             abort();
         }
-        T* ptr = (T*)kernel_write_host(self.buf, false);
+        T* ptr = Ptr<T>(kernel_write_host(self.buf, false));
         ptr[index] = value;
     }
 
@@ -1206,7 +1206,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (count == 0) {
             return;
         }
-        T* ptr = (T*)kernel_write_host(self.buf, true);
+        T* ptr = Ptr<T>(kernel_write_host(self.buf, true));
         for (i64 i = 0; i < count; i += 1) {
             ptr[i] = value;
         }
@@ -1262,14 +1262,14 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
 
     private Input<T, D> input_at(&self, void* data) {
         Input<T, D> view;
-        view.data = (T*)data;
+        view.data = Ptr<T>(data);
         view.shape = self.dims;
         return view;
     }
 
     private Output<T, D> output_at(&self, void* data) {
         Output<T, D> view;
-        view.data = (T*)data;
+        view.data = Ptr<T>(data);
         view.shape = self.dims;
         return view;
     }
@@ -1317,7 +1317,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
 impl<T{Copy, Accumulate}, const i64 D> Tensor<T, D> {
     private Accum<T, D> accum_at(&self, void* data) {
         Accum<T, D> view;
-        view.data = (T*)data;
+        view.data = Ptr<T>(data);
         view.shape = self.dims;
         view.shared = true;
         return view;
@@ -1432,12 +1432,11 @@ private i64 kernel_range_count(f64 start, f64 stop, f64 step) {
         return 0;
     }
     f64 span = (stop - start) / step;
-    // Check before converting, since the largest i64 rounds up to 2^63.
-    if (!(span >= 0.0 && span < (f64)9223372036854775807)) {
+    i64 count = i64(span) ? -1;
+    if (count < 0) {
         abort();
     }
-    i64 count = (i64)span;
-    if ((f64)count < span) {
+    if (f64(count) < span) {
         count += 1;
     }
     return count;
@@ -1446,14 +1445,14 @@ private i64 kernel_range_count(f64 start, f64 stop, f64 step) {
 /// Values spaced by `step` from `start`, excluding `stop`. Aborts on a zero
 /// or NaN step or an unrepresentable length.
 Tensor<f32, 1> arange_f32(f32 start, f32 stop, f32 step) {
-    i64 count = kernel_range_count((f64)start, (f64)stop, (f64)step);
+    i64 count = kernel_range_count(f64(start), f64(stop), f64(step));
     if (count == 0) {
         return Tensor<f32, 1>.zeros({ 0 });
     }
     Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
-    f32* ptr = (f32*)kernel_write_host(t.buf, true);
+    f32* ptr = Ptr<f32>(kernel_write_host(t.buf, true));
     for (i64 i = 0; i < count; i += 1) {
-        ptr[i] = start + (f32)i * step;
+        ptr[i] = start + f32(i) * step;
     }
     return move t;
 }
@@ -1471,12 +1470,12 @@ Tensor<f32, 1> linspace_f32(f32 start, f32 stop, i64 count) {
         return Tensor<f32, 1>.full({ 1 }, start);
     }
     Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
-    f32* ptr = (f32*)kernel_write_host(t.buf, true);
+    f32* ptr = Ptr<f32>(kernel_write_host(t.buf, true));
     f32 delta = stop - start;
     // Only infinity is nonzero and unchanged by halving.
     bool overflow = delta != 0.0 && delta * 0.5 == delta;
     for (i64 i = 0; i < count - 1; i += 1) {
-        f32 fraction = (f32)i / (f32)(count - 1);
+        f32 fraction = f32(i) / f32(count - 1);
         ptr[i] = overflow ? start * (1.0 - fraction) + stop * fraction : start + delta * fraction;
     }
     ptr[count - 1] = stop;
@@ -1491,9 +1490,9 @@ Tensor<f64, 1> arange_f64(f64 start, f64 stop, f64 step) {
         return Tensor<f64, 1>.zeros({ 0 });
     }
     Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
-    f64* ptr = (f64*)kernel_write_host(t.buf, true);
+    f64* ptr = Ptr<f64>(kernel_write_host(t.buf, true));
     for (i64 i = 0; i < count; i += 1) {
-        ptr[i] = start + (f64)i * step;
+        ptr[i] = start + f64(i) * step;
     }
     return move t;
 }
@@ -1511,12 +1510,12 @@ Tensor<f64, 1> linspace_f64(f64 start, f64 stop, i64 count) {
         return Tensor<f64, 1>.full({ 1 }, start);
     }
     Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
-    f64* ptr = (f64*)kernel_write_host(t.buf, true);
+    f64* ptr = Ptr<f64>(kernel_write_host(t.buf, true));
     f64 delta = stop - start;
     // Only infinity is nonzero and unchanged by halving.
     bool overflow = delta != 0.0 && delta * 0.5 == delta;
     for (i64 i = 0; i < count - 1; i += 1) {
-        f64 fraction = (f64)i / (f64)(count - 1);
+        f64 fraction = f64(i) / f64(count - 1);
         ptr[i] = overflow ? start * (1.0 - fraction) + stop * fraction : start + delta * fraction;
     }
     ptr[count - 1] = stop;
@@ -1803,12 +1802,12 @@ impl Device {
             return alias_ok;
         }
         if (job.count == 0) {
-            return Result<i64, KernelError>.Ok((i64)0);
+            return Result<i64, KernelError>.Ok(0);
         }
-        if (job.module == null || job.module[0] == (u8)0) {
+        if (job.module == null || job.module[0] == 0) {
             return Result<i64, KernelError>.Err(KernelError.NoDeviceCode);
         }
-        if (job.entry == null || job.entry[0] == (u8)0) {
+        if (job.entry == null || job.entry[0] == 0) {
             return Result<i64, KernelError>.Err(KernelError.Device("empty kernel entry name"));
         }
         // Pass 1: prepare and pin every input and non-full-overwrite output in
@@ -1826,9 +1825,9 @@ impl Device {
         i64 to_pin_len = to_pin.len();
         for (i64 i = 1; i < to_pin_len; i += 1) {
             KernelBuf* key = to_pin.get(i);
-            i64 key_addr = (i64)key;
+            i64 key_addr = i64(key);
             i64 j = i - 1;
-            while (j >= 0 && (i64)to_pin.get(j) > key_addr) {
+            while (j >= 0 && i64(to_pin.get(j)) > key_addr) {
                 to_pin.set(j + 1, to_pin.get(j));
                 j -= 1;
             }
@@ -1856,7 +1855,7 @@ impl Device {
         // without evicting any old device copy until every allocation succeeds.
         Vec<i64> staged = Vec<i64>.with_capacity(job.buffer_count);
         for (i64 i = 0; i < job.buffer_count; i += 1) {
-            staged.push((i64)0);
+            staged.push(i64(0));
         }
         for (i64 i = 0; i < job.buffer_count; i += 1) {
             KernelBuffer* b = &job.buffers[i];
@@ -1897,12 +1896,12 @@ impl Device {
             KernelBuffer* b = &job.buffers[i];
             i64 new_ptr = staged.get(i);
             if (new_ptr != 0) {
-                *b.slot = (void*)new_ptr;
+                *b.slot = Ptr<void>(new_ptr);
             } else if (b.buf.bytes > 0) {
                 kernel_buf_lock(b.buf);
                 i64 cur_ptr = b.buf.dev_ptr;
                 kernel_buf_unlock(b.buf);
-                *b.slot = (void*)cur_ptr;
+                *b.slot = Ptr<void>(cur_ptr);
             } else {
                 *b.slot = null;
             }

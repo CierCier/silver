@@ -82,7 +82,7 @@ error.
 ```silver prints="silver é 233"
 str text = "sil" "v\x65r";
 char letter = 'é';
-@println("{} {} {}", text, letter, (i32)letter);
+@println("{} {} {}", text, letter, i32(letter));
 ```
 
 ```silver error="Invalid escape sequence"

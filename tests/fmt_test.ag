@@ -10,18 +10,18 @@ void check_buf(u8* got, i64 got_len, str expected, str msg) {
     i64 exp_len = strlen(expected);
     bool ok = got_len == exp_len;
     if (ok) {
-        ok = memcmp((const void*)got, (const void*)expected, exp_len) == 0;
+        ok = memcmp(Ptr<const void>(got), Ptr<const void>(expected), exp_len) == 0;
     }
     if (ok) {
         check(true, msg);
     } else {
-        got[got_len] = (u8)0;
+        got[got_len] = 0;
         STDERR.write_str("  [FAIL] ");
         STDERR.write_str(msg);
         STDERR.write_str(" (expected \"");
         STDERR.write_str(expected);
         STDERR.write_str("\", got \"");
-        STDERR.write_str((str)got);
+        STDERR.write_str(str(got));
         STDERR.write_str("\" len=");
         STDERR.write_i64(got_len);
         STDERR.write_str(")\n");
@@ -31,35 +31,35 @@ void check_buf(u8* got, i64 got_len, str expected, str msg) {
 
 void check_itoa(i64 v, str expected, str msg) {
     CaseBuf b;
-    u8* p = (u8*)&b;
+    u8* p = Ptr<u8>(&b);
     i64 n = itoa(v, p);
     check_buf(p, n, expected, msg);
 }
 
 void check_utoa(u64 v, str expected, str msg) {
     CaseBuf b;
-    u8* p = (u8*)&b;
+    u8* p = Ptr<u8>(&b);
     i64 n = utoa(v, p);
     check_buf(p, n, expected, msg);
 }
 
 void check_btoa(bool v, str expected, str msg) {
     CaseBuf b;
-    u8* p = (u8*)&b;
+    u8* p = Ptr<u8>(&b);
     i64 n = btoa(v, p);
     check_buf(p, n, expected, msg);
 }
 
 void check_ftoa(f64 v, str expected, str msg) {
     CaseBuf b;
-    u8* p = (u8*)&b;
+    u8* p = Ptr<u8>(&b);
     i64 n = ftoa(v, p);
     check_buf(p, n, expected, msg);
 }
 
 f64 f64_from_bits(u64 bits) {
     u64 tmp = bits;
-    f64* fp = (f64*)&tmp;
+    f64* fp = Ptr<f64>(&tmp);
     return *fp;
 }
 
@@ -77,12 +77,12 @@ i32 main() {
     check_itoa(9223372036854775807, "9223372036854775807", "itoa(i64::MAX)");
 
     STDOUT.write_str("\n--- utoa ---\n");
-    check_utoa((u64)0, "0", "utoa(0)");
-    check_utoa((u64)1, "1", "utoa(1)");
-    check_utoa((u64)10, "10", "utoa(10)");
-    check_utoa((u64)9223372036854775808, "9223372036854775808", "utoa(2^63)");
-    check_utoa((u64)12345678901234567890, "12345678901234567890", "utoa(12345678901234567890)");
-    check_utoa((u64)18446744073709551615, "18446744073709551615", "utoa(u64::MAX)");
+    check_utoa(u64(0), "0", "utoa(0)");
+    check_utoa(u64(1), "1", "utoa(1)");
+    check_utoa(u64(10), "10", "utoa(10)");
+    check_utoa(u64(9223372036854775808), "9223372036854775808", "utoa(2^63)");
+    check_utoa(u64(12345678901234567890), "12345678901234567890", "utoa(12345678901234567890)");
+    check_utoa(u64(18446744073709551615), "18446744073709551615", "utoa(u64::MAX)");
 
     STDOUT.write_str("\n--- btoa ---\n");
     check_btoa(true, "true", "btoa(true)");
@@ -92,11 +92,11 @@ i32 main() {
     check_ftoa(0.0, "0", "ftoa(0.0)");
     f64 zero = 0.0;
     check_ftoa(-zero, "-0", "ftoa(-0.0)");
-    check_ftoa(f64_from_bits((u64)9223372036854775808), "-0", "ftoa(-0.0 via bits)");
-    check_ftoa(f64_from_bits((u64)9221120237041090560), "NaN", "ftoa(NaN)");
-    check_ftoa(f64_from_bits((u64)18444492273895866368), "NaN", "ftoa(-NaN prints NaN)");
-    check_ftoa(f64_from_bits((u64)9218868437227405312), "inf", "ftoa(inf)");
-    check_ftoa(f64_from_bits((u64)18442240474082181120), "-inf", "ftoa(-inf)");
+    check_ftoa(f64_from_bits(u64(9223372036854775808)), "-0", "ftoa(-0.0 via bits)");
+    check_ftoa(f64_from_bits(u64(9221120237041090560)), "NaN", "ftoa(NaN)");
+    check_ftoa(f64_from_bits(u64(18444492273895866368)), "NaN", "ftoa(-NaN prints NaN)");
+    check_ftoa(f64_from_bits(u64(9218868437227405312)), "inf", "ftoa(inf)");
+    check_ftoa(f64_from_bits(u64(18442240474082181120)), "-inf", "ftoa(-inf)");
 
     STDOUT.write_str("\n--- ftoa: simple values ---\n");
     check_ftoa(1.5, "1.5", "ftoa(1.5)");
@@ -118,16 +118,16 @@ i32 main() {
     STDOUT.write_str("\n--- ftoa: extreme values (structural) ---\n");
     {
         CaseBuf b;
-        u8* p = (u8*)&b;
-        i64 n = ftoa(f64_from_bits((u64)1), p);
+        u8* p = Ptr<u8>(&b);
+        i64 n = ftoa(f64_from_bits(u64(1)), p);
         bool ok = n == 326;
         if (ok) {
-            ok = p[0] == (u8)48 && p[1] == (u8)46 && p[325] == (u8)53;
+            ok = p[0] == 48 && p[1] == 46 && p[325] == 53;
         }
         if (ok) {
             i64 i = 2;
             while (i < 325) {
-                if (p[i] != (u8)48) {
+                if (p[i] != 48) {
                     ok = false;
                 }
                 i = i + 1;
@@ -137,17 +137,17 @@ i32 main() {
     }
     {
         CaseBuf b;
-        u8* p = (u8*)&b;
-        i64 n = ftoa(f64_from_bits((u64)9218868437227405311), p);
+        u8* p = Ptr<u8>(&b);
+        i64 n = ftoa(f64_from_bits(u64(9218868437227405311)), p);
         bool ok = n == 309;
         if (ok) {
             str prefix = "17976931348623157";
-            ok = memcmp((const void*)p, (const void*)prefix, 17) == 0;
+            ok = memcmp(Ptr<const void>(p), Ptr<const void>(prefix), 17) == 0;
         }
         if (ok) {
             i64 i = 17;
             while (i < 309) {
-                if (p[i] != (u8)48) {
+                if (p[i] != 48) {
                     ok = false;
                 }
                 i = i + 1;
@@ -159,57 +159,57 @@ i32 main() {
     STDOUT.write_str("\n--- utf8 validation ---\n");
     {
         CaseBuf b;
-        u8* p = (u8*)&b;
-        p[0] = (u8)104; // "hi"
-        p[1] = (u8)105;
+        u8* p = Ptr<u8>(&b);
+        p[0] = 104; // "hi"
+        p[1] = 105;
         assert_true(is_valid_utf8(p, 2), "ascii is valid utf8");
-        p[0] = (u8)206; // U+03B1 greek alpha: CE B1
-        p[1] = (u8)177;
+        p[0] = 206; // U+03B1 greek alpha: CE B1
+        p[1] = 177;
         assert_true(is_valid_utf8(p, 2), "2-byte sequence valid");
         assert_true(!is_valid_utf8(p, 1), "truncated sequence invalid");
-        p[0] = (u8)237; // ED A0 80 = surrogate D800, must be rejected
-        p[1] = (u8)160;
-        p[2] = (u8)128;
+        p[0] = 237; // ED A0 80 = surrogate D800, must be rejected
+        p[1] = 160;
+        p[2] = 128;
         assert_true(!is_valid_utf8(p, 3), "surrogate rejected");
-        p[0] = (u8)192; // C0 80 overlong NUL
-        p[1] = (u8)128;
+        p[0] = 192; // C0 80 overlong NUL
+        p[1] = 128;
         assert_true(!is_valid_utf8(p, 2), "overlong rejected");
-        p[0] = (u8)244; // F4 90 80 80 = U+110000 out of range
-        p[1] = (u8)144;
-        p[2] = (u8)128;
-        p[3] = (u8)128;
+        p[0] = 244; // F4 90 80 80 = U+110000 out of range
+        p[1] = 144;
+        p[2] = 128;
+        p[3] = 128;
         assert_true(!is_valid_utf8(p, 4), "codepoint above U+10FFFF rejected");
-        p[0] = (u8)240; // F0 9F 92 96 = U+1F496 sparkling heart
-        p[1] = (u8)159;
-        p[2] = (u8)146;
-        p[3] = (u8)150;
+        p[0] = 240; // F0 9F 92 96 = U+1F496 sparkling heart
+        p[1] = 159;
+        p[2] = 146;
+        p[3] = 150;
         assert_true(is_valid_utf8(p, 4), "4-byte sequence valid");
     }
 
     STDOUT.write_str("\n--- write helpers ---\n");
     {
-        i64 r = write_stdout((u8*)"  [smoke] write_stdout ok\n", 26);
+        i64 r = write_stdout(Ptr<u8>("  [smoke] write_stdout ok\n"), 26);
         assert_true(r == 26, "write_stdout returns byte count");
     }
 
     STDOUT.write_str("\n--- silver_rt print surface (smoke, check output manually) ---\n");
     silver_rt_print_i64(-42);
-    silver_rt_print_u64((u64)18446744073709551615);
-    silver_rt_print_bool((u8)1);
-    silver_rt_print_bool((u8)0);
+    silver_rt_print_u64(u64(18446744073709551615));
+    silver_rt_print_bool(u8(1));
+    silver_rt_print_bool(u8(0));
     silver_rt_print_f64(2.5);
     {
         str msg = "cstr line";
         silver_rt_print_cstr(msg);
         SilverSlice s;
-        s.ptr = (u8*)msg;
+        s.ptr = Ptr<u8>(msg);
         s.len = 4;
         silver_rt_print_bytes(s);
 
         CaseBuf bad_buf;
-        u8* bad = (u8*)&bad_buf;
-        bad[0] = (u8)255;
-        bad[1] = (u8)255;
+        u8* bad = Ptr<u8>(&bad_buf);
+        bad[0] = 255;
+        bad[1] = 255;
         SilverSlice s_bad;
         s_bad.ptr = bad;
         s_bad.len = 2;

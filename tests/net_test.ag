@@ -15,14 +15,14 @@ i32 main() {
     // Test A: TCP echo
     test_start("tcp echo");
     Result<SocketAddr, AddrError> bind_result =
-        SocketAddr.v4("127.0.0.1", (u16)0);
+        SocketAddr.v4("127.0.0.1", u16(0));
     assert_true(bind_result.success(), "bind address valid");
     SocketAddr bind_addr = bind_result.unwrap();
     TcpListener listener = TcpListener.bind(&bind_addr, 1);
     assert_true(listener.valid(), "listener bind ok");
     SockAddrIn sa;
     u32 len = 16;
-    Result<i64, Error> gn = try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+    Result<i64, Error> gn = try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len);
     assert_true(gn.is_ok(), "getsockname ok");
     Result<SocketAddr, AddrError> conn_result =
         SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port));
@@ -31,27 +31,27 @@ i32 main() {
     Result<TcpStream, Error> client_result = TcpStream.connect(&conn_addr);
     assert_true(client_result.success(), "connect ok");
     TcpStream client = client_result.unwrap();
-    Result<i64, Error> w = client.write((u8*)"hello", 5);
+    Result<i64, Error> w = client.write(Ptr<u8>("hello"), 5);
     assert_true(w.is_ok(), "write ok");
     assert_eq_i64(5, w.value(), "wrote 5 bytes");
     Result<i64, Error> a = listener.accept();
     assert_true(a.is_ok(), "accept ok");
-    TcpStream server = TcpStream.from_fd((i32)a.value());
+    TcpStream server = TcpStream.from_fd(i32.low_bits(a.value()));
     u8* msg = alloc<u8>(8);
     Result<i64, Error> r = server.read(msg, 7);
     assert_true(r.is_ok(), "read ok");
     assert_eq_i64(5, r.value(), "read 5 bytes");
-    msg[r.value()] = (u8)0;
-    assert_eq_str("hello", (str)msg, "echo message matches");
+    msg[r.value()] = 0;
+    assert_eq_str("hello", str(msg), "echo message matches");
     free(msg);
 
     // Vectored I/O and sendfile on the connected pair.
     test_start("tcp writev, readv, and sendfile");
-    IoVec out_parts[2] = { IoVec.new((void*)"ab", 2), IoVec.new((void*)"cde", 3) };
+    IoVec out_parts[2] = { IoVec.new(Ptr<void>("ab"), 2), IoVec.new(Ptr<void>("cde"), 3) };
     assert_eq_i64(5, client.writev(&out_parts[0], 2).value(), "writev sends both buffers");
     u8 first[2];
     u8 rest[4];
-    IoVec in_parts[2] = { IoVec.new((void*)&first[0], 2), IoVec.new((void*)&rest[0], 3) };
+    IoVec in_parts[2] = { IoVec.new(Ptr<void>(&first[0]), 2), IoVec.new(Ptr<void>(&rest[0]), 3) };
     Result<i64, Error> rv = server.readv(&in_parts[0], 2);
     assert_true(rv.is_ok() && rv.value() > 0, "readv receives data");
     // TCP may deliver less than was written; read the remainder in place.
@@ -65,15 +65,15 @@ i32 main() {
         have += rv.value();
     }
     assert_eq_i64(5, have, "readv and the remainder deliver all five bytes");
-    rest[3] = (u8)0;
-    assert_true(first[0] == (u8)'a' && first[1] == (u8)'b', "readv fills the first buffer");
-    assert_eq_str("cde", (str)&rest[0], "readv fills the second buffer");
+    rest[3] = 0;
+    assert_true(first[0] == u8('a') && first[1] == u8('b'), "readv fills the first buffer");
+    assert_eq_str("cde", str(&rest[0]), "readv fills the second buffer");
 
     str payload_path = "silver_net_sendfile.bin";
     Result<i64, Error> pf = try_open(payload_path, O_RDWR | O_CREAT | O_TRUNC, 420);
     assert_true(pf.is_ok(), "opened sendfile payload");
-    i32 payload_fd = (i32)pf.value();
-    @assert(try_write(payload_fd, (u8*)"payload", 7).unwrap() == 7);
+    i32 payload_fd = i32.low_bits(pf.value());
+    @assert(try_write(payload_fd, Ptr<u8>("payload"), 7).unwrap() == 7);
     i64 payload_off = 0;
     assert_eq_i64(7, client.sendfile(payload_fd, &payload_off, 7).value(), "sendfile to a socket");
     assert_eq_i64(7, payload_off, "sendfile advances the offset");
@@ -84,15 +84,15 @@ i32 main() {
         if (gr.is_err() || gr.value() == 0) { break; }
         got_len += gr.value();
     }
-    got[got_len] = (u8)0;
-    assert_eq_str("payload", (str)&got[0], "socket received the file bytes");
+    got[got_len] = 0;
+    assert_eq_str("payload", str(&got[0]), "socket received the file bytes");
     @assert(try_close(payload_fd).is_ok());
     assert_true(remove_file(payload_path), "removed sendfile payload");
 
     // Test B: connection refused
     test_start("tcp connect refused");
     Result<SocketAddr, AddrError> refused_result =
-        SocketAddr.v4("127.0.0.1", (u16)9999);
+        SocketAddr.v4("127.0.0.1", u16(9999));
     assert_true(refused_result.success(), "refused address valid");
     SocketAddr refused_addr = refused_result.unwrap();
     Result<TcpStream, Error> refused = TcpStream.connect(&refused_addr);
@@ -115,18 +115,18 @@ i32 main() {
     Result<TcpStream, Error> u_client_r = TcpStream.connect(&u_bind_addr);
     assert_true(u_client_r.success(), "unix connect ok");
     TcpStream u_client = u_client_r.unwrap();
-    Result<i64, Error> uw = u_client.write((u8*)"ping", 4);
+    Result<i64, Error> uw = u_client.write(Ptr<u8>("ping"), 4);
     assert_true(uw.is_ok(), "unix write ok");
 
     Result<i64, Error> ua = u_listener.accept();
     assert_true(ua.is_ok(), "unix accept ok");
-    TcpStream u_server = TcpStream.from_fd((i32)ua.value());
+    TcpStream u_server = TcpStream.from_fd(i32.low_bits(ua.value()));
     u8* u_msg = alloc<u8>(8);
     Result<i64, Error> ur = u_server.read(u_msg, 7);
     assert_true(ur.is_ok(), "unix read ok");
     assert_eq_i64(4, ur.value(), "unix read 4 bytes");
-    u_msg[ur.value()] = (u8)0;
-    assert_eq_str("ping", (str)u_msg, "unix echo message matches");
+    u_msg[ur.value()] = 0;
+    assert_eq_str("ping", str(u_msg), "unix echo message matches");
     free(u_msg);
     if (@cfg(os.windows)) {
         assert_true(remove_file(u_path), "unix socket path removed");

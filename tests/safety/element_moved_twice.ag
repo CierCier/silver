@@ -31,5 +31,5 @@ i32 main() {
     bare();
     launched();
     Token token = returned();
-    return (i32)token.id;
+    return i32.low_bits(token.id);
 }

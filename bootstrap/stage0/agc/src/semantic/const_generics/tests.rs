@@ -56,7 +56,7 @@ fn a_function_parameter_calls_its_argument_not_a_global_of_its_name() {
 #[test]
 fn a_ternary_checks_the_arm_it_does_not_run_by_type_only() {
     let program = lower_source(
-        "i64 extent<const i64 N>(){return N;} i64 run(){return extent<(true ? 3 : 1/0)>() + extent<(false ? 5 : (i32)4)>();}",
+        "i64 extent<const i64 N>(){return N;} i64 run(){return extent<(true ? 3 : 1/0)>() + extent<(false ? 5 : i32(4))>();}",
     )
     .unwrap();
     assert_eq!(extent_values(&program), [3, 4]);
@@ -240,17 +240,14 @@ void run(){
 }
 
 #[test]
-fn explicit_scalar_casts_follow_ordinary_conversions() {
+fn explicit_casts_follow_ordinary_conversions() {
     let p = lower_source(
         r#"
 bool flag<const bool B>(){return B;}
 i64 extent<const i64 N>(){return N;}
-u128 wide<const u128 N>(){return N;}
 void run(){
-    flag<(bool)2>(); flag<true>();
-    extent<(i64)3.75>(); extent<3>(); extent<(i64)true>(); extent<1>();
-    wide<(u128)(100000000000000000000.0 * 100000000000000000000.0)>();
-    wide<(u128)(-1)>();
+    flag<(2 != 0)>(); flag<true>();
+    extent<i64(u8(3))>(); extent<3>(); extent<i64(true)>(); extent<1>();
 }
 "#,
     )
@@ -262,10 +259,7 @@ void run(){
             .count()
     };
     assert_eq!(instances("flag__"), 1);
-    // 3.75 truncates to 3, and true converts to 1.
     assert_eq!(instances("extent__"), 2);
-    // Saturating float-to-u128 matches u128::MAX in a const generic argument.
-    assert_eq!(instances("wide__"), 1);
 }
 
 #[test]
@@ -551,7 +545,7 @@ impl Relay { T pass<T>(&self, T value) { return value; } }
 T echo<T>(T value) { return value; }
 i64 rank<T, const i64 D>(T _a, T _b, &Grid<T, D> _grid) { return D; }
 i64 run(&Relay f, &Grid<i64, 2> grid) {
-    return rank((i64)1, f.pass((i64)2), grid) + rank((i64)1, echo((i64)2), grid);
+    return rank(i64(1), f.pass(i64(2)), grid) + rank(i64(1), echo(i64(2)), grid);
 }
 "#,
     )

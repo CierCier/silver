@@ -78,13 +78,13 @@ void test_epoll_and_eventfd() {
 
 void test_vectorized_io() {
     // Create a connected TCP socket pair via loopback
-    SocketAddr addr = SocketAddr.v4("127.0.0.1", (u16)0).unwrap();
+    SocketAddr addr = SocketAddr.v4("127.0.0.1", u16(0)).unwrap();
     TcpListener listener = TcpListener.bind(&addr, 16);
     @assert(listener.valid());
 
     SockAddrIn sa;
     u32 slen = 16;
-    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &slen).is_ok());
+    @assert(try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &slen).is_ok());
     SocketAddr local = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     Result<TcpStream, Error> client_res = TcpStream.connect(&local);
@@ -93,15 +93,15 @@ void test_vectorized_io() {
 
     Result<i64, Error> accept_res = listener.accept();
     @assert(accept_res.is_ok());
-    TcpStream server_conn = TcpStream.from_fd((i32)accept_res.value());
+    TcpStream server_conn = TcpStream.from_fd(i32.low_bits(accept_res.value()));
     @assert(server_conn.valid());
 
     // Prepare 2 buffers to write via writev
     str h1 = "HTTP/1.1 200 OK\r\n";
     str h2 = "Content-Length: 5\r\n\r\nHELLO";
     IoVec out_iov[2];
-    out_iov[0] = IoVec.new((void*)h1, 17);
-    out_iov[1] = IoVec.new((void*)h2, 26);
+    out_iov[0] = IoVec.new(Ptr<void>(h1), 17);
+    out_iov[1] = IoVec.new(Ptr<void>(h2), 26);
 
     Result<i64, Error> wv = client.writev(&out_iov[0], 2);
     @assert(wv.is_ok());
@@ -111,18 +111,18 @@ void test_vectorized_io() {
     u8 b1[17];
     u8 b2[26];
     IoVec in_iov[2];
-    in_iov[0] = IoVec.new((void*)&b1[0], 17);
-    in_iov[1] = IoVec.new((void*)&b2[0], 26);
+    in_iov[0] = IoVec.new(Ptr<void>(&b1[0]), 17);
+    in_iov[1] = IoVec.new(Ptr<void>(&b2[0]), 26);
 
     Result<i64, Error> rv = server_conn.readv(&in_iov[0], 2);
     @assert(rv.is_ok());
     @assert(rv.value() == 43);
-    @assert(memcmp((void*)&b1[0], (void*)h1, 17) == 0);
-    @assert(memcmp((void*)&b2[0], (void*)h2, 26) == 0);
+    @assert(memcmp(Ptr<void>(&b1[0]), Ptr<void>(h1), 17) == 0);
+    @assert(memcmp(Ptr<void>(&b2[0]), Ptr<void>(h2), 26) == 0);
 }
 
 void test_socket_tuning_and_reuseport() {
-    SocketAddr addr = SocketAddr.v4("127.0.0.1", (u16)0).unwrap();
+    SocketAddr addr = SocketAddr.v4("127.0.0.1", u16(0)).unwrap();
 
     // Bind first listener with reuse_port
     TcpListener l1 = TcpListener.bind_reuse_port(&addr, 16);
@@ -130,7 +130,7 @@ void test_socket_tuning_and_reuseport() {
 
     SockAddrIn sa;
     u32 slen = 16;
-    @assert(try_getsockname(l1.raw_fd(), (void*)&sa, &slen).is_ok());
+    @assert(try_getsockname(l1.raw_fd(), Ptr<void>(&sa), &slen).is_ok());
     SocketAddr bound_addr = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     // Bind second listener on exact same port via SO_REUSEPORT
@@ -157,22 +157,22 @@ void test_zero_copy_sendfile() {
     str path = "__silver_sendfile_test.txt";
     Result<i64, Error> wr_fd = try_open(path, O_WRONLY | O_CREAT | O_TRUNC, 438);
     @assert(wr_fd.is_ok());
-    i32 out_fd = (i32)wr_fd.value();
+    i32 out_fd = i32.low_bits(wr_fd.value());
     str payload = "Zero-copy sendfile test content!";
-    @assert(try_write(out_fd, (u8*)payload, 32).unwrap() == 32);
+    @assert(try_write(out_fd, Ptr<u8>(payload), 32).unwrap() == 32);
     @assert(try_close(out_fd).is_ok());
 
     // Open file read-only
     Result<i64, Error> rd_fd = try_open(path, O_RDONLY, 0);
     @assert(rd_fd.is_ok());
-    i32 file_to_send_fd = (i32)rd_fd.value();
+    i32 file_to_send_fd = i32.low_bits(rd_fd.value());
 
     // Create connected TCP socket pair
-    SocketAddr addr = SocketAddr.v4("127.0.0.1", (u16)0).unwrap();
+    SocketAddr addr = SocketAddr.v4("127.0.0.1", u16(0)).unwrap();
     TcpListener listener = TcpListener.bind(&addr, 16);
     SockAddrIn sa;
     u32 slen = 16;
-    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &slen).is_ok());
+    @assert(try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &slen).is_ok());
     SocketAddr local = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     Result<TcpStream, Error> client_res = TcpStream.connect(&local);
@@ -181,7 +181,7 @@ void test_zero_copy_sendfile() {
 
     Result<i64, Error> accept_res = listener.accept();
     @assert(accept_res.is_ok());
-    TcpStream server_conn = TcpStream.from_fd((i32)accept_res.value());
+    TcpStream server_conn = TcpStream.from_fd(i32.low_bits(accept_res.value()));
 
     // Sendfile directly from file descriptor into client TCP stream
     i64 offset = 0;
@@ -195,10 +195,10 @@ void test_zero_copy_sendfile() {
     Result<i64, Error> r = server_conn.read(&buf[0], 64);
     @assert(r.is_ok());
     @assert(r.value() == 32);
-    @assert(memcmp((void*)&buf[0], (void*)payload, 32) == 0);
+    @assert(memcmp(Ptr<void>(&buf[0]), Ptr<void>(payload), 32) == 0);
 
     @assert(try_close(file_to_send_fd).is_ok());
-    sys_unlink((i64)path);
+    sys_unlink(i64(Ptr<u8>(path)));
 }
 
 i32 main() {

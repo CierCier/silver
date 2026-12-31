@@ -28,5 +28,5 @@ i32 main() {
     b.items.push(1);
     Other o = { .n = 0 };
     o.peek();
-    return (i32)b.sum(&b) - 3;
+    return i32.low_bits(b.sum(&b)) - 3;
 }

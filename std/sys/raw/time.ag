@@ -36,7 +36,7 @@ enum RAW_TIME {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_nanosleep` seam in std/sys/os_linux.ag.
 i64 raw_sys_nanosleep(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.NANOSLEEP, a1, a2);
+    return syscall2(i64(RAW_TIME.NANOSLEEP), a1, a2);
 }
 
 /// Raw `getitimer` syscall (number 36). Arguments pass through
@@ -44,7 +44,7 @@ i64 raw_sys_nanosleep(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getitimer(i64 a1) {
-    return syscall1((i64)RAW_TIME.GETITIMER, a1);
+    return syscall1(i64(RAW_TIME.GETITIMER), a1);
 }
 
 /// Raw `setitimer` syscall (number 38). Arguments pass through
@@ -52,7 +52,7 @@ i64 sys_getitimer(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setitimer(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.SETITIMER, a1, a2);
+    return syscall2(i64(RAW_TIME.SETITIMER), a1, a2);
 }
 
 /// Raw `adjtimex` syscall (number 159). Arguments pass through
@@ -60,7 +60,7 @@ i64 sys_setitimer(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_adjtimex(i64 a1) {
-    return syscall1((i64)RAW_TIME.ADJTIMEX, a1);
+    return syscall1(i64(RAW_TIME.ADJTIMEX), a1);
 }
 
 /// Raw `timer_create` syscall (number 222). Arguments pass through
@@ -68,7 +68,7 @@ i64 sys_adjtimex(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_create(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_TIME.TIMER_CREATE, a1, a2, a3);
+    return syscall3(i64(RAW_TIME.TIMER_CREATE), a1, a2, a3);
 }
 
 /// Raw `timer_settime` syscall (number 223). Arguments pass through
@@ -76,7 +76,7 @@ i64 sys_timer_create(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_TIME.TIMER_SETTIME, a1, a2, a3, a4);
+    return syscall4(i64(RAW_TIME.TIMER_SETTIME), a1, a2, a3, a4);
 }
 
 /// Raw `timer_gettime` syscall (number 224). Arguments pass through
@@ -84,7 +84,7 @@ i64 sys_timer_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_gettime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.TIMER_GETTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.TIMER_GETTIME), a1, a2);
 }
 
 /// Raw `timer_getoverrun` syscall (number 225). Arguments pass through
@@ -92,7 +92,7 @@ i64 sys_timer_gettime(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_getoverrun(i64 a1) {
-    return syscall1((i64)RAW_TIME.TIMER_GETOVERRUN, a1);
+    return syscall1(i64(RAW_TIME.TIMER_GETOVERRUN), a1);
 }
 
 /// Raw `timer_delete` syscall (number 226). Arguments pass through
@@ -100,7 +100,7 @@ i64 sys_timer_getoverrun(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_delete(i64 a1) {
-    return syscall1((i64)RAW_TIME.TIMER_DELETE, a1);
+    return syscall1(i64(RAW_TIME.TIMER_DELETE), a1);
 }
 
 /// Raw `clock_gettime` syscall (number 228). Arguments pass through
@@ -109,7 +109,7 @@ i64 sys_timer_delete(i64 a1) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_clock_gettime` seam in std/sys/os_linux.ag.
 i64 raw_sys_clock_gettime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.CLOCK_GETTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.CLOCK_GETTIME), a1, a2);
 }
 
 /// Raw `clock_getres` syscall (number 229). Arguments pass through
@@ -117,7 +117,7 @@ i64 raw_sys_clock_gettime(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_getres(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.CLOCK_GETRES, a1, a2);
+    return syscall2(i64(RAW_TIME.CLOCK_GETRES), a1, a2);
 }
 
 /// Raw `clock_nanosleep` syscall (number 230). Arguments pass through
@@ -125,7 +125,7 @@ i64 sys_clock_getres(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_nanosleep(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_TIME.CLOCK_NANOSLEEP, a1, a2, a3, a4);
+    return syscall4(i64(RAW_TIME.CLOCK_NANOSLEEP), a1, a2, a3, a4);
 }
 
 /// Raw `timerfd_create` syscall (number 283). Arguments pass through
@@ -133,7 +133,7 @@ i64 sys_clock_nanosleep(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timerfd_create(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.TIMERFD_CREATE, a1, a2);
+    return syscall2(i64(RAW_TIME.TIMERFD_CREATE), a1, a2);
 }
 
 /// Raw `timerfd_settime` syscall (number 286). Arguments pass through
@@ -141,7 +141,7 @@ i64 sys_timerfd_create(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timerfd_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_TIME.TIMERFD_SETTIME, a1, a2, a3, a4);
+    return syscall4(i64(RAW_TIME.TIMERFD_SETTIME), a1, a2, a3, a4);
 }
 
 /// Raw `timerfd_gettime` syscall (number 287). Arguments pass through
@@ -149,7 +149,7 @@ i64 sys_timerfd_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timerfd_gettime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.TIMERFD_GETTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.TIMERFD_GETTIME), a1, a2);
 }
 
 /// Raw `clock_adjtime` syscall (number 305). Arguments pass through
@@ -157,7 +157,7 @@ i64 sys_timerfd_gettime(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_adjtime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.CLOCK_ADJTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.CLOCK_ADJTIME), a1, a2);
 }
 }
 
@@ -188,7 +188,7 @@ enum RAW_TIME {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timerfd_create(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.TIMERFD_CREATE, a1, a2);
+    return syscall2(i64(RAW_TIME.TIMERFD_CREATE), a1, a2);
 }
 
 /// Raw `timerfd_settime` syscall (number 86). Arguments pass through
@@ -196,7 +196,7 @@ i64 sys_timerfd_create(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timerfd_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_TIME.TIMERFD_SETTIME, a1, a2, a3, a4);
+    return syscall4(i64(RAW_TIME.TIMERFD_SETTIME), a1, a2, a3, a4);
 }
 
 /// Raw `timerfd_gettime` syscall (number 87). Arguments pass through
@@ -204,7 +204,7 @@ i64 sys_timerfd_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timerfd_gettime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.TIMERFD_GETTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.TIMERFD_GETTIME), a1, a2);
 }
 
 /// Raw `nanosleep` syscall (number 101). Arguments pass through
@@ -213,7 +213,7 @@ i64 sys_timerfd_gettime(i64 a1, i64 a2) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_nanosleep` seam in std/sys/os_linux.ag.
 i64 raw_sys_nanosleep(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.NANOSLEEP, a1, a2);
+    return syscall2(i64(RAW_TIME.NANOSLEEP), a1, a2);
 }
 
 /// Raw `getitimer` syscall (number 102). Arguments pass through
@@ -221,7 +221,7 @@ i64 raw_sys_nanosleep(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getitimer(i64 a1) {
-    return syscall1((i64)RAW_TIME.GETITIMER, a1);
+    return syscall1(i64(RAW_TIME.GETITIMER), a1);
 }
 
 /// Raw `setitimer` syscall (number 103). Arguments pass through
@@ -229,7 +229,7 @@ i64 sys_getitimer(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setitimer(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.SETITIMER, a1, a2);
+    return syscall2(i64(RAW_TIME.SETITIMER), a1, a2);
 }
 
 /// Raw `timer_create` syscall (number 107). Arguments pass through
@@ -237,7 +237,7 @@ i64 sys_setitimer(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_create(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_TIME.TIMER_CREATE, a1, a2, a3);
+    return syscall3(i64(RAW_TIME.TIMER_CREATE), a1, a2, a3);
 }
 
 /// Raw `timer_gettime` syscall (number 108). Arguments pass through
@@ -245,7 +245,7 @@ i64 sys_timer_create(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_gettime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.TIMER_GETTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.TIMER_GETTIME), a1, a2);
 }
 
 /// Raw `timer_getoverrun` syscall (number 109). Arguments pass through
@@ -253,7 +253,7 @@ i64 sys_timer_gettime(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_getoverrun(i64 a1) {
-    return syscall1((i64)RAW_TIME.TIMER_GETOVERRUN, a1);
+    return syscall1(i64(RAW_TIME.TIMER_GETOVERRUN), a1);
 }
 
 /// Raw `timer_settime` syscall (number 110). Arguments pass through
@@ -261,7 +261,7 @@ i64 sys_timer_getoverrun(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_TIME.TIMER_SETTIME, a1, a2, a3, a4);
+    return syscall4(i64(RAW_TIME.TIMER_SETTIME), a1, a2, a3, a4);
 }
 
 /// Raw `timer_delete` syscall (number 111). Arguments pass through
@@ -269,7 +269,7 @@ i64 sys_timer_settime(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_timer_delete(i64 a1) {
-    return syscall1((i64)RAW_TIME.TIMER_DELETE, a1);
+    return syscall1(i64(RAW_TIME.TIMER_DELETE), a1);
 }
 
 /// Raw `clock_gettime` syscall (number 113). Arguments pass through
@@ -278,7 +278,7 @@ i64 sys_timer_delete(i64 a1) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_clock_gettime` seam in std/sys/os_linux.ag.
 i64 raw_sys_clock_gettime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.CLOCK_GETTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.CLOCK_GETTIME), a1, a2);
 }
 
 /// Raw `clock_getres` syscall (number 114). Arguments pass through
@@ -286,7 +286,7 @@ i64 raw_sys_clock_gettime(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_getres(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.CLOCK_GETRES, a1, a2);
+    return syscall2(i64(RAW_TIME.CLOCK_GETRES), a1, a2);
 }
 
 /// Raw `clock_nanosleep` syscall (number 115). Arguments pass through
@@ -294,7 +294,7 @@ i64 sys_clock_getres(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_nanosleep(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_TIME.CLOCK_NANOSLEEP, a1, a2, a3, a4);
+    return syscall4(i64(RAW_TIME.CLOCK_NANOSLEEP), a1, a2, a3, a4);
 }
 
 /// Raw `adjtimex` syscall (number 171). Arguments pass through
@@ -302,7 +302,7 @@ i64 sys_clock_nanosleep(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_adjtimex(i64 a1) {
-    return syscall1((i64)RAW_TIME.ADJTIMEX, a1);
+    return syscall1(i64(RAW_TIME.ADJTIMEX), a1);
 }
 
 /// Raw `clock_adjtime` syscall (number 266). Arguments pass through
@@ -310,6 +310,6 @@ i64 sys_adjtimex(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_clock_adjtime(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_TIME.CLOCK_ADJTIME, a1, a2);
+    return syscall2(i64(RAW_TIME.CLOCK_ADJTIME), a1, a2);
 }
 }

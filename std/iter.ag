@@ -317,7 +317,7 @@ trait Iterator {
 
     /// Adds up the elements (integers wrap on overflow); 0 when empty.
     Item sum(self) where Item{Numeric} {
-        Item acc = (Item)0;
+        Item acc = Item(0);
         while (true) {
             Optional<Item> o = self.next();
             if (o.is_none()) { break; }
@@ -328,7 +328,7 @@ trait Iterator {
 
     /// Multiplies the elements (integers wrap on overflow); 1 when empty.
     Item product(self) where Item{Numeric} {
-        Item acc = (Item)1;
+        Item acc = Item(1);
         while (true) {
             Optional<Item> o = self.next();
             if (o.is_none()) { break; }

@@ -37,7 +37,7 @@ enum RAW_SOCKET {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_socket(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.SOCKET, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.SOCKET), a1, a2, a3);
 }
 
 /// Raw `connect` syscall (number 42). Arguments pass through
@@ -45,7 +45,7 @@ i64 sys_socket(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_connect(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.CONNECT, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.CONNECT), a1, a2, a3);
 }
 
 /// Raw `accept` syscall (number 43). Arguments pass through
@@ -53,7 +53,7 @@ i64 sys_connect(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_accept(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.ACCEPT, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.ACCEPT), a1, a2, a3);
 }
 
 /// Raw `sendto` syscall (number 44). Arguments pass through
@@ -61,7 +61,7 @@ i64 sys_accept(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sendto(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_SOCKET.SENDTO, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_SOCKET.SENDTO), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `recvfrom` syscall (number 45). Arguments pass through
@@ -69,7 +69,7 @@ i64 sys_sendto(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_recvfrom(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_SOCKET.RECVFROM, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_SOCKET.RECVFROM), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `sendmsg` syscall (number 46). Arguments pass through
@@ -77,7 +77,7 @@ i64 sys_recvfrom(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sendmsg(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.SENDMSG, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.SENDMSG), a1, a2, a3);
 }
 
 /// Raw `recvmsg` syscall (number 47). Arguments pass through
@@ -85,7 +85,7 @@ i64 sys_sendmsg(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_recvmsg(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.RECVMSG, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.RECVMSG), a1, a2, a3);
 }
 
 /// Raw `shutdown` syscall (number 48). Arguments pass through
@@ -93,7 +93,7 @@ i64 sys_recvmsg(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shutdown(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_SOCKET.SHUTDOWN, a1, a2);
+    return syscall2(i64(RAW_SOCKET.SHUTDOWN), a1, a2);
 }
 
 /// Raw `bind` syscall (number 49). Arguments pass through
@@ -101,7 +101,7 @@ i64 sys_shutdown(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_bind(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.BIND, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.BIND), a1, a2, a3);
 }
 
 /// Raw `listen` syscall (number 50). Arguments pass through
@@ -109,7 +109,7 @@ i64 sys_bind(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_listen(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_SOCKET.LISTEN, a1, a2);
+    return syscall2(i64(RAW_SOCKET.LISTEN), a1, a2);
 }
 
 /// Raw `getsockname` syscall (number 51). Arguments pass through
@@ -117,7 +117,7 @@ i64 sys_listen(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getsockname(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.GETSOCKNAME, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.GETSOCKNAME), a1, a2, a3);
 }
 
 /// Raw `getpeername` syscall (number 52). Arguments pass through
@@ -125,7 +125,7 @@ i64 sys_getsockname(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getpeername(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.GETPEERNAME, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.GETPEERNAME), a1, a2, a3);
 }
 
 /// Raw `socketpair` syscall (number 53). Arguments pass through
@@ -133,7 +133,7 @@ i64 sys_getpeername(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_socketpair(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_SOCKET.SOCKETPAIR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_SOCKET.SOCKETPAIR), a1, a2, a3, a4);
 }
 
 /// Raw `setsockopt` syscall (number 54). Arguments pass through
@@ -141,7 +141,7 @@ i64 sys_socketpair(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_SOCKET.SETSOCKOPT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_SOCKET.SETSOCKOPT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `getsockopt` syscall (number 55). Arguments pass through
@@ -149,7 +149,7 @@ i64 sys_setsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_SOCKET.GETSOCKOPT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_SOCKET.GETSOCKOPT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `accept4` syscall (number 288). Arguments pass through
@@ -157,7 +157,7 @@ i64 sys_getsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_accept4(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_SOCKET.ACCEPT4, a1, a2, a3, a4);
+    return syscall4(i64(RAW_SOCKET.ACCEPT4), a1, a2, a3, a4);
 }
 
 /// Raw `recvmmsg` syscall (number 299). Arguments pass through
@@ -165,7 +165,7 @@ i64 sys_accept4(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_recvmmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_SOCKET.RECVMMSG, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_SOCKET.RECVMMSG), a1, a2, a3, a4, a5);
 }
 
 /// Raw `sendmmsg` syscall (number 307). Arguments pass through
@@ -173,7 +173,7 @@ i64 sys_recvmmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sendmmsg(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_SOCKET.SENDMMSG, a1, a2, a3, a4);
+    return syscall4(i64(RAW_SOCKET.SENDMMSG), a1, a2, a3, a4);
 }
 }
 
@@ -206,7 +206,7 @@ enum RAW_SOCKET {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_socket(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.SOCKET, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.SOCKET), a1, a2, a3);
 }
 
 /// Raw `socketpair` syscall (number 199). Arguments pass through
@@ -214,7 +214,7 @@ i64 sys_socket(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_socketpair(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_SOCKET.SOCKETPAIR, a1, a2, a3, a4);
+    return syscall4(i64(RAW_SOCKET.SOCKETPAIR), a1, a2, a3, a4);
 }
 
 /// Raw `bind` syscall (number 200). Arguments pass through
@@ -222,7 +222,7 @@ i64 sys_socketpair(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_bind(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.BIND, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.BIND), a1, a2, a3);
 }
 
 /// Raw `listen` syscall (number 201). Arguments pass through
@@ -230,7 +230,7 @@ i64 sys_bind(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_listen(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_SOCKET.LISTEN, a1, a2);
+    return syscall2(i64(RAW_SOCKET.LISTEN), a1, a2);
 }
 
 /// Raw `accept` syscall (number 202). Arguments pass through
@@ -238,7 +238,7 @@ i64 sys_listen(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_accept(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.ACCEPT, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.ACCEPT), a1, a2, a3);
 }
 
 /// Raw `connect` syscall (number 203). Arguments pass through
@@ -246,7 +246,7 @@ i64 sys_accept(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_connect(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.CONNECT, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.CONNECT), a1, a2, a3);
 }
 
 /// Raw `getsockname` syscall (number 204). Arguments pass through
@@ -254,7 +254,7 @@ i64 sys_connect(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getsockname(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.GETSOCKNAME, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.GETSOCKNAME), a1, a2, a3);
 }
 
 /// Raw `getpeername` syscall (number 205). Arguments pass through
@@ -262,7 +262,7 @@ i64 sys_getsockname(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getpeername(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.GETPEERNAME, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.GETPEERNAME), a1, a2, a3);
 }
 
 /// Raw `sendto` syscall (number 206). Arguments pass through
@@ -270,7 +270,7 @@ i64 sys_getpeername(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sendto(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_SOCKET.SENDTO, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_SOCKET.SENDTO), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `recvfrom` syscall (number 207). Arguments pass through
@@ -278,7 +278,7 @@ i64 sys_sendto(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_recvfrom(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_SOCKET.RECVFROM, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_SOCKET.RECVFROM), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `setsockopt` syscall (number 208). Arguments pass through
@@ -286,7 +286,7 @@ i64 sys_recvfrom(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_setsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_SOCKET.SETSOCKOPT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_SOCKET.SETSOCKOPT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `getsockopt` syscall (number 209). Arguments pass through
@@ -294,7 +294,7 @@ i64 sys_setsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_getsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_SOCKET.GETSOCKOPT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_SOCKET.GETSOCKOPT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `shutdown` syscall (number 210). Arguments pass through
@@ -302,7 +302,7 @@ i64 sys_getsockopt(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_shutdown(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_SOCKET.SHUTDOWN, a1, a2);
+    return syscall2(i64(RAW_SOCKET.SHUTDOWN), a1, a2);
 }
 
 /// Raw `sendmsg` syscall (number 211). Arguments pass through
@@ -310,7 +310,7 @@ i64 sys_shutdown(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sendmsg(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.SENDMSG, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.SENDMSG), a1, a2, a3);
 }
 
 /// Raw `recvmsg` syscall (number 212). Arguments pass through
@@ -318,7 +318,7 @@ i64 sys_sendmsg(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_recvmsg(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SOCKET.RECVMSG, a1, a2, a3);
+    return syscall3(i64(RAW_SOCKET.RECVMSG), a1, a2, a3);
 }
 
 /// Raw `accept4` syscall (number 242). Arguments pass through
@@ -326,7 +326,7 @@ i64 sys_recvmsg(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_accept4(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_SOCKET.ACCEPT4, a1, a2, a3, a4);
+    return syscall4(i64(RAW_SOCKET.ACCEPT4), a1, a2, a3, a4);
 }
 
 /// Raw `recvmmsg` syscall (number 243). Arguments pass through
@@ -334,7 +334,7 @@ i64 sys_accept4(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_recvmmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_SOCKET.RECVMMSG, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_SOCKET.RECVMMSG), a1, a2, a3, a4, a5);
 }
 
 /// Raw `sendmmsg` syscall (number 269). Arguments pass through
@@ -342,6 +342,6 @@ i64 sys_recvmmsg(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_sendmmsg(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_SOCKET.SENDMMSG, a1, a2, a3, a4);
+    return syscall4(i64(RAW_SOCKET.SENDMMSG), a1, a2, a3, a4);
 }
 }

@@ -31,7 +31,7 @@ void stream_server_main(i64 which) {
         Result<i64, Error> a = listener.accept();
         if (a.failed()) { g_status = 6; return; }
         g_accepts = g_accepts + 1;
-        TcpStream s = TcpStream.from_fd((i32)a.value());
+        TcpStream s = TcpStream.from_fd(i32.low_bits(a.value()));
         s.sock.set_recv_timeout(1);
         str wire = g_wire0;
         if (conn == 1) { wire = g_wire1; }
@@ -51,14 +51,14 @@ void stream_server_main(i64 which) {
                 if (r.value() == 0) { closed = true; break; }
                 prev[hlen % 4] = byte[0];
                 hlen = hlen + 1;
-                if (hlen >= 4 && prev[(hlen - 1) % 4] == (u8)'\n'
-                    && prev[(hlen - 2) % 4] == (u8)'\r'
-                    && prev[(hlen - 3) % 4] == (u8)'\n'
-                    && prev[(hlen - 4) % 4] == (u8)'\r') { break; }
+                if (hlen >= 4 && prev[(hlen - 1) % 4] == u8('\n')
+                    && prev[(hlen - 2) % 4] == u8('\r')
+                    && prev[(hlen - 3) % 4] == u8('\n')
+                    && prev[(hlen - 4) % 4] == u8('\r')) { break; }
                 if (hlen >= 2048) { closed = true; break; }
             }
             if (closed) { break; }
-            Result<i64, Error> w = s.write((u8*)wire, strlen(wire));
+            Result<i64, Error> w = s.write(Ptr<u8>(wire), strlen(wire));
             if (w.failed()) { g_status = 7; return; }
             served = served + 1;
             on_conn = on_conn + 1;
@@ -71,7 +71,7 @@ void stream_server_main(i64 which) {
 
 i32 bind_loopback(TcpListener* listener, u16* port) {
     Result<SocketAddr, AddrError> bind_result =
-        SocketAddr.v4("127.0.0.1", (u16)0);
+        SocketAddr.v4("127.0.0.1", u16(0));
     @assert(!(bind_result.failed()), "bind_result.failed()");
     SocketAddr bind_addr = bind_result.unwrap();
     *listener = TcpListener.bind(&bind_addr, 1);
@@ -79,7 +79,7 @@ i32 bind_loopback(TcpListener* listener, u16* port) {
     SockAddrIn sa;
     u32 len = 16;
     Result<i64, Error> name_result =
-        try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+        try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len);
     @assert(!(name_result.failed()), "name_result.failed()");
     *port = ntoh16(sa.sin_port);
     return 0;
@@ -88,7 +88,7 @@ i32 bind_loopback(TcpListener* listener, u16* port) {
 String build_url(u16 port, str path) {
     String url = String.from_str("http://127.0.0.1:");
     u8 digits[8];
-    i64 n = itoa((i64)port, &digits[0]);
+    i64 n = itoa(i64(port), &digits[0]);
     i64 i = 0;
     while (i < n) { url.push(digits[i]); i = i + 1; }
     url.push_str(path);
@@ -132,7 +132,7 @@ i32 main() {
         else {
             HttpClient client = HttpClient.new();
             String url = build_url(port, "/big");
-            Result<HttpStream, Error> s = client.get_stream((str)url.data);
+            Result<HttpStream, Error> s = client.get_stream(str(url.data));
             url.drop();
             assert_true(!s.failed(), "get_stream");
             HttpStream stream = s.unwrap();
@@ -171,7 +171,7 @@ i32 main() {
         else {
             HttpClient client = HttpClient.new();
             String url = build_url(port, "/chunked");
-            Result<HttpStream, Error> s = client.get_stream((str)url.data);
+            Result<HttpStream, Error> s = client.get_stream(str(url.data));
             url.drop();
             assert_true(!s.failed(), "get_stream");
             HttpStream stream = s.unwrap();
@@ -205,7 +205,7 @@ i32 main() {
         else {
             HttpClient client = HttpClient.new();
             String url = build_url(port, "/close");
-            Result<HttpStream, Error> s = client.get_stream((str)url.data);
+            Result<HttpStream, Error> s = client.get_stream(str(url.data));
             url.drop();
             assert_true(!s.failed(), "get_stream");
             HttpStream stream = s.unwrap();
@@ -232,11 +232,11 @@ i32 main() {
         wire.push_str("HTTP/1.1 200 OK\r\nContent-Length: 20480\r\n\r\n");
         i64 i = 0;
         while (i < 20480) {
-            wire.push((u8)'a' + (u8)(i % 26));
+            wire.push(u8('a') + u8.low_bits(i % 26));
             i = i + 1;
         }
         g_listener_a = move listener;
-        g_wire0 = (str)wire.data;
+        g_wire0 = str(wire.data);
         g_wire1 = null;
         g_connections = 1;
         g_per_conn = 1;
@@ -247,7 +247,7 @@ i32 main() {
         else {
             HttpClient client = HttpClient.new();
             String url = build_url(port, "/big");
-            Result<HttpStream, Error> s = client.get_stream((str)url.data);
+            Result<HttpStream, Error> s = client.get_stream(str(url.data));
             url.drop();
             assert_true(!s.failed(), "get_stream");
             HttpStream stream = s.unwrap();
@@ -259,7 +259,7 @@ i32 main() {
             bool pattern_ok = true;
             i64 k = 0;
             while (k < body.len) {
-                u8 expect = (u8)'a' + (u8)(k % 26);
+                u8 expect = u8('a') + u8.low_bits(k % 26);
                 if (body.data[k] != expect) { pattern_ok = false; break; }
                 k = k + 1;
             }
@@ -291,7 +291,7 @@ i32 main() {
         else {
             HttpClient client = HttpClient.new();
             String u1 = build_url(port, "/a");
-            Result<HttpStream, Error> s = client.get_stream((str)u1.data);
+            Result<HttpStream, Error> s = client.get_stream(str(u1.data));
             u1.drop();
             assert_true(!s.failed(), "get_stream");
             HttpStream stream = s.unwrap();
@@ -301,7 +301,7 @@ i32 main() {
             body.drop();
             stream.close(); // fully consumed -> pooled
             String u2 = build_url(port, "/b");
-            Result<HttpResponse, Error> r2 = client.get((str)u2.data);
+            Result<HttpResponse, Error> r2 = client.get(str(u2.data));
             u2.drop();
             assert_true(!r2.failed(), "follow-up get");
             wait server_handle;
@@ -329,7 +329,7 @@ i32 main() {
         else {
             HttpClient client = HttpClient.new();
             String url = build_url(port, "/start");
-            Result<HttpStream, Error> s = client.get_stream((str)url.data);
+            Result<HttpStream, Error> s = client.get_stream(str(url.data));
             url.drop();
             assert_true(!s.failed(), "get_stream");
             HttpStream stream = s.unwrap();

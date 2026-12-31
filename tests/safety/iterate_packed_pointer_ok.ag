@@ -17,5 +17,5 @@ i32 main() {
     Header h = { .tag = 1, .cells = &cells };
     // Reading through the raw pointer is an inferred-unsafe warning, not
     // an error.
-    return (i32)h.cells.values.get(1) - 4;
+    return i32.low_bits(h.cells.values.get(1)) - 4;
 }

@@ -235,7 +235,7 @@ i64 win_utf16_len(u8* s) {
     i64 n = 0;
     i64 i = 0;
     while (s[i] != 0) {
-        u32 cp = (u32)s[i];
+        u32 cp = u32(s[i]);
         i64 advance = 1;
         if ((cp & 0xE0) == 0xC0) { advance = 2; }
         else if ((cp & 0xF0) == 0xE0) { advance = 3; }
@@ -252,7 +252,7 @@ i64 win_utf8_to_utf16(u8* s, u16* dst) {
     i64 out = 0;
     i64 i = 0;
     while (s[i] != 0) {
-        u32 cp = (u32)s[i];
+        u32 cp = u32(s[i]);
         i64 advance = 1;
         if ((cp & 0xE0) == 0xC0) {
             advance = 2;
@@ -270,18 +270,18 @@ i64 win_utf8_to_utf16(u8* s, u16* dst) {
         // Gather continuation bytes.
         i64 k = 1;
         while (k < advance) {
-            cp = (cp << 6) | ((u32)s[i] & 0x3F);
+            cp = (cp << 6) | (u32(s[i]) & 0x3F);
             i += 1;
             k += 1;
         }
         if (cp >= 0x10000) {
             // Surrogate pair.
             u32 v = cp - 0x10000;
-            dst[out] = (u16)(0xD800 + (v >> 10));
-            dst[out + 1] = (u16)(0xDC00 + (v & 0x3FF));
+            dst[out] = u16.low_bits(0xD800 + (v >> 10));
+            dst[out + 1] = u16.low_bits(0xDC00 + (v & 0x3FF));
             out += 2;
         } else {
-            dst[out] = (u16)cp;
+            dst[out] = u16.low_bits(cp);
             out += 1;
         }
     }
@@ -295,10 +295,10 @@ i64 win_utf16_to_utf8(u16* src, u8* dst, i64 dst_cap) {
     i64 out = 0;
     i64 i = 0;
     while (src[i] != 0 && out < dst_cap - 4) {
-        u32 cp = (u32)src[i];
+        u32 cp = u32(src[i]);
         i += 1;
-        if (cp >= 0xD800 && cp < 0xDC00 && (u32)src[i] >= 0xDC00 && (u32)src[i] < 0xE000) {
-            u32 lo = (u32)src[i];
+        if (cp >= 0xD800 && cp < 0xDC00 && u32(src[i]) >= 0xDC00 && u32(src[i]) < 0xE000) {
+            u32 lo = u32(src[i]);
             i += 1;
             cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
         } else if (cp >= 0xD800 && cp < 0xE000) {
@@ -307,22 +307,22 @@ i64 win_utf16_to_utf8(u16* src, u8* dst, i64 dst_cap) {
             cp = 0xFFFD;
         }
         if (cp < 0x80) {
-            dst[out] = (u8)cp;
+            dst[out] = u8.low_bits(cp);
             out += 1;
         } else if (cp < 0x800) {
-            dst[out] = (u8)(0xC0 | (cp >> 6));
-            dst[out + 1] = (u8)(0x80 | (cp & 0x3F));
+            dst[out] = u8.low_bits(0xC0 | (cp >> 6));
+            dst[out + 1] = u8.low_bits(0x80 | (cp & 0x3F));
             out += 2;
         } else if (cp < 0x10000) {
-            dst[out] = (u8)(0xE0 | (cp >> 12));
-            dst[out + 1] = (u8)(0x80 | ((cp >> 6) & 0x3F));
-            dst[out + 2] = (u8)(0x80 | (cp & 0x3F));
+            dst[out] = u8.low_bits(0xE0 | (cp >> 12));
+            dst[out + 1] = u8.low_bits(0x80 | ((cp >> 6) & 0x3F));
+            dst[out + 2] = u8.low_bits(0x80 | (cp & 0x3F));
             out += 3;
         } else {
-            dst[out] = (u8)(0xF0 | (cp >> 18));
-            dst[out + 1] = (u8)(0x80 | ((cp >> 12) & 0x3F));
-            dst[out + 2] = (u8)(0x80 | ((cp >> 6) & 0x3F));
-            dst[out + 3] = (u8)(0x80 | (cp & 0x3F));
+            dst[out] = u8.low_bits(0xF0 | (cp >> 18));
+            dst[out + 1] = u8.low_bits(0x80 | ((cp >> 12) & 0x3F));
+            dst[out + 2] = u8.low_bits(0x80 | ((cp >> 6) & 0x3F));
+            dst[out + 3] = u8.low_bits(0x80 | (cp & 0x3F));
             out += 4;
         }
     }
@@ -348,31 +348,31 @@ i32 win_names_compare_ci(u8* a, i64 alen, u8* b, i64 blen) {
     i64 wb_bytes = (blen + 1) * 2;
     i64 bytes = wa_bytes + wb_bytes + (alen + 1) + (blen + 1);
     u64 stack_buf[512]; // 4 KiB, aligned for the UTF-16 buffers
-    u8* scratch = (u8*)&stack_buf[0];
+    u8* scratch = Ptr<u8>(&stack_buf[0]);
     bool mapped = bytes > 4096;
     if (mapped) {
         i64 m = sys_mmap(0, bytes, 3, 34, -1, 0);
         if (m < 0) {
             return 1; // no memory to compare: unequal
         }
-        scratch = (u8*)m;
+        scratch = Ptr<u8>(m);
     }
-    u16* wa = (u16*)scratch;
-    u16* wb = (u16*)&scratch[wa_bytes];
+    u16* wa = Ptr<u16>(scratch);
+    u16* wb = Ptr<u16>(&scratch[wa_bytes]);
     u8* ta = &scratch[wa_bytes + wb_bytes];
     u8* tb = &ta[alen + 1];
     i64 i = 0;
     while (i < alen) { ta[i] = a[i]; i += 1; }
-    ta[alen] = (u8)0;
+    ta[alen] = 0;
     i = 0;
     while (i < blen) { tb[i] = b[i]; i += 1; }
-    tb[blen] = (u8)0;
+    tb[blen] = 0;
     i64 na = win_utf8_to_utf16(ta, wa);
     i64 nb = win_utf8_to_utf16(tb, wb);
     // CSTR_LESS_THAN = 1, CSTR_EQUAL = 2, CSTR_GREATER_THAN = 3.
-    i32 r = win_CompareStringOrdinal(wa, (i32)na, wb, (i32)nb, 1) - 2;
+    i32 r = win_CompareStringOrdinal(wa, i32.low_bits(na), wb, i32.low_bits(nb), 1) - 2;
     if (mapped) {
-        sys_munmap((i64)scratch, bytes);
+        sys_munmap(i64(scratch), bytes);
     }
     return r;
 }
@@ -389,11 +389,11 @@ i64 sys_mmap(i64 addr, i64 len, i64 prot, i64 flags, i64 fd, i64 off) {
         // rejects this with EINVAL; mirror it.
         return -22;
     }
-    u8* p = win_VirtualAlloc((u8*)addr, (u64)len, WIN_MEM_RESERVE | WIN_MEM_COMMIT, WIN_PAGE_READWRITE);
+    u8* p = win_VirtualAlloc(Ptr<u8>(addr), u64.same_bits(len), WIN_MEM_RESERVE | WIN_MEM_COMMIT, WIN_PAGE_READWRITE);
     if (p == null) {
         return -12; // ENOMEM
     }
-    return (i64)p;
+    return i64(p);
 }
 
 /// MEM_RELEASE frees the whole reservation and requires the exact base
@@ -402,7 +402,7 @@ i64 sys_munmap(i64 addr, i64 len) {
     if (addr == 0) {
         return -22;
     }
-    if (win_VirtualFree((u8*)addr, 0, WIN_MEM_RELEASE) == 0) {
+    if (win_VirtualFree(Ptr<u8>(addr), 0, WIN_MEM_RELEASE) == 0) {
         return -22;
     }
     return 0;
@@ -505,10 +505,10 @@ i64 sys_write(i64 fd, i64 buf, i64 len) {
     }
     u32 written = 0;
     i64 h = win_fd_handle(fd);
-    if (win_WriteFile(h, (u8*)buf, (u32)len, &written, null) == 0) {
+    if (win_WriteFile(h, Ptr<u8>(buf), u32.low_bits(len), &written, null) == 0) {
         return -win_last_errno();
     }
-    return (i64)written;
+    return i64(written);
 }
 
 /// Seam: one ReadFile call (one recv on a socket fd). A closed pipe reports
@@ -519,24 +519,24 @@ i64 sys_read(i64 fd, i64 buf, i64 len) {
     }
     u32 nread = 0;
     i64 h = win_fd_handle(fd);
-    if (win_ReadFile(h, (u8*)buf, (u32)len, &nread, null) == 0) {
+    if (win_ReadFile(h, Ptr<u8>(buf), u32.low_bits(len), &nread, null) == 0) {
         // EOF on a pipe arrives as a ReadFile FAILURE (not a 0-byte
         // success): the write end closed -> ERROR_BROKEN_PIPE (109), a
         // synchronous handle drained -> ERROR_HANDLE_EOF (38). Both are
         // clean EOF; anything else maps through the errno approximation.
-        i64 err = (i64)win_GetLastError();
+        i64 err = i64(win_GetLastError());
         if (err == 109 || err == 38) {
             return 0;
         }
         return -win_last_errno();
     }
-    return (i64)nread;
+    return i64(nread);
 }
 
 /// Translate the Linux O_* bit layout (std/sys/result.ag) into a Win32
 /// create/open call. Always binary; the returned fd is the truncated handle.
 i64 sys_open(i64 path, i64 flags, i64 mode) {
-    u8* p8 = (u8*)path;
+    u8* p8 = Ptr<u8>(path);
     i64 units = win_utf16_len(p8);
     // UTF-16 buffer on the stack: path lengths are small; over-allocate 4x.
     u16 wpath[1024];
@@ -572,7 +572,7 @@ i64 sys_open(i64 path, i64 flags, i64 mode) {
     if ((flags & O_APPEND) == O_APPEND) {
         win_SetFilePointer(h, 0, null, WIN_FILE_END);
     }
-    return (i64)(i32)h;
+    return i64(i32.low_bits(h));
 }
 
 /// Only AT_FDCWD semantics are consumed by std: relative paths resolve
@@ -618,8 +618,8 @@ i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr
     if (new_size < n) {
         n = new_size;
     }
-    u8* src = (u8*)old_addr;
-    u8* dst = (u8*)fresh;
+    u8* src = Ptr<u8>(old_addr);
+    u8* dst = Ptr<u8>(fresh);
     i64 i = 0;
     while (i < n) {
         dst[i] = src[i];
@@ -631,7 +631,7 @@ i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr
 
 /// Process-wide exit fallback (never returns on either platform).
 i64 sys_exit(i64 code) {
-    win_ExitProcess((u32)code);
+    win_ExitProcess(u32.low_bits(code));
     return 0;
 }
 
@@ -662,8 +662,8 @@ i64 sys_close(i64 fd) {
 /// 64-bit seek via the low/high split of SetFilePointer.
 i64 sys_lseek(i64 fd, i64 off, i64 whence) {
     i64 h = win_fd_handle(fd);
-    i32 high = (i32)(off >> 32);
-    i32 low = (i32)off;
+    i32 high = i32.low_bits(off >> 32);
+    i32 low = i32.low_bits(off);
     u32 method = WIN_FILE_BEGIN;
     if (whence == 1) { method = WIN_FILE_CURRENT; }
     else if (whence == 2) { method = WIN_FILE_END; }
@@ -671,7 +671,7 @@ i64 sys_lseek(i64 fd, i64 off, i64 whence) {
     if (res == -1 && win_GetLastError() != 0) {
         return -win_last_errno();
     }
-    return ((i64)(u32)high << 32) | (i64)(u32)res;
+    return (i64(u32.same_bits(high)) << 32) | i64(u32.same_bits(res));
 }
 
 /// Seam: unlink(2). Deletes with POSIX semantics where the file system
@@ -684,10 +684,10 @@ i64 sys_lseek(i64 fd, i64 off, i64 whence) {
 /// -ENAMETOOLONG.
 i64 sys_unlink(i64 path) {
     u16 wpath[1024];
-    if (win_utf16_len((u8*)path) >= 1000) {
+    if (win_utf16_len(Ptr<u8>(path)) >= 1000) {
         return -36;
     }
-    win_utf8_to_utf16((u8*)path, &wpath[0]);
+    win_utf8_to_utf16(Ptr<u8>(path), &wpath[0]);
     // BACKUP_SEMANTICS opens directory symlinks too; real directories are
     // refused below, as Linux unlink refuses them with EISDIR.
     i64 h = win_CreateFileW(&wpath[0], WIN_DELETE | WIN_FILE_READ_ATTRIBUTES, WIN_FILE_SHARE_ALL, null,
@@ -698,8 +698,8 @@ i64 sys_unlink(i64 path) {
     // FILE_BASIC_INFO (40 bytes): FileAttributes at 32.
     u64 basic[5];
     i64 attr = 0;
-    if (win_GetFileInformationByHandleEx(h, WIN_FILE_BASIC_INFO, (u8*)&basic[0], 40) != 0) {
-        attr = (i64)(basic[4] & 0xFFFFFFFF);
+    if (win_GetFileInformationByHandleEx(h, WIN_FILE_BASIC_INFO, Ptr<u8>(&basic[0]), 40) != 0) {
+        attr = i64.same_bits(basic[4] & 0xFFFFFFFF);
     }
     bool is_dir = (attr & WIN_FILE_ATTRIBUTE_DIRECTORY) != 0;
     if (is_dir && (attr & WIN_FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
@@ -708,7 +708,7 @@ i64 sys_unlink(i64 path) {
     }
     u32 disposition = WIN_FILE_DISPOSITION_DELETE | WIN_FILE_DISPOSITION_POSIX_SEMANTICS
         | WIN_FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE;
-    i32 posix = win_SetFileInformationByHandle(h, WIN_FILE_DISPOSITION_INFO_EX, (u8*)&disposition, 4);
+    i32 posix = win_SetFileInformationByHandle(h, WIN_FILE_DISPOSITION_INFO_EX, Ptr<u8>(&disposition), 4);
     win_CloseHandle(h);
     if (posix != 0) {
         return 0;
@@ -726,11 +726,11 @@ i64 sys_unlink(i64 path) {
 i64 sys_rename(i64 from, i64 to) {
     u16 wfrom[1024];
     u16 wto[1024];
-    if (win_utf16_len((u8*)from) >= 1000 || win_utf16_len((u8*)to) >= 1000) {
+    if (win_utf16_len(Ptr<u8>(from)) >= 1000 || win_utf16_len(Ptr<u8>(to)) >= 1000) {
         return -36;
     }
-    win_utf8_to_utf16((u8*)from, &wfrom[0]);
-    win_utf8_to_utf16((u8*)to, &wto[0]);
+    win_utf8_to_utf16(Ptr<u8>(from), &wfrom[0]);
+    win_utf8_to_utf16(Ptr<u8>(to), &wto[0]);
     if (win_MoveFileExW(&wfrom[0], &wto[0], WIN_MOVE_REPLACE | WIN_MOVE_COPY_ALLOWED) == 0) {
         return -win_last_errno();
     }
@@ -746,10 +746,10 @@ i64 sys_rename(i64 from, i64 to) {
 /// files locked for reading still stat.
 i64 sys_stat(i64 path, i64 buf) {
     u16 wpath[1024];
-    if (win_utf16_len((u8*)path) >= 1000) {
+    if (win_utf16_len(Ptr<u8>(path)) >= 1000) {
         return -36;
     }
-    win_utf8_to_utf16((u8*)path, &wpath[0]);
+    win_utf8_to_utf16(Ptr<u8>(path), &wpath[0]);
     i64 h = win_CreateFileW(&wpath[0], 0, WIN_FILE_SHARE_ALL, null, WIN_OPEN_EXISTING, WIN_FILE_FLAG_BACKUP_SEMANTICS, 0);
     if (h == -1) {
         return -win_last_errno();
@@ -767,8 +767,8 @@ i64 sys_stat(i64 path, i64 buf) {
     // FILE_BASIC_INFO (40 bytes): ChangeTime at 24.
     u64 basic[5];
     i64 change = 0;
-    if (ok != 0 && win_GetFileInformationByHandleEx(h, WIN_FILE_BASIC_INFO, (u8*)&basic[0], 40) != 0) {
-        change = (i64)basic[3];
+    if (ok != 0 && win_GetFileInformationByHandleEx(h, WIN_FILE_BASIC_INFO, Ptr<u8>(&basic[0]), 40) != 0) {
+        change = i64.same_bits(basic[3]);
     }
     win_CloseHandle(h);
     if (ok == 0) {
@@ -786,7 +786,7 @@ i64 sys_stat(i64 path, i64 buf) {
     if ((attr & WIN_FILE_ATTRIBUTE_READONLY) != 0) {
         mode = mode & ~146; // clear the 0222 write bits
     }
-    u8* out = (u8*)buf;
+    u8* out = Ptr<u8>(buf);
     win_store_le_i64(out, 0, win_le_u32(&info[0], 28));
     win_store_le_i64(out, 8, (win_le_u32(&info[0], 44) << 32) | win_le_u32(&info[0], 48));
     win_store_le_i64(out, 16, win_le_u32(&info[0], 40));
@@ -817,12 +817,12 @@ void win_store_filetime(u8* buf, i64 off, i64 ft) {
 
 /// Internal: reads a little-endian u32 at `buf[off]`, zero-extended.
 i64 win_le_u32(u8* buf, i64 off) {
-    return (i64)buf[off] | ((i64)buf[off + 1] << 8) | ((i64)buf[off + 2] << 16) | ((i64)buf[off + 3] << 24);
+    return i64(buf[off]) | (i64(buf[off + 1]) << 8) | (i64(buf[off + 2]) << 16) | (i64(buf[off + 3]) << 24);
 }
 
 /// Internal: reads a little-endian i64 at `buf[off]`.
 i64 win_le_i64(u8* buf, i64 off) {
-    return (i64)win_le_u64(buf, off);
+    return i64.same_bits(win_le_u64(buf, off));
 }
 
 /// Internal: reads a little-endian u64 at `buf[off]`.
@@ -830,7 +830,7 @@ u64 win_le_u64(u8* buf, i64 off) {
     u64 v = 0;
     i64 i = 7;
     while (i >= 0) {
-        v = (v << 8) | (u64)buf[off + i];
+        v = (v << 8) | u64(buf[off + i]);
         i -= 1;
     }
     return v;
@@ -840,21 +840,21 @@ u64 win_le_u64(u8* buf, i64 off) {
 void win_store_le_i64(u8* buf, i64 off, i64 v) {
     i64 i = 0;
     while (i < 8) {
-        buf[off + i] = (u8)((u64)v & 0xFF);
-        v = (i64)((u64)v >> 8);
+        buf[off + i] = u8.low_bits(u64.same_bits(v) & 0xFF);
+        v = i64.same_bits(u64.same_bits(v) >> 8);
         i += 1;
     }
 }
 
 /// Seam: ExitProcess with `code`. Never returns.
 i64 sys_exit_group(i64 code) {
-    win_ExitProcess((u32)code);
+    win_ExitProcess(u32.low_bits(code));
     return 0;
 }
 
 /// Seam: returns the process id.
 i64 sys_getpid() {
-    return (i64)win_GetCurrentProcessId();
+    return i64(win_GetCurrentProcessId());
 }
 
 /// Seam: signal 0 probes whether `pid` exists; signal 6 (SIGABRT) exits the
@@ -868,7 +868,7 @@ i64 sys_kill(i64 pid, i64 sig) {
         if (pid == win_GetCurrentProcessId()) {
             return 0;
         }
-        i64 h = win_OpenProcess(0x1000, 0, (u32)pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        i64 h = win_OpenProcess(0x1000, 0, u32.low_bits(pid)); // PROCESS_QUERY_LIMITED_INFORMATION
         if (h != 0) {
             win_CloseHandle(h);
             return 0;
@@ -893,13 +893,15 @@ void thread_yield() {
 
 /// Seam: ExitThread; ends only the calling thread.
 void thread_exit(i64 code) {
-    win_ExitThread((u32)code);
+    win_ExitThread(u32.low_bits(code));
 }
+
+private type ThreadProc = u64(u64);
 
 /// Returns the thread handle (>0) or 0 on failure. `stack_top` is the
 /// Linux-only dedicated stack; Windows threads get an OS-managed stack.
 i64 thread_spawn_raw(i64 flags, u8* stack_top, i64 fn, i64 arg, i32* ctid) {
-    i64 h = win_CreateThread(null, 2097152, (u64(u64))fn, (u8*)arg, 0, null);
+    i64 h = win_CreateThread(null, 2097152, ThreadProc(fn), Ptr<u8>(arg), 0, null);
     if (h == 0) {
         return 0;
     }
@@ -911,7 +913,7 @@ i64 thread_spawn_raw(i64 flags, u8* stack_top, i64 fn, i64 arg, i32* ctid) {
 /// the kernel, giving the same lost-wake guarantees. Timeout is a timespec*
 /// ({i64 sec, i64 nsec}) or null.
 i64 sys_futex(i64 uaddr, i64 op, i64 val, i64 timeout, i64 uaddr2, i64 val3) {
-    u32* addr = (u32*)uaddr;
+    u32* addr = Ptr<u32>(uaddr);
     if (op == 1) {
         // FUTEX_WAKE: wake all waiters when asked for more than one; the
         // futex protocol re-checks state after waking, so over-waking is
@@ -927,15 +929,15 @@ i64 sys_futex(i64 uaddr, i64 op, i64 val, i64 timeout, i64 uaddr2, i64 val3) {
         return -22; // EINVAL: only WAIT/WAKE are used by std
     }
     // FUTEX_WAIT: kernel-side compare against `val`.
-    u32 expected = (u32)val;
+    u32 expected = u32.low_bits(val);
     u32 ms = WIN_INFINITE;
     if (timeout != 0) {
-        i64 sec = raw_le_i64_at((i64*)timeout, 0);
-        i64 nsec = raw_le_i64_at((i64*)timeout, 1);
+        i64 sec = raw_le_i64_at(Ptr<i64>(timeout), 0);
+        i64 nsec = raw_le_i64_at(Ptr<i64>(timeout), 1);
         if (sec < 0) {
             return -22;
         }
-        ms = (u32)(sec * 1000 + nsec / 1000000);
+        ms = u32.low_bits(sec * 1000 + nsec / 1000000);
         if (ms == 0 && (sec > 0 || nsec > 0)) {
             ms = 1;
         }
@@ -992,18 +994,18 @@ void __chkstk() {
 /// Windows: Sleep(ms) with round-up — sub-millisecond precision is not
 /// required by std callers. `rem` is left untouched (callers pass 0).
 i64 sys_nanosleep(i64 req, i64 rem) {
-    i64* ts = (i64*)req;
+    i64* ts = Ptr<i64>(req);
     i64 ms = ts[0] * 1000 + (ts[1] + 999999) / 1000000;
     if (ms < 1) {
         ms = 1;
     }
-    win_Sleep((u32)ms);
+    win_Sleep(u32.low_bits(ms));
     return 0;
 }
 
 /// Fills {i64 sec, i64 nsec} at ts. clk 1 = CLOCK_MONOTONIC (QPC), anything
 /// else = CLOCK_REALTIME (GetSystemTimePreciseAsFileTime).
-i64 sys_clock_gettime(i64 clk, i64 ts) {    u8* p = (u8*)ts;
+i64 sys_clock_gettime(i64 clk, i64 ts) {    u8* p = Ptr<u8>(ts);
     if (clk == 1) {
         i64 count = 0;
         i64 freq = 0;
@@ -1020,7 +1022,7 @@ i64 sys_clock_gettime(i64 clk, i64 ts) {    u8* p = (u8*)ts;
     }
     u64 ft = 0;
     win_GetSystemTimePreciseAsFileTime(&ft);
-    i64 unix100 = (i64)ft - WIN_FILETIME_UNIX_EPOCH;
+    i64 unix100 = i64.same_bits(ft) - WIN_FILETIME_UNIX_EPOCH;
     win_store_le_i64(p, 0, unix100 / 10000000);
     win_store_le_i64(p, 8, (unix100 % 10000000) * 100);
     return 0;
@@ -1031,7 +1033,7 @@ i64 sys_clock_gettime(i64 clk, i64 ts) {    u8* p = (u8*)ts;
 /// here.
 i64 sys_getrandom(i64 buf, i64 len, i64 flags) {
     // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2; null algorithm handle.
-    if (win_BCryptGenRandom(0, (u8*)buf, (u64)len, 2) != 0) {
+    if (win_BCryptGenRandom(0, Ptr<u8>(buf), u64.same_bits(len), 2) != 0) {
         return -5;
     }
     return len;
@@ -1093,7 +1095,7 @@ bool win_path_to_wide(u8* path, u16* wpath, i64 cap) {
 /// errno (EEXIST, ENOENT, ...).
 i64 sys_mkdir(i64 path, i64 mode) {
     u16 wpath[1024];
-    if (!win_path_to_wide((u8*)path, &wpath[0], 1024)) {
+    if (!win_path_to_wide(Ptr<u8>(path), &wpath[0], 1024)) {
         return -36; // ENAMETOOLONG
     }
     if (win_CreateDirectoryW(&wpath[0], null) == 0) {
@@ -1105,10 +1107,10 @@ i64 sys_mkdir(i64 path, i64 mode) {
 /// Existence probe (only F_OK semantics are consumed: mode is ignored).
 i64 sys_access(i64 path, i64 mode) {
     u16 wpath[1024];
-    if (!win_path_to_wide((u8*)path, &wpath[0], 1024)) {
+    if (!win_path_to_wide(Ptr<u8>(path), &wpath[0], 1024)) {
         return -36;
     }
-    if (win_GetFileAttributesW(&wpath[0]) == (u32)0xFFFFFFFF) {
+    if (win_GetFileAttributesW(&wpath[0]) == 0xFFFFFFFF) {
         return -win_last_errno();
     }
     return 0;
@@ -1118,7 +1120,7 @@ i64 sys_access(i64 path, i64 mode) {
 /// ENOENT, ...).
 i64 sys_rmdir(i64 path) {
     u16 wpath[1024];
-    if (!win_path_to_wide((u8*)path, &wpath[0], 1024)) {
+    if (!win_path_to_wide(Ptr<u8>(path), &wpath[0], 1024)) {
         return -36;
     }
     if (win_RemoveDirectoryW(&wpath[0]) == 0) {
@@ -1141,7 +1143,7 @@ i64 sys_getcwd(i64 buf, i64 cap) {
     }
     // Worst case 3 UTF-8 bytes per unit (surrogate pairs: 4 per 2 units);
     // win_utf16_to_utf8 stops 4 bytes short of its capacity, hence the slack.
-    i64 need = (i64)units * 3 + 5;
+    i64 need = i64(units) * 3 + 5;
     if (cap < need) {
         // Measure exactly before reporting ERANGE: most paths are ASCII.
         u8 tmp[3077];
@@ -1149,7 +1151,7 @@ i64 sys_getcwd(i64 buf, i64 cap) {
         if (cap < exact) {
             return -34;
         }
-        u8* out = (u8*)buf;
+        u8* out = Ptr<u8>(buf);
         i64 i = 0;
         while (i < exact) {
             out[i] = tmp[i];
@@ -1157,13 +1159,13 @@ i64 sys_getcwd(i64 buf, i64 cap) {
         }
         return exact;
     }
-    return win_utf16_to_utf8(&wbuf[0], (u8*)buf, cap) + 1;
+    return win_utf16_to_utf8(&wbuf[0], Ptr<u8>(buf), cap) + 1;
 }
 
 /// Seam: chdir(2). Returns 0 or the mapped -errno.
 i64 sys_chdir(i64 path) {
     u16 wpath[1024];
-    if (!win_path_to_wide((u8*)path, &wpath[0], 1024)) {
+    if (!win_path_to_wide(Ptr<u8>(path), &wpath[0], 1024)) {
         return -36;
     }
     if (win_SetCurrentDirectoryW(&wpath[0]) == 0) {
@@ -1183,7 +1185,7 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
     // Build the "path\*" search pattern (tolerates a trailing separator).
     u8 pat[1024];
     i64 n = 0;
-    u8* p8 = (u8*)path;
+    u8* p8 = Ptr<u8>(path);
     while (p8[n] != 0 && n < 1000) {
         pat[n] = p8[n];
         n += 1;
@@ -1191,12 +1193,12 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
     if (p8[n] != 0) {
         return -36;
     }
-    if (n > 0 && pat[n - 1] != (u8)47 && pat[n - 1] != (u8)92) {
-        pat[n] = (u8)92; // backslash
+    if (n > 0 && pat[n - 1] != 47 && pat[n - 1] != 92) {
+        pat[n] = 92; // backslash
         n += 1;
     }
-    pat[n] = (u8)42; // '*'
-    pat[n + 1] = (u8)0;
+    pat[n] = 42; // '*'
+    pat[n + 1] = 0;
     u16 wpat[1024];
     win_utf8_to_utf16(&pat[0], &wpat[0]);
     // WIN32_FIND_DATAW is 592 bytes; cFileName (WCHAR[260]) starts at 44.
@@ -1208,13 +1210,13 @@ i64 sys_list_dir(i64 path, u8* buf, i64 cap) {
     i64 off = 0;
     i64 count = 0;
     while (true) {
-        u16* name = (u16*)&data[44];
-        bool dot = name[0] == (u16)46 && name[1] == (u16)0;
-        bool dotdot = name[0] == (u16)46 && name[1] == (u16)46 && name[2] == (u16)0;
+        u16* name = Ptr<u16>(&data[44]);
+        bool dot = name[0] == 46 && name[1] == 0;
+        bool dotdot = name[0] == 46 && name[1] == 46 && name[2] == 0;
         if (!dot && !dotdot) {
             // Worst case 3 UTF-8 bytes per unit plus terminator.
             i64 units = 0;
-            while (name[units] != (u16)0) {
+            while (name[units] != 0) {
                 units += 1;
             }
             if (off + units * 3 + 1 > cap) {
@@ -1371,9 +1373,9 @@ i32 g_win_wsa_started = 0;
 i64 win_wsa_init() {
     if (__atomic_load_i32(&g_win_wsa_started, ATOMIC_ACQUIRE) == 0) {
         u8 data[512]; // WSADATA is 408 bytes on x64
-        i32 err = win_WSAStartup((u16)0x0202, &data[0]);
+        i32 err = win_WSAStartup(u16(0x0202), &data[0]);
         if (err != 0) {
-            return -win_errno((u32)err); // WSAStartup returns its error
+            return -win_errno(u32.same_bits(err)); // WSAStartup returns its error
         }
         __atomic_store_i32(&g_win_wsa_started, 1, ATOMIC_RELEASE);
     }
@@ -1387,23 +1389,23 @@ bool win_fd_is_socket(i64 fd) {
 
 /// The SOCKET handle behind tagged socket fd `fd`.
 u64 win_fd_socket(i64 fd) {
-    return (u64)(fd & ~(i64)1);
+    return u64.same_bits(fd & ~i64(1));
 }
 
 /// Tags a fresh SOCKET as an fd. Handles beyond the i32 fd range or without
 /// the reserved low bits clear (non-kernel provider handles) are closed and
 /// reported as EMFILE.
 i64 win_socket_fd(u64 s) {
-    if ((s & 3) != 0 || s > (u64)0x7FFFFFFE) {
+    if ((s & 3) != 0 || s > 0x7FFFFFFE) {
         win_closesocket(s);
         return -EMFILE;
     }
-    return (i64)(s | 1);
+    return i64.same_bits(s | 1);
 }
 
 /// Linux errno for the calling thread's last winsock error.
 i64 win_wsa_errno() {
-    return win_errno((u32)win_WSAGetLastError());
+    return win_errno(u32.same_bits(win_WSAGetLastError()));
 }
 
 /// Linux errno for a failed send/recv: an SO_RCVTIMEO/SO_SNDTIMEO expiry is
@@ -1413,12 +1415,12 @@ i64 win_wsa_io_errno() {
     if (err == 10060) { // WSAETIMEDOUT
         return EAGAIN;
     }
-    return win_errno((u32)err);
+    return win_errno(u32.same_bits(err));
 }
 
 /// Internal: reads a little-endian u16 at `buf[off]`, zero-extended.
 i64 win_le_u16(u8* buf, i64 off) {
-    return (i64)buf[off] | ((i64)buf[off + 1] << 8);
+    return i64(buf[off]) | (i64(buf[off + 1]) << 8);
 }
 
 /// Copies Linux sockaddr `addr` (`len` bytes) into `out` (128 bytes) with the
@@ -1427,15 +1429,15 @@ i64 win_sockaddr_to_win(i64 addr, i64 len, u8* out) {
     if (len < 2 || len > 128) {
         return -EINVAL;
     }
-    u8* src = (u8*)addr;
+    u8* src = Ptr<u8>(addr);
     i64 i = 0;
     while (i < len) {
         out[i] = src[i];
         i += 1;
     }
     if (win_le_u16(out, 0) == WIN_LINUX_AF_INET6) {
-        out[0] = (u8)WIN_AF_INET6;
-        out[1] = (u8)0;
+        out[0] = u8.low_bits(WIN_AF_INET6);
+        out[1] = 0;
     }
     return len;
 }
@@ -1443,16 +1445,16 @@ i64 win_sockaddr_to_win(i64 addr, i64 len, u8* out) {
 /// Rewrites the family of a winsock-filled sockaddr at `addr` (`len` valid
 /// bytes) to the Linux value.
 void win_sockaddr_to_linux(i64 addr, i64 len) {
-    u8* p = (u8*)addr;
+    u8* p = Ptr<u8>(addr);
     if (addr != 0 && len >= 2 && win_le_u16(p, 0) == WIN_AF_INET6) {
-        p[0] = (u8)WIN_LINUX_AF_INET6;
-        p[1] = (u8)0;
+        p[0] = u8.low_bits(WIN_LINUX_AF_INET6);
+        p[1] = 0;
     }
 }
 
 /// Sets or clears non-blocking mode on socket fd `fd`. 0 or -errno.
 i64 win_sock_set_nonblocking(i64 fd, bool on) {
-    u32 mode = on ? (u32)1 : (u32)0;
+    u32 mode = on ? 1 : 0;
     if (win_ioctlsocket(win_fd_socket(fd), WIN_FIONBIO, &mode) != 0) {
         return -win_wsa_errno();
     }
@@ -1466,31 +1468,31 @@ i32 win_sock_flags(i64 flags) {
     if ((flags & WIN_LINUX_MSG_WAITALL) != 0) {
         out = out | 8;
     }
-    return (i32)out;
+    return i32.low_bits(out);
 }
 
 /// Socket write(2)/send(2): one send call. Count or -errno.
 i64 win_sock_send(i64 fd, i64 buf, i64 len, i64 flags) {
     i64 n = len > WIN_SOCK_IO_MAX ? WIN_SOCK_IO_MAX : len;
-    i32 r = win_send(win_fd_socket(fd), (u8*)buf, (i32)n, win_sock_flags(flags));
+    i32 r = win_send(win_fd_socket(fd), Ptr<u8>(buf), i32.low_bits(n), win_sock_flags(flags));
     if (r < 0) {
         return -win_wsa_io_errno();
     }
-    return (i64)r;
+    return i64(r);
 }
 
 /// Socket read(2)/recv(2): one recv call. Count (0 = peer closed) or -errno.
 /// A truncated datagram returns the filled length, as Linux does.
 i64 win_sock_recv(i64 fd, i64 buf, i64 len, i64 flags) {
     i64 n = len > WIN_SOCK_IO_MAX ? WIN_SOCK_IO_MAX : len;
-    i32 r = win_recv(win_fd_socket(fd), (u8*)buf, (i32)n, win_sock_flags(flags));
+    i32 r = win_recv(win_fd_socket(fd), Ptr<u8>(buf), i32.low_bits(n), win_sock_flags(flags));
     if (r < 0) {
         if (win_WSAGetLastError() == 10040) { // WSAEMSGSIZE
             return n;
         }
         return -win_wsa_io_errno();
     }
-    return (i64)r;
+    return i64(r);
 }
 
 /// Seam: socket(2). `kind` may carry SOCK_NONBLOCK/SOCK_CLOEXEC. Datagram
@@ -1507,8 +1509,8 @@ i64 sys_socket(i64 domain, i64 kind, i64 protocol) {
     if ((kind & WIN_LINUX_SOCK_CLOEXEC) != 0) {
         flags = flags | WIN_WSA_FLAG_NO_HANDLE_INHERIT;
     }
-    u64 s = win_WSASocketW((i32)af, (i32)base, (i32)protocol, null, 0, flags);
-    if (s == ~(u64)0) {
+    u64 s = win_WSASocketW(i32.low_bits(af), i32.low_bits(base), i32.low_bits(protocol), null, 0, flags);
+    if (s == ~u64(0)) {
         return -win_wsa_errno();
     }
     i64 fd = win_socket_fd(s);
@@ -1518,7 +1520,7 @@ i64 sys_socket(i64 domain, i64 kind, i64 protocol) {
     if (base == WIN_SOCK_DGRAM) {
         u32 off = 0;
         u32 returned = 0;
-        win_WSAIoctl(s, WIN_SIO_UDP_CONNRESET, (u8*)&off, 4, null, 0, &returned, null, null);
+        win_WSAIoctl(s, WIN_SIO_UDP_CONNRESET, Ptr<u8>(&off), 4, null, 0, &returned, null, null);
     }
     if ((kind & WIN_LINUX_SOCK_NONBLOCK) != 0) {
         i64 r = win_sock_set_nonblocking(fd, true);
@@ -1537,7 +1539,7 @@ i64 sys_bind(i64 fd, i64 addr, i64 len) {
     if (n < 0) {
         return n;
     }
-    if (win_bind(win_fd_socket(fd), &wa[0], (i32)n) != 0) {
+    if (win_bind(win_fd_socket(fd), &wa[0], i32.low_bits(n)) != 0) {
         return -win_wsa_errno();
     }
     return 0;
@@ -1545,7 +1547,7 @@ i64 sys_bind(i64 fd, i64 addr, i64 len) {
 
 /// Seam: listen(2). 0 or -errno.
 i64 sys_listen(i64 fd, i64 backlog) {
-    if (win_listen(win_fd_socket(fd), (i32)backlog) != 0) {
+    if (win_listen(win_fd_socket(fd), i32.low_bits(backlog)) != 0) {
         return -win_wsa_errno();
     }
     return 0;
@@ -1555,13 +1557,13 @@ i64 sys_listen(i64 fd, i64 backlog) {
 /// blocking mode; this applies SOCK_NONBLOCK explicitly so the result is
 /// blocking unless asked, as on Linux. `addr`/`len_ptr` may be null.
 i64 sys_accept4(i64 fd, i64 addr, i64 len_ptr, i64 flags) {
-    u64 s = win_accept(win_fd_socket(fd), (u8*)addr, (i32*)len_ptr);
-    if (s == ~(u64)0) {
+    u64 s = win_accept(win_fd_socket(fd), Ptr<u8>(addr), Ptr<i32>(len_ptr));
+    if (s == ~u64(0)) {
         return -win_wsa_errno();
     }
     if (len_ptr != 0) {
-        i32* lenp = (i32*)len_ptr;
-        win_sockaddr_to_linux(addr, (i64)lenp[0]);
+        i32* lenp = Ptr<i32>(len_ptr);
+        win_sockaddr_to_linux(addr, i64(lenp[0]));
     }
     i64 cfd = win_socket_fd(s);
     if (cfd < 0) {
@@ -1584,17 +1586,17 @@ i64 sys_accept(i64 fd, i64 addr, i64 len_ptr) {
 bool win_sockaddr_is_loopback(u8* wa, i64 len) {
     i64 family = win_le_u16(wa, 0);
     if (family == 2 && len >= 8) {
-        return wa[4] == (u8)127;
+        return wa[4] == 127;
     }
     if (family == WIN_AF_INET6 && len >= 24) {
         i64 i = 8;
         while (i < 23) {
-            if (wa[i] != (u8)0) {
+            if (wa[i] != 0) {
                 return false;
             }
             i += 1;
         }
-        return wa[23] == (u8)1;
+        return wa[23] == 1;
     }
     return false;
 }
@@ -1616,23 +1618,23 @@ i64 sys_connect(i64 fd, i64 addr, i64 len) {
         // TCP_INITIAL_RTO_PARAMETERS { u16 Rtt; u8 MaxSynRetransmissions; }:
         // unspecified RTT (0xFFFF), TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS
         // (0xFE). Fails harmlessly on non-TCP sockets.
-        u8 rto[4] = { (u8)0xFF, (u8)0xFF, (u8)0xFE, (u8)0 };
+        u8 rto[4] = { 0xFF, 0xFF, 0xFE, 0 };
         u32 returned = 0;
         win_WSAIoctl(win_fd_socket(fd), WIN_SIO_TCP_INITIAL_RTO, &rto[0], 4, null, 0, &returned, null, null);
     }
-    if (win_connect(win_fd_socket(fd), &wa[0], (i32)n) != 0) {
+    if (win_connect(win_fd_socket(fd), &wa[0], i32.low_bits(n)) != 0) {
         i32 err = win_WSAGetLastError();
         if (err == 10035) { // WSAEWOULDBLOCK
             return -EINPROGRESS;
         }
-        return -win_errno((u32)err);
+        return -win_errno(u32.same_bits(err));
     }
     return 0;
 }
 
 /// Seam: shutdown(2); SHUT_RD/WR/RDWR share winsock's SD_* values.
 i64 sys_shutdown(i64 fd, i64 how) {
-    if (win_shutdown(win_fd_socket(fd), (i32)how) != 0) {
+    if (win_shutdown(win_fd_socket(fd), i32.low_bits(how)) != 0) {
         return -win_wsa_errno();
     }
     return 0;
@@ -1660,10 +1662,10 @@ i64 win_sockopt(i64 level, i64 name) {
         if (wname <= 0) {
             return wname;
         }
-        return ((i64)WIN_SOL_SOCKET << 32) | wname;
+        return (i64(WIN_SOL_SOCKET) << 32) | wname;
     }
     if (level == 6 && name == 1) { // IPPROTO_TCP, TCP_NODELAY
-        return ((i64)6 << 32) | 1;
+        return (i64(6) << 32) | 1;
     }
     return -1;
 }
@@ -1678,8 +1680,8 @@ i64 sys_setsockopt(i64 fd, i64 level, i64 name, i64 value, i64 len) {
     if (opt < 0) {
         return -WIN_ENOPROTOOPT;
     }
-    i32 wlevel = (i32)(opt >> 32);
-    i32 wname = (i32)(opt & 0xFFFFFFFF);
+    i32 wlevel = i32.low_bits(opt >> 32);
+    i32 wname = i32.low_bits(opt & 0xFFFFFFFF);
     u64 s = win_fd_socket(fd);
     i32 r = 0;
     if (wlevel == WIN_SOL_SOCKET && (wname == WIN_SO_RCVTIMEO || wname == WIN_SO_SNDTIMEO)) {
@@ -1691,7 +1693,7 @@ i64 sys_setsockopt(i64 fd, i64 level, i64 name, i64 value, i64 len) {
         // zero timeval waits forever. A longer timeout than a DWORD holds
         // stays finite at the largest one (about 49.7 days), as Linux keeps
         // large timeouts finite.
-        i64* tv = (i64*)value;
+        i64* tv = Ptr<i64>(value);
         if (tv[1] < 0 || tv[1] >= 1000000) {
             return -EDOM;
         }
@@ -1708,10 +1710,10 @@ i64 sys_setsockopt(i64 fd, i64 level, i64 name, i64 value, i64 len) {
                 }
             }
         }
-        u32 dw = (u32)ms;
-        r = win_setsockopt(s, wlevel, wname, (u8*)&dw, 4);
+        u32 dw = u32.low_bits(ms);
+        r = win_setsockopt(s, wlevel, wname, Ptr<u8>(&dw), 4);
     } else {
-        r = win_setsockopt(s, wlevel, wname, (u8*)value, (i32)len);
+        r = win_setsockopt(s, wlevel, wname, Ptr<u8>(value), i32.low_bits(len));
     }
     if (r != 0) {
         return -win_wsa_errno();
@@ -1726,32 +1728,32 @@ i64 sys_getsockopt(i64 fd, i64 level, i64 name, i64 value, i64 len_ptr) {
     if (opt <= 0) {
         return -WIN_ENOPROTOOPT;
     }
-    i32 wlevel = (i32)(opt >> 32);
-    i32 wname = (i32)(opt & 0xFFFFFFFF);
+    i32 wlevel = i32.low_bits(opt >> 32);
+    i32 wname = i32.low_bits(opt & 0xFFFFFFFF);
     u64 s = win_fd_socket(fd);
-    i32* lenp = (i32*)len_ptr;
+    i32* lenp = Ptr<i32>(len_ptr);
     if (wlevel == WIN_SOL_SOCKET && (wname == WIN_SO_RCVTIMEO || wname == WIN_SO_SNDTIMEO)) {
         if (lenp[0] < 16) {
             return -EINVAL;
         }
         u32 dw = 0;
         i32 dlen = 4;
-        if (win_getsockopt(s, wlevel, wname, (u8*)&dw, &dlen) != 0) {
+        if (win_getsockopt(s, wlevel, wname, Ptr<u8>(&dw), &dlen) != 0) {
             return -win_wsa_errno();
         }
-        i64* tv = (i64*)value;
-        tv[0] = (i64)dw / 1000;
-        tv[1] = ((i64)dw % 1000) * 1000;
+        i64* tv = Ptr<i64>(value);
+        tv[0] = i64(dw) / 1000;
+        tv[1] = (i64(dw) % 1000) * 1000;
         lenp[0] = 16;
         return 0;
     }
-    if (win_getsockopt(s, wlevel, wname, (u8*)value, lenp) != 0) {
+    if (win_getsockopt(s, wlevel, wname, Ptr<u8>(value), lenp) != 0) {
         return -win_wsa_errno();
     }
     if (wlevel == WIN_SOL_SOCKET && wname == WIN_SO_ERROR) {
-        i32* err = (i32*)value;
+        i32* err = Ptr<i32>(value);
         if (err[0] != 0) {
-            err[0] = (i32)win_errno((u32)err[0]);
+            err[0] = i32.low_bits(win_errno(u32.same_bits(err[0])));
         }
     }
     return 0;
@@ -1759,21 +1761,21 @@ i64 sys_getsockopt(i64 fd, i64 level, i64 name, i64 value, i64 len_ptr) {
 
 /// Seam: getsockname(2); the result carries the Linux family value.
 i64 sys_getsockname(i64 fd, i64 addr, i64 len_ptr) {
-    i32* lenp = (i32*)len_ptr;
-    if (win_getsockname(win_fd_socket(fd), (u8*)addr, lenp) != 0) {
+    i32* lenp = Ptr<i32>(len_ptr);
+    if (win_getsockname(win_fd_socket(fd), Ptr<u8>(addr), lenp) != 0) {
         return -win_wsa_errno();
     }
-    win_sockaddr_to_linux(addr, (i64)lenp[0]);
+    win_sockaddr_to_linux(addr, i64(lenp[0]));
     return 0;
 }
 
 /// Seam: getpeername(2); the result carries the Linux family value.
 i64 sys_getpeername(i64 fd, i64 addr, i64 len_ptr) {
-    i32* lenp = (i32*)len_ptr;
-    if (win_getpeername(win_fd_socket(fd), (u8*)addr, lenp) != 0) {
+    i32* lenp = Ptr<i32>(len_ptr);
+    if (win_getpeername(win_fd_socket(fd), Ptr<u8>(addr), lenp) != 0) {
         return -win_wsa_errno();
     }
-    win_sockaddr_to_linux(addr, (i64)lenp[0]);
+    win_sockaddr_to_linux(addr, i64(lenp[0]));
     return 0;
 }
 
@@ -1789,11 +1791,11 @@ i64 sys_sendto(i64 fd, i64 buf, i64 len, i64 flags, i64 addr, i64 addr_len) {
         return n;
     }
     i64 count = len > WIN_SOCK_IO_MAX ? WIN_SOCK_IO_MAX : len;
-    i32 r = win_sendto(win_fd_socket(fd), (u8*)buf, (i32)count, win_sock_flags(flags), &wa[0], (i32)n);
+    i32 r = win_sendto(win_fd_socket(fd), Ptr<u8>(buf), i32.low_bits(count), win_sock_flags(flags), &wa[0], i32.low_bits(n));
     if (r < 0) {
         return -win_wsa_io_errno();
     }
-    return (i64)r;
+    return i64(r);
 }
 
 /// Seam: recvfrom(2); `addr`/`len_ptr` may be null, and a filled address
@@ -1803,16 +1805,16 @@ i64 sys_recvfrom(i64 fd, i64 buf, i64 len, i64 flags, i64 addr, i64 len_ptr) {
         return win_sock_recv(fd, buf, len, flags);
     }
     i64 count = len > WIN_SOCK_IO_MAX ? WIN_SOCK_IO_MAX : len;
-    i32* lenp = (i32*)len_ptr;
-    i32 r = win_recvfrom(win_fd_socket(fd), (u8*)buf, (i32)count, win_sock_flags(flags), (u8*)addr, lenp);
+    i32* lenp = Ptr<i32>(len_ptr);
+    i32 r = win_recvfrom(win_fd_socket(fd), Ptr<u8>(buf), i32.low_bits(count), win_sock_flags(flags), Ptr<u8>(addr), lenp);
     if (r < 0) {
         if (win_WSAGetLastError() != 10040) { // WSAEMSGSIZE: truncated datagram
             return -win_wsa_io_errno();
         }
-        r = (i32)count;
+        r = i32.low_bits(count);
     }
-    win_sockaddr_to_linux(addr, (i64)lenp[0]);
-    return (i64)r;
+    win_sockaddr_to_linux(addr, i64(lenp[0]));
+    return i64(r);
 }
 
 /// Seam: poll(2) over socket fds with the Linux 8-byte pollfd and POLL*
@@ -1822,15 +1824,15 @@ i64 sys_recvfrom(i64 fd, i64 buf, i64 len, i64 flags, i64 addr, i64 len_ptr) {
 /// fail with ENOTSOCK before anything waits. A hang-up also reports POLLIN
 /// when it was requested, so readers see EOF as on Linux.
 i64 sys_poll(i64 fds, i64 nfds, i64 timeout_ms) {
-    u8* lfds = (u8*)fds;
+    u8* lfds = Ptr<u8>(fds);
     i64 active = 0;
     i64 i = 0;
     while (i < nfds) {
-        i32* fdp = (i32*)&lfds[i * 8];
-        lfds[i * 8 + 6] = (u8)0;
-        lfds[i * 8 + 7] = (u8)0;
+        i32* fdp = Ptr<i32>(&lfds[i * 8]);
+        lfds[i * 8 + 6] = 0;
+        lfds[i * 8 + 7] = 0;
         if (fdp[0] >= 0) {
-            if (!win_fd_is_socket((i64)fdp[0])) {
+            if (!win_fd_is_socket(i64(fdp[0]))) {
                 return -WIN_ENOTSOCK;
             }
             active += 1;
@@ -1844,13 +1846,13 @@ i64 sys_poll(i64 fds, i64 nfds, i64 timeout_ms) {
         i64 left = timeout_ms;
         while (left > 0) {
             i64 step = left > WIN_MAX_FINITE_MS ? WIN_MAX_FINITE_MS : left;
-            win_Sleep((u32)step);
+            win_Sleep(u32.low_bits(step));
             left -= step;
         }
         return 0;
     }
     u64 stack_buf[128]; // WIN_SOCK_BATCH * 16 bytes, pointer-aligned for WSAPOLLFD
-    u8* wfds = (u8*)&stack_buf[0];
+    u8* wfds = Ptr<u8>(&stack_buf[0]);
     i64 bytes = active * 16;
     bool mapped = active > WIN_SOCK_BATCH;
     if (mapped) {
@@ -1858,19 +1860,19 @@ i64 sys_poll(i64 fds, i64 nfds, i64 timeout_ms) {
         if (m < 0) {
             return m;
         }
-        wfds = (u8*)m;
+        wfds = Ptr<u8>(m);
     }
     i64 k = 0;
     i = 0;
     while (i < nfds) {
-        i32* fdp = (i32*)&lfds[i * 8];
+        i32* fdp = Ptr<i32>(&lfds[i * 8]);
         if (fdp[0] >= 0) {
             i64 ev = win_le_u16(lfds, i * 8 + 4);
             i64 wev = 0;
             if ((ev & 1) != 0) { wev = wev | 0x100; } // POLLIN  -> POLLRDNORM
             if ((ev & 2) != 0) { wev = wev | 0x200; } // POLLPRI -> POLLRDBAND
             if ((ev & 4) != 0) { wev = wev | 0x10; }  // POLLOUT -> POLLWRNORM
-            win_store_le_i64(wfds, k * 16, (i64)win_fd_socket((i64)fdp[0]));
+            win_store_le_i64(wfds, k * 16, i64.same_bits(win_fd_socket(i64(fdp[0]))));
             win_store_le_i64(wfds, k * 16 + 8, wev); // events; revents = 0
             k += 1;
         }
@@ -1878,17 +1880,17 @@ i64 sys_poll(i64 fds, i64 nfds, i64 timeout_ms) {
     }
     i32 ms = -1;
     if (timeout_ms >= 0) {
-        ms = timeout_ms > 0x7FFFFFFF ? (i32)0x7FFFFFFF : (i32)timeout_ms;
+        ms = timeout_ms > 0x7FFFFFFF ? 0x7FFFFFFF : i32.low_bits(timeout_ms);
     }
-    i32 r = win_WSAPoll(wfds, (u32)active, ms);
-    i64 result = (i64)r;
+    i32 r = win_WSAPoll(wfds, u32.low_bits(active), ms);
+    i64 result = i64(r);
     if (r < 0) {
         result = -win_wsa_errno();
     } else {
         k = 0;
         i = 0;
         while (i < nfds) {
-            i32* fdp = (i32*)&lfds[i * 8];
+            i32* fdp = Ptr<i32>(&lfds[i * 8]);
             if (fdp[0] >= 0) {
                 i64 wrev = win_le_u16(wfds, k * 16 + 10);
                 i64 ev = win_le_u16(lfds, i * 8 + 4);
@@ -1901,14 +1903,14 @@ i64 sys_poll(i64 fds, i64 nfds, i64 timeout_ms) {
                     rev = rev | 16 | (ev & 1);
                 }
                 if ((wrev & 4) != 0) { rev = rev | 32; }     // POLLNVAL
-                lfds[i * 8 + 6] = (u8)(rev & 0xFF);
+                lfds[i * 8 + 6] = u8.low_bits(rev & 0xFF);
                 k += 1;
             }
             i += 1;
         }
     }
     if (mapped) {
-        sys_munmap((i64)wfds, bytes);
+        sys_munmap(i64(wfds), bytes);
     }
     return result;
 }
@@ -1937,7 +1939,7 @@ i64 win_vectored_io(i64 fd, i64 iov, i64 count, bool write) {
     if (count < 0 || count > WIN_IOV_MAX) {
         return -EINVAL;
     }
-    i64* vec = (i64*)iov;
+    i64* vec = Ptr<i64>(iov);
     i64 total = 0;
     i64 i = 0;
     while (i < count) {
@@ -1965,14 +1967,14 @@ i64 win_vectored_io(i64 fd, i64 iov, i64 count, bool write) {
         if (m < 0) {
             return m;
         }
-        bounce = (u8*)m;
+        bounce = Ptr<u8>(m);
     }
     i64 r = 0;
     if (write) {
         i64 off = 0;
         i = 0;
         while (i < count) {
-            u8* base = (u8*)vec[i * 2];
+            u8* base = Ptr<u8>(vec[i * 2]);
             i64 j = 0;
             while (j < vec[i * 2 + 1]) {
                 bounce[off + j] = base[j];
@@ -1981,13 +1983,13 @@ i64 win_vectored_io(i64 fd, i64 iov, i64 count, bool write) {
             off += vec[i * 2 + 1];
             i += 1;
         }
-        r = sys_write(fd, (i64)bounce, total);
+        r = sys_write(fd, i64(bounce), total);
     } else {
-        r = sys_read(fd, (i64)bounce, total);
+        r = sys_read(fd, i64(bounce), total);
         i64 off = 0;
         i = 0;
         while (i < count && off < r) {
-            u8* base = (u8*)vec[i * 2];
+            u8* base = Ptr<u8>(vec[i * 2]);
             i64 j = 0;
             while (j < vec[i * 2 + 1] && off < r) {
                 base[j] = bounce[off];
@@ -1998,7 +2000,7 @@ i64 win_vectored_io(i64 fd, i64 iov, i64 count, bool write) {
         }
     }
     if (mapped) {
-        sys_munmap((i64)bounce, total);
+        sys_munmap(i64(bounce), total);
     }
     return r;
 }
@@ -2007,7 +2009,7 @@ i64 win_vectored_io(i64 fd, i64 iov, i64 count, bool write) {
 /// {u32 len; (pad) u8* buf}: 16 bytes).
 i64 win_sock_vectored_io(i64 fd, i64* vec, i64 count, i64 total, bool write) {
     u64 stack_bufs[128]; // WIN_SOCK_BATCH * 16 bytes, pointer-aligned for WSABUF
-    u8* bufs = (u8*)&stack_bufs[0];
+    u8* bufs = Ptr<u8>(&stack_bufs[0]);
     i64 bytes = count * 16;
     bool mapped = count > WIN_SOCK_BATCH;
     if (mapped) {
@@ -2015,7 +2017,7 @@ i64 win_sock_vectored_io(i64 fd, i64* vec, i64 count, i64 total, bool write) {
         if (m < 0) {
             return m;
         }
-        bufs = (u8*)m;
+        bufs = Ptr<u8>(m);
     }
     i64 i = 0;
     while (i < count) {
@@ -2027,11 +2029,11 @@ i64 win_sock_vectored_io(i64 fd, i64* vec, i64 count, i64 total, bool write) {
     u32 flags = 0;
     i32 r = 0;
     if (write) {
-        r = win_WSASend(win_fd_socket(fd), bufs, (u32)count, &done, 0, null, null);
+        r = win_WSASend(win_fd_socket(fd), bufs, u32.low_bits(count), &done, 0, null, null);
     } else {
-        r = win_WSARecv(win_fd_socket(fd), bufs, (u32)count, &done, &flags, null, null);
+        r = win_WSARecv(win_fd_socket(fd), bufs, u32.low_bits(count), &done, &flags, null, null);
     }
-    i64 result = (i64)done;
+    i64 result = i64(done);
     if (r != 0) {
         if (!write && win_WSAGetLastError() == 10040) { // WSAEMSGSIZE
             result = total; // the vector is full; the rest was discarded
@@ -2040,7 +2042,7 @@ i64 win_sock_vectored_io(i64 fd, i64* vec, i64 count, i64 total, bool write) {
         }
     }
     if (mapped) {
-        sys_munmap((i64)bufs, bytes);
+        sys_munmap(i64(bufs), bytes);
     }
     return result;
 }
@@ -2051,16 +2053,16 @@ i64 win_pread(i64 fd, u8* buf, i64 len, i64 off) {
     u64 ov[4]; // OVERLAPPED: Internal, InternalHigh, Offset|OffsetHigh, hEvent
     ov[0] = 0;
     ov[1] = 0;
-    ov[2] = (u64)off;
+    ov[2] = u64.same_bits(off);
     ov[3] = 0;
     u32 got = 0;
-    if (win_ReadFile(win_fd_handle(fd), buf, (u32)len, &got, (u8*)&ov[0]) == 0) {
+    if (win_ReadFile(win_fd_handle(fd), buf, u32.low_bits(len), &got, Ptr<u8>(&ov[0])) == 0) {
         if (win_GetLastError() == 38) { // ERROR_HANDLE_EOF
             return 0;
         }
         return -win_last_errno();
     }
-    return (i64)got;
+    return i64(got);
 }
 
 /// Seam: sendfile(2) as a copy loop through a 16 KiB buffer. `in_fd` must be
@@ -2075,7 +2077,7 @@ i64 win_pread(i64 fd, u8* buf, i64 len, i64 off) {
 /// move its shared position, so the call restores it afterwards; another
 /// thread must not use `in_fd` during the call (as with Rust's `seek_read`).
 i64 sys_sendfile(i64 out_fd, i64 in_fd, i64 offset_ptr, i64 count) {
-    i64* offset = (i64*)offset_ptr;
+    i64* offset = Ptr<i64>(offset_ptr);
     // Only disk files: unsent bytes are given back by seeking, which a pipe
     // or socket cannot do (Linux likewise needs an mmap-able input).
     if (win_fd_is_socket(in_fd) || win_GetFileType(win_fd_handle(in_fd)) != WIN_FILE_TYPE_DISK) {
@@ -2095,7 +2097,7 @@ i64 sys_sendfile(i64 out_fd, i64 in_fd, i64 offset_ptr, i64 count) {
         if (offset_ptr != 0) {
             got = win_pread(in_fd, &chunk[0], want, offset[0] + sent);
         } else {
-            got = sys_read(in_fd, (i64)&chunk[0], want);
+            got = sys_read(in_fd, i64(&chunk[0]), want);
         }
         if (got <= 0) {
             err = got;
@@ -2103,7 +2105,7 @@ i64 sys_sendfile(i64 out_fd, i64 in_fd, i64 offset_ptr, i64 count) {
         }
         i64 put = 0;
         while (put < got) {
-            i64 w = sys_write(out_fd, (i64)&chunk[put], got - put);
+            i64 w = sys_write(out_fd, i64(&chunk[put]), got - put);
             if (w <= 0) {
                 err = w < 0 ? w : -EIO;
                 break;
@@ -2159,18 +2161,18 @@ i64 sys_console_size(i64 fd, i64 rows_ptr, i64 cols_ptr) {
     u8 info[22];
     i64 i = 0;
     while (i < 22) {
-        info[i] = (u8)0;
+        info[i] = 0;
         i += 1;
     }
     if (win_GetConsoleScreenBufferInfo(win_fd_handle(fd), &info[0]) == 0) {
         return -5; // EIO (not a console, e.g. a pipe)
     }
-    i64 left = (i64)info[10] | ((i64)info[11] << 8);
-    i64 top = (i64)info[12] | ((i64)info[13] << 8);
-    i64 right = (i64)info[14] | ((i64)info[15] << 8);
-    i64 bottom = (i64)info[16] | ((i64)info[17] << 8);
-    i64* rp = (i64*)rows_ptr;
-    i64* cp = (i64*)cols_ptr;
+    i64 left = i64(info[10]) | (i64(info[11]) << 8);
+    i64 top = i64(info[12]) | (i64(info[13]) << 8);
+    i64 right = i64(info[14]) | (i64(info[15]) << 8);
+    i64 bottom = i64(info[16]) | (i64(info[17]) << 8);
+    i64* rp = Ptr<i64>(rows_ptr);
+    i64* cp = Ptr<i64>(cols_ptr);
     rp[0] = bottom - top + 1;
     cp[0] = right - left + 1;
     return 0;
@@ -2179,7 +2181,7 @@ i64 sys_console_size(i64 fd, i64 rows_ptr, i64 cols_ptr) {
 /// True (1) when `fd` is a console, 0 otherwise.
 i64 sys_is_tty(i64 fd) {
     u32 mode = 0;
-    return (i64)(win_GetConsoleMode(win_fd_handle(fd), &mode) != 0);
+    return i64(win_GetConsoleMode(win_fd_handle(fd), &mode) != 0);
 }
 
 /// Put `fd` into raw mode, saving the previous console input mode (DWORD,
@@ -2193,11 +2195,11 @@ i64 sys_raw_enable(i64 fd, u8* saved, i64 len) {
     if (win_GetConsoleMode(win_fd_handle(fd), &mode) == 0) {
         return -5; // EIO
     }
-    saved[0] = (u8)(mode & 0xFF);
-    saved[1] = (u8)((mode >> 8) & 0xFF);
-    saved[2] = (u8)((mode >> 16) & 0xFF);
-    saved[3] = (u8)((mode >> 24) & 0xFF);
-    u32 raw = mode & ~(u32)7;
+    saved[0] = u8.low_bits(mode & 0xFF);
+    saved[1] = u8.low_bits((mode >> 8) & 0xFF);
+    saved[2] = u8.low_bits((mode >> 16) & 0xFF);
+    saved[3] = u8.low_bits((mode >> 24) & 0xFF);
+    u32 raw = mode & ~7;
     if (win_SetConsoleMode(win_fd_handle(fd), raw) == 0) {
         return -5;
     }
@@ -2209,7 +2211,7 @@ i64 sys_raw_restore(i64 fd, u8* saved) {
     if (saved == null) {
         return -22; // EINVAL
     }
-    u32 mode = (u32)saved[0] | ((u32)saved[1] << 8) | ((u32)saved[2] << 16) | ((u32)saved[3] << 24);
+    u32 mode = u32(saved[0]) | (u32(saved[1]) << 8) | (u32(saved[2]) << 16) | (u32(saved[3]) << 24);
     if (win_SetConsoleMode(win_fd_handle(fd), mode) == 0) {
         return -5;
     }
@@ -2222,7 +2224,7 @@ i64 sys_raw_restore(i64 fd, u8* saved) {
 i64 sys_wait_readable(i64 fd, i64 timeout_ms) {
     u32 ms = WIN_INFINITE;
     if (timeout_ms >= 0) {
-        ms = (u32)timeout_ms;
+        ms = u32.low_bits(timeout_ms);
     }
     i64 r = win_WaitForSingleObject(win_fd_handle(fd), ms);
     if (r == 0) {

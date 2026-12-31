@@ -24,7 +24,7 @@ enum RAW_SYNC {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_futex` seam in std/sys/os_linux.ag.
 i64 raw_sys_futex(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_SYNC.FUTEX, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_SYNC.FUTEX), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `restart_syscall` syscall (number 219). Arguments pass through
@@ -32,7 +32,7 @@ i64 raw_sys_futex(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_restart_syscall() {
-    return syscall0((i64)RAW_SYNC.RESTART_SYSCALL);
+    return syscall0(i64(RAW_SYNC.RESTART_SYSCALL));
 }
 
 /// Raw `set_robust_list` syscall (number 273). Arguments pass through
@@ -40,7 +40,7 @@ i64 sys_restart_syscall() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_set_robust_list(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_SYNC.SET_ROBUST_LIST, a1, a2);
+    return syscall2(i64(RAW_SYNC.SET_ROBUST_LIST), a1, a2);
 }
 
 /// Raw `get_robust_list` syscall (number 274). Arguments pass through
@@ -48,7 +48,7 @@ i64 sys_set_robust_list(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_get_robust_list(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SYNC.GET_ROBUST_LIST, a1, a2, a3);
+    return syscall3(i64(RAW_SYNC.GET_ROBUST_LIST), a1, a2, a3);
 }
 }
 
@@ -68,7 +68,7 @@ enum RAW_SYNC {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_futex` seam in std/sys/os_linux.ag.
 i64 raw_sys_futex(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_SYNC.FUTEX, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_SYNC.FUTEX), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `set_robust_list` syscall (number 99). Arguments pass through
@@ -76,7 +76,7 @@ i64 raw_sys_futex(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_set_robust_list(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_SYNC.SET_ROBUST_LIST, a1, a2);
+    return syscall2(i64(RAW_SYNC.SET_ROBUST_LIST), a1, a2);
 }
 
 /// Raw `get_robust_list` syscall (number 100). Arguments pass through
@@ -84,7 +84,7 @@ i64 sys_set_robust_list(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_get_robust_list(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_SYNC.GET_ROBUST_LIST, a1, a2, a3);
+    return syscall3(i64(RAW_SYNC.GET_ROBUST_LIST), a1, a2, a3);
 }
 
 /// Raw `restart_syscall` syscall (number 128). Arguments pass through
@@ -92,6 +92,6 @@ i64 sys_get_robust_list(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_restart_syscall() {
-    return syscall0((i64)RAW_SYNC.RESTART_SYSCALL);
+    return syscall0(i64(RAW_SYNC.RESTART_SYSCALL));
 }
 }
