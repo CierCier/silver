@@ -283,7 +283,6 @@ pub struct Generics {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GenericParam {
     Type(TypeParam),
-    Lifetime(LifetimeParam),
     /// `const Type name`: binds one typed compile-time value.
     Const {
         name: Identifier,
@@ -300,22 +299,16 @@ pub struct TypeParam {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct LifetimeParam {
-    pub name: Identifier,
-    pub bounds: Vec<Lifetime>,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct WhereClause {
     pub predicates: Vec<WherePredicate>,
     pub span: Span,
 }
 
+/// `T{A, B}` in a `where` clause.
 #[derive(Debug, Clone, PartialEq)]
-pub enum WherePredicate {
-    Type { bounded_type: Type, bounds: Vec<TraitBound> },
-    Lifetime { lifetime: Lifetime, bounds: Vec<Lifetime> },
+pub struct WherePredicate {
+    pub bounded_type: Type,
+    pub bounds: Vec<TraitBound>,
 }
 
 /// Function parameters
@@ -453,7 +446,6 @@ pub struct GenericType {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceType {
     pub is_mutable: bool,
-    pub lifetime: Option<Lifetime>,
     pub inner: Box<Type>,
 }
 
@@ -483,13 +475,6 @@ pub struct ArrayType {
 pub struct FunctionType {
     pub parameters: Vec<Type>,
     pub return_type: Box<Type>,
-}
-
-/// Lifetime annotations
-#[derive(Debug, Clone, PartialEq)]
-pub struct Lifetime {
-    pub name: String,
-    pub span: Span,
 }
 
 /// Trait references and bounds

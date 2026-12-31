@@ -159,7 +159,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Reference(reference) => {
                 Box::new(ast::TypeKind::Reference(ast::ReferenceType {
                     is_mutable: reference.is_mutable,
-                    lifetime: reference.lifetime.clone(),
                     inner: Box::new(Self::substitute_generic_type(&reference.inner, substitutions)),
                 }))
             }
@@ -1768,7 +1767,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 kind: Box::new(ast::TypeKind::Reference(ast::ReferenceType {
                     inner: pointer.inner.clone(),
                     is_mutable: *is_mutable,
-                    lifetime: None,
                 })),
                 span: ty.span,
             },
@@ -2289,11 +2287,7 @@ fn reference_to(inner: ast::Type, is_mutable: bool, slot: bool, span: Span) -> a
         return inner;
     }
     type_of(
-        ast::TypeKind::Reference(ast::ReferenceType {
-            inner: Box::new(inner),
-            is_mutable,
-            lifetime: None,
-        }),
+        ast::TypeKind::Reference(ast::ReferenceType { inner: Box::new(inner), is_mutable }),
         span,
     )
 }

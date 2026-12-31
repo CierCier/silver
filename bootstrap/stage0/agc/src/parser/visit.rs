@@ -349,10 +349,8 @@ fn walk_bounds(v: &mut (impl VisitMut + ?Sized), bounds: &mut [TraitBound]) {
 }
 
 fn walk_predicate(v: &mut (impl VisitMut + ?Sized), predicate: &mut WherePredicate) {
-    if let WherePredicate::Type { bounded_type, bounds } = predicate {
-        v.ty(bounded_type);
-        walk_bounds(v, bounds);
-    }
+    v.ty(&mut predicate.bounded_type);
+    walk_bounds(v, &mut predicate.bounds);
 }
 
 /// The types in generic parameters: bounds, defaults, const types and the
@@ -366,7 +364,6 @@ pub fn walk_generics(v: &mut (impl VisitMut + ?Sized), generics: Option<&mut Gen
                 param.default.iter_mut().for_each(|ty| v.ty(ty));
             }
             GenericParam::Const { ty, .. } => v.ty(ty),
-            GenericParam::Lifetime(_) => {}
         }
     }
     if let Some(clause) = &mut generics.where_clause {

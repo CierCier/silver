@@ -908,7 +908,6 @@ impl Walker<'_> {
                     self.local(name, DeclKind::TypeParameter, name.span.start, Some(ty));
                     self.ty(ty);
                 }
-                ast::GenericParam::Lifetime(_) => {}
             }
         }
         for parameter in &generics.params {
@@ -918,10 +917,8 @@ impl Walker<'_> {
             }
         }
         for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
-            if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
-                self.ty(bounded_type);
-                bounds.iter().for_each(|bound| self.trait_ref(&bound.trait_ref));
-            }
+            self.ty(&predicate.bounded_type);
+            predicate.bounds.iter().for_each(|bound| self.trait_ref(&bound.trait_ref));
         }
     }
 

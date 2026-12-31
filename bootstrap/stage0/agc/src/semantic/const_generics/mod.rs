@@ -57,11 +57,7 @@ fn bare(t: &Type) -> Option<&str> {
     }
 }
 fn params(g: &Option<Generics>) -> Vec<G> {
-    g.iter()
-        .flat_map(|g| g.params.iter())
-        .filter(|p| !matches!(p, G::Lifetime(_)))
-        .cloned()
-        .collect()
+    g.iter().flat_map(|g| g.params.iter()).cloned().collect()
 }
 fn has_const(g: &Option<Generics>) -> bool {
     g.as_ref().is_some_and(|g| g.params.iter().any(|p| matches!(p, G::Const { .. })))
@@ -432,11 +428,9 @@ impl Engine {
             }
         }
         for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
-            if let WherePredicate::Type { bounded_type, bounds } = w {
-                types.push(bounded_type);
-                for b in bounds {
-                    types.extend(b.trait_ref.generics.iter_mut().flatten());
-                }
+            types.push(&mut w.bounded_type);
+            for b in &mut w.bounds {
+                types.extend(b.trait_ref.generics.iter_mut().flatten());
             }
         }
         for t in types {

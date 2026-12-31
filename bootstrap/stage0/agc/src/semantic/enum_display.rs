@@ -74,10 +74,9 @@ fn display_impl(enum_item: &ast::Item, e: &ast::EnumItem) -> ast::Item {
         .generics
         .iter()
         .flat_map(|generics| &generics.params)
-        .filter_map(|param| match param {
-            ast::GenericParam::Type(ty) => Some(ty.name.name.as_str()),
-            ast::GenericParam::Const { name, .. } => Some(name.name.as_str()),
-            ast::GenericParam::Lifetime(_) => None,
+        .map(|param| match param {
+            ast::GenericParam::Type(ty) => ty.name.name.as_str(),
+            ast::GenericParam::Const { name, .. } => name.name.as_str(),
         })
         .collect();
     let args = if params.is_empty() { String::new() } else { format!("<{}>", params.join(", ")) };

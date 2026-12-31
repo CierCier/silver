@@ -129,6 +129,7 @@ impl<'t> Parser<'t> {
 
     /// Every item. The program has no comments: the lexer's caller keeps them.
     pub(super) fn program(&mut self) -> Result<ast::Program, ParseError> {
+        super::legacy::retired_tokens(self.tokens)?;
         self.names.seed(self.tokens);
         let mut attributes = Vec::new();
         let mut items = Vec::new();
@@ -1073,7 +1074,6 @@ impl<'t> Parser<'t> {
             let kind = if reference {
                 ast::TypeKind::Reference(ast::ReferenceType {
                     is_mutable,
-                    lifetime: None,
                     inner: Box::new(self_type),
                 })
             } else if pointer {

@@ -59,13 +59,11 @@ fn generics_key(generics: Option<&ast::Generics>) -> String {
         }
     }
     for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
-        if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
-            parts.push(format!(
-                "where {}{}",
-                Type::from_ast(bounded_type).canonical_key(),
-                bounds_key(bounds)
-            ));
-        }
+        parts.push(format!(
+            "where {}{}",
+            Type::from_ast(&predicate.bounded_type).canonical_key(),
+            bounds_key(&predicate.bounds)
+        ));
     }
     format!("<{}>", parts.join(", "))
 }
@@ -128,10 +126,9 @@ pub(crate) fn hidden_params(program: &ast::Program, modules: &[ModuleArtifact]) 
 }
 
 fn param_names(generics: Option<&ast::Generics>) -> impl Iterator<Item = &ast::Identifier> {
-    generics.into_iter().flat_map(|generics| &generics.params).filter_map(|param| match param {
-        ast::GenericParam::Type(param) => Some(&param.name),
-        ast::GenericParam::Const { name, .. } => Some(name),
-        ast::GenericParam::Lifetime(_) => None,
+    generics.into_iter().flat_map(|generics| &generics.params).map(|param| match param {
+        ast::GenericParam::Type(param) => &param.name,
+        ast::GenericParam::Const { name, .. } => name,
     })
 }
 

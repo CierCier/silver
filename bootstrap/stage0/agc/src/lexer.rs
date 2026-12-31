@@ -28,6 +28,7 @@ pub enum Token {
     FloatLiteral(f64),
     StringLiteral(String),
     CharLiteral(char),
+    /// `'a`, which the parser rejects: Silver has no lifetime names.
     Lifetime(String),
     BoolLiteral(bool),
 
@@ -650,7 +651,7 @@ impl Lexer {
         // UTF-8 bytes (`'é'`, `'€'`), so read the body as a whole char.
         let ch = self.advance_utf8_char();
         if (ch.is_ascii_alphabetic() || ch == '_') && (self.is_at_end() || self.peek() != '\'') {
-            // Lifetime names are ASCII, matching the grammar lexer.
+            // A retired lifetime name; ASCII, as in the grammar lexer.
             let mut name = String::from(ch);
             while !self.is_at_end() && (self.peek().is_ascii_alphanumeric() || self.peek() == '_') {
                 name.push(self.advance());

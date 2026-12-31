@@ -334,13 +334,8 @@ impl Analyzer {
         }
         if let Some(where_clause) = &generics.where_clause {
             for predicate in &where_clause.predicates {
-                match predicate {
-                    ast::WherePredicate::Type { bounded_type, bounds } => {
-                        self.ty(bounded_type);
-                        self.check_trait_bounds(bounds);
-                    }
-                    ast::WherePredicate::Lifetime { .. } => {}
-                }
+                self.ty(&predicate.bounded_type);
+                self.check_trait_bounds(&predicate.bounds);
             }
         }
     }

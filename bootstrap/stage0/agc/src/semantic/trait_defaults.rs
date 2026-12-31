@@ -206,7 +206,7 @@ fn trait_names(impl_item: &ast::ImplItem, trait_item: &ast::TraitItem) -> HashMa
             .iter()
             .filter_map(|param| match param {
                 ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+                ast::GenericParam::Const { .. } => None,
             })
             .collect::<Vec<_>>()
     });
@@ -271,10 +271,7 @@ fn mapped_bounded_name<'a>(
     predicate: &'a ast::WherePredicate,
     mapping: &HashMap<String, Type>,
 ) -> Option<&'a str> {
-    let ast::WherePredicate::Type { bounded_type, .. } = predicate else {
-        return None;
-    };
-    let ast::TypeKind::Named(named) = bounded_type.kind.as_ref() else {
+    let ast::TypeKind::Named(named) = predicate.bounded_type.kind.as_ref() else {
         return None;
     };
     let name = named.path.first()?.name.as_str();
@@ -299,9 +296,7 @@ fn bounds_hold(
         let Some(name) = mapped_bounded_name(predicate, mapping) else {
             return true;
         };
-        let ast::WherePredicate::Type { bounds, .. } = predicate else {
-            return true;
-        };
+        let bounds = &predicate.bounds;
         let bound_type = &mapping[name];
         if matches!(bound_type, Type::Named { path, generics }
             if path.len() == 1 && generics.is_empty() && impl_params.contains(&path[0]))
@@ -395,29 +390,26 @@ fn instantiate(
                 Some(name) => own.contains_key(name),
                 None => return true,
             };
-            if let ast::WherePredicate::Type { bounded_type, bounds } = predicate
-                && is_own
-            {
+            let ast::WherePredicate { bounded_type, bounds } = predicate;
+            if is_own {
                 *bounded_type = substitute_ast_type(bounded_type, mapping);
                 bounds
                     .iter_mut()
                     .for_each(|bound| substitute_trait_ref(&mut bound.trait_ref, mapping));
                 return true;
             }
-            if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
-                let substituted = substitute_ast_type(bounded_type, mapping);
-                if matches!(Type::from_ast(&substituted), Type::Named { path, generics }
-                    if path.len() == 1 && generics.is_empty()
-                        && impl_params.contains(&path[0]))
-                {
-                    bounds
-                        .iter_mut()
-                        .for_each(|bound| substitute_trait_ref(&mut bound.trait_ref, mapping));
-                    body_bounds.push(ast::WherePredicate::Type {
-                        bounded_type: substituted,
-                        bounds: bounds.clone(),
-                    });
-                }
+            let substituted = substitute_ast_type(bounded_type, mapping);
+            if matches!(Type::from_ast(&substituted), Type::Named { path, generics }
+                if path.len() == 1 && generics.is_empty()
+                    && impl_params.contains(&path[0]))
+            {
+                bounds
+                    .iter_mut()
+                    .for_each(|bound| substitute_trait_ref(&mut bound.trait_ref, mapping));
+                body_bounds.push(ast::WherePredicate {
+                    bounded_type: substituted,
+                    bounds: bounds.clone(),
+                });
             }
             false
         });

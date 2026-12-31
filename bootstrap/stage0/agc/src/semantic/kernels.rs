@@ -1297,10 +1297,9 @@ fn generic_arg_types(generics: &Option<Generics>, base: Span) -> Option<Vec<Type
     let args: Vec<Type> = g
         .params
         .iter()
-        .filter_map(|p| match p {
-            GenericParam::Type(t) => Some(named_type(&t.name.name, None, syn_span(base))),
-            GenericParam::Const { name, .. } => Some(named_type(&name.name, None, syn_span(base))),
-            GenericParam::Lifetime(_) => None,
+        .map(|p| match p {
+            GenericParam::Type(t) => named_type(&t.name.name, None, syn_span(base)),
+            GenericParam::Const { name, .. } => named_type(&name.name, None, syn_span(base)),
         })
         .collect();
     if args.is_empty() { None } else { Some(args) }
@@ -1353,11 +1352,7 @@ fn ptr_type(inner: Type, span: Span) -> Type {
 
 fn ref_type(inner: Type, is_mutable: bool, span: Span) -> Type {
     Type {
-        kind: Box::new(TypeKind::Reference(ReferenceType {
-            is_mutable,
-            lifetime: None,
-            inner: Box::new(inner),
-        })),
+        kind: Box::new(TypeKind::Reference(ReferenceType { is_mutable, inner: Box::new(inner) })),
         span,
     }
 }

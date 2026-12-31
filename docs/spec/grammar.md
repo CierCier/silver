@@ -34,7 +34,7 @@ impl        = "impl" [ generics ] [ bound "for" ] type [ where ] "{" { impl_memb
 impl_member = [ "private" ] function | "type" NAME "=" type ";" | "cast" type "(" type NAME ")" block .
 
 generics    = "<" generic { "," generic } ">" .
-generic     = LIFETIME | "const" type NAME | NAME [ bounds ] [ "=" type ] .
+generic     = "const" type NAME | NAME [ bounds ] [ "=" type ] .
 bounds      = "{" bound { "," bound } "}" .
 bound       = NAME [ "<" generic_args ">" ] | type "(" [ type { "," type } ] ")" .
 where       = "where" type bounds { "," type bounds } .
@@ -43,7 +43,7 @@ where       = "where" type bounds { "," type bounds } .
 ## Types
 
 ```text
-type        = "&" [ LIFETIME ] [ "mut" ] type
+type        = "&" [ "mut" ] type
             | { "const" | "volatile" | "shared" } base [ "(" [ type { "," type } ] ")" ] { "*" | "[" expr "]" } .
 base        = PRIMITIVE | "Self" | NAME [ "<" generic_args ">" ]
             | "Ptr" "<" [ "const" | "volatile" ] type ">"

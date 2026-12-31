@@ -56,9 +56,6 @@ i32 add(i32 left, &Point right) {
 //                                        ^^^^ keyword.other.silver
 }
 
-struct Ref<'a> { &'a str text; }
-//         ^^ storage.modifier.lifetime.silver
-
 void flow() {
     if (y) { } else if (x) { return twice(3); }
 //                  ^^ keyword.control.silver

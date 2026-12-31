@@ -1133,7 +1133,6 @@ fn field_type(
 fn param_name(param: &ast::GenericParam) -> String {
     match param {
         ast::GenericParam::Type(param) => param.name.name.clone(),
-        ast::GenericParam::Lifetime(param) => param.name.name.clone(),
         ast::GenericParam::Const { name, .. } => name.name.clone(),
     }
 }

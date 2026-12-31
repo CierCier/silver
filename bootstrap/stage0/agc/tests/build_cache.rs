@@ -1052,39 +1052,6 @@ fn compiled_modules_link_private_template_helpers_and_overloads() {
 }
 
 #[test]
-fn lifetime_only_exports_link_without_the_module_source() {
-    let p = Project::new("lifetime-exports");
-    p.write(
-        "helper.ag",
-        r#"&i32 same<'a>(&'a i32 x) { return x; }
-&i64 same(&i64 x) { return x; }
-struct View<'a> { &'a i32 value; }
-impl<'a> View {
-    i32 plus<'b>(&self, &'b i32 n) { return *self.value + *n; }
-}
-"#,
-    );
-    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
-    assert_success(&agc(&p, &emit).output().unwrap(), "emit module");
-    std::fs::remove_file(p.path("helper.ag")).unwrap();
-    p.write(
-        "main.ag",
-        r#"import helper;
-i32 main() {
-    i32 n = 7;
-    i64 m = 8;
-    View v = { .value = same(&n) };
-    return v.plus(&n) == 14 && *same(&m) == 8 ? 0 : 1;
-}
-"#,
-    );
-    p.warm(&[]);
-    let (build, bin) = p.link(&["--no-cache"], "consumer");
-    assert_success(&build, "link module");
-    assert_exit(&bin, 0, "lifetime-only exports");
-}
-
-#[test]
 fn merged_private_extern_declarations_stay_accessible_in_each_file() {
     let p = Project::new("merged-private-extern");
     p.write(

@@ -225,12 +225,9 @@ impl TypeChecker {
     /// impl's own parameters) to the bounds in scope.
     pub(super) fn add_body_bounds(&mut self, predicates: &[ast::WherePredicate]) {
         for predicate in predicates {
-            let ast::WherePredicate::Type { bounded_type, bounds } = predicate else {
-                continue;
-            };
-            if let Some(name) = Type::from_ast(bounded_type).bare_name() {
+            if let Some(name) = Type::from_ast(&predicate.bounded_type).bare_name() {
                 let entry = self.current_bounds.entry(name.to_string()).or_default();
-                entry.extend(bounds.iter().filter_map(declared_bound));
+                entry.extend(predicate.bounds.iter().filter_map(declared_bound));
             }
         }
     }

@@ -114,10 +114,6 @@
           "captures": {
             "1": { "patterns": [{ "include": "#escapes" }] }
           }
-        },
-        {
-          "name": "storage.modifier.lifetime.silver",
-          "match": "'[A-Za-z_][A-Za-z0-9_]*\\b(?!')"
         }
       ]
     },

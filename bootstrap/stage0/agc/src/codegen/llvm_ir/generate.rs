@@ -1279,7 +1279,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .iter()
                 .filter_map(|param| match param {
                     ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                    ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+                    ast::GenericParam::Const { .. } => None,
                 })
                 .collect::<Vec<_>>();
             if !params.is_empty() {

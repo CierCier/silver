@@ -71,7 +71,6 @@ impl<'a> Scan<'a> {
                     self.bind(Ty, &name.name);
                     self.bind(Val, &name.name);
                 }
-                GenericParam::Lifetime(_) => {}
             }
         }
         for param in &g.params {
@@ -83,7 +82,6 @@ impl<'a> Scan<'a> {
                     }
                 }
                 GenericParam::Const { ty, .. } => self.ty(ty),
-                GenericParam::Lifetime(_) => {}
             }
         }
         if let Some(w) = &g.where_clause {
@@ -92,10 +90,8 @@ impl<'a> Scan<'a> {
     }
 
     fn predicate(&mut self, predicate: &WherePredicate) {
-        if let WherePredicate::Type { bounded_type, bounds } = predicate {
-            self.ty(bounded_type);
-            bounds.iter().for_each(|b| self.trait_ref(&b.trait_ref));
-        }
+        self.ty(&predicate.bounded_type);
+        predicate.bounds.iter().for_each(|b| self.trait_ref(&b.trait_ref));
     }
 
     fn trait_ref(&mut self, t: &TraitRef) {

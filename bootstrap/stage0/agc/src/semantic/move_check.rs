@@ -853,7 +853,7 @@ fn type_parameters(generics: Option<&ast::Generics>) -> Vec<String> {
         .iter()
         .filter_map(|param| match param {
             ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-            ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+            ast::GenericParam::Const { .. } => None,
         })
         .collect()
 }

@@ -306,10 +306,7 @@ fn where_clauses_bound_the_concrete_type() {
         .obligations
         .iter()
         .flat_map(|o| o.generics.where_clause.iter().flat_map(|w| &w.predicates))
-        .map(|w| match w {
-            WherePredicate::Type { bounded_type, .. } => key(bounded_type),
-            _ => String::new(),
-        })
+        .map(|w| key(&w.bounded_type))
         .collect::<Vec<_>>();
     assert_eq!(bounded, ["Array<i32, 4>"]);
 }

@@ -445,7 +445,6 @@ impl Engine {
                         K::Reference(ReferenceType {
                             inner: Box::new(inner),
                             is_mutable: *is_mutable,
-                            lifetime: None,
                         }),
                         s,
                     )

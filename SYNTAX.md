@@ -207,11 +207,12 @@ void keep() {
 }
 ```
 
-A lifetime name documents a borrow. Callers omit it, and the same escape
-checks apply as for a plain reference.
+Silver has no lifetime names. A returned reference borrows from every
+reference argument, so `same` below needs none, and `&'a i32` is an error that
+says so.
 
 ```silver
-&i32 same<'a>(&'a i32 x) { return x; }
+&i32 same(&i32 x) { return x; }
 i32 read(&i32 a) { return *same(a); }
 &i32 bad() { i32 a = 7; return same(&a); }  // error: a dies with bad
 ```

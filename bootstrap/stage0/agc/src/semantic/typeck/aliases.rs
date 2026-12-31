@@ -52,10 +52,9 @@ fn aliases_visible_in(item: &ast::Item, aliases: &Aliases) -> Option<Aliases> {
     let hidden: Vec<&str> = generics
         .params
         .iter()
-        .filter_map(|param| match param {
-            ast::GenericParam::Type(t) => Some(t.name.name.as_str()),
-            ast::GenericParam::Const { name, .. } => Some(name.name.as_str()),
-            ast::GenericParam::Lifetime(_) => None,
+        .map(|param| match param {
+            ast::GenericParam::Type(t) => t.name.name.as_str(),
+            ast::GenericParam::Const { name, .. } => name.name.as_str(),
         })
         .filter(|name| aliases.contains_key(*name))
         .collect();

@@ -724,10 +724,8 @@ fn validate_generic_bounds(
 
     if let Some(where_clause) = where_clause {
         for predicate in &where_clause.predicates {
-            if let ast::WherePredicate::Type { bounds, .. } = predicate {
-                for bound in bounds {
-                    validate_bound_trait(trait_names, bound, errors);
-                }
+            for bound in &predicate.bounds {
+                validate_bound_trait(trait_names, bound, errors);
             }
         }
     }
@@ -747,9 +745,7 @@ fn validate_impl_bounds(
     };
     validate_generic_bounds(trait_names, &generics.params, generics.where_clause.as_ref(), errors);
     for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
-        let ast::WherePredicate::Type { bounded_type, bounds } = predicate else {
-            continue;
-        };
+        let ast::WherePredicate { bounded_type, bounds } = predicate;
         let bounded = Type::from_ast(bounded_type);
         if contains_impl_generic(&bounded, impl_generics) {
             continue;

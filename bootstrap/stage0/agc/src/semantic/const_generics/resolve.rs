@@ -53,7 +53,6 @@ pub(super) fn parameter(p: &G) -> &str {
     match p {
         G::Type(t) => &t.name.name,
         G::Const { name, .. } => &name.name,
-        G::Lifetime(l) => &l.name.name,
     }
 }
 fn binding(env: &Env, p: &G) -> Option<Arg> {
@@ -61,7 +60,6 @@ fn binding(env: &Env, p: &G) -> Option<Arg> {
     match p {
         G::Type(_) => env.types.get(n).cloned().map(Arg::Type),
         G::Const { .. } => env.values.get(n).cloned().map(Arg::Value),
-        _ => None,
     }
 }
 // The parser preserves ambiguous names, tuples and indexed names as types.
@@ -274,7 +272,6 @@ impl Engine {
                 match &mut param {
                     G::Type(tp) => tp.name = id.clone(),
                     G::Const { name, .. } => *name = id.clone(),
-                    G::Lifetime(_) => continue,
                 }
                 generics
                     .get_or_insert_with(|| Generics { params: vec![], where_clause: None, span })

@@ -637,14 +637,13 @@ pub fn append_monomorphs(
     Ok(all_new_items)
 }
 
-/// The default of each type parameter. Lifetimes are erased at use sites, so
-/// they take no slot: `StringView<'a>` is written plain `StringView`.
+/// The default of each type parameter.
 fn type_param_defaults(generics: Option<&ast::Generics>) -> Vec<Option<ast::Type>> {
     let params = generics.into_iter().flat_map(|generics| &generics.params);
     params
         .filter_map(|param| match param {
             ast::GenericParam::Type(param) => Some(param.default.clone()),
-            ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+            ast::GenericParam::Const { .. } => None,
         })
         .collect()
 }
@@ -1993,7 +1992,6 @@ fn type_to_ast(ty: &Type, span: Span) -> ast::Type {
         }),
         Type::Reference { is_mutable, inner } => ast::TypeKind::Reference(ast::ReferenceType {
             is_mutable: *is_mutable,
-            lifetime: None,
             inner: Box::new(type_to_ast(inner, span)),
         }),
         Type::Pointer { is_mutable, is_volatile, inner } => {
@@ -2154,11 +2152,7 @@ fn build_mapping_from_generics(
 ) -> HashMap<String, Type> {
     let mut mapping = HashMap::default();
     if let Some(generics) = generics {
-        // A written type leaves lifetimes out, so they take no argument.
-        let is_lifetime =
-            |param: &&ast::GenericParam| matches!(param, ast::GenericParam::Lifetime(_));
-        let params = generics.params.iter().filter(|param| !is_lifetime(param));
-        for (param, arg) in params.zip(args.iter()) {
+        for (param, arg) in generics.params.iter().zip(args.iter()) {
             if let ast::GenericParam::Type(type_param) = param {
                 mapping.insert(type_param.name.name.clone(), arg.clone());
             }

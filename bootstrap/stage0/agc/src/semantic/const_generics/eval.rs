@@ -554,7 +554,6 @@ impl Engine {
                         K::Reference(ReferenceType {
                             inner: Box::new(global.var_type.clone()),
                             is_mutable: false,
-                            lifetime: None,
                         }),
                         s,
                     ),

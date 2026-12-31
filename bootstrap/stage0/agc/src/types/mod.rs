@@ -433,7 +433,6 @@ impl Type {
                 Type::Reference { is_mutable, inner } => {
                     ast::TypeKind::Reference(ast::ReferenceType {
                         is_mutable: *is_mutable,
-                        lifetime: None,
                         inner: Box::new(inner.to_ast()),
                     })
                 }

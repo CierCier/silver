@@ -7,7 +7,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::{Span, Token};
 
 /// Where a type is written. Expressions read `[T]` as a tuple and have no
-/// lifetimes or `&str` slices; a cast is a declaration type without the slices.
+/// `&str` slices; a cast is a declaration type without the slices.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Grammar {
     Declaration,
@@ -60,7 +60,6 @@ fn is_type_like(token: &Token) -> bool {
                 | Token::Const
                 | Token::Volatile
                 | Token::Mut
-                | Token::Lifetime(_)
                 | Token::BitwiseAnd
                 | Token::Star
                 | Token::Comma
@@ -210,22 +209,13 @@ impl<'t> Parser<'t> {
         Some(ty_of(TypeKind::Pointer(pointer), self.span_from(start)))
     }
 
-    /// `&T`, `&mut T`, `&'a T`, after the `&`.
+    /// `&T` or `&mut T`, after the `&`.
     fn reference(&mut self, start: usize, grammar: Grammar) -> Option<Type> {
-        let lifetime = match self.peek() {
-            Some(Token::Lifetime(name)) if !grammar.in_expression() => {
-                self.pos += 1;
-                Some(ast::Lifetime { name: name.clone(), span: self.prev() })
-            }
-            _ => None,
-        };
         let is_mutable = self.eat(&Token::Mut);
         let inner = self.ty(grammar.nested())?;
         let span = self.span_from(start);
         if grammar == Grammar::Declaration && !is_mutable {
-            if lifetime.is_none()
-                && matches!(*inner.kind, TypeKind::Primitive(ast::PrimitiveType::Str))
-            {
+            if matches!(*inner.kind, TypeKind::Primitive(ast::PrimitiveType::Str)) {
                 let element_type = ty_of(TypeKind::Primitive(ast::PrimitiveType::U8), inner.span);
                 let slice = ast::SliceType { element_type: Box::new(element_type) };
                 return Some(ty_of(TypeKind::Slice(Box::new(slice)), span));
@@ -234,7 +224,7 @@ impl<'t> Parser<'t> {
                 return Some(inner);
             }
         }
-        let reference = ast::ReferenceType { is_mutable, lifetime, inner: Box::new(inner) };
+        let reference = ast::ReferenceType { is_mutable, inner: Box::new(inner) };
         Some(ty_of(TypeKind::Reference(reference), span))
     }
 
@@ -501,53 +491,11 @@ impl<'t> Parser<'t> {
             params.iter().any(|param| match param {
                 ast::GenericParam::Type(param) => param.name.name == candidate,
                 ast::GenericParam::Const { name, .. } => name.name == candidate,
-                ast::GenericParam::Lifetime(_) => false,
             })
         };
         let start = self.pos;
         let first = self.here();
         match self.peek() {
-            Some(Token::Lifetime(name)) => {
-                let name_text = name.clone();
-                self.pos += 1;
-                let mut bounds = Vec::new();
-                if self.eat(&Token::Colon) {
-                    let mut after_plus = false;
-                    loop {
-                        let Some(Token::Lifetime(bound)) = self.peek() else {
-                            return self.error(if after_plus {
-                                msg::EXPECTED_LIFETIME_BOUND_AFTER_PLUS
-                            } else {
-                                msg::EXPECTED_LIFETIME_BOUND
-                            });
-                        };
-                        bounds.push(ast::Lifetime { name: bound.clone(), span: self.here() });
-                        self.pos += 1;
-                        if !self.eat(&Token::Plus) {
-                            break;
-                        }
-                        after_plus = true;
-                    }
-                }
-                if self.at(&Token::Assign) {
-                    return self.error("lifetime parameters cannot have defaults");
-                }
-                if has_default {
-                    return self.error_at(first, trailing);
-                }
-                if params
-                    .iter()
-                    .any(|param| matches!(param, ast::GenericParam::Lifetime(prev) if prev.name.name == name_text))
-                {
-                    return self.error_at(first, msg::duplicate_lifetime_parameter(&name_text));
-                }
-                let span = self.span_from(start);
-                let name = ident(name_text, first);
-                params.push(ast::GenericParam::Lifetime(ast::LifetimeParam { name, bounds, span }));
-                if !self.eof() && !self.at(&Token::Comma) {
-                    return self.error(msg::EXPECTED_GENERIC_PARAM_SEPARATOR);
-                }
-            }
             Some(Token::Const) => {
                 self.pos += 1;
                 let ty = self.require_ty("expected type after 'const' in generic parameter")?;
@@ -644,14 +592,11 @@ impl<'t> Parser<'t> {
         matches!(self.peek(), Some(Token::Identifier(word)) if word == "where")
     }
 
-    /// Reads the optional `where` clause. A declaration with only lifetime
-    /// parameters and lifetime bounds needs no specialization (`borrow.lifetime`).
+    /// Reads the optional `where` clause.
     pub(super) fn finish_generics(
         &mut self,
         generics: Option<ast::Generics>,
     ) -> Result<Option<ast::Generics>, ParseError> {
-        let generics = generics
-            .filter(|g| g.params.iter().any(|p| !matches!(p, ast::GenericParam::Lifetime(_))));
         if !self.at_where() {
             return Ok(generics);
         }
@@ -667,14 +612,6 @@ impl<'t> Parser<'t> {
         if predicates.is_empty() {
             return self.error_at(self.tokens[start].span, msg::WHERE_CLAUSE_REQUIRES_PREDICATE);
         }
-        // A trait default can consume the type bounds when copied into an
-        // impl. A leftover lifetime bound must not make the copy a template.
-        if generics.is_none() {
-            predicates.retain(|p| matches!(p, ast::WherePredicate::Type { .. }));
-            if predicates.is_empty() {
-                return Ok(None);
-            }
-        }
         let clause = ast::WhereClause { predicates, span: self.span_from(start) };
         let mut generics = generics.unwrap_or(ast::Generics {
             params: Vec::new(),
@@ -686,39 +623,6 @@ impl<'t> Parser<'t> {
     }
 
     fn where_predicate(&mut self) -> Result<ast::WherePredicate, ParseError> {
-        if let Some(Token::Lifetime(name)) = self.peek() {
-            let lifetime = ast::Lifetime { name: name.clone(), span: self.here() };
-            self.pos += 1;
-            self.expect(&Token::Colon, "expected ':' after lifetime in where-clause predicate")?;
-            let mut bounds = Vec::new();
-            loop {
-                let Some(Token::Lifetime(bound)) = self.peek() else {
-                    let missing = bounds.is_empty()
-                        && matches!(
-                            self.peek(),
-                            None | Some(
-                                Token::Comma
-                                    | Token::Plus
-                                    | Token::RightParen
-                                    | Token::LeftParen
-                                    | Token::RightBrace
-                                    | Token::LeftBrace
-                                    | Token::Semicolon
-                            )
-                        );
-                    return self.error(if missing {
-                        "where-clause lifetime predicate must include at least one lifetime bound"
-                    } else {
-                        "where-clause lifetime predicate bounds must be lifetimes"
-                    });
-                };
-                bounds.push(ast::Lifetime { name: bound.clone(), span: self.here() });
-                self.pos += 1;
-                if !self.eat(&Token::Plus) {
-                    return Ok(ast::WherePredicate::Lifetime { lifetime, bounds });
-                }
-            }
-        }
         let bounded_type = self.require_ty("expected where-clause type")?;
         if self.at(&Token::Colon) {
             return self.error(msg::where_bound_set_colon_form());
@@ -741,7 +645,7 @@ impl<'t> Parser<'t> {
         if bounds.is_empty() {
             return self.error("where-clause predicate must include at least one trait bound");
         }
-        Ok(ast::WherePredicate::Type { bounded_type, bounds })
+        Ok(ast::WherePredicate { bounded_type, bounds })
     }
 
     pub(super) fn bound(&mut self) -> Result<ast::TraitBound, ParseError> {

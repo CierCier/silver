@@ -490,14 +490,11 @@ impl FunctionSig {
 }
 
 fn type_bounds(predicates: &[ast::WherePredicate]) -> Vec<TypeBoundPredicate> {
-    let type_bound = |predicate: &ast::WherePredicate| match predicate {
-        ast::WherePredicate::Type { bounded_type, bounds } => Some(TypeBoundPredicate {
-            bounded: Type::from_ast(bounded_type),
-            bounds: bounds.clone(),
-        }),
-        ast::WherePredicate::Lifetime { .. } => None,
+    let type_bound = |predicate: &ast::WherePredicate| TypeBoundPredicate {
+        bounded: Type::from_ast(&predicate.bounded_type),
+        bounds: predicate.bounds.clone(),
     };
-    predicates.iter().filter_map(type_bound).collect()
+    predicates.iter().map(type_bound).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -1381,14 +1378,14 @@ impl TypeChecker {
         });
     }
 
-    /// Lifetime parameters occupy no type-argument slot (erased at use sites).
+    /// The default of each type parameter; const parameters take no type slot.
     fn type_param_defaults(generics: Option<&ast::Generics>) -> Vec<Option<ast::Type>> {
         generics
             .into_iter()
             .flat_map(|generics| &generics.params)
             .filter_map(|param| match param {
                 ast::GenericParam::Type(param) => Some(param.default.clone()),
-                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+                ast::GenericParam::Const { .. } => None,
             })
             .collect()
     }

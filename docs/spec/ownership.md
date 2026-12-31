@@ -328,6 +328,8 @@ i32 a = 5;
 its reference parameters, and from any parameter of a type `T` that can hold a
 reference. The caller keeps all of those borrowed while it uses the result.
 
+Tests: `borrow_result_*`
+
 **`borrow.stored`** A call can store what one argument holds, or the argument itself, in a
 place that a `&mut` or raw pointer argument leads to. That place then holds the borrow, as
 if the caller had stored it. The compiler follows this through the bodies of the functions
@@ -374,21 +376,16 @@ i32 main() {
 
 Tests: `call_stores_view*`
 
-**`borrow.lifetime`** A lifetime such as `'a` can be written in a parameter list
-(`<'a, T>`) and in a reference (`&'a T`). It documents intent and is not checked:
-`borrow.result` decides what a call borrows. A call supplies no argument for a
-lifetime, even when all the parameters in `<...>` are lifetimes.
+**`borrow.lifetime`** Silver has no lifetime names. A `'a` in a parameter list
+(`<'a, T>`), a reference (`&'a T`) or a `where` clause is an error that names the
+replacement: write the reference without it, and `borrow.result` decides what a call
+borrows.
 
-```silver prints="7"
+```silver error="lifetime names were removed"
 &i32 same<'a>(&'a i32 x) { return x; }
-i32 main() {
-    i32 a = 7;
-    @println("{}", *same(&a));
-    return 0;
-}
 ```
 
-Tests: `lifetime_only_*`
+Tests: `retired_lifetime`
 
 **`borrow.raw`** Raw pointers do not borrow. The compiler does not check that the
 value they point to is alive (`safe.ops`).

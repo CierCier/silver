@@ -7,6 +7,12 @@ use crate::semantic::monomorph::GrowthLimit;
 use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
 
+/// Forms Silver no longer accepts. Each message names the replacement (`C4` in
+/// docs/spec/changing-silver.md).
+pub mod retired {
+    pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; a returned reference borrows from every reference argument (`borrow.result`)";
+}
+
 pub mod const_generics {
     pub const UNKNOWN: &str = "value is unknown at this use";
     pub const UNSUPPORTED: &str = "expression cannot be evaluated at compile time";
@@ -993,8 +999,6 @@ pub const WHERE_BEFORE_IMPL_TYPE: &str =
 pub const EMPTY_GENERIC_PARAM_LIST: &str = "generic parameter list cannot be empty";
 pub const EMPTY_TRAIT_GENERIC_ARGS: &str = "trait generic argument list cannot be empty";
 pub const EXPECTED_GENERIC_PARAM_SEPARATOR: &str = "expected ',' or '>' after generic parameter";
-pub const EXPECTED_LIFETIME_BOUND: &str = "expected lifetime bound after ':'";
-pub const EXPECTED_LIFETIME_BOUND_AFTER_PLUS: &str = "expected lifetime bound after '+'";
 pub const SELF_GENERIC_PARAM_NOT_ALLOWED: &str =
     "'Self' is reserved and cannot be used as a generic parameter name";
 pub const TRAIT_SELF_PARAM_IMPLICIT: &str =
@@ -1010,9 +1014,6 @@ pub fn hidden_generic_parameter(name: &str, method: &str, owner: &str) -> String
     )
 }
 
-pub fn duplicate_lifetime_parameter(name: &str) -> String {
-    format!("duplicate lifetime parameter `'{name}`")
-}
 pub const INLINE_ONLY_ALWAYS: &str = "#[inline] takes no argument or `always`";
 pub const LINK_NAME_EXPECTS_ONE: &str = "#[link_name] expects exactly one argument";
 
