@@ -219,13 +219,13 @@ CompoundCollection compound_temporary_collection() {
 }
 
 i32 compound_return_from_temporary(i32 mode) {
-    compound_temporary_collection()[(i64)(match mode {
+    compound_temporary_collection()[i64(match mode {
         0: { if (mode == 0) { return 7; } 0; },
         _: 0,
-    })] += (i32)(match mode {
+    })] += match mode {
         1: { if (mode == 1) { return 8; } 3; },
         _: 3,
-    });
+    };
     return 9;
 }
 

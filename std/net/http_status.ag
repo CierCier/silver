@@ -78,7 +78,7 @@ enum HttpStatus {
 
 impl HttpStatus {
     /// The named status for a numeric code; unknown codes map to `Ok`'s
-    /// neighbour-less fallback. Prefer comparing against `(i32)HttpStatus.X`.
+    /// neighbour-less fallback. Prefer comparing against `i32(HttpStatus.X)`.
     HttpStatus from_code(i32 status) {
         return match status {
             100 : HttpStatus.Continue,
@@ -247,7 +247,7 @@ str http_status_reason(i32 status) {
 bool http_status_has_no_body(i32 status, bool head) {
     if (head) { return true; }
     if (http_status_is_informational(status)) { return true; }
-    return status == (i32)HttpStatus.NoContent
-        || status == (i32)HttpStatus.ResetContent
-        || status == (i32)HttpStatus.NotModified;
+    return status == i32(HttpStatus.NoContent)
+        || status == i32(HttpStatus.ResetContent)
+        || status == i32(HttpStatus.NotModified);
 }

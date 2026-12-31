@@ -7,7 +7,7 @@ import std.kernel;
 #[kernel]
 void borrow_k(Kernel<1> k, Output<f32, 1> dst) {
     let p = &k;
-    dst[k] = (f32)p.row();
+    dst[k] = f32(p.row());
 }
 
 i32 main() { return 0; }

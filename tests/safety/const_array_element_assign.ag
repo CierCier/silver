@@ -6,5 +6,5 @@
 i32 main() {
     const i64 a[2] = {1, 2};
     a[0] = 5;
-    return (i32)a[0];
+    return i32.low_bits(a[0]);
 }

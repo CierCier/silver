@@ -118,5 +118,5 @@ i32 main() {
     bag.look();
     Cell cell = { .last = Some(1), .seen = &n };
     lend((&Holder h) => { a.r = h.r; });
-    return (i32)(sum + *a.r + bag.grow() + cell.clear() + bag.bump() + j.split());
+    return i32.low_bits(sum + *a.r + bag.grow() + cell.clear() + bag.bump() + j.split());
 }

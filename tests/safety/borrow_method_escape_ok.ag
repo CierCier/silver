@@ -18,5 +18,5 @@ impl Bag {
 i32 main() {
     Bag bag = { .n = 2 };
     i64 three = 3;
-    return (i32)(*bag.count() + *bag.pick(&three)) - 5;
+    return i32.low_bits(*bag.count() + *bag.pick(&three)) - 5;
 }

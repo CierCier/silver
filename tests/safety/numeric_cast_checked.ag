@@ -4,5 +4,5 @@ i32 main() {
     let n = 200;
     u8 byte = u8(n);
     i64 k = n;
-    return i32(byte) + (i32)k;
+    return i32(byte) + i32.low_bits(k);
 }

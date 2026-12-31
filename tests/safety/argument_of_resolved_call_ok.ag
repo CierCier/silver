@@ -24,7 +24,7 @@ i64 view(&Sink sink, &Owner owner) { return sink.accept(*owner); }
 bool compare(&Cell<i64> cell, &Owner owner) { return cell.holds(*owner) && cell.holds(*owner); }
 
 // std has functions named `count` as well; this one only views the vector.
-i64 count(Slice<i32> items) { return (i64)items.len; }
+i64 count(Slice<i32> items) { return items.len; }
 
 i32 main() {
     Sink sink = { .base = 1 };

@@ -20,5 +20,5 @@ i32 main() {
     vb.push(2);
     h = { .inner = { .a = vb.as_slice(), .b = w[:] } };
     vb.drop();
-    return (i32)(declared + h.inner.b[0]) - 8;
+    return i32.low_bits(declared + h.inner.b[0]) - 8;
 }

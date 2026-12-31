@@ -77,10 +77,10 @@ i32 main() {
     check("sum of a variable", @sum(four), 6);
     check("count", @count(4), 4);
     check("grow", @grow(4), 4);
-    check("half", (i64)(@half(3) * 10.0), 15);
+    check("half", i64(@half(3) * 10.0).unwrap(), 15);
     let product = @wide(4);
     check("wide", product * 1000000000, 4000000000);
-    check("wrapped", (i64)@wrapped(100), 44);
+    check("wrapped", i64(@wrapped(100)), 44);
     check("same", @same(0.00000000000000000001, 0.0) ? 1 : 0, 0);
     check("early", @early(four) * 100 + @early(9) * 10 + @early(0), 213);
     check("noted", @noted(four), 1);
@@ -111,7 +111,7 @@ i32 main() {
     g_noted = 0;
     @each(probe(1), probe(2));
     check("each", g_noted * 100 + g_dropped, 1212);
-    check("statics", GROWN * 10000 + EARLY * 1000 + TOTAL * 100 + (i64)WRAPPED, 32644);
+    check("statics", GROWN * 10000 + EARLY * 1000 + TOTAL * 100 + i64(WRAPPED), 32644);
     bool no = g_failed;
     i64 a = 7;
     check("after", @after(no) * 10 + @after(false), 55);
@@ -120,7 +120,7 @@ i32 main() {
     check("skipped", @skipped(no) * 10 + @same_value(@skipped(false)), 0);
     check("once", @once(true) * 100 + @same_value(@once(true)), 1111);
     check("cfg", @chosen_by_cfg(four), 1);
-    check("unsigned", (i64)UNSIGNED, 8);
+    check("unsigned", i64(UNSIGNED), 8);
     check("letter", LETTER == 'z' ? 1 : 0, 1);
     return g_failed ? 1 : 0;
 }

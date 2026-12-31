@@ -18,5 +18,5 @@ impl Counter {
 
 i32 main() {
     Counter c = { .n = 1 };
-    return (i32)c.run();
+    return i32.low_bits(c.run());
 }

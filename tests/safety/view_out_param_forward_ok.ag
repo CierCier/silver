@@ -20,5 +20,5 @@ i32 main() {
     i64 b[1] = { 0 };
     Slice<i64> view = b[:];
     forward(&mut view, a[:]);
-    return (i32)(view[0] + local_copy(a[:])) - 6;
+    return i32.low_bits(view[0] + local_copy(a[:])) - 6;
 }

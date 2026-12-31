@@ -23,5 +23,5 @@ i32 main() {
     Cat c = { .n = 2 };
     i64 total = needs_named(&c) + needs_person(&c) + needs_source(&c);
     total += bounded(&c) + through_super(&c) + through_alias(&c);
-    return (i32)(total - 18);
+    return i32.low_bits(total - 18);
 }

@@ -34,9 +34,9 @@ ServerJob g_job;
 void server_main(i64 unused) {
     Result<i64, Error> accept_result = g_listener.accept();
     if (accept_result.failed()) { g_job.status = 6; return; }
-    TcpStream server = TcpStream.from_fd((i32)accept_result.value());
+    TcpStream server = TcpStream.from_fd(i32.low_bits(accept_result.value()));
     Result<i64, Error> server_write =
-        server.write((u8*)g_job.wire, strlen(g_job.wire));
+        server.write(Ptr<u8>(g_job.wire), strlen(g_job.wire));
     if (server_write.failed()) { g_job.status = 7; return; }
 
     i64 hlen = 0;
@@ -47,12 +47,12 @@ void server_main(i64 unused) {
         g_req_head[hlen] = byte[0];
         hlen = hlen + 1;
         if (hlen >= 1023) { g_job.status = 10; return; }
-        if (hlen >= 4 && g_req_head[hlen - 4] == (u8)'\r'
-            && g_req_head[hlen - 3] == (u8)'\n'
-            && g_req_head[hlen - 2] == (u8)'\r'
-            && g_req_head[hlen - 1] == (u8)'\n') { break; }
+        if (hlen >= 4 && g_req_head[hlen - 4] == u8('\r')
+            && g_req_head[hlen - 3] == u8('\n')
+            && g_req_head[hlen - 2] == u8('\r')
+            && g_req_head[hlen - 1] == u8('\n')) { break; }
     }
-    g_req_head[hlen] = (u8)0;
+    g_req_head[hlen] = 0;
     i64 done = 0;
     while (done < g_job.body_len) {
         Result<i64, Error> r = server.read(&g_req_body[done], g_job.body_len - done);
@@ -65,7 +65,7 @@ void server_main(i64 unused) {
 /// Bind an ephemeral loopback listener; report its port.
 i32 bind_loopback(TcpListener* listener, u16* port) {
     Result<SocketAddr, AddrError> bind_result =
-        SocketAddr.v4("127.0.0.1", (u16)0);
+        SocketAddr.v4("127.0.0.1", u16(0));
     @assert(!(bind_result.failed()), "bind_result.failed()");
     SocketAddr bind_addr = bind_result.unwrap();
     *listener = TcpListener.bind(&bind_addr, 1);
@@ -73,7 +73,7 @@ i32 bind_loopback(TcpListener* listener, u16* port) {
     SockAddrIn sa;
     u32 len = 16;
     Result<i64, Error> name_result =
-        try_getsockname(listener.raw_fd(), (void*)&sa, &len);
+        try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len);
     @assert(!(name_result.failed()), "name_result.failed()");
     *port = ntoh16(sa.sin_port);
     return 0;
@@ -83,7 +83,7 @@ i32 bind_loopback(TcpListener* listener, u16* port) {
 String build_url(u16 port, str path) {
     String url = String.from_str("http://127.0.0.1:");
     u8 digits[8];
-    i64 n = itoa((i64)port, &digits[0]);
+    i64 n = itoa(i64(port), &digits[0]);
     i64 i = 0;
     while (i < n) { url.push(digits[i]); i = i + 1; }
     url.push_str(path);
@@ -107,9 +107,9 @@ Result<HttpResponse, Error> serve_canned(TcpListener* listener, u16 port,
 
     Result<i64, Error> accept_result = listener.accept();
     @assert(!(accept_result.failed()), "accept_result.failed()");
-    TcpStream server = TcpStream.from_fd((i32)accept_result.value());
+    TcpStream server = TcpStream.from_fd(i32.low_bits(accept_result.value()));
     Result<i64, Error> server_write =
-        server.write((u8*)wire, strlen(wire));
+        server.write(Ptr<u8>(wire), strlen(wire));
     @assert(!(server_write.failed()), "server_write.failed()");
 
     HttpRequest request = HttpRequest.new(version, "GET", "/status", "fixture.test");
@@ -147,13 +147,13 @@ i32 run_trailer_case() {
 
     Result<i64, Error> accept_result = g_listener.accept();
     @assert(!(accept_result.failed()), "accept_result.failed()");
-    TcpStream server = TcpStream.from_fd((i32)accept_result.value());
+    TcpStream server = TcpStream.from_fd(i32.low_bits(accept_result.value()));
 
     str response_wire =
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
         "5\r\nhello\r\n0\r\nExpires: never\r\nX-Checksum: abc123\r\n\r\n";
     Result<i64, Error> server_write =
-        server.write((u8*)response_wire, strlen(response_wire));
+        server.write(Ptr<u8>(response_wire), strlen(response_wire));
     @assert(!(server_write.failed()), "server_write.failed()");
 
     HttpRequest request = HttpRequest.new(HttpVersion.Http11, "GET", "/trailer", "fixture.test");
@@ -196,13 +196,13 @@ i32 run_verb_case(str verb, str body, str headers) {
     Result<HttpResponse, Error> response_result;
     if (verb == "POST") {
         // Go style: NewRequest + Do, custom headers via req.header().
-        HttpRequest req = HttpRequest.new("POST", (str)url.data, body);
+        HttpRequest req = HttpRequest.new("POST", str(url.data), body);
         req.header("X-Token", "abc");
         response_result = client.do(&req);
     }
-    else if (verb == "PUT") { response_result = client.put((str)url.data, body); }
-    else if (verb == "HEAD") { response_result = client.head((str)url.data); }
-    else { response_result = client.get((str)url.data); }
+    else if (verb == "PUT") { response_result = client.put(str(url.data), body); }
+    else if (verb == "HEAD") { response_result = client.head(str(url.data)); }
+    else { response_result = client.get(str(url.data)); }
     // The server handles one request; join it before any early return.
     wait server_handle;
     if (response_result.failed()) { return 8; }
@@ -212,12 +212,12 @@ i32 run_verb_case(str verb, str body, str headers) {
     if (g_job.status != 0) { return g_job.status; }
 
     // Verify what the server captured.
-    String head = String.from_str((str)&g_req_head[0]);
+    String head = String.from_str(str(&g_req_head[0]));
     @assert(!(!head.starts_with(verb)), "!head.starts_with(verb)");
     @assert(!(head.find("/submit") < 0), "check");
-    @assert(!(headers != null && head.find(headers) < 0), "headers != (str)0 && head.find(headers) < 0");
+    @assert(!(headers != null && head.find(headers) < 0), "headers != null && head.find(headers) < 0");
     if (g_job.body_len > 0
-        && memcmp(&g_req_body[0], (const void*)body, g_job.body_len) != 0) { return 14; }
+        && memcmp(&g_req_body[0], Ptr<const void>(body), g_job.body_len) != 0) { return 14; }
     return 0;
 }
 
@@ -264,12 +264,12 @@ bool capture_head(TcpStream* stream) {
         g_req_head[hlen] = byte[0];
         hlen = hlen + 1;
         if (hlen >= 1023) { return false; }
-        if (hlen >= 4 && g_req_head[hlen - 4] == (u8)'\r'
-            && g_req_head[hlen - 3] == (u8)'\n'
-            && g_req_head[hlen - 2] == (u8)'\r'
-            && g_req_head[hlen - 1] == (u8)'\n') { break; }
+        if (hlen >= 4 && g_req_head[hlen - 4] == u8('\r')
+            && g_req_head[hlen - 3] == u8('\n')
+            && g_req_head[hlen - 2] == u8('\r')
+            && g_req_head[hlen - 1] == u8('\n')) { break; }
     }
-    g_req_head[hlen] = (u8)0;
+    g_req_head[hlen] = 0;
     return true;
 }
 
@@ -282,15 +282,15 @@ i64 g_second_body_len;
 void redirect_server_main(i64 unused) {
     Result<i64, Error> a1 = g_listener.accept();
     if (a1.failed()) { g_job.status = 6; return; }
-    TcpStream s1 = TcpStream.from_fd((i32)a1.value());
-    Result<i64, Error> w1 = s1.write((u8*)g_job.wire, strlen(g_job.wire));
+    TcpStream s1 = TcpStream.from_fd(i32.low_bits(a1.value()));
+    Result<i64, Error> w1 = s1.write(Ptr<u8>(g_job.wire), strlen(g_job.wire));
     if (w1.failed()) { g_job.status = 7; return; }
     if (!capture_head(&s1)) { g_job.status = 10; return; }
     s1.close();
 
     Result<i64, Error> a2 = g_listener.accept();
     if (a2.failed()) { g_job.status = 8; return; }
-    TcpStream s2 = TcpStream.from_fd((i32)a2.value());
+    TcpStream s2 = TcpStream.from_fd(i32.low_bits(a2.value()));
     if (!capture_head(&s2)) { g_job.status = 10; return; }
     i64 done = 0;
     while (done < g_second_body_len) {
@@ -298,7 +298,7 @@ void redirect_server_main(i64 unused) {
         if (r.is_err() || r.value() == 0) { g_job.status = 10; return; }
         done = done + r.value();
     }
-    Result<i64, Error> w2 = s2.write((u8*)g_second_wire, strlen(g_second_wire));
+    Result<i64, Error> w2 = s2.write(Ptr<u8>(g_second_wire), strlen(g_second_wire));
     if (w2.failed()) { g_job.status = 9; return; }
     s2.close();
     g_job.status = 0;
@@ -311,9 +311,9 @@ void redirect_loop_server_main(i64 unused) {
     while (i < 3) {
         Result<i64, Error> a = g_listener.accept();
         if (a.failed()) { g_job.status = 6; return; }
-        TcpStream s = TcpStream.from_fd((i32)a.value());
+        TcpStream s = TcpStream.from_fd(i32.low_bits(a.value()));
         if (!capture_head(&s)) { g_job.status = 10; return; }
-        Result<i64, Error> w = s.write((u8*)g_job.wire, strlen(g_job.wire));
+        Result<i64, Error> w = s.write(Ptr<u8>(g_job.wire), strlen(g_job.wire));
         if (w.failed()) { g_job.status = 7; return; }
         s.close();
         i = i + 1;
@@ -347,7 +347,7 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
 
     HttpClient client = HttpClient.new();
     String url = build_url(port, "/start");
-    HttpRequest req = HttpRequest.new(method, (str)url.data, body);
+    HttpRequest req = HttpRequest.new(method, str(url.data), body);
     Result<HttpResponse, Error> response_result = client.do(&req);
     // The server handles one redirect chain; join it before any early return.
     wait server_handle;
@@ -357,11 +357,11 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
     if (!response.body.equals("hello")) { return 10; }
     if (g_job.status != 0) { return g_job.status; }
 
-    String head = String.from_str((str)&g_req_head[0]);
+    String head = String.from_str(str(&g_req_head[0]));
     @assert(!(!head.starts_with(expected_method)), "!head.starts_with(expected_method)");
     @assert(!(head.find(expected_target) < 0), "head.find(expected_target) < 0");
     if (g_second_body_len > 0
-        && memcmp(&g_req_body[0], (const void*)expected_second_body, g_second_body_len) != 0) {
+        && memcmp(&g_req_body[0], Ptr<const void>(expected_second_body), g_second_body_len) != 0) {
         return 13;
     }
     return 0;
@@ -373,7 +373,7 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
         String body = String.new();
         i64 i = 0;
         while (i < 20480) {
-            body.push((u8)'a' + (u8)(i % 26));
+            body.push(u8('a') + u8.low_bits(i % 26));
             i = i + 1;
         }
         String wire = String.from_str("HTTP/1.1 200 OK\r\nContent-Length: 20480\r\n");
@@ -435,7 +435,7 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
     }
 
     test_start("http status helpers");
-    assert_eq_i64((i64)(i32)HttpStatus.NotFound, 404, "HttpStatus.NotFound == 404");
+    assert_eq_i64(i64(i32(HttpStatus.NotFound)), 404, "HttpStatus.NotFound == 404");
     assert_true(http_status_is_redirect(301), "301 is redirect");
     assert_true(http_status_is_success(200), "200 is success");
     assert_true(http_status_has_no_body(204, false), "204 has no body");
@@ -540,7 +540,7 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
             HttpClient client = HttpClient.new();
             client.set_max_redirects(2);
             String url = build_url(port, "/start");
-            HttpRequest req = HttpRequest.new("GET", (str)url.data, null);
+            HttpRequest req = HttpRequest.new("GET", str(url.data), null);
             Result<HttpResponse, Error> response_result = client.do(&req);
             wait server_handle;
             assert_true(response_result.failed(), "redirect limit errors");
@@ -573,9 +573,9 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
             HttpConnection connection = connection_result.unwrap();
             Result<i64, Error> accept_result = listener.accept();
             assert_true(!accept_result.failed(), "accept");
-            TcpStream server = TcpStream.from_fd((i32)accept_result.value());
+            TcpStream server = TcpStream.from_fd(i32.low_bits(accept_result.value()));
             Result<i64, Error> server_write = server.write(
-                (u8*)"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                Ptr<u8>("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"),
                 strlen("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"));
             assert_true(!server_write.failed(), "server write");
             HttpRequest request = HttpRequest.new(HttpVersion.Http11, "GET", "/h", "fixture.test");

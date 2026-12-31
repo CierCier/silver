@@ -22,7 +22,7 @@ i64 g_done;
 i64 g_failed;
 
 void worker(i64 tid) {
-    u8 pat = (u8)(tid + 1);
+    u8 pat = u8.low_bits(tid + 1);
     for (i64 i = 0; i < 20000; i = i + 1) {
         i64 sz = 16 + ((i * 131 + tid * 7) % 64) * 16;
         u8* p = alloc<u8>(sz);
@@ -39,14 +39,14 @@ void worker(i64 tid) {
                 break;
             }
         }
-        free((void*)p);
+        free(Ptr<void>(p));
         // Occasional huge allocation (dedicated mmap path, no lock held).
-        if ((i & (i64)1023) == 0) {
+        if ((i & 1023) == 0) {
             u8* big = alloc<u8>(20000 + tid * 31);
             if (big != null) {
                 big[0] = pat;
                 big[19999] = pat;
-                free((void*)big);
+                free(Ptr<void>(big));
             }
         }
     }
@@ -59,8 +59,8 @@ i32 main() {
     for (i64 t = 0; t < nthreads; t = t + 1) {
         u8* stack = mem_sys_alloc(65536);
         @assert(!(stack == null), "stack == null");
-        u8* top = (u8*)((i64)stack + 65536);
-        i64 tid = thread_spawn_raw(CLONE_FLAGS, top, (i64)worker, t, null);
+        u8* top = Ptr<u8>(i64(stack) + 65536);
+        i64 tid = thread_spawn_raw(CLONE_FLAGS, top, i64(worker), t, null);
         @assert(!(tid < 0), "tid < 0");
     }
     i64 spins = 0;
@@ -78,9 +78,9 @@ i32 main() {
     for (i64 i = 0; i < 1000; i = i + 1) {
         u8* p = alloc<u8>(256);
         @assert(!(p == null), "p == null");
-        p[0] = (u8)7;
-        @assert(!(p[0] != (u8)7), "p[0] != (u8)7");
-        free((void*)p);
+        p[0] = 7;
+        @assert(!(p[0] != 7), "p[0] == 7");
+        free(Ptr<void>(p));
     }
     return 0;
 }

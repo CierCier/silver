@@ -25,7 +25,7 @@ void matmul_into<T{Copy, Numeric}, const i64 A, const i64 B, const i64 R>(
     }
     if (A > 1) { left[A - 2] = k.axis(batch); }
     if (B > 1) { right[B - 1] = k.axis(R - 1); }
-    T acc = (T)0;
+    T acc = T(0);
     for (i64 j = 0; j < a.dim(A - 1); j += 1) {
         left[A - 1] = j;
         right[B == 1 ? 0 : B - 2] = j;

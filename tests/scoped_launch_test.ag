@@ -105,7 +105,7 @@ i64 twice(i64 value) {
 }
 
 i64 level_code(Level level) {
-    return (i64)level;
+    return i64(level);
 }
 
 i64 leave_early(bool early) {

@@ -9,5 +9,5 @@ i32 main() {
     [i64, i64] pair = [1, 2];
     &mut [i64, i64] whole = &mut pair;
     whole[0] = 9;
-    return (i32)(x + pair[0] - 14);
+    return i32.low_bits(x + pair[0] - 14);
 }

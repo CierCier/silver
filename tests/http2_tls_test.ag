@@ -21,7 +21,7 @@ i32 main() {
 
     test_start("http2: h2 over TLS");
 
-    Result<SocketAddr, AddrError> addr = SocketAddr.v4("127.0.0.1", (u16)18445);
+    Result<SocketAddr, AddrError> addr = SocketAddr.v4("127.0.0.1", u16(18445));
     assert_true(addr.success(), "address valid");
     SocketAddr a = addr.unwrap();
 
@@ -35,7 +35,7 @@ i32 main() {
     assert_true(ok, "tls handshake");
     assert_true(tls.is_h2(), "ALPN negotiated h2");
 
-    StreamIo io = transport_tls_io((void*)&tls);
+    StreamIo io = transport_tls_io(Ptr<void>(&tls));
     H2Connection c;
     h2_init(&c, &io);
     assert_eq_i64(0, h2_send_preface(&c), "preface sent");
@@ -46,7 +46,7 @@ i32 main() {
     assert_eq_i64(200, resp.status, ":status is 200");
     assert_eq_i64(8, resp.body_len, "body length");
     assert_true(resp.body != null, "body present");
-    assert_true(memcmp((const void*)resp.body, (const void*)"hello h2", 8) == 0, "body is hello h2");
+    assert_true(memcmp(Ptr<const void>(resp.body), Ptr<const void>("hello h2"), 8) == 0, "body is hello h2");
     free(resp.body);
     hpack_free_fields(&resp.headers[0], resp.header_count);
 
@@ -57,8 +57,8 @@ i32 main() {
     Result<HttpResponse, Error> hr = client.get("https://127.0.0.1:18445/hello");
     assert_true(hr.success(), "client.get h2 succeeded");
     HttpResponse hresp = hr.unwrap();
-    assert_eq_i64(200, (i64)hresp.status, "client status 200");
-    assert_eq_i64((i64)(i32)HttpVersion.Http20, (i64)(i32)hresp.version, "version is Http20");
+    assert_eq_i64(200, i64(hresp.status), "client status 200");
+    assert_eq_i64(i64(i32(HttpVersion.Http20)), i64(i32(hresp.version)), "version is Http20");
     assert_true(hresp.body.equals("hello h2"), "body matches hello h2");
 
     return done();

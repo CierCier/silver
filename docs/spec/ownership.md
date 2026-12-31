@@ -309,7 +309,7 @@ i32 main() {
     Holder h = { .r = &n };
     &Holder p = &h;
     n = 2;
-    return (i32)*p.r;
+    return i32.low_bits(*p.r);
 }
 ```
 
@@ -377,7 +377,7 @@ i32 main() {
         p.link();
         p.b = &n;
     }
-    return (i32)*p.a;
+    return i32.low_bits(*p.a);
 }
 ```
 
@@ -399,7 +399,7 @@ i32 main() {
     Holder b = { .r = &m };
     swap_refs(&mut a, &mut b);
     b.r = &m;
-    return (i32)*a.r;
+    return i32.low_bits(*a.r);
 }
 ```
 

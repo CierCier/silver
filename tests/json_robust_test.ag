@@ -53,19 +53,19 @@ i32 main() {
 
     // Text containing control bytes must round-trip through write/read.
     String payload = String.new();
-    payload.push((u8)65);           // A
+    payload.push(u8(65));           // A
     payload.push_codepoint(0x1F600);
-    payload.push((u8)1);            // SOH: no named escape, must be \u0001
-    payload.push((u8)12);           // FF: \f
+    payload.push(u8(1));            // SOH: no named escape, must be \u0001
+    payload.push(u8(12));           // FF: \f
     JsonWriter w = JsonWriter.new();
-    w.write_string((str)payload);
-    w.output.write_u8((u8)0);
-    str encoded = (str)w.output.data;
+    w.write_string(str(payload));
+    w.output.write_u8(u8(0));
+    str encoded = str(Ptr<u8>(w.output.data));
 
     JsonReader r4 = JsonReader.new(encoded);
     String back = r4.read_string();
     assert_true(!r4.failed, "escaped payload re-reads");
-    assert_true(back.equals((str)payload), "control bytes round-trip");
+    assert_true(back.equals(str(payload)), "control bytes round-trip");
     back.drop();
     payload.drop();
 
@@ -96,11 +96,11 @@ i32 main() {
     while (true) {
         r8.skip_whitespace();
         if (r8.failed) { break; }
-        u8* bytes = (u8*)r8.input;
-        if (r8.index < r8.length && bytes[r8.index] == (u8)125) { break; }
+        u8* bytes = Ptr<u8>(r8.input);
+        if (r8.index < r8.length && bytes[r8.index] == 125) { break; }
         String key = r8.read_string();
         if (r8.failed) { break; }
-        if (!r8.expect((u8)58)) { break; }
+        if (!r8.expect(u8(58))) { break; }
         if (key.equals("id")) {
             r8.read_i64(&id);
         } else if (key.equals("workDoneToken")) {
@@ -133,16 +133,16 @@ i32 main() {
     String deep = String.new();
     i64 di = 0;
     while (di < 300) {
-        deep.push((u8)91);
+        deep.push(u8(91));
         di = di + 1;
     }
     di = 0;
     while (di < 300) {
-        deep.push((u8)93);
+        deep.push(u8(93));
         di = di + 1;
     }
-    deep.push((u8)0);
-    JsonReader r14 = JsonReader.new((str)deep.data);
+    deep.push(u8(0));
+    JsonReader r14 = JsonReader.new(str(deep.data));
     assert_true(!r14.skip_value(), "nesting beyond 256 rejected");
     deep.drop();
 
@@ -208,12 +208,12 @@ i32 main() {
     check_number("1e-99999999999999999999", 0.0);
     check_number("-1.5e2", -150.0);
     u64 large = 9214871658872686752;
-    check_number("1e308", *(f64*)&large);
+    check_number("1e308", *Ptr<f64>(&large));
     u64 scaled = 9199863512903218227;
-    check_number("0.001e310", *(f64*)&scaled);
+    check_number("0.001e310", *Ptr<f64>(&scaled));
     JsonReader halfway = JsonReader.new("1.00000005960464477539062500000000000001");
-    f32 rounded = (f32)0;
-    assert_true(halfway.read_f32(&rounded) && *(u32*)&rounded == 1065353217, "direct f32 rounding");
+    f32 rounded = 0.0;
+    assert_true(halfway.read_f32(&rounded) && *Ptr<u32>(&rounded) == 1065353217, "direct f32 rounding");
     assert_true(!decodes<f64>("1e400") && !decodes<f64>("1e9223372036854775808"), "beyond f64");
     assert_true(decodes<f32>("3.4e38") && !decodes<f32>("3.5e38"), "f32");
     JsonReader huge = JsonReader.new("[1e400, 1]");
@@ -239,7 +239,7 @@ i32 main() {
     str text = nested.finish();
     JsonReader reread = JsonReader.new(text);
     assert_true(reread.skip_value() && reread.ok(), "deep output reads back");
-    free((void*)text);
+    free(Ptr<void>(text));
 
     return done();
 }

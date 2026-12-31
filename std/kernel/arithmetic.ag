@@ -17,13 +17,13 @@ enum ArithmeticOp {
 
 #[inline(always)]
 T arithmetic_value<T{Copy, Numeric}>(T a, T b, ArithmeticOp op) {
-    if ((i32)op == (i32)ArithmeticOp.Add) { return a + b; }
-    if ((i32)op == (i32)ArithmeticOp.Sub) { return a - b; }
-    if ((i32)op == (i32)ArithmeticOp.Mul) { return a * b; }
+    if (i32(op) == i32(ArithmeticOp.Add)) { return a + b; }
+    if (i32(op) == i32(ArithmeticOp.Sub)) { return a - b; }
+    if (i32(op) == i32(ArithmeticOp.Mul)) { return a * b; }
     // Integer division traps on zero. Avoid signed MIN / -1 overflow.
-    if ((T)1 / (T)2 == (T)0) {
-        if (b == (T)0) { abort(); }
-        if (b < (T)0 && b == (T)0 - (T)1) { return (T)0 - a; }
+    if (T(1) / T(2) == T(0)) {
+        if (b == T(0)) { abort(); }
+        if (b < T(0) && b == T(0) - T(1)) { return T(0) - a; }
     }
     return a / b;
 }

@@ -8,7 +8,7 @@ struct Point { i32 x; i32 y; }
 
 bool parse(i32 from, i32* out) { *out = from; return from > 0; }
 bool bump(&mut i32 out) { *out = 7; return true; }
-void fill(u8* out, i32 count) { for i in 0..count { out[i] = (u8)i; } }
+void fill(u8* out, i32 count) { for i in 0..count { out[i] = u8.low_bits(i); } }
 
 struct Lent { &i32 at; i32 size; }
 enum Tag { Used = 3; }
@@ -33,7 +33,7 @@ i32 main() {
     u8 bytes[4];
     fill(bytes, 4);
     u8 other[4];
-    u8* raw = (u8*)&other;
+    u8* raw = Ptr<u8>(&other);
     fill(raw, 4);
     if (bytes[3] != 3 || other[2] != 2) { return 1; }
 

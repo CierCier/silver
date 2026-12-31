@@ -13,5 +13,5 @@ i32 main() {
     v.push(8);
     i64 total = first + v.len();
     v.drop();
-    return (i32)(total - 9);
+    return i32.low_bits(total - 9);
 }

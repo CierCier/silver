@@ -241,7 +241,7 @@ impl<T> Channel<T> {
     void discard_received(&mut self) {
         i64 n = self.queue.len - self.head;
         if (self.head > 0 && n > 0) {
-            silver_rt_memmove((u8*)self.queue.data, (u8*)&self.queue.data[self.head], n * @size(T));
+            silver_rt_memmove(Ptr<u8>(self.queue.data), Ptr<u8>(&self.queue.data[self.head]), n * @size(T));
         }
         self.queue.len = n;
         self.head = 0;

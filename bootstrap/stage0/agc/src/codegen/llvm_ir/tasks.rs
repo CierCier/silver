@@ -489,7 +489,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// ```text
     ///   void __silver_task_drop_T(i64* handle) {
     ///       u8* pack = __silver_task_join_scoped(*handle);
-    ///       if (pack != null) { drop((T*)pack); mem_free_raw_impl(pack); }
+    ///       if (pack != null) { drop(Ptr<T>(pack)); mem_free_raw_impl(pack); }
     ///   }
     /// ```
     ///

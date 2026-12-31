@@ -28,5 +28,5 @@ i32 main() {
     i64 total = kept[0] + fresh[0] + eaten;
     h.items.drop();
     h.other.drop();
-    return (i32)total - 7;
+    return i32.low_bits(total) - 7;
 }

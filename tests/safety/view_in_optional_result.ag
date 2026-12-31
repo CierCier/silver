@@ -18,5 +18,5 @@ i32 main() {
     w.items.push(4);
     let first = w.first();
     w.add(5);
-    return (i32)*first.unwrap();
+    return i32.low_bits(*first.unwrap());
 }

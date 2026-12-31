@@ -20,7 +20,7 @@ Vec<String> args() {
     }
     for (i32 i = 0; i < count; i += 1) {
         if (v[i] != null) {
-            String s = String.from_str((str)v[i]);
+            String s = String.from_str(str(v[i]));
             res.push(move s);
         }
     }
@@ -31,10 +31,10 @@ Vec<String> args() {
 String arg(i64 index) {
     i32 count = silver_argc();
     i8** v = silver_argv();
-    if (index < 0 || index >= (i64)count || v == null || v[index] == null) {
+    if (index < 0 || index >= i64(count) || v == null || v[index] == null) {
         return String.new();
     }
-    return String.from_str((str)v[index]);
+    return String.from_str(str(v[index]));
 }
 
 /// Returns the total count of command line arguments.
@@ -43,7 +43,7 @@ i64 count() {
     if (c < 0) {
         return 0;
     }
-    return (i64)c;
+    return i64(c);
 }
 
 /// Structured CLI argument accessor.
@@ -76,15 +76,15 @@ impl Args {
         if (self.argc < 0) {
             return 0;
         }
-        return (i64)self.argc;
+        return i64(self.argc);
     }
 
     /// Returns a copy of argument `index`, or an empty string when out of range.
     String get(&self, i64 index) {
-        if (index < 0 || index >= (i64)self.argc || self.argv == null || self.argv[index] == null) {
+        if (index < 0 || index >= i64(self.argc) || self.argv == null || self.argv[index] == null) {
             return String.new();
         }
-        return String.from_str((str)self.argv[index]);
+        return String.from_str(str(self.argv[index]));
     }
 
     /// Returns copies of every process argument (same as `args()`).

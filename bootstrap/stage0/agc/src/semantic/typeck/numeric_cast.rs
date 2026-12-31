@@ -9,22 +9,34 @@ impl TypeChecker {
         args: &[ast::Expression],
         bits: Option<&str>,
     ) -> Option<Type> {
+        // A default method that was copied into an impl has the type that stands
+        // for its associated type in the place of that name.
+        let name = match function.kind.as_ref() {
+            E::Identifier(id) if !self.is_local_binding(&id.name) => Some(&id.name),
+            E::TypeName(ty) => match ty.kind.as_ref() {
+                ast::TypeKind::Named(named) if named.generics.is_none() => {
+                    named.path.first().filter(|_| named.path.len() == 1).map(|id| &id.name)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let to = match function.kind.as_ref() {
-            E::Identifier(id) if bits.is_none() && !self.is_local_binding(&id.name) => {
-                if let Some(p) = crate::types::parse_primitive_name(&id.name) {
+            _ if let Some(name) = name.filter(|_| bits.is_none()) => {
+                if let Some(p) = crate::types::parse_primitive_name(name) {
                     Type::Primitive(p)
-                } else if self.current_type_params.contains(&id.name)
-                    || self.enum_defs.contains_key(&id.name)
-                    || id.name == "String"
+                } else if self.current_type_params.contains(name)
+                    || self.enum_defs.contains_key(name)
+                    || name == "String"
                 {
-                    Type::Named { path: vec![id.name.clone()], generics: vec![] }
-                } else if self.functions.contains_key(&id.name) {
+                    Type::Named { path: vec![name.clone()], generics: vec![] }
+                } else if self.functions.contains_key(name) {
                     // An imported type can share its name with a function here.
                     return None;
-                } else if self.is_cast_target(&id.name) {
-                    Type::Named { path: vec![id.name.clone()], generics: vec![] }
+                } else if self.is_cast_target(name) {
+                    Type::Named { path: vec![name.clone()], generics: vec![] }
                 } else {
-                    let aliased = Type::from_ast(self.type_aliases.get(&id.name)?);
+                    let aliased = Type::from_ast(self.type_aliases.get(name)?);
                     Self::expand_imported_type_aliases(aliased, &self.type_aliases)
                 }
             }
@@ -64,6 +76,10 @@ impl TypeChecker {
         let wide = Type::Primitive(P::U128);
         let expected = if context { Some(&to) } else { Self::needs_u128(arg).then_some(&wide) };
         let from = self.check_expr(arg, expected);
+        if from == Type::Unknown && !self.errors.is_empty() {
+            // The operand's own error says what is wrong.
+            return Some(Type::Unknown);
+        }
         let kind = if generic && (integer || float) && bits.is_none() {
             Ok(Cast::GenericLiteral)
         } else if let Some(kind) = Self::classify_character(arg, &to).filter(|_| bits.is_none()) {
@@ -165,11 +181,15 @@ impl TypeChecker {
             };
         }
         if from == to {
-            return Ok(if matches!(from, Type::Named { .. }) {
-                Cast::Identity
-            } else {
-                Cast::Direct
+            return Ok(match from {
+                Type::Named { .. } if self.has_user_cast(from, to) => Cast::User,
+                Type::Named { .. } => Cast::Identity,
+                _ => Cast::Direct,
             });
+        }
+        // One that a `cast` block defines means the same for every type parameter.
+        if self.has_user_cast(from, to) {
+            return Ok(Cast::User);
         }
         if [from, to]
             .iter()
@@ -183,9 +203,6 @@ impl TypeChecker {
         {
             return Ok(Cast::Format);
         }
-        if self.has_user_cast(from, to) {
-            return Ok(Cast::User);
-        }
         // An address fills 64 bits whatever the target, so that a program does
         // not depend on the width of its pointers. A `str` parses instead.
         let address = match (from, to) {
@@ -196,7 +213,7 @@ impl TypeChecker {
             | (Type::Primitive(P::I64 | P::U64), Type::Function { .. }) => true,
             (Type::Pointer { inner, .. }, Type::Primitive(P::Str)) => Self::is_byte_element(inner),
             // Only an alias names a pointer type here; `Ptr<T>(p)` is parsed.
-            (_, Type::Pointer { .. }) => self.is_castable(from, to),
+            (_, Type::Pointer { .. }) => self.is_pointer_castable(from, to),
             _ => false,
         };
         if address {

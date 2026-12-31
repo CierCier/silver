@@ -121,44 +121,44 @@ struct MockGpu {
 }
 
 Result<i64, KernelError> mock_alloc(void* raw, i64 bytes) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     g.alloc_attempts += 1;
     if (g.fail_alloc || (g.fail_alloc_at > 0 && g.alloc_attempts == g.fail_alloc_at)) {
         return Result<i64, KernelError>.Err(KernelError.Device("SIMULATED_OOM"));
     }
     g.allocs += 1;
-    void* p = (void*)alloc_uninit_n<u8>(bytes);
-    return Result<i64, KernelError>.Ok((i64)p);
+    void* p = Ptr<void>(alloc_uninit_n<u8>(bytes));
+    return Result<i64, KernelError>.Ok(i64(p));
 }
 
 void mock_free(void* raw, i64 dev_ptr) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     g.frees += 1;
-    free((void*)dev_ptr);
+    free(Ptr<void>(dev_ptr));
 }
 
 Result<i64, KernelError> mock_memset_zero(void* raw, i64 dev_ptr, i64 bytes) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     g.memsets += 1;
-    silver_rt_memset((u8*)dev_ptr, (u8)0, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memset(Ptr<u8>(dev_ptr), u8(0), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 Result<i64, KernelError> mock_upload(void* raw, i64 dev_ptr, const void* src, i64 bytes) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     g.uploads += 1;
-    silver_rt_memcpy((u8*)dev_ptr, (u8*)src, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memcpy(Ptr<u8>(dev_ptr), Ptr<u8>(src), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 Result<i64, KernelError> mock_download(void* raw, void* dst, i64 dev_ptr, i64 bytes) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     if (g.fail_download) {
         return Result<i64, KernelError>.Err(KernelError.Device("SIMULATED_DOWNLOAD_FAIL"));
     }
     g.downloads += 1;
-    silver_rt_memcpy((u8*)dst, (u8*)dev_ptr, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memcpy(Ptr<u8>(dst), Ptr<u8>(dev_ptr), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 struct TwoBufArgs {
@@ -168,23 +168,23 @@ struct TwoBufArgs {
 }
 
 void mock_noop_retain(void* raw) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     g.retains += 1;
 }
 
 void mock_noop_release(void* raw) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     g.releases += 1;
 }
 
 Result<i64, KernelError> mock_submit(void* raw, KernelLaunch* job) {
-    MockGpu* g = (MockGpu*)raw;
+    MockGpu* g = Ptr<MockGpu>(raw);
     g.launches += 1;
     job.launched = true;
-    TwoBufArgs* args = (TwoBufArgs*)job.args;
+    TwoBufArgs* args = Ptr<TwoBufArgs>(job.args);
     if (g.fail_submit) {
         // Simulate partial corruption before returning an error.
-        if (args != (TwoBufArgs*)0 && args.b != (f32*)0 && job.count > 0) {
+        if (args != null && args.b != null && job.count > 0) {
             args.b[0] = 9999.0;
         }
         return Result<i64, KernelError>.Err(KernelError.Device("SIMULATED_LAUNCH_FAIL"));
@@ -210,7 +210,7 @@ Result<i64, KernelError> mock_submit(void* raw, KernelLaunch* job) {
 
 KernelBackend make_backend(MockGpu* g) {
     KernelBackend b;
-    b.ctx = (void*)g;
+    b.ctx = Ptr<void>(g);
     b.alloc_buf = mock_alloc;
     b.free_buf = mock_free;
     b.memset_zero = mock_memset_zero;
@@ -251,7 +251,7 @@ struct ParallelCtx {
 }
 
 void parallel_worker(void* raw, i64 start, i64 end) {
-    ParallelCtx* c = (ParallelCtx*)raw;
+    ParallelCtx* c = Ptr<ParallelCtx>(raw);
     for (i64 i = start; i < end; i += 1) {
         Kernel<2> k = c.grid.at(i);
         c.dst.set(k, c.src.get(k.position) * 3 + k.position[0] + k.position[1]);
@@ -298,29 +298,29 @@ i32 main() {
     {
         Tensor<f32, 1> src = Tensor<f32, 1>.new({ 4 });
         for (i64 i = 0; i < 4; i += 1) {
-            src.set({ i }, (f32)(i + 1));
+            src.set({ i }, f32(i + 1));
         }
         Tensor<f32, 1> mid = Tensor<f32, 1>.new({ 4 });
         Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 4 });
 
         // Stage 1: mid = src * 2 (full_overwrite=true -> 0 upload/memset for mid).
         TwoBufArgs args1;
-        args1.a = (f32*)0;
-        args1.b = (f32*)0;
+        args1.a = null;
+        args1.b = null;
         args1.factor = 2.0;
         KernelBuffer bufs1[2];
         bufs1[0].buf = src.kernel_buf();
-        bufs1[0].slot = (void**)&args1.a;
+        bufs1[0].slot = Ptr<void*>(&args1.a);
         bufs1[0].output = false;
         bufs1[0].full_overwrite = false;
         bufs1[1].buf = mid.kernel_buf();
-        bufs1[1].slot = (void**)&args1.b;
+        bufs1[1].slot = Ptr<void*>(&args1.b);
         bufs1[1].output = true;
         bufs1[1].full_overwrite = true;
         KernelLaunch job1;
         job1.module = ".version 8.0";
         job1.entry = "scale";
-        job1.args = (void*)&args1;
+        job1.args = Ptr<void>(&args1);
         job1.args_bytes = @size(TwoBufArgs);
         job1.count = 4;
         job1.buffers = &bufs1[0];
@@ -474,28 +474,28 @@ i32 main() {
         args1.factor = 9.0;
         if (!dev_a.run(&job1).is_ok() || state_tag(mig2.residency()) != 3) { return 48; }
 
-        f32* slot_in = (f32*)0;
+        f32* slot_in = null;
         TwoBufArgs rargs;
-        rargs.a = (f32*)0;
-        rargs.b = (f32*)0;
+        rargs.a = null;
+        rargs.b = null;
         rargs.factor = 1.0;
         KernelBuffer[3] rbufs;
         rbufs[0].buf = mid.kernel_buf();
-        rbufs[0].slot = (void**)&slot_in;
+        rbufs[0].slot = Ptr<void*>(&slot_in);
         rbufs[0].output = false;
         rbufs[0].full_overwrite = false;
         rbufs[1].buf = mig1.kernel_buf();
-        rbufs[1].slot = (void**)&rargs.a;
+        rbufs[1].slot = Ptr<void*>(&rargs.a);
         rbufs[1].output = true;
         rbufs[1].full_overwrite = true;
         rbufs[2].buf = mig2.kernel_buf();
-        rbufs[2].slot = (void**)&rargs.b;
+        rbufs[2].slot = Ptr<void*>(&rargs.b);
         rbufs[2].output = true;
         rbufs[2].full_overwrite = true;
         KernelLaunch rjob;
         rjob.module = ".version 8.0";
         rjob.entry = "rollback_test";
-        rjob.args = (void*)&rargs;
+        rjob.args = Ptr<void>(&rargs);
         rjob.args_bytes = @size(TwoBufArgs);
         rjob.count = 4;
         rjob.buffers = &rbufs[0];
@@ -509,7 +509,7 @@ i32 main() {
         // Staged allocation for `mig1` on B was rolled back and freed!
         if (gpu_b_state.allocs - gpu_b_state.frees != b_live_before) { return 50; }
         // Argument slots were never patched!
-        if (slot_in != (f32*)0 || rargs.a != (f32*)0 || rargs.b != (f32*)0) { return 51; }
+        if (slot_in != null || rargs.a != null || rargs.b != null) { return 51; }
         // Both `mig1` and `mig2` remain DeviceDirty on A with original data!
         if (state_tag(mig1.residency()) != 3 || state_tag(mig2.residency()) != 3) { return 52; }
 
@@ -522,7 +522,7 @@ i32 main() {
         gpu_b_state.fail_submit = false;
         if (!r_sub_fail.is_err() || error_tag(r_sub_fail.unwrap_err()) != 7) { return 55; }
         if (gpu_b_state.allocs - gpu_b_state.frees != b_live_before) { return 56; }
-        if (rargs.a != (f32*)0 || rargs.b != (f32*)0) { return 57; }
+        if (rargs.a != null || rargs.b != null) { return 57; }
         if (state_tag(mig1.residency()) != 3 || state_tag(mig2.residency()) != 3) { return 58; }
 
         if (mig1.get({ 0 }) != 7.0 || mig1.get({ 3 }) != 28.0) { return 53; }
@@ -566,7 +566,7 @@ i32 main() {
     pctx.src = psrc.input();
     pctx.dst = pdst.output();
     pctx.grid = Kernel<2>.grid(pdst.shape());
-    kernel_cpu_parallel(pctx.grid.count(), 4, (void*)&pctx, parallel_worker);
+    kernel_cpu_parallel(pctx.grid.count(), 4, Ptr<void>(&pctx), parallel_worker);
     for (i64 r = 0; r < 32; r += 1) {
         for (i64 c = 0; c < 32; c += 1) {
             i64 expected = (r * 32 + c) * 3 + r + c;
@@ -586,10 +586,10 @@ i32 main() {
     KernelLaunch dummy;
     dummy.module = ".version 8.0";
     dummy.entry = "e";
-    dummy.args = (void*)0;
+    dummy.args = null;
     dummy.args_bytes = 0;
     dummy.count = 1;
-    dummy.buffers = (KernelBuffer*)0;
+    dummy.buffers = null;
     dummy.buffer_count = 0;
     Result<i64, KernelError> rcpu = cpu.run(&dummy);
     if (!rcpu.is_err() || error_tag(rcpu.unwrap_err()) != 7) { return 35; }
@@ -605,11 +605,14 @@ i32 main() {
 fn std_kernel_rejects_non_copy_and_shared_output_writes() {
     let project = KernelProject::new("compile-fail");
     for (body, expected) in [
-        ("Tensor<String, 1> t = Tensor<String, 1>.new({ 2 }); return (i32)t.len();", "is not Copy"),
-        ("Input<String, 1> inp; return (i32)inp.len();", "is not Copy"),
-        ("Output<String, 1> out; return (i32)out.len();", "is not Copy"),
         (
-            "void bad(&Output<f32, 1> o, Kernel<1> k) { o.set(k, (f32)1.0); }\n\
+            "Tensor<String, 1> t = Tensor<String, 1>.new({ 2 }); return i32.low_bits(t.len());",
+            "is not Copy",
+        ),
+        ("Input<String, 1> inp; return i32.low_bits(inp.len());", "is not Copy"),
+        ("Output<String, 1> out; return i32.low_bits(out.len());", "is not Copy"),
+        (
+            "void bad(&Output<f32, 1> o, Kernel<1> k) { o.set(k, f32(1.0)); }\n\
              Tensor<f32, 1> t = Tensor<f32, 1>.new({ 2 });\n\
              Output<f32, 1> o = t.output();\n\
              bad(&o, Kernel<1>.grid({ 2 })); return 0;",
@@ -680,7 +683,7 @@ i32 verify(&Device dev, bool gpu) {
     let peak = max(dev, &x);
     let base = min(dev, &x);
     if (!(avg[0] == 194.5 && peak[0] == 389.0 && base[0] == 0.0)) { return 6; }
-    let ints = Tensor<i64, 1>.full({ 8193 }, (i64)-3);
+    let ints = Tensor<i64, 1>.full({ 8193 }, i64(-3));
     let total = sum(dev, &ints);
     if (total[0] != -24579) { return 7; }
     let empty = Tensor<f64, 2>.zeros({ 2, 0 });
@@ -702,11 +705,11 @@ i32 verify(&Device dev, bool gpu) {
     f64 nan = 0.0 / 0.0;
     if (lowest[0] != nan || highest[{1,0}] != nan) { return 12; }
     if (!(highest[{0,0}] == -3.5)) { return 13; }
-    let signed = Tensor<i128, 1>.full({ 2 }, (i128)-3);
-    let unsigned = Tensor<u128, 1>.full({ 2 }, (u128)4);
+    let signed = Tensor<i128, 1>.full({ 2 }, i128(-3));
+    let unsigned = Tensor<u128, 1>.full({ 2 }, u128(4));
     let sx = sum(dev, &signed);
     let ux = sum(dev, &unsigned);
-    if (sx[0] != (i128)-6 || ux[0] != (u128)8) { return 15; }
+    if (sx[0] != i128(-6) || ux[0] != u128(8)) { return 15; }
     return 0;
 }
 i32 main() {
@@ -814,7 +817,7 @@ i32 main() {
     if (silver_argc() > 1) {
         i8** argv = silver_argv();
         for (i64 i = 0; argv[1][i] != 0; i += 1) {
-            which = which * 10 + (i64)(argv[1][i] - (i8)'0');
+            which = which * 10 + i64(argv[1][i] - i8('0'));
         }
     }
     // Cases return 0, so only an abort makes one fail.
@@ -1022,7 +1025,7 @@ void add_inputs(Kernel<1> k, Input<f32, 1> a, Input<f32, 1> b, Output<f32, 1> ou
 #[kernel]
 void nested_early_ret(Kernel<1> k, Output<f32, 1> dst, f32 val) {
     i64[1] probe = { match k.index() { 0 : 1, _ : { return; } } };
-    dst.set(k, val + (f32)probe[0]);
+    dst.set(k, val + f32(probe[0]));
 }
 
 // Finding 4 regression: full-overwrite output listed BEFORE an input must NOT
@@ -1064,43 +1067,43 @@ struct AttrMockGpu {
 }
 
 Result<i64, KernelError> attr_mock_alloc(void* ctx, i64 bytes) {
-    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    AttrMockGpu* m = Ptr<AttrMockGpu>(ctx);
     m.allocs = m.allocs + 1;
     void* p = malloc(bytes);
-    if (p == (void*)0) {
+    if (p == null) {
         return Result<i64, KernelError>.Err(KernelError.Device("oom"));
     }
-    return Result<i64, KernelError>.Ok((i64)p);
+    return Result<i64, KernelError>.Ok(i64(p));
 }
 
 void attr_mock_free(void* ctx, i64 dev_ptr) {
-    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    AttrMockGpu* m = Ptr<AttrMockGpu>(ctx);
     m.frees = m.frees + 1;
-    free((void*)dev_ptr);
+    free(Ptr<void>(dev_ptr));
 }
 
 Result<i64, KernelError> attr_mock_zero(void* ctx, i64 dev_ptr, i64 bytes) {
-    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    AttrMockGpu* m = Ptr<AttrMockGpu>(ctx);
     m.memsets = m.memsets + 1;
-    silver_rt_memset((u8*)dev_ptr, (u8)0, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memset(Ptr<u8>(dev_ptr), u8(0), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 Result<i64, KernelError> attr_mock_upload(void* ctx, i64 dev_ptr, const void* src, i64 bytes) {
-    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    AttrMockGpu* m = Ptr<AttrMockGpu>(ctx);
     m.uploads = m.uploads + 1;
-    silver_rt_memcpy((u8*)dev_ptr, (u8*)src, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memcpy(Ptr<u8>(dev_ptr), Ptr<u8>(src), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 Result<i64, KernelError> attr_mock_download(void* ctx, void* dst, i64 dev_ptr, i64 bytes) {
-    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    AttrMockGpu* m = Ptr<AttrMockGpu>(ctx);
     if (m.fail_download) {
         return Result<i64, KernelError>.Err(KernelError.Device("download_fail"));
     }
     m.downloads = m.downloads + 1;
-    silver_rt_memcpy((u8*)dst, (u8*)dev_ptr, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memcpy(Ptr<u8>(dst), Ptr<u8>(dev_ptr), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 struct SeedArgs {
@@ -1117,20 +1120,20 @@ void attr_mock_noop_release(void* ctx) {
 }
 
 Result<i64, KernelError> attr_mock_submit(void* ctx, KernelLaunch* job) {
-    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    AttrMockGpu* m = Ptr<AttrMockGpu>(ctx);
     m.launches = m.launches + 1;
     m.saw_static = job.static_module;
     job.launched = true;
-    if (strlen(job.module) > 16 && job.module[0] == (u8)'/' && job.module[1] == (u8)'/') {
+    if (strlen(job.module) > 16 && job.module[0] == u8('/') && job.module[1] == u8('/')) {
         m.saw_ptx = true;
     }
     if (strlen(job.entry) > 0) {
         m.saw_entry = true;
     }
-    if (strlen(job.entry) == 4 && job.entry[0] == (u8)'s' && job.entry[1] == (u8)'e') {
-        SeedArgs* a = (SeedArgs*)job.args;
+    if (strlen(job.entry) == 4 && job.entry[0] == u8('s') && job.entry[1] == u8('e')) {
+        SeedArgs* a = Ptr<SeedArgs>(job.args);
         for (i64 i = 0; i < job.count; i += 1) {
-            a.dst[i] = a.base_val + (f32)i * 10.0;
+            a.dst[i] = a.base_val + f32(i) * 10.0;
         }
     }
     return Result<i64, KernelError>.Ok(job.count);
@@ -1244,7 +1247,7 @@ i32 main() {
     while (row < 32) {
         i64 col = 0;
         while (col < 32) {
-            s2.set({ row, col }, (f32)(row * 32 + col));
+            s2.set({ row, col }, f32(row * 32 + col));
             col = col + 1;
         }
         row = row + 1;
@@ -1255,7 +1258,7 @@ i32 main() {
     while (row < 32) {
         i64 col = 0;
         while (col < 32) {
-            if (d2.get({ row, col }) != (f32)((row * 32 + col) * 2)) { return 5; }
+            if (d2.get({ row, col }) != f32((row * 32 + col) * 2)) { return 5; }
             col = col + 1;
         }
         row = row + 1;
@@ -1305,7 +1308,7 @@ i32 main() {
     mg.memsets = 0; mg.launches = 0; mg.fail_download = false;
     mg.saw_ptx = false; mg.saw_entry = false; mg.saw_static = false;
     KernelBackend backend;
-    backend.ctx = (void*)&mg;
+    backend.ctx = Ptr<void>(&mg);
     backend.alloc_buf = attr_mock_alloc;
     backend.free_buf = attr_mock_free;
     backend.memset_zero = attr_mock_zero;
@@ -1332,18 +1335,18 @@ i32 main() {
         KernelLaunch empty_mod;
         empty_mod.module = "";
         empty_mod.entry = "seed";
-        empty_mod.args = (void*)0;
+        empty_mod.args = null;
         empty_mod.args_bytes = 0;
         empty_mod.count = 4;
-        empty_mod.buffers = (KernelBuffer*)0;
+        empty_mod.buffers = null;
         empty_mod.buffer_count = 0;
         Result<i64, KernelError> r_nod = gpu.run(&empty_mod);
         if (!r_nod.is_err() || attr_err_tag(r_nod.unwrap_err()) != 3) { return 42; }
-        empty_mod.module = (str)0;
+        empty_mod.module = null;
         Result<i64, KernelError> r_null = gpu.run(&empty_mod);
         if (!r_null.is_err() || attr_err_tag(r_null.unwrap_err()) != 3) { return 96; }
         empty_mod.module = "ptx";
-        empty_mod.entry = (str)0;
+        empty_mod.entry = null;
         Result<i64, KernelError> r_entry = gpu.run(&empty_mod);
         if (!r_entry.is_err() || attr_err_tag(r_entry.unwrap_err()) != 7) { return 97; }
 
@@ -1351,17 +1354,17 @@ i32 main() {
         Tensor<f32, 1> dirty_full = Tensor<f32, 1>.new({ 4 });
         Tensor<f32, 1> dirty_cond = Tensor<f32, 1>.new({ 4 });
         SeedArgs sa;
-        sa.dst = (f32*)0;
+        sa.dst = null;
         sa.base_val = 10.0;
         KernelBuffer[1] sb;
         sb[0].buf = dirty_full.kernel_buf();
-        sb[0].slot = (void**)&sa.dst;
+        sb[0].slot = Ptr<void*>(&sa.dst);
         sb[0].output = true;
         sb[0].full_overwrite = true;
         KernelLaunch sj;
         sj.module = "ptx";
         sj.entry = "seed";
-        sj.args = (void*)&sa;
+        sj.args = Ptr<void>(&sa);
         sj.args_bytes = @size(SeedArgs);
         sj.count = 4;
         sj.buffers = &sb[0];
@@ -1591,12 +1594,12 @@ private i64 secret_rank<const i64 D>() {
 
 #[kernel]
 void leaky_kernel<const i64 D>(Kernel<D> k, Output<f32, D> dst) {
-    dst.set(k, (f32)secret_rank<D>());
+    dst.set(k, f32(secret_rank<D>()));
 }
 
 #[kernel]
 f32 leaky_value<const i64 D>(Kernel<D> k, Input<f32, D> src) {
-    return src[k] + (f32)secret_rank<D>();
+    return src[k] + f32(secret_rank<D>());
 }
 "#,
     );
@@ -1835,16 +1838,16 @@ fn kernel_attribute_rejects_invalid_definitions() {
 }
 
 const PTX_DUMP_BACKEND: &str = r#"
-Result<i64, KernelError> ptx_alloc(void* _ctx, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)1); }
+Result<i64, KernelError> ptx_alloc(void* _ctx, i64 _bytes) { return Result<i64, KernelError>.Ok(i64(1)); }
 void ptx_free(void* _ctx, i64 _ptr) {}
-Result<i64, KernelError> ptx_zero(void* _ctx, i64 _ptr, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)0); }
-Result<i64, KernelError> ptx_htod(void* _ctx, i64 _ptr, const void* _src, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)0); }
-Result<i64, KernelError> ptx_dtoh(void* _ctx, void* _dst, i64 _ptr, i64 _bytes) { return Result<i64, KernelError>.Ok((i64)0); }
+Result<i64, KernelError> ptx_zero(void* _ctx, i64 _ptr, i64 _bytes) { return Result<i64, KernelError>.Ok(i64(0)); }
+Result<i64, KernelError> ptx_htod(void* _ctx, i64 _ptr, const void* _src, i64 _bytes) { return Result<i64, KernelError>.Ok(i64(0)); }
+Result<i64, KernelError> ptx_dtoh(void* _ctx, void* _dst, i64 _ptr, i64 _bytes) { return Result<i64, KernelError>.Ok(i64(0)); }
 Result<i64, KernelError> ptx_submit(void* _ctx, KernelLaunch* job) { println(job.module); return Result<i64, KernelError>.Ok(job.count); }
 void ptx_noop(void* _ctx) {}
 KernelBackend ptx_backend() {
     KernelBackend b;
-    b.ctx = (void*)0; b.alloc_buf = ptx_alloc; b.free_buf = ptx_free;
+    b.ctx = null; b.alloc_buf = ptx_alloc; b.free_buf = ptx_free;
     b.memset_zero = ptx_zero; b.upload = ptx_htod; b.download = ptx_dtoh;
     b.submit = ptx_submit; b.retain = ptx_noop; b.release = ptx_noop;
     return b;
@@ -1875,7 +1878,7 @@ void math_k<const i64 D>(
     Output<f32, D> dst,
     AlignedUniform u
 ) {{
-    f32 v = sqrtf(fabsf(src.get(k.position))) * u.scale + (f32)(i64)u.wide;
+    f32 v = sqrtf(fabsf(src.get(k.position))) * u.scale + f32(i64.low_bits(u.wide));
     dst.set(k, floorf(v));
 }}
 
@@ -1893,7 +1896,7 @@ i32 main() {{
     Tensor<f32, 2> s = Tensor<f32, 2>.new({{ 2, 2 }});
     Tensor<f32, 2> d = Tensor<f32, 2>.new({{ 2, 2 }});
     AlignedUniform u;
-    u.wide = (i128)3;
+    u.wide = i128(3);
     u.scale = 2.0;
     s.set({{ 1, 1 }}, -9.0);
     Result<i64, KernelError> r = try_math_k(&cpu, &s, &mut d, u);
@@ -1940,19 +1943,19 @@ i32 main() {{
             "mutable global",
         ),
         (
-            "extern \"C\" { i32 host_only_fn(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, (f32)host_only_fn(1)); }",
+            "extern \"C\" { i32 host_only_fn(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, f32(host_only_fn(1))); }",
             "unsupported host or external function",
         ),
         (
-            "struct Huge { i64[600] data; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, Huge h) { o.set(k, (f32)h.data[0]); }",
+            "struct Huge { i64[600] data; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, Huge h) { o.set(k, f32(h.data[0])); }",
             "exceeds the 4096-byte CUDA parameter limit",
         ),
         (
-            "i64 host_asm() { asm(\"nop\"); return 7; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, (f32)host_asm()); }",
+            "i64 host_asm() { asm(\"nop\"); return 7; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, f32(host_asm())); }",
             "host inline assembly unsupported on GPU",
         ),
         (
-            "extern \"C\" { i32 sqrtf(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, (f32)sqrtf(4)); }",
+            "extern \"C\" { i32 sqrtf(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, f32(sqrtf(4))); }",
             "unsupported host or external function",
         ),
     ] {
@@ -2054,7 +2057,7 @@ struct AlignedElem {
 void map_aligned(Kernel<1> k, Input<AlignedElem, 1> src, Output<AlignedElem, 1> dst) {
     AlignedElem e = src.get(k.position);
     AlignedElem out;
-    out.tag = e.tag + (i128)k.index();
+    out.tag = e.tag + i128(k.index());
     out.val = e.val * 2.0 + 1.0;
     dst.set(k, out);
 }
@@ -2079,7 +2082,7 @@ void split_wide(
 ) {
     f32 v = src.get(k.position);
     lo.set(k, v * p.scale);
-    hi.set(k, v + (f32)(i64)p.bias);
+    hi.set(k, v + f32(i64.low_bits(p.bias)));
 }
 
 #[kernel]
@@ -2131,16 +2134,16 @@ void fill(Kernel<1> k, Output<f32, 1> dst, f32 val) {
 const str CONST_PTX = ".version 7.0\n.target sm_50\n.address_size 64\n.visible .entry put(.param .align 8 .b8 args[8], .param .b64 count) { .reg .b64 %d; .reg .b32 %v; ld.param.b64 %d, [args]; cvta.to.global.u64 %d, %d; mov.b32 %v, 0x3F800000; st.global.b32 [%d], %v; ret; }\n";
 
 Result<i64, KernelError> run_const_ptx(&Device dev, str module, &mut Tensor<f32, 1> out) {
-    f32* slot = (f32*)0;
+    f32* slot = null;
     KernelBuffer[1] bufs;
     bufs[0].buf = out.kernel_buf();
-    bufs[0].slot = (void**)&slot;
+    bufs[0].slot = Ptr<void*>(&slot);
     bufs[0].output = true;
     bufs[0].full_overwrite = true;
     KernelLaunch job;
     job.module = module;
     job.entry = "put";
-    job.args = (void*)&slot;
+    job.args = Ptr<void>(&slot);
     job.args_bytes = 8;
     job.count = 1;
     job.buffers = &bufs[0];
@@ -2153,13 +2156,13 @@ i64 drive_once(&CudaDevice gpu, i64 seed) {
     Tensor<f32, 1> mid = Tensor<f32, 1>.new({ 1024 });
     Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 1024 });
     for (i64 i = 0; i < 1024; i += 1) {
-        src.set({ i }, (f32)(seed + i));
+        src.set({ i }, f32(seed + i));
     }
     if (try_scale(gpu.device(), &src, &mut mid, 2.0).is_err()) { return 1; }
     if (try_scale(gpu.device(), &mid, &mut dst, 0.5).is_err()) { return 2; }
     for (i64 i = 0; i < 1024; i += 1) {
-        if (mid.get({ i }) != (f32)((seed + i) * 2)) { return 3; }
-        if (dst.get({ i }) != (f32)(seed + i)) { return 4; }
+        if (mid.get({ i }) != f32((seed + i) * 2)) { return 3; }
+        if (dst.get({ i }) != f32(seed + i)) { return 4; }
     }
     if (gpu.total_memory() <= 0) { return 5; }
     String name = gpu.name();
@@ -2168,7 +2171,7 @@ i64 drive_once(&CudaDevice gpu, i64 seed) {
 }
 
 i64 concurrent_worker(&AtomicI64 done) {
-    defer done.set((i64)1);
+    defer done.set(i64(1));
     // Reopening makes open and teardown overlap the main thread's launches too.
     for (i64 round = 0; round < 4; round += 1) {
         Result<CudaDevice, KernelError> opened = CudaDevice.open(0);
@@ -2209,7 +2212,7 @@ i32 main() {
     Tensor<f32, 2> dst2 = Tensor<f32, 2>.new({ 64, 64 });
     for (i64 r = 0; r < 64; r += 1) {
         for (i64 c = 0; c < 64; c += 1) {
-            src2.set({ r, c }, (f32)(r * 64 + c));
+            src2.set({ r, c }, f32(r * 64 + c));
         }
     }
     if (try_scale(cuda.device(), &src2, &mut mid2, 2.0).is_err()) { return 6; }
@@ -2243,14 +2246,14 @@ i32 main() {
     Tensor<f32, 1> lo10k = Tensor<f32, 1>.new({ 10003 });
     Tensor<f32, 1> hi10k = Tensor<f32, 1>.new({ 10003 });
     for (i64 i = 0; i < 10003; i += 1) {
-        s10k.set({ i }, (f32)(i % 97));
+        s10k.set({ i }, f32(i % 97));
     }
     WideParam wp;
-    wp.bias = (i128)7;
+    wp.bias = i128(7);
     wp.scale = 2.5;
     if (try_split_wide(cuda.device(), &s10k, &mut lo10k, &mut hi10k, wp).is_err()) { return 16; }
     for (i64 i = 0; i < 10003; i += 1) {
-        f32 v = (f32)(i % 97);
+        f32 v = f32(i % 97);
         if (lo10k.get({ i }) != v * 2.5 || hi10k.get({ i }) != v + 7.0) { return 17; }
     }
 
@@ -2267,10 +2270,10 @@ i32 main() {
     if (run_const_ptx(cuda.device(), ptx.to_str(), &mut one).is_err()) { return 60; }
     if (one.get({ 0 }) != 1.0) { return 61; }
     i64 bits = 0;
-    while (ptx.data[bits] != (u8)'F') { bits += 1; }
-    ptx.data[bits - 1] = (u8)'4';
-    ptx.data[bits] = (u8)'0';
-    ptx.data[bits + 1] = (u8)'0';
+    while (ptx.data[bits] != u8('F')) { bits += 1; }
+    ptx.data[bits - 1] = u8('4');
+    ptx.data[bits] = u8('0');
+    ptx.data[bits + 1] = u8('0');
     if (run_const_ptx(cuda.device(), ptx.to_str(), &mut one).is_err()) { return 62; }
     if (one.get({ 0 }) != 2.0) { return 63; }
 
@@ -2292,7 +2295,7 @@ i32 main() {
     // Warm up on owner thread first so buffers exist before wrong-thread call.
     if (try_scale(cuda.device(), &wt_in, &mut wt_out, 2.0).is_err()) { return 22; }
     WrongThreadArg wta;
-    wta.dev = (Device*)cuda.device();
+    wta.dev = Ptr<Device>(cuda.device());
     wta.src = &wt_in;
     wta.dst = &wt_out;
     Task<i64> wt_task = launch wrong_thread_worker(wta);
@@ -2321,27 +2324,27 @@ i32 main() {
     if (a_in.kernel_buf().align != @align(AlignedElem) || a_in.kernel_buf().align != 16) { return 30; }
     for (i64 i = 0; i < 8; i += 1) {
         AlignedElem e;
-        e.tag = (i128)(1000 + i * 10);
-        e.val = (f32)i;
+        e.tag = i128(1000 + i * 10);
+        e.val = f32(i);
         a_in.set({ i }, e);
     }
     if (try_map_aligned(cuda.device(), &a_in, &mut a_out).is_err()) { return 27; }
     for (i64 i = 0; i < 8; i += 1) {
         AlignedElem got = a_out.get({ i });
-        if (got.tag != (i128)(1000 + i * 11) || got.val != (f32)i * 2.0 + 1.0) { return 28; }
+        if (got.tag != i128(1000 + i * 11) || got.val != f32(i) * 2.0 + 1.0) { return 28; }
     }
 
     // 8. Two threads drive their own CudaDevice handles concurrently. The main
     //    thread keeps launching for the worker's whole lifetime.
-    AtomicI64 worker_done = AtomicI64.new((i64)0);
+    AtomicI64 worker_done = AtomicI64.new(i64(0));
     i64 main_code = 0;
     Task<i64> cc_task = launch concurrent_worker(&worker_done);
     for (i64 i = 0; main_code == 0 && (i < 50 || worker_done.get() == 0); i += 1) {
         main_code = drive_once(&cuda, i % 5000);
     }
     i64 worker_code = wait cc_task;
-    if (worker_code != 0) { return (i32)(40 + worker_code); }
-    if (main_code != 0) { return (i32)(60 + main_code); }
+    if (worker_code != 0) { return i32.low_bits(40 + worker_code); }
+    if (main_code != 0) { return i32.low_bits(60 + main_code); }
 
     // 9. Live foreign-thread drops drained by the owner. The rounds together
     //    allocate more than all of VRAM, so an undrained queue runs out of memory.
@@ -2360,10 +2363,10 @@ i32 main() {
     KernelLaunch over_budget;
     over_budget.module = ".version 8.0";
     over_budget.entry = "dummy";
-    over_budget.args = (void*)&big_args[0];
+    over_budget.args = Ptr<void>(&big_args[0]);
     over_budget.args_bytes = 4089;
     over_budget.count = 1;
-    over_budget.buffers = (KernelBuffer*)0;
+    over_budget.buffers = null;
     over_budget.buffer_count = 0;
     Result<i64, KernelError> r_over = cuda.device().run(&over_budget);
     if (!r_over.is_err() || err_tag(r_over.unwrap_err()) != 2) { return 34; }
@@ -3029,7 +3032,7 @@ i32 main() {{
     let fail_proj = KernelProject::new("nvptx-math-reject");
     for (decl, expected) in [
         (
-            "extern \"C\" { i32 expf(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k] = (f32)expf(2); }",
+            "extern \"C\" { i32 expf(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k] = f32(expf(2)); }",
             "unsupported host or external function 'expf' on GPU",
         ),
         (
@@ -3051,18 +3054,18 @@ import std.kernel.cuda;
 import std.math;
 import std.io;
 
-u32 f32_bits(f32 x) { f32 v = x; return *(u32*)&v; }
-f32 f32_from_bits(u32 b) { u32 v = b; return *(f32*)&v; }
-u64 f64_bits(f64 x) { f64 v = x; return *(u64*)&v; }
-f64 f64_from_bits(u64 b) { u64 v = b; return *(f64*)&v; }
-bool f32_is_nan(f32 x) { return (f32_bits(x) & (u32)0x7fffffff) > (u32)0x7f800000; }
-bool f64_is_nan(f64 x) { return (f64_bits(x) & (u64)0x7fffffffffffffff) > (u64)0x7ff0000000000000; }
+u32 f32_bits(f32 x) { f32 v = x; return *Ptr<u32>(&v); }
+f32 f32_from_bits(u32 b) { u32 v = b; return *Ptr<f32>(&v); }
+u64 f64_bits(f64 x) { f64 v = x; return *Ptr<u64>(&v); }
+f64 f64_from_bits(u64 b) { u64 v = b; return *Ptr<f64>(&v); }
+bool f32_is_nan(f32 x) { return (f32_bits(x) & u32(0x7fffffff)) > u32(0x7f800000); }
+bool f64_is_nan(f64 x) { return (f64_bits(x) & u64(0x7fffffffffffffff)) > u64(0x7ff0000000000000); }
 
 i64 f32_ulp_diff(f32 a, f32 b) {
     u32 ba = f32_bits(a);
     u32 bb = f32_bits(b);
-    i64 ia = (ba & (u32)0x80000000) != (u32)0 ? -(i64)(ba & (u32)0x7fffffff) : (i64)ba;
-    i64 ib = (bb & (u32)0x80000000) != (u32)0 ? -(i64)(bb & (u32)0x7fffffff) : (i64)bb;
+    i64 ia = (ba & u32(0x80000000)) != u32(0) ? -i64(ba & u32(0x7fffffff)) : i64(ba);
+    i64 ib = (bb & u32(0x80000000)) != u32(0) ? -i64(bb & u32(0x7fffffff)) : i64(bb);
     i64 d = ia - ib;
     return d < 0 ? -d : d;
 }
@@ -3070,17 +3073,17 @@ i64 f32_ulp_diff(f32 a, f32 b) {
 i64 f64_ulp_diff(f64 a, f64 b) {
     u64 ba = f64_bits(a);
     u64 bb = f64_bits(b);
-    u64 mask = (u64)0x7fffffffffffffff;
-    bool sa = (ba >> 63) != (u64)0;
-    bool sb = (bb >> 63) != (u64)0;
+    u64 mask = u64(0x7fffffffffffffff);
+    bool sa = (ba >> 63) != u64(0);
+    bool sb = (bb >> 63) != u64(0);
     u64 ma = ba & mask;
     u64 mb = bb & mask;
     if (sa == sb) {
         u64 d = ma >= mb ? ma - mb : mb - ma;
-        return d > (u64)9000000000000000000 ? 9000000000000000000 : (i64)d;
+        return d > u64(9000000000000000000) ? 9000000000000000000 : i64.same_bits(d);
     }
     u64 d = ma + mb;
-    return d > (u64)9000000000000000000 ? 9000000000000000000 : (i64)d;
+    return d > u64(9000000000000000000) ? 9000000000000000000 : i64.same_bits(d);
 }
 
 #[kernel] f32 k_fmaf(Kernel<1> k, Input<f32, 1> x) { return fmaf(x[k], x[k], -1.0); }
@@ -3164,8 +3167,8 @@ bool verify_f32(str name, &Tensor<f32, 1> cpu, &Tensor<f32, 1> gpu, i64 tol) {
             }
             continue;
         }
-        bool ci = (bc & (u32)0x7fffffff) == (u32)0x7f800000;
-        bool gi = (bg & (u32)0x7fffffff) == (u32)0x7f800000;
+        bool ci = (bc & u32(0x7fffffff)) == u32(0x7f800000);
+        bool gi = (bg & u32(0x7fffffff)) == u32(0x7f800000);
         if (ci || gi) {
             if (bc != bg) {
                 @println("[{}] Inf mismatch at {}", name, i);
@@ -3203,8 +3206,8 @@ bool verify_f64(str name, &Tensor<f64, 1> cpu, &Tensor<f64, 1> gpu, i64 tol) {
             }
             continue;
         }
-        bool ci = (bc & (u64)0x7fffffffffffffff) == (u64)0x7ff0000000000000;
-        bool gi = (bg & (u64)0x7fffffffffffffff) == (u64)0x7ff0000000000000;
+        bool ci = (bc & u64(0x7fffffffffffffff)) == u64(0x7ff0000000000000);
+        bool gi = (bg & u64(0x7fffffffffffffff)) == u64(0x7ff0000000000000);
         if (ci || gi) {
             if (bc != bg) {
                 @println("[{}] Inf mismatch at {}", name, i);
@@ -3229,24 +3232,24 @@ i32 main() {
     i64 N32 = 1024;
     Tensor<f32, 1> x32 = Tensor<f32, 1>.zeros({ N32 });
     u32[38] sp32 = {
-        (u32)0x00000000, (u32)0x80000000, (u32)0x7f800000, (u32)0xff800000,
-        (u32)0x7fc00000, (u32)0x00000001, (u32)0x80000001, (u32)0x007fffff,
-        (u32)0x00800000, (u32)0x7f7fffff, (u32)0xff7fffff, (u32)0x3f800000,
-        (u32)0xbf800000, (u32)0x3f7fffff, (u32)0x3f800001, (u32)0x3f3504f3,
-        (u32)0x3fb504f3, (u32)0x42b17217, (u32)0x42b17218, (u32)0xc2ce8ed0,
-        (u32)0xc2cff1b5, (u32)0x42ffffff, (u32)0x43000000, (u32)0xc3150000,
-        (u32)0xc3160000, (u32)0x42b2d4fc, (u32)0x42b2d4fd, (u32)0x34000000,
-        (u32)0xb4000000, (u32)0x4b490fdb, (u32)0x56393033, (u32)0x79849b40,
-        (u32)0x46000000, (u32)0x46000001, (u32)0x3ed413cd, (u32)0x401a827a,
-        (u32)0x3f000000, (u32)0xbf000000
+        u32(0x00000000), u32(0x80000000), u32(0x7f800000), u32(0xff800000),
+        u32(0x7fc00000), u32(0x00000001), u32(0x80000001), u32(0x007fffff),
+        u32(0x00800000), u32(0x7f7fffff), u32(0xff7fffff), u32(0x3f800000),
+        u32(0xbf800000), u32(0x3f7fffff), u32(0x3f800001), u32(0x3f3504f3),
+        u32(0x3fb504f3), u32(0x42b17217), u32(0x42b17218), u32(0xc2ce8ed0),
+        u32(0xc2cff1b5), u32(0x42ffffff), u32(0x43000000), u32(0xc3150000),
+        u32(0xc3160000), u32(0x42b2d4fc), u32(0x42b2d4fd), u32(0x34000000),
+        u32(0xb4000000), u32(0x4b490fdb), u32(0x56393033), u32(0x79849b40),
+        u32(0x46000000), u32(0x46000001), u32(0x3ed413cd), u32(0x401a827a),
+        u32(0x3f000000), u32(0xbf000000)
     };
     i64 idx = 0;
     for (i64 i = 0; i < 38; i += 1) { x32[{ idx }] = f32_from_bits(sp32[i]); idx += 1; }
-    for (i64 i = 0; i < 400; i += 1) { x32[{ idx }] = -105.0 + (f32)i * (210.0 / 399.0); idx += 1; }
-    for (i64 i = 0; i < 400; i += 1) { x32[{ idx }] = -2.0 + (f32)i * (4.0 / 399.0); idx += 1; }
-    u32 rng = (u32)0x2468ace1;
+    for (i64 i = 0; i < 400; i += 1) { x32[{ idx }] = -105.0 + f32(i) * (210.0 / 399.0); idx += 1; }
+    for (i64 i = 0; i < 400; i += 1) { x32[{ idx }] = -2.0 + f32(i) * (4.0 / 399.0); idx += 1; }
+    u32 rng = u32(0x2468ace1);
     while (idx < N32) {
-        rng = rng * (u32)1664525 + (u32)1013904223;
+        rng = rng * u32(1664525) + u32(1013904223);
         x32[{ idx }] = f32_from_bits(rng);
         idx += 1;
     }
@@ -3285,9 +3288,9 @@ i32 main() {
     // Binary f32: full IEEE-754 special matrix + adversarial powf cases.
     f32[16] b32 = {
         0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0, -3.0,
-        f32_from_bits((u32)0x3f800001), f32_from_bits((u32)0x00000001),
-        f32_from_bits((u32)0x7f7fffff), f32_from_bits((u32)0x7f800000),
-        f32_from_bits((u32)0xff800000), f32_from_bits((u32)0x7fc00000)
+        f32_from_bits(u32(0x3f800001)), f32_from_bits(u32(0x00000001)),
+        f32_from_bits(u32(0x7f7fffff)), f32_from_bits(u32(0x7f800000)),
+        f32_from_bits(u32(0xff800000)), f32_from_bits(u32(0x7fc00000))
     };
     Tensor<f32, 1> bx32 = Tensor<f32, 1>.zeros({ 270 });
     Tensor<f32, 1> by32 = Tensor<f32, 1>.zeros({ 270 });
@@ -3300,8 +3303,8 @@ i32 main() {
         }
     }
     // Adversarial double-float cancellation & odd/even large-exponent powf cases.
-    bx32[{ 256 }] = f32_from_bits((u32)0x3f800001); by32[{ 256 }] = 10000000.0;
-    bx32[{ 257 }] = f32_from_bits((u32)0x3f7fffff); by32[{ 257 }] = 100000000.0;
+    bx32[{ 256 }] = f32_from_bits(u32(0x3f800001)); by32[{ 256 }] = 10000000.0;
+    bx32[{ 257 }] = f32_from_bits(u32(0x3f7fffff)); by32[{ 257 }] = 100000000.0;
     bx32[{ 258 }] = 2.0;  by32[{ 258 }] = -149.0;
     bx32[{ 259 }] = 2.0;  by32[{ 259 }] = -150.0;
     bx32[{ 260 }] = -2.0; by32[{ 260 }] = 16777215.0;
@@ -3312,14 +3315,14 @@ i32 main() {
     bx32[{ 265 }] = -1.0; by32[{ 265 }] = 16777216.0;
     bx32[{ 266 }] = 3.25; by32[{ 266 }] = -2.75;
     bx32[{ 267 }] = 0.37; by32[{ 267 }] = 11.4;
-    bx32[{ 268 }] = f32_from_bits((u32)0x00000001); by32[{ 268 }] = 0.5;
-    bx32[{ 269 }] = f32_from_bits((u32)0x7f7fffff); by32[{ 269 }] = -0.5;
+    bx32[{ 268 }] = f32_from_bits(u32(0x00000001)); by32[{ 268 }] = 0.5;
+    bx32[{ 269 }] = f32_from_bits(u32(0x7f7fffff)); by32[{ 269 }] = -0.5;
     if (!verify_f32("powf", &k_powf(&cpu, &bx32, &by32), &k_powf(gpu, &bx32, &by32), 1)) { return 23; }
     if (!verify_f32("hypotf", &k_hypotf(&cpu, &bx32, &by32), &k_hypotf(gpu, &bx32, &by32), 1)) { return 24; }
     if (!verify_f32("atan2f", &k_atan2f(&cpu, &bx32, &by32), &k_atan2f(gpu, &bx32, &by32), 2)) { return 25; }
     bx32[0] = 7.0; by32[0] = 2.0;
     bx32[1] = 5.0; by32[1] = 2.0;
-    by32[269] = f32_from_bits((u32)3);
+    by32[269] = f32_from_bits(u32(3));
     if (!verify_f32("fmodf", &k_fmodf(&cpu, &bx32, &by32), &k_fmodf(gpu, &bx32, &by32), 0)) { return 61; }
     if (!verify_f32("remainderf", &k_remainderf(&cpu, &bx32, &by32), &k_remainderf(gpu, &bx32, &by32), 0)) { return 62; }
 
@@ -3327,19 +3330,19 @@ i32 main() {
     i64 N64 = 512;
     Tensor<f64, 1> x64 = Tensor<f64, 1>.zeros({ N64 });
     u64[22] sp64 = {
-        (u64)0x0000000000000000, (u64)0x8000000000000000, (u64)0x7ff0000000000000,
-        (u64)0xfff0000000000000, (u64)0x7ff8000000000000, (u64)0x0000000000000001,
-        (u64)0x8000000000000001, (u64)0x000fffffffffffff, (u64)0x0010000000000000,
-        (u64)0x7fefffffffffffff, (u64)0xffefffffffffffff, (u64)0x3ff0000000000000,
-        (u64)0xbff0000000000000, (u64)0x3fefffffffffffff, (u64)0x3ff0000000000001,
-        (u64)0x40862e42fefa39ef, (u64)0x40862e42fefa39f0, (u64)0x408fffffffffffff,
-        (u64)0x4090000000000000, (u64)0xc090c80000000000, (u64)0x3fe0000000000000,
-        (u64)0xbfe0000000000000
+        u64(0x0000000000000000), u64(0x8000000000000000), u64(0x7ff0000000000000),
+        u64(0xfff0000000000000), u64(0x7ff8000000000000), u64(0x0000000000000001),
+        u64(0x8000000000000001), u64(0x000fffffffffffff), u64(0x0010000000000000),
+        u64(0x7fefffffffffffff), u64(0xffefffffffffffff), u64(0x3ff0000000000000),
+        u64(0xbff0000000000000), u64(0x3fefffffffffffff), u64(0x3ff0000000000001),
+        u64(0x40862e42fefa39ef), u64(0x40862e42fefa39f0), u64(0x408fffffffffffff),
+        u64(0x4090000000000000), u64(0xc090c80000000000), u64(0x3fe0000000000000),
+        u64(0xbfe0000000000000)
     };
     i64 i6 = 0;
     for (i64 i = 0; i < 22; i += 1) { x64[{ i6 }] = f64_from_bits(sp64[i]); i6 += 1; }
-    for (i64 i = 0; i < 245; i += 1) { x64[{ i6 }] = -750.0 + (f64)i * (1500.0 / 244.0); i6 += 1; }
-    for (i64 i = 0; i < 245; i += 1) { x64[{ i6 }] = -2.0 + (f64)i * (4.0 / 244.0); i6 += 1; }
+    for (i64 i = 0; i < 245; i += 1) { x64[{ i6 }] = -750.0 + f64(i) * (1500.0 / 244.0); i6 += 1; }
+    for (i64 i = 0; i < 245; i += 1) { x64[{ i6 }] = -2.0 + f64(i) * (4.0 / 244.0); i6 += 1; }
 
     if (!verify_f64("fma", &k_fma(&cpu, &x64), &k_fma(gpu, &x64), 0)) { return 87; }
     if (!verify_f64("exp", &k_exp(&cpu, &x64), &k_exp(gpu, &x64), 1)) { return 26; }
@@ -3370,31 +3373,31 @@ i32 main() {
     i64 NT64 = 1024;
     Tensor<f64, 1> t64 = Tensor<f64, 1>.zeros({ NT64 });
     u64[41] trig_sp64 = {
-        (u64)0x0000000000000000, (u64)0x8000000000000000,
-        (u64)0x7ff0000000000000, (u64)0xfff0000000000000, (u64)0x7ff8000000000000,
-        (u64)0x0000000000000001, (u64)0x8000000000000001,
-        (u64)0x000fffffffffffff, (u64)0x0010000000000000,
-        (u64)0x3e40000000000000, (u64)0xbe40000000000000,
-        (u64)0x3fe921fb54442d17, (u64)0x3fe921fb54442d18, (u64)0x3fe921fb54442d19,
-        (u64)0x3ff921fb54442d17, (u64)0x3ff921fb54442d18, (u64)0x3ff921fb54442d19,
-        (u64)0x400921fb54442d18, (u64)0xc00921fb54442d18,
-        (u64)0x40816d0fc2ed4544, (u64)0x4103f0be944cf159, (u64)0x412fffff538b89f6,
-        (u64)0x412fffffffffffff, (u64)0x4130000000000000, (u64)0x4130000000000001,
-        (u64)0xc12fffffffffffff, (u64)0xc130000000000000, (u64)0xc130000000000001,
-        (u64)0x4330000000000000, (u64)0x43d921fb54442d18, (u64)0x4630000000000000,
-        (u64)0x52c6293d08564883, (u64)0x5f30000000000000,
-        (u64)0x7506ac5b262ca1fe, (u64)0x7506ac5b262ca200,
-        (u64)0x7e70000000000000, (u64)0x7fe0000000000000,
-        (u64)0x7feffffffffffffe, (u64)0x7fefffffffffffff,
-        (u64)0xffeffffffffffffe, (u64)0xffefffffffffffff
+        u64(0x0000000000000000), u64(0x8000000000000000),
+        u64(0x7ff0000000000000), u64(0xfff0000000000000), u64(0x7ff8000000000000),
+        u64(0x0000000000000001), u64(0x8000000000000001),
+        u64(0x000fffffffffffff), u64(0x0010000000000000),
+        u64(0x3e40000000000000), u64(0xbe40000000000000),
+        u64(0x3fe921fb54442d17), u64(0x3fe921fb54442d18), u64(0x3fe921fb54442d19),
+        u64(0x3ff921fb54442d17), u64(0x3ff921fb54442d18), u64(0x3ff921fb54442d19),
+        u64(0x400921fb54442d18), u64(0xc00921fb54442d18),
+        u64(0x40816d0fc2ed4544), u64(0x4103f0be944cf159), u64(0x412fffff538b89f6),
+        u64(0x412fffffffffffff), u64(0x4130000000000000), u64(0x4130000000000001),
+        u64(0xc12fffffffffffff), u64(0xc130000000000000), u64(0xc130000000000001),
+        u64(0x4330000000000000), u64(0x43d921fb54442d18), u64(0x4630000000000000),
+        u64(0x52c6293d08564883), u64(0x5f30000000000000),
+        u64(0x7506ac5b262ca1fe), u64(0x7506ac5b262ca200),
+        u64(0x7e70000000000000), u64(0x7fe0000000000000),
+        u64(0x7feffffffffffffe), u64(0x7fefffffffffffff),
+        u64(0xffeffffffffffffe), u64(0xffefffffffffffff)
     };
     i64 ti = 0;
     for (i64 i = 0; i < 41; i += 1) { t64[{ ti }] = f64_from_bits(trig_sp64[i]); ti += 1; }
-    for (i64 i = 0; i < 300; i += 1) { t64[{ ti }] = -10.0 + (f64)i * (20.0 / 299.0); ti += 1; }
-    for (i64 i = 0; i < 80; i += 1) { t64[{ ti }] = 1048570.0 + (f64)i * (12.0 / 79.0); ti += 1; }
-    u64 rng64 = (u64)0x9e3779b97f4a7c15;
+    for (i64 i = 0; i < 300; i += 1) { t64[{ ti }] = -10.0 + f64(i) * (20.0 / 299.0); ti += 1; }
+    for (i64 i = 0; i < 80; i += 1) { t64[{ ti }] = 1048570.0 + f64(i) * (12.0 / 79.0); ti += 1; }
+    u64 rng64 = u64(0x9e3779b97f4a7c15);
     while (ti < NT64) {
-        rng64 = rng64 * (u64)6364136223846793005 + (u64)1442695040888963407;
+        rng64 = rng64 * u64(6364136223846793005) + u64(1442695040888963407);
         t64[{ ti }] = f64_from_bits(rng64);
         ti += 1;
     }
@@ -3406,34 +3409,34 @@ i32 main() {
     // 2^1023, and DBL_MAX): checked at 0 ULP directly against 500-digit exact
     // references (host glibc 2.42 libm is 2-14 ULP off on the 58-61 bit cases).
     Tensor<f64, 1> kh = Tensor<f64, 1>.zeros({ 5 });
-    kh[{ 0 }] = f64_from_bits((u64)0x7506ac5b262ca1ff); // +6381956970095103 * 2^797
-    kh[{ 1 }] = f64_from_bits((u64)0xf506ac5b262ca1ff); // -6381956970095103 * 2^797
-    kh[{ 2 }] = f64_from_bits((u64)0x7536ac5b262ca1ff); // +6381956970095103 * 2^800
-    kh[{ 3 }] = f64_from_bits((u64)0x7fe0000000000000); // 2^1023
-    kh[{ 4 }] = f64_from_bits((u64)0x7fefffffffffffff); // DBL_MAX
+    kh[{ 0 }] = f64_from_bits(u64(0x7506ac5b262ca1ff)); // +6381956970095103 * 2^797
+    kh[{ 1 }] = f64_from_bits(u64(0xf506ac5b262ca1ff)); // -6381956970095103 * 2^797
+    kh[{ 2 }] = f64_from_bits(u64(0x7536ac5b262ca1ff)); // +6381956970095103 * 2^800
+    kh[{ 3 }] = f64_from_bits(u64(0x7fe0000000000000)); // 2^1023
+    kh[{ 4 }] = f64_from_bits(u64(0x7fefffffffffffff)); // DBL_MAX
     let gs_kh = k_sin(gpu, &kh);
     let gc_kh = k_cos(gpu, &kh);
     let gt_kh = k_tan(gpu, &kh);
-    if (f64_bits(gs_kh[{ 0 }]) != (u64)0x3ff0000000000000) { return 71; }
-    if (f64_bits(gc_kh[{ 0 }]) != (u64)0xbc214ae72e6ba22f) { return 72; }
-    if (f64_bits(gt_kh[{ 0 }]) != (u64)0xc3bd9ba9a7975636) { return 73; }
-    if (f64_bits(gs_kh[{ 1 }]) != (u64)0xbff0000000000000) { return 74; }
-    if (f64_bits(gc_kh[{ 1 }]) != (u64)0xbc214ae72e6ba22f) { return 75; }
-    if (f64_bits(gt_kh[{ 1 }]) != (u64)0x43bd9ba9a7975636) { return 76; }
-    if (f64_bits(gs_kh[{ 2 }]) != (u64)0x3c514ae72e6ba22f) { return 77; }
-    if (f64_bits(gc_kh[{ 2 }]) != (u64)0x3ff0000000000000) { return 78; }
-    if (f64_bits(gt_kh[{ 2 }]) != (u64)0x3c514ae72e6ba22f) { return 79; }
-    if (f64_bits(gs_kh[{ 3 }]) != (u64)0x3fe205248cbdb760) { return 80; }
-    if (f64_bits(gc_kh[{ 3 }]) != (u64)0xbfea719f26c232bf) { return 81; }
-    if (f64_bits(gt_kh[{ 3 }]) != (u64)0xbfe5ce6b4c0d02a3) { return 82; }
-    if (f64_bits(gs_kh[{ 4 }]) != (u64)0x3f7452fc98b34e97) { return 83; }
-    if (f64_bits(gc_kh[{ 4 }]) != (u64)0xbfefffe62ecfab75) { return 84; }
-    if (f64_bits(gt_kh[{ 4 }]) != (u64)0xbf74530cfe729484) { return 85; }
+    if (f64_bits(gs_kh[{ 0 }]) != u64(0x3ff0000000000000)) { return 71; }
+    if (f64_bits(gc_kh[{ 0 }]) != u64(0xbc214ae72e6ba22f)) { return 72; }
+    if (f64_bits(gt_kh[{ 0 }]) != u64(0xc3bd9ba9a7975636)) { return 73; }
+    if (f64_bits(gs_kh[{ 1 }]) != u64(0xbff0000000000000)) { return 74; }
+    if (f64_bits(gc_kh[{ 1 }]) != u64(0xbc214ae72e6ba22f)) { return 75; }
+    if (f64_bits(gt_kh[{ 1 }]) != u64(0x43bd9ba9a7975636)) { return 76; }
+    if (f64_bits(gs_kh[{ 2 }]) != u64(0x3c514ae72e6ba22f)) { return 77; }
+    if (f64_bits(gc_kh[{ 2 }]) != u64(0x3ff0000000000000)) { return 78; }
+    if (f64_bits(gt_kh[{ 2 }]) != u64(0x3c514ae72e6ba22f)) { return 79; }
+    if (f64_bits(gs_kh[{ 3 }]) != u64(0x3fe205248cbdb760)) { return 80; }
+    if (f64_bits(gc_kh[{ 3 }]) != u64(0xbfea719f26c232bf)) { return 81; }
+    if (f64_bits(gt_kh[{ 3 }]) != u64(0xbfe5ce6b4c0d02a3)) { return 82; }
+    if (f64_bits(gs_kh[{ 4 }]) != u64(0x3f7452fc98b34e97)) { return 83; }
+    if (f64_bits(gc_kh[{ 4 }]) != u64(0xbfefffe62ecfab75)) { return 84; }
+    if (f64_bits(gt_kh[{ 4 }]) != u64(0xbf74530cfe729484)) { return 85; }
 
     f64[12] b64 = {
         0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5,
-        f64_from_bits((u64)0x3ff0000000000001), f64_from_bits((u64)0x7ff0000000000000),
-        f64_from_bits((u64)0xfff0000000000000), f64_from_bits((u64)0x7ff8000000000000)
+        f64_from_bits(u64(0x3ff0000000000001)), f64_from_bits(u64(0x7ff0000000000000)),
+        f64_from_bits(u64(0xfff0000000000000)), f64_from_bits(u64(0x7ff8000000000000))
     };
     Tensor<f64, 1> bx64 = Tensor<f64, 1>.zeros({ 151 });
     Tensor<f64, 1> by64 = Tensor<f64, 1>.zeros({ 151 });
@@ -3445,22 +3448,22 @@ i32 main() {
             b6 += 1;
         }
     }
-    bx64[{ 144 }] = f64_from_bits((u64)0x3ff0000000000001); by64[{ 144 }] = 1000000000000000.0;
+    bx64[{ 144 }] = f64_from_bits(u64(0x3ff0000000000001)); by64[{ 144 }] = 1000000000000000.0;
     bx64[{ 145 }] = 2.0; by64[{ 145 }] = -1074.0;
     bx64[{ 146 }] = -1.0; by64[{ 146 }] = 9007199254740991.0;
     bx64[{ 147 }] = -1.0; by64[{ 147 }] = 9007199254740992.0;
-    bx64[{ 148 }] = f64_from_bits((u64)0x7fefffffffffffff); by64[{ 148 }] = 1.0;
+    bx64[{ 148 }] = f64_from_bits(u64(0x7fefffffffffffff)); by64[{ 148 }] = 1.0;
     bx64[{ 149 }] = 3.25; by64[{ 149 }] = -7.5;
     bx64[150] = 1.4084196810577205; by64[150] = 976.9039573680225;
     let powers = k_pow(gpu, &bx64, &by64);
     if (!verify_f64("pow", &k_pow(&cpu, &bx64, &by64), &powers, 2)) { return 44; }
     // High-precision reference evaluated at the exact binary64 inputs.
-    if (f64_ulp_diff(powers[150], f64_from_bits((u64)0x5e19634575348b94)) > 2) { return 86; }
+    if (f64_ulp_diff(powers[150], f64_from_bits(u64(0x5e19634575348b94))) > 2) { return 86; }
     if (!verify_f64("hypot", &k_hypot(&cpu, &bx64, &by64), &k_hypot(gpu, &bx64, &by64), 1)) { return 45; }
     if (!verify_f64("atan2", &k_atan2(&cpu, &bx64, &by64), &k_atan2(gpu, &bx64, &by64), 1)) { return 46; }
     bx64[144] = -7.0; by64[144] = 2.0;
     bx64[145] = 5.0; by64[145] = -2.0;
-    by64[148] = f64_from_bits((u64)3);
+    by64[148] = f64_from_bits(u64(3));
     if (!verify_f64("fmod", &k_fmod(&cpu, &bx64, &by64), &k_fmod(gpu, &bx64, &by64), 0)) { return 63; }
     if (!verify_f64("remainder", &k_remainder(&cpu, &bx64, &by64), &k_remainder(gpu, &bx64, &by64), 0)) { return 64; }
 
@@ -3535,7 +3538,7 @@ struct SafeSlot<T, const i64 N> {
 }
 void eat(SafeSlot<i32*, 2> _s) {}
 i32 main() {
-    SafeSlot<i32*, 2> s = { .raw = (void*)0 };
+    SafeSlot<i32*, 2> s = { .raw = null };
     let task = launch eat(move s);
     wait task;
     return 0;
@@ -3560,7 +3563,7 @@ struct SafeSlot<T, const i64 N> {
 }
 i64 eat(SafeSlot<i32, 2> _s) { return 7; }
 i32 main() {
-    SafeSlot<i32, 2> s = { .raw = (void*)0 };
+    SafeSlot<i32, 2> s = { .raw = null };
     let task = launch eat(move s);
     return (wait task == 7) ? 0 : 1;
 }
@@ -3587,40 +3590,40 @@ struct MockCtx {
 }
 
 Result<i64, KernelError> mock_alloc(void* _ctx, i64 bytes) {
-    void* p = (void*)silver_rt_alloc_zeroed(bytes, 8);
-    if (p == (void*)0) {
+    void* p = Ptr<void>(silver_rt_alloc_zeroed(bytes, 8));
+    if (p == null) {
         return Result<i64, KernelError>.Err(KernelError.Device("oom"));
     }
-    return Result<i64, KernelError>.Ok((i64)p);
+    return Result<i64, KernelError>.Ok(i64(p));
 }
 
 void mock_free(void* _ctx, i64 ptr) {
     if (ptr != 0) {
-        free((void*)ptr);
+        free(Ptr<void>(ptr));
     }
 }
 
 Result<i64, KernelError> mock_zero(void* _ctx, i64 ptr, i64 bytes) {
-    u8* dst = (u8*)ptr;
+    u8* dst = Ptr<u8>(ptr);
     for (i64 i = 0; i < bytes; i += 1) {
-        dst[i] = (u8)0;
+        dst[i] = u8(0);
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 Result<i64, KernelError> mock_upload(void* _ctx, i64 dst, const void* src, i64 bytes) {
-    silver_rt_memcpy((u8*)dst, (u8*)src, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memcpy(Ptr<u8>(dst), Ptr<u8>(src), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 Result<i64, KernelError> mock_download(void* _ctx, void* dst, i64 src, i64 bytes) {
-    silver_rt_memcpy((u8*)dst, (u8*)src, bytes);
-    return Result<i64, KernelError>.Ok((i64)0);
+    silver_rt_memcpy(Ptr<u8>(dst), Ptr<u8>(src), bytes);
+    return Result<i64, KernelError>.Ok(i64(0));
 }
 
 Result<i64, KernelError> mock_submit(void* _ctx, KernelLaunch* job) {
     job.launched = true;
-    i64** args = (i64**)job.args;
+    i64** args = Ptr<i64*>(job.args);
     i64* a = args[0];
     i64* b = args[1];
     i64* out = args[2];
@@ -3634,7 +3637,7 @@ void mock_noop(void* _ctx) {}
 
 KernelBackend make_backend(MockCtx* ctx) {
     KernelBackend b;
-    b.ctx = (void*)ctx;
+    b.ctx = Ptr<void>(ctx);
     b.alloc_buf = mock_alloc;
     b.free_buf = mock_free;
     b.memset_zero = mock_zero;
@@ -3652,7 +3655,7 @@ i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, i64 tag) {
     Device dev = Device.borrowed_backend(&backend);
     Tensor<i64, 1> out = Tensor<i64, 1>.zeros({ 64 });
     for (i64 iter = 0; iter < 40; iter += 1) {
-        void*[3] slots = { (void*)0, (void*)0, (void*)0 };
+        void*[3] slots = { null, null, null };
         KernelBuffer[3] bufs;
         bufs[0].buf = first.kernel_buf();
         bufs[0].slot = &slots[0];
@@ -3670,7 +3673,7 @@ i64 run_worker(&Tensor<i64, 1> first, &Tensor<i64, 1> second, i64 tag) {
         job.module = ".version 8.0";
         job.static_module = false;
         job.entry = "sum";
-        job.args = (void*)&slots[0];
+        job.args = Ptr<void>(&slots[0]);
         job.args_bytes = 24;
         job.count = 64;
         job.buffers = &bufs[0];
@@ -3927,18 +3930,18 @@ i32 main() {
     if (!is_finite(-0.0) || !is_finite(sub64) || !is_finite(big64)) { return 15; }
 
     f32 z32 = 0.0;
-    f32 p_inf32 = (f32)1.0 / z32;
-    f32 n_inf32 = (f32)(-1.0) / z32;
+    f32 p_inf32 = f32(1.0) / z32;
+    f32 n_inf32 = f32(-1.0) / z32;
     f32 nan32 = z32 / z32;
     f32 n_nan32 = -nan32;
-    f32 sub32 = expf((f32)(-95.0));
-    f32 big32 = expf((f32)85.0);
+    f32 sub32 = expf(f32(-95.0));
+    f32 big32 = expf(f32(85.0));
 
     if (!is_nan(nan32) || is_inf(nan32) || is_finite(nan32)) { return 20; }
     if (!is_nan(n_nan32) || is_inf(n_nan32) || is_finite(n_nan32)) { return 21; }
     if (is_nan(p_inf32) || !is_inf(p_inf32) || is_finite(p_inf32)) { return 22; }
     if (is_nan(n_inf32) || !is_inf(n_inf32) || is_finite(n_inf32)) { return 23; }
-    if (!is_finite((f32)(-0.0)) || !is_finite(sub32) || !is_finite(big32)) { return 24; }
+    if (!is_finite(f32(-0.0)) || !is_finite(sub32) || !is_finite(big32)) { return 24; }
 
     let x64 = Tensor<f64, 1>.zeros({ 8 });
     x64[0] = 0.0;
@@ -3951,9 +3954,9 @@ i32 main() {
     x64[7] = n_nan64;
 
     let x32 = Tensor<f32, 1>.zeros({ 8 });
-    x32[0] = (f32)0.0;
-    x32[1] = (f32)(-0.0);
-    x32[2] = (f32)1.5;
+    x32[0] = f32(0.0);
+    x32[1] = f32(-0.0);
+    x32[2] = f32(1.5);
     x32[3] = sub32;
     x32[4] = p_inf32;
     x32[5] = n_inf32;
@@ -4053,7 +4056,7 @@ i32 check(&Device dev) {
     i64 sizes[2] = { 7, 20000 };
     for (i64 s = 0; s < 2; s += 1) {
         let src = Tensor<u32, 1>.zeros({ 10000 });
-        for (i64 i = 0; i < 10000; i += 1) { src[i] = (u32)(i % 7); }
+        for (i64 i = 0; i < 10000; i += 1) { src[i] = u32.low_bits(i % 7); }
         let bins = Tensor<i64, 1>.zeros({ sizes[s] });
         bins[6] = 5;
         histogram(dev, &src, &mut bins);
@@ -4070,28 +4073,28 @@ i32 check(&Device dev) {
     total(dev, &ones, &mut sum);
     if (sum[0] != -29993) { return 3; }
     // Integer sums wrap.
-    let big = Tensor<u32, 1>.full({ 1200 }, (u32)4000000000);
+    let big = Tensor<u32, 1>.full({ 1200 }, u32(4000000000));
     let wrapped = Tensor<u32, 1>.zeros({ 1 });
     total(dev, &big, &mut wrapped);
-    if (wrapped[0] != (u32)2521530368) { return 4; }
-    let halves = Tensor<f32, 1>.full({ 4096 }, (f32)0.5);
+    if (wrapped[0] != u32(2521530368)) { return 4; }
+    let halves = Tensor<f32, 1>.full({ 4096 }, f32(0.5));
     let half_sum = Tensor<f32, 1>.zeros({ 1 });
     total(dev, &halves, &mut half_sum);
-    if (half_sum[0] != (f32)2048.0) { return 5; }
+    if (half_sum[0] != f32(2048.0)) { return 5; }
 
     f64 zero = 0.0;
     f64 nan = zero / zero;
     f64 inf = 1.0 / zero;
     if (!extremes<i32>(dev, -5, 7, 1, -5, 7)) { return 10; }
     if (!extremes<i64>(dev, -5000000000, 7, 1, -5000000000, 7)) { return 11; }
-    if (!extremes<u32>(dev, 5, (u32)4294967295, 6, 5, (u32)4294967295)) { return 12; }
-    if (!extremes<u64>(dev, 5, (u64)18446744073709551615, 6, 5, (u64)18446744073709551615)) { return 13; }
-    if (!extremes<f32>(dev, (f32)1.5, (f32)-2.25, (f32)0.5, (f32)-2.25, (f32)1.5)) { return 14; }
+    if (!extremes<u32>(dev, 5, u32(4294967295), 6, 5, u32(4294967295))) { return 12; }
+    if (!extremes<u64>(dev, 5, u64(18446744073709551615), 6, 5, u64(18446744073709551615))) { return 13; }
+    if (!extremes<f32>(dev, f32(1.5), f32(-2.25), f32(0.5), f32(-2.25), f32(1.5))) { return 14; }
     if (!extremes<f64>(dev, 1.5, -inf, 0.5, -inf, 1.5)) { return 15; }
     // NaN wins from either side, once or repeatedly.
     if (!extremes<f64>(dev, 1.0, nan, 0.0, nan, nan)) { return 16; }
     if (!extremes<f64>(dev, 1.0, 2.0, nan, nan, nan)) { return 17; }
-    if (!extremes<f32>(dev, (f32)1.0, (f32)nan, (f32)0.0, (f32)nan, (f32)nan)) { return 18; }
+    if (!extremes<f32>(dev, f32(1.0), f32(nan), f32(0.0), f32(nan), f32(nan))) { return 18; }
     // The zeros are ordered, although they compare equal.
     let zeros = Tensor<f64, 1>.zeros({ 5000 });
     zeros[17] = -0.0;
@@ -4101,10 +4104,10 @@ i32 check(&Device dev) {
     if (1.0 / low[0] != -inf || 1.0 / high[0] != inf) { return 19; }
 
     // Alongside a returned element.
-    let grid = Tensor<f32, 2>.full({ 3, 1000 }, (f32)0.25);
+    let grid = Tensor<f32, 2>.full({ 3, 1000 }, f32(0.25));
     let rows = Tensor<f64, 2>.zeros({ 3, 1 });
     let twice = doubled(dev, &grid, &mut rows);
-    if (twice[{ 2, 999 }] != (f32)0.5 || rows[{ 0, 0 }] != 250.0 || rows[{ 2, 0 }] != 250.0) { return 20; }
+    if (twice[{ 2, 999 }] != f32(0.5) || rows[{ 0, 0 }] != 250.0 || rows[{ 2, 0 }] != 250.0) { return 20; }
 
     // Without an output, the inputs define the grid.
     let a = Tensor<i64, 1>.full({ 600 }, 2);

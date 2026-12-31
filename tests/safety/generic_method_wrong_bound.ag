@@ -10,5 +10,5 @@ impl Other for Cat { i64 other(&self) { return 0; } }
 i64 pick<T{Other}>(T a) { return a.id(); }
 i32 main() {
     Cat c = { .n = 1 };
-    return (i32)pick(c);
+    return i32.low_bits(pick(c));
 }

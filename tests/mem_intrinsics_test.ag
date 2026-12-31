@@ -26,41 +26,41 @@ i32 main() {
     @assert(!(strcmp("abd", "abc") <= 0), "check");
     @assert(!(strcmp("abc", "abcd") >= 0), "check");
     // memcmp equal + differing
-    @assert(!(memcmp((const void*)"abcdefghijklmnopqrstuvwxyz", (const void*)"abcdefghijklmnopqrstuvwxyz", 26) != 0), "check");
-    @assert(!(memcmp((const void*)"abcdefghijklmnopqrstuvwxyz", (const void*)"abcdefghijklmnopqrstuvwxYz", 26) <= 0), "check");
+    @assert(!(memcmp(Ptr<const void>("abcdefghijklmnopqrstuvwxyz"), Ptr<const void>("abcdefghijklmnopqrstuvwxyz"), 26) != 0), "check");
+    @assert(!(memcmp(Ptr<const void>("abcdefghijklmnopqrstuvwxyz"), Ptr<const void>("abcdefghijklmnopqrstuvwxYz"), 26) <= 0), "check");
     // memcmp on malloc'd buffers (page-edge safety)
     i64 N = 4096 * 8;
-    u8* a = (u8*)malloc(N);
-    u8* b = (u8*)malloc(N);
+    u8* a = Ptr<u8>(malloc(N));
+    u8* b = Ptr<u8>(malloc(N));
     i64 i = 0;
-    while (i < N) { a[i] = (u8)(i % 251); b[i] = a[i]; i = i + 1; }
+    while (i < N) { a[i] = u8.low_bits(i % 251); b[i] = a[i]; i = i + 1; }
     @assert(!(memcmp(a, b, N) != 0), "memcmp(a, b, N) != 0");
-    a[N - 100] = (u8)(a[N - 100] + 1);
+    a[N - 100] = a[N - 100] + 1;
     @assert(!(memcmp(a, b, N) <= 0), "memcmp(a, b, N) <= 0");
 
     // memmove forward + backward overlap
-    u8* buf = (u8*)malloc(4096);
+    u8* buf = Ptr<u8>(malloc(4096));
     i = 0;
-    while (i < 4096) { buf[i] = (u8)(i % 7); i = i + 1; }
+    while (i < 4096) { buf[i] = u8.low_bits(i % 7); i = i + 1; }
     // forward: shift right by 100
-    memmove((u8*)((i64)buf + 100), buf, 3000);
+    memmove(Ptr<u8>(i64(buf) + 100), buf, 3000);
     i = 0;
-    while (i < 3000) { @assert(!(buf[100 + i] != (u8)(i % 7)), "buf[100 + i] != (u8)(i % 7)"); i = i + 1; }
+    while (i < 3000) { @assert(!(buf[100 + i] != u8.low_bits(i % 7)), "buf[100 + i] is not i % 7"); i = i + 1; }
     // backward: shift left by 50
-    memmove((u8*)((i64)buf + 50), (u8*)((i64)buf + 150), 2000);
+    memmove(Ptr<u8>(i64(buf) + 50), Ptr<u8>(i64(buf) + 150), 2000);
     i = 0;
-    while (i < 2000) { @assert(!(buf[50 + i] != (u8)((50 + i) % 7)), "buf[50 + i] != (u8)((50 + i) % 7)"); i = i + 1; }
+    while (i < 2000) { @assert(!(buf[50 + i] != u8.low_bits((50 + i) % 7)), "buf[50 + i] is not (50 + i) % 7"); i = i + 1; }
     // mem_find_byte: first occurrence, absent, heap buffer above 4GB near the end.
-    @assert(!(mem_find_byte((u8*)"hello world", (u8)'w', 11) != 6), "check");
-    @assert(!(mem_find_byte((u8*)"hello world", (u8)'x', 11) != -1), "check");
-    @assert(!(mem_find_byte((u8*)"abcabc", (u8)'b', 6) != 1), "check");
-    u8* hay = (u8*)malloc(4096 * 8);
+    @assert(!(mem_find_byte(Ptr<u8>("hello world"), u8('w'), 11) != 6), "check");
+    @assert(!(mem_find_byte(Ptr<u8>("hello world"), u8('x'), 11) != -1), "check");
+    @assert(!(mem_find_byte(Ptr<u8>("abcabc"), u8('b'), 6) != 1), "check");
+    u8* hay = Ptr<u8>(malloc(4096 * 8));
     i = 0;
-    while (i < 4096 * 8) { hay[i] = (u8)'a'; i = i + 1; }
-    hay[4096 * 8 - 3] = (u8)'Z';
-    @assert(!(mem_find_byte(hay, (u8)'Z', 4096 * 8) != 4096 * 8 - 3), "mem_find_byte(hay, (u8)'Z', 4096 * 8) != 4096 * 8 - 3");
-    @assert(!(memchr(hay, (i32)'Z', 4096 * 8) != (u8*)((i64)hay + 4096 * 8 - 3)), "memchr pointer match");
-    @assert(!(memchr(hay, (i32)'?', 4096 * 8) != null), "memchr null when absent");
+    while (i < 4096 * 8) { hay[i] = u8('a'); i = i + 1; }
+    hay[4096 * 8 - 3] = u8('Z');
+    @assert(!(mem_find_byte(hay, u8('Z'), 4096 * 8) != 4096 * 8 - 3), "mem_find_byte(hay, u8('Z'), 4096 * 8) != 4096 * 8 - 3");
+    @assert(!(memchr(hay, i32('Z'), 4096 * 8) != Ptr<u8>(i64(hay) + 4096 * 8 - 3)), "memchr pointer match");
+    @assert(!(memchr(hay, i32('?'), 4096 * 8) != null), "memchr null when absent");
 
     // String single-byte search fast paths (SSE2 memchr).
     String q = String.from_str("the quick brown fox");
@@ -74,19 +74,19 @@ i32 main() {
 
     // @memcpy/@memmove/@memset take borrow references (`&buf[i]`) as well
     // as raw pointers; the reference's address is used.
-    u8 ref_src[4] = { (u8)1, (u8)2, (u8)3, (u8)4 };
-    u8 ref_dst[4] = { (u8)0, (u8)0, (u8)0, (u8)0 };
+    u8 ref_src[4] = { 1, 2, 3, 4 };
+    u8 ref_dst[4] = { 0, 0, 0, 0 };
     @memcpy(&ref_dst[0], &ref_src[0], 4);
-    @assert(ref_dst[0] == (u8)1 && ref_dst[3] == (u8)4, "@memcpy through references");
+    @assert(ref_dst[0] == 1 && ref_dst[3] == 4, "@memcpy through references");
     @memmove(&ref_dst[1], &ref_dst[0], 3);
-    @assert(ref_dst[0] == (u8)1 && ref_dst[1] == (u8)1 && ref_dst[2] == (u8)2 && ref_dst[3] == (u8)3,
+    @assert(ref_dst[0] == 1 && ref_dst[1] == 1 && ref_dst[2] == 2 && ref_dst[3] == 3,
         "@memmove overlapping references");
-    @memset(&ref_src[1], (u8)9, 2);
-    @assert(ref_src[0] == (u8)1 && ref_src[1] == (u8)9 && ref_src[2] == (u8)9 && ref_src[3] == (u8)4,
+    @memset(&ref_src[1], u8(9), 2);
+    @assert(ref_src[0] == 1 && ref_src[1] == 9 && ref_src[2] == 9 && ref_src[3] == 4,
         "@memset through a reference");
-    bool pick_second = ref_src[0] == (u8)1;
+    bool pick_second = ref_src[0] == 1;
     @memcpy(pick_second ? &ref_dst[1] : &ref_dst[0], &ref_src[1], 1);
-    @assert(ref_dst[0] == (u8)1 && ref_dst[1] == (u8)9, "@memcpy through a conditional reference");
+    @assert(ref_dst[0] == 1 && ref_dst[1] == 9, "@memcpy through a conditional reference");
 
     STDOUT.write_str("all intrinsics ok\n");
     return 0;

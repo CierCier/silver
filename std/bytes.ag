@@ -21,10 +21,10 @@ impl Bytes {
 
     /// Creates a buffer holding a copy of `text`'s bytes (without the NUL).
     Bytes from_str(str text) {
-        i64 n = strlen((const u8*)text);
+        i64 n = strlen(Ptr<const u8>(text));
         Bytes b = Bytes.with_capacity(n);
         if (n > 0) {
-            memcpy((void*)b.data, (const void*)text, n);
+            memcpy(Ptr<void>(b.data), Ptr<const void>(text), n);
             b.len = n;
         }
         return b;
@@ -96,9 +96,9 @@ impl Bytes {
         }
         bool is_internal = false;
         i64 src_offset = 0;
-        if (self.data != null && (i64)src >= (i64)self.data && (i64)src < (i64)self.data + self.cap) {
+        if (self.data != null && i64(src) >= i64(self.data) && i64(src) < i64(self.data) + self.cap) {
             is_internal = true;
-            src_offset = (i64)src - (i64)self.data;
+            src_offset = i64(src) - i64(self.data);
         }
         if (self.len + src_len > self.cap) {
             i64 new_cap = self.cap * 2;
@@ -111,7 +111,7 @@ impl Bytes {
             self.data = realloc<u8>(self.data, new_cap);
             self.cap = new_cap;
             if (is_internal) {
-                src = (u8*)((i64)self.data + src_offset);
+                src = Ptr<u8>(i64(self.data) + src_offset);
             }
         }
         if (is_internal) {
@@ -150,7 +150,7 @@ impl Bytes {
         if (self.len < prefix_len) {
             return false;
         }
-        return memcmp((const void*)self.data, (const void*)prefix, prefix_len) == 0;
+        return memcmp(Ptr<const void>(self.data), Ptr<const void>(prefix), prefix_len) == 0;
     }
 
     /// True if buffer ends with `suffix`.
@@ -161,7 +161,7 @@ impl Bytes {
         if (self.len < suffix_len) {
             return false;
         }
-        return memcmp((const void*)&self.data[self.len - suffix_len], (const void*)suffix, suffix_len) == 0;
+        return memcmp(Ptr<const void>(&self.data[self.len - suffix_len]), Ptr<const void>(suffix), suffix_len) == 0;
     }
 
     /// True if two byte buffers have identical contents.
@@ -175,7 +175,7 @@ impl Bytes {
         if (self.len == 0) {
             return true;
         }
-        return memcmp((const void*)self.data, (const void*)other.data, self.len) == 0;
+        return memcmp(Ptr<const void>(self.data), Ptr<const void>(other.data), self.len) == 0;
     }
 
     /// Read byte at `index`. Out-of-bounds indices abort deterministically in every build profile.

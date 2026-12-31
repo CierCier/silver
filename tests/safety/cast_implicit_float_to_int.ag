@@ -7,4 +7,4 @@ i64 whole(f64 value) {
     return result;
 }
 
-i32 main() { return (i32)whole(1.5); }
+i32 main() { return i32.low_bits(whole(1.5)); }

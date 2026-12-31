@@ -7,6 +7,9 @@ const f64 pow64 = f64(18446744073709551616);
 const f64 pow63 = f64(9223372036854775808);
 const f64 neg_pow64 = f64(-18446744073709551616);
 const f64 huge = 400000000000000000000000000000000000000.0;
+const u32 largest_u32 = 4294967295;
+const i32 negative = -1;
+T middle<T, const i64 N>(T[N] items, T fallback) { return N == 0 || items[0] == T(0) ? T(fallback) : items[N / 2]; }
 i64 size<const i64 N>() { return N; }
 f32 scale<const f32 N>() { return N; }
 i32 main() {
@@ -18,5 +21,8 @@ i32 main() {
     if (neg_pow64 != -18446744073709551616.0) { return 6; }
     if (scale<f32(16777216)>() != f32(16777216.0)) { return 7; }
     if (!(scale<f32(huge)>() > f32(100000000000000000000000000000000000000.0))) { return 8; }
+    if (f64(largest_u32) != 4294967295.0 || i64(largest_u32) != 4294967295) { return 9; }
+    if (u64.same_bits(i64(negative)) != 18446744073709551615) { return 10; }
+    if (middle<i64, 3>({ 1, 2, 3 }, 9) != 2 || middle<f32, 1>({ 0.0 }, 1.5) != 1.5) { return 11; }
     return 0;
 }

@@ -27,7 +27,7 @@ str kind_name(KeyKind k) {
 // Feed `text` byte by byte; exactly one event must emerge (the last byte's).
 KeyEvent feed_one(str text) {
     KeyParser p = KeyParser.new();
-    u8* b = (u8*)text;
+    u8* b = Ptr<u8>(text);
     i64 len = cstr_len(b);
     KeyEvent got = key_simple(KeyKind.Unknown);
     bool seen = false;
@@ -52,7 +52,7 @@ i32 main() {
     {
         KeyEvent a = feed_one("a");
         assert_eq_str("char", kind_name(a.kind), "a is char");
-        assert_eq_i64(97, (i64)a.codepoint, "codepoint of a");
+        assert_eq_i64(97, i64(a.codepoint), "codepoint of a");
         check_key("\x09", "tab", "tab");
         check_key("\x0d", "enter", "enter");
         check_key("\x7f", "backspace", "DEL is backspace");
@@ -60,16 +60,16 @@ i32 main() {
         KeyEvent c = feed_one("\x03");
         assert_eq_str("char", kind_name(c.kind), "ctrl-C is char");
         assert_true(c.ctrl, "ctrl-C has ctrl");
-        assert_eq_i64(99, (i64)c.codepoint, "ctrl-C base letter");
+        assert_eq_i64(99, i64(c.codepoint), "ctrl-C base letter");
         KeyEvent z = feed_one("\x1a");
         assert_true(z.ctrl, "ctrl-Z has ctrl");
-        assert_eq_i64(122, (i64)z.codepoint, "ctrl-Z base letter");
+        assert_eq_i64(122, i64(z.codepoint), "ctrl-Z base letter");
     }
 
     test_start("escape and alt keys");
     {
         KeyParser p = KeyParser.new();
-        Optional<KeyEvent> o = p.feed((u8)27);
+        Optional<KeyEvent> o = p.feed(u8(27));
         assert_true(o.is_none(), "lone ESC waits");
         Optional<KeyEvent> e = p.flush();
         assert_true(!e.is_none(), "flush resolves lone ESC");
@@ -77,7 +77,7 @@ i32 main() {
         KeyEvent m = feed_one("\x1bx");
         assert_eq_str("char", kind_name(m.kind), "alt-x is char");
         assert_true(m.alt, "alt-x has alt");
-        assert_eq_i64(120, (i64)m.codepoint, "alt-x codepoint");
+        assert_eq_i64(120, i64(m.codepoint), "alt-x codepoint");
         KeyEvent ae = feed_one("\x1b\x0d");
         assert_eq_str("enter", kind_name(ae.kind), "alt-enter");
         assert_true(ae.alt, "alt-enter has alt");
@@ -133,10 +133,10 @@ i32 main() {
         // 'é' is U+00E9: 0xC3 0xA9.
         KeyEvent e = feed_one("é");
         assert_eq_str("char", kind_name(e.kind), "é is char");
-        assert_eq_i64(233, (i64)e.codepoint, "codepoint of é");
+        assert_eq_i64(233, i64(e.codepoint), "codepoint of é");
         // '€' is U+20AC: 0xE2 0x82 0xAC.
         KeyEvent euro = feed_one("€");
-        assert_eq_i64(8364, (i64)euro.codepoint, "codepoint of €");
+        assert_eq_i64(8364, i64(euro.codepoint), "codepoint of €");
     }
 
     return done();

@@ -10,5 +10,5 @@ i32 main() {
         true: 300,
         false: byte,
     };
-    return (i32)res;
+    return i32(res);
 }

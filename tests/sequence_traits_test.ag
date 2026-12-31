@@ -46,10 +46,10 @@ void test_views() {
     Vec<u8> vector = Vec<u8>.new();
     for (i64 i = 0; i < text.len(); i += 1) { vector.push(text.data[i]); }
     Slice<u8> slice = bytes.as_slice();
-    assert_eq_i64(3, count_byte<String>(&text, (u8)'a'), "String satisfies AsSlice");
-    assert_eq_i64(3, count_byte<Bytes>(&bytes, (u8)'a'), "Bytes satisfies AsSlice");
-    assert_eq_i64(3, count_byte<Vec<u8>>(&vector, (u8)'a'), "Vec satisfies AsSlice");
-    assert_eq_i64(3, count_byte<Slice<u8>>(&slice, (u8)'a'), "Slice satisfies AsSlice");
+    assert_eq_i64(3, count_byte<String>(&text, u8('a')), "String satisfies AsSlice");
+    assert_eq_i64(3, count_byte<Bytes>(&bytes, u8('a')), "Bytes satisfies AsSlice");
+    assert_eq_i64(3, count_byte<Vec<u8>>(&vector, u8('a')), "Vec satisfies AsSlice");
+    assert_eq_i64(3, count_byte<Slice<u8>>(&slice, u8('a')), "Slice satisfies AsSlice");
     Slice<u8> view = text.as_slice();
     assert_true(view.data == text.data, "String view borrows original allocation");
     assert_eq_i64(6, text.len(), "view excludes the String terminator");
@@ -117,11 +117,11 @@ void test_owned_sequences() {
     assert_true(right.data[1] == "beta", "comparison preserves owned right element");
 
     String binary_left = String.from_str("a");
-    binary_left.push((u8)0);
-    binary_left.push((u8)'x');
+    binary_left.push(u8(0));
+    binary_left.push(u8('x'));
     String binary_right = String.from_str("a");
-    binary_right.push((u8)0);
-    binary_right.push((u8)'y');
+    binary_right.push(u8(0));
+    binary_right.push(u8('y'));
     assert_true(binary_left != binary_right, "String equality includes bytes after NUL");
     assert_true(binary_left != "a", "String equality includes length");
     Vec<String> binary_a = Vec<String>.new();
@@ -133,8 +133,8 @@ void test_owned_sequences() {
     Bytes a = Bytes.from_str("ab");
     Bytes b = Bytes.from_str("ab");
     Bytes c = Bytes.from_str("ac");
-    a.push((u8)0);
-    b.push((u8)0);
+    a.push(u8(0));
+    b.push(u8(0));
     assert_true(equal<Bytes>(&a, &b), "Bytes satisfies Eq with embedded NUL");
     assert_false(a != b, "Bytes inequality agrees with equality");
     assert_true(a < c && c > a, "Bytes order includes bytes after common prefix");

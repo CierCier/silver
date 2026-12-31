@@ -28,5 +28,5 @@ i32 main() {
 
     let global = () => &counter;
     &i64 count = global();
-    return (i32)(*count - 40);
+    return i32.low_bits(*count - 40);
 }

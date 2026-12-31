@@ -11,7 +11,7 @@ struct Capture {
 // Initialize in place (not via a returning constructor): w.data points
 // into scratch, so the value must never move after init.
 void Capture_init(Capture* c) {
-    c.w.data = (i64)&c.scratch[0];
+    c.w.data = i64(&c.scratch[0]);
     c.w.len = 0;
     c.w.cap = -512;
     c.w.fd = -1;
@@ -21,13 +21,13 @@ void Capture_init(Capture* c) {
 }
 
 void check_bytes(Capture* c, str expected, str msg) {
-    u8* got = (u8*)c.w.data;
-    i64 want_len = cstr_len((u8*)expected);
-    u8* want = (u8*)expected;
+    u8* got = Ptr<u8>(c.w.data);
+    i64 want_len = cstr_len(Ptr<u8>(expected));
+    u8* want = Ptr<u8>(expected);
     assert_eq_i64(want_len, c.w.len, msg);
     i64 i = 0;
     while (i < want_len && i < c.w.len) {
-        assert_eq_i32((i32)want[i], (i32)got[i], msg);
+        assert_eq_i32(i32(want[i]), i32(got[i]), msg);
         i = i + 1;
     }
     c.w.len = 0;

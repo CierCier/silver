@@ -1386,7 +1386,7 @@ mod reference_abi_tests {
     fn exported_constants_record_folded_values() {
         let artifact = artifact_of(
             "sizes",
-            "const i32 DERIVED = BASE + 1;\nconst i32 BASE = 3;\nconst u8 WRAPPED = (u8)(BASE * 100);\ni32 counter = BASE;\n",
+            "const i32 DERIVED = BASE + 1;\nconst i32 BASE = 3;\nconst i32 WRAPPED = 2147483647 + BASE;\ni32 counter = BASE;\n",
         );
         let value = |name: &str| {
             artifact
@@ -1396,7 +1396,7 @@ mod reference_abi_tests {
                 .and_then(|export| export.const_value.clone())
         };
         assert_eq!(value("DERIVED").as_deref(), Some("4"));
-        assert_eq!(value("WRAPPED").as_deref(), Some("44"));
+        assert_eq!(value("WRAPPED").as_deref(), Some("-2147483646"));
         assert_eq!(value("counter"), None);
     }
 }

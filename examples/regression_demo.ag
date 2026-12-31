@@ -138,7 +138,7 @@ f64 mse(Dataset* ds, LinearRegression* model) {
         f64 diff = y_hat - ds.y[i];
         sum = sum + diff * diff;
     }
-    return sum / (f64) ds.n_samples;
+    return sum / f64(ds.n_samples);
 }
 
 f64 accuracy(Dataset* ds, LogisticRegression* model) {
@@ -146,11 +146,11 @@ f64 accuracy(Dataset* ds, LogisticRegression* model) {
     for (i32 i = 0; i < ds.n_samples; i = i + 1) {
         f64* x_i = ds.row(i);
         i32 y_hat = model.predict(x_i);
-        if ((f64) y_hat == ds.y[i]) {
+        if (f64(y_hat) == ds.y[i]) {
             correct = correct + 1;
         }
     }
-    return (f64) correct / (f64) ds.n_samples;
+    return f64(correct) / f64(ds.n_samples);
 }
 
 

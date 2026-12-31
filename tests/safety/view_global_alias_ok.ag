@@ -18,5 +18,5 @@ Slice<i64> whole() {
 i32 main() {
     &mut Slice<i64> alias = &mut saved;
     out(alias, whole());
-    return (i32)(saved[0] + saved[1]) - 7;
+    return i32.low_bits(saved[0] + saved[1]) - 7;
 }

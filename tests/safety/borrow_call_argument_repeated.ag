@@ -15,5 +15,5 @@ i32 main() {
     v.push(2);
     &i64 r = &v[0];
     i64 n = g(r, peek(r), v.pop());
-    return (i32)n;
+    return i32.low_bits(n);
 }

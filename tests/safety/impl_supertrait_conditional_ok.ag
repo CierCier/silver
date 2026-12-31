@@ -16,5 +16,5 @@ impl Mark for S { i64 mark(&self) { return self.n; } }
 
 i32 main() {
     Box<S> b = { .value = { .n = 1 } };
-    return (i32)(b.parent() + b.child() - 3);
+    return i32.low_bits(b.parent() + b.child() - 3);
 }

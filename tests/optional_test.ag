@@ -67,7 +67,7 @@ i32 main() {
     
     Optional<i64> some64 = Optional<i64>.some(9223372036854775807);  // Max i64
     assert_true(some64.is_some(), "Optional<i64>.some() works with large value");
-    assert_eq_i64(some64.unwrap(), (i64)9223372036854775807, "large i64 value preserved");
+    assert_eq_i64(some64.unwrap(), i64(9223372036854775807), "large i64 value preserved");
     
     // Test: Optional<f64>
     STDOUT.write_str("\n=== Optional<f64> Tests ===\n\n");
@@ -94,11 +94,11 @@ i32 main() {
     Optional<void*> some_p = Optional<void*>.some(&x);
     assert_true(some_p.is_some(), "Optional<void*>.some() works");
     
-    i32* ptr = (i32*)(some_p.unwrap());
+    i32* ptr = Ptr<i32>(some_p.unwrap());
     assert_eq_i32(*ptr, 42, "pointer value accessible through optional");
     
     void* default_ptr = none_p.unwrap_or(&x);
-    assert_true(default_ptr == (void*)&x, "unwrap_or() returns default pointer");
+    assert_true(default_ptr == Ptr<void>(&x), "unwrap_or() returns default pointer");
     
     // Test: Result<i32, i32>
     STDOUT.write_str("\n=== Result<i32, i32> Tests ===\n\n");
@@ -212,7 +212,7 @@ i32 main() {
     // A `match` statement ends with its arms' block: the next statement
     // needs no `;` before it.
     {
-        Optional<i64> picked = Optional.Some((i64)5);
+        Optional<i64> picked = Optional.Some(5);
         i64 seen = 0;
         match picked {
             Some(value) : { seen = value; },

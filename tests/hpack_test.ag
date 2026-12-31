@@ -21,14 +21,14 @@ i32 main() {
     hpack_init(&d);
     n = hpack_decode(&d, &c31[0], 20, &hdr[0], 16);
     assert_eq_i64(4, n, "c31 field count");
-    assert_eq_str(":method", (str)hdr[0].name, "c31[0] name");
-    assert_eq_str("GET", (str)hdr[0].value, "c31[0] value");
-    assert_eq_str(":scheme", (str)hdr[1].name, "c31[1] name");
-    assert_eq_str("http", (str)hdr[1].value, "c31[1] value");
-    assert_eq_str(":path", (str)hdr[2].name, "c31[2] name");
-    assert_eq_str("/", (str)hdr[2].value, "c31[2] value");
-    assert_eq_str(":authority", (str)hdr[3].name, "c31[3] name");
-    assert_eq_str("www.example.com", (str)hdr[3].value, "c31[3] value");
+    assert_eq_str(":method", str(hdr[0].name), "c31[0] name");
+    assert_eq_str("GET", str(hdr[0].value), "c31[0] value");
+    assert_eq_str(":scheme", str(hdr[1].name), "c31[1] name");
+    assert_eq_str("http", str(hdr[1].value), "c31[1] value");
+    assert_eq_str(":path", str(hdr[2].name), "c31[2] name");
+    assert_eq_str("/", str(hdr[2].value), "c31[2] value");
+    assert_eq_str(":authority", str(hdr[3].name), "c31[3] name");
+    assert_eq_str("www.example.com", str(hdr[3].value), "c31[3] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.3.2 second request - dynamic table now holds :authority (idx 62)
@@ -38,16 +38,16 @@ i32 main() {
     };
     n = hpack_decode(&d, &c32v[0], 14, &hdr[0], 16);
     assert_eq_i64(5, n, "c32 field count");
-    assert_eq_str(":method", (str)hdr[0].name, "c32[0] name");
-    assert_eq_str("GET", (str)hdr[0].value, "c32[0] value");
-    assert_eq_str(":scheme", (str)hdr[1].name, "c32[1] name");
-    assert_eq_str("http", (str)hdr[1].value, "c32[1] value");
-    assert_eq_str(":path", (str)hdr[2].name, "c32[2] name");
-    assert_eq_str("/", (str)hdr[2].value, "c32[2] value");
-    assert_eq_str(":authority", (str)hdr[3].name, "c32[3] name");
-    assert_eq_str("www.example.com", (str)hdr[3].value, "c32[3] value");
-    assert_eq_str("cache-control", (str)hdr[4].name, "c32[4] name");
-    assert_eq_str("no-cache", (str)hdr[4].value, "c32[4] value");
+    assert_eq_str(":method", str(hdr[0].name), "c32[0] name");
+    assert_eq_str("GET", str(hdr[0].value), "c32[0] value");
+    assert_eq_str(":scheme", str(hdr[1].name), "c32[1] name");
+    assert_eq_str("http", str(hdr[1].value), "c32[1] value");
+    assert_eq_str(":path", str(hdr[2].name), "c32[2] name");
+    assert_eq_str("/", str(hdr[2].value), "c32[2] value");
+    assert_eq_str(":authority", str(hdr[3].name), "c32[3] name");
+    assert_eq_str("www.example.com", str(hdr[3].value), "c32[3] value");
+    assert_eq_str("cache-control", str(hdr[4].name), "c32[4] name");
+    assert_eq_str("no-cache", str(hdr[4].value), "c32[4] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.3.3 third request - cache-control pushes :authority to idx 63
@@ -58,16 +58,16 @@ i32 main() {
     };
     n = hpack_decode(&d, &c33[0], 29, &hdr[0], 16);
     assert_eq_i64(5, n, "c33 field count");
-    assert_eq_str(":method", (str)hdr[0].name, "c33[0] name");
-    assert_eq_str("GET", (str)hdr[0].value, "c33[0] value");
-    assert_eq_str(":scheme", (str)hdr[1].name, "c33[1] name");
-    assert_eq_str("https", (str)hdr[1].value, "c33[1] value");
-    assert_eq_str(":path", (str)hdr[2].name, "c33[2] name");
-    assert_eq_str("/index.html", (str)hdr[2].value, "c33[2] value");
-    assert_eq_str(":authority", (str)hdr[3].name, "c33[3] name");
-    assert_eq_str("www.example.com", (str)hdr[3].value, "c33[3] value");
-    assert_eq_str("custom-key", (str)hdr[4].name, "c33[4] name");
-    assert_eq_str("custom-value", (str)hdr[4].value, "c33[4] value");
+    assert_eq_str(":method", str(hdr[0].name), "c33[0] name");
+    assert_eq_str("GET", str(hdr[0].value), "c33[0] value");
+    assert_eq_str(":scheme", str(hdr[1].name), "c33[1] name");
+    assert_eq_str("https", str(hdr[1].value), "c33[1] value");
+    assert_eq_str(":path", str(hdr[2].name), "c33[2] name");
+    assert_eq_str("/index.html", str(hdr[2].value), "c33[2] value");
+    assert_eq_str(":authority", str(hdr[3].name), "c33[3] name");
+    assert_eq_str("www.example.com", str(hdr[3].value), "c33[3] value");
+    assert_eq_str("custom-key", str(hdr[4].name), "c33[4] name");
+    assert_eq_str("custom-value", str(hdr[4].value), "c33[4] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.4.1 first request (Huffman)
@@ -78,14 +78,14 @@ i32 main() {
     hpack_init(&d);
     n = hpack_decode(&d, &c41[0], 17, &hdr[0], 16);
     assert_eq_i64(4, n, "c41 field count");
-    assert_eq_str(":method", (str)hdr[0].name, "c41[0] name");
-    assert_eq_str("GET", (str)hdr[0].value, "c41[0] value");
-    assert_eq_str(":scheme", (str)hdr[1].name, "c41[1] name");
-    assert_eq_str("http", (str)hdr[1].value, "c41[1] value");
-    assert_eq_str(":path", (str)hdr[2].name, "c41[2] name");
-    assert_eq_str("/", (str)hdr[2].value, "c41[2] value");
-    assert_eq_str(":authority", (str)hdr[3].name, "c41[3] name");
-    assert_eq_str("www.example.com", (str)hdr[3].value, "c41[3] value");
+    assert_eq_str(":method", str(hdr[0].name), "c41[0] name");
+    assert_eq_str("GET", str(hdr[0].value), "c41[0] value");
+    assert_eq_str(":scheme", str(hdr[1].name), "c41[1] name");
+    assert_eq_str("http", str(hdr[1].value), "c41[1] value");
+    assert_eq_str(":path", str(hdr[2].name), "c41[2] name");
+    assert_eq_str("/", str(hdr[2].value), "c41[2] value");
+    assert_eq_str(":authority", str(hdr[3].name), "c41[3] name");
+    assert_eq_str("www.example.com", str(hdr[3].value), "c41[3] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.5.1 first response (no Huffman)
@@ -100,14 +100,14 @@ i32 main() {
     hpack_init(&d);
     n = hpack_decode(&d, &c51[0], 70, &hdr[0], 16);
     assert_eq_i64(4, n, "c51 field count");
-    assert_eq_str(":status", (str)hdr[0].name, "c51[0] name");
-    assert_eq_str("302", (str)hdr[0].value, "c51[0] value");
-    assert_eq_str("cache-control", (str)hdr[1].name, "c51[1] name");
-    assert_eq_str("private", (str)hdr[1].value, "c51[1] value");
-    assert_eq_str("date", (str)hdr[2].name, "c51[2] name");
-    assert_eq_str("Mon, 21 Oct 2013 20:13:21 GMT", (str)hdr[2].value, "c51[2] value");
-    assert_eq_str("location", (str)hdr[3].name, "c51[3] name");
-    assert_eq_str("https://www.example.com", (str)hdr[3].value, "c51[3] value");
+    assert_eq_str(":status", str(hdr[0].name), "c51[0] name");
+    assert_eq_str("302", str(hdr[0].value), "c51[0] value");
+    assert_eq_str("cache-control", str(hdr[1].name), "c51[1] name");
+    assert_eq_str("private", str(hdr[1].value), "c51[1] value");
+    assert_eq_str("date", str(hdr[2].name), "c51[2] name");
+    assert_eq_str("Mon, 21 Oct 2013 20:13:21 GMT", str(hdr[2].value), "c51[2] value");
+    assert_eq_str("location", str(hdr[3].name), "c51[3] name");
+    assert_eq_str("https://www.example.com", str(hdr[3].value), "c51[3] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.6.1 first response (Huffman)
@@ -121,14 +121,14 @@ i32 main() {
     hpack_init(&d);
     n = hpack_decode(&d, &c61[0], 54, &hdr[0], 16);
     assert_eq_i64(4, n, "c61 field count");
-    assert_eq_str(":status", (str)hdr[0].name, "c61[0] name");
-    assert_eq_str("302", (str)hdr[0].value, "c61[0] value");
-    assert_eq_str("cache-control", (str)hdr[1].name, "c61[1] name");
-    assert_eq_str("private", (str)hdr[1].value, "c61[1] value");
-    assert_eq_str("date", (str)hdr[2].name, "c61[2] name");
-    assert_eq_str("Mon, 21 Oct 2013 20:13:21 GMT", (str)hdr[2].value, "c61[2] value");
-    assert_eq_str("location", (str)hdr[3].name, "c61[3] name");
-    assert_eq_str("https://www.example.com", (str)hdr[3].value, "c61[3] value");
+    assert_eq_str(":status", str(hdr[0].name), "c61[0] name");
+    assert_eq_str("302", str(hdr[0].value), "c61[0] value");
+    assert_eq_str("cache-control", str(hdr[1].name), "c61[1] name");
+    assert_eq_str("private", str(hdr[1].value), "c61[1] value");
+    assert_eq_str("date", str(hdr[2].name), "c61[2] name");
+    assert_eq_str("Mon, 21 Oct 2013 20:13:21 GMT", str(hdr[2].value), "c61[2] value");
+    assert_eq_str("location", str(hdr[3].name), "c61[3] name");
+    assert_eq_str("https://www.example.com", str(hdr[3].value), "c61[3] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.6.2 second response - dynamic table references (idx 65/64/63)
@@ -137,14 +137,14 @@ i32 main() {
     };
     n = hpack_decode(&d, &c62[0], 8, &hdr[0], 16);
     assert_eq_i64(4, n, "c62 field count");
-    assert_eq_str(":status", (str)hdr[0].name, "c62[0] name");
-    assert_eq_str("307", (str)hdr[0].value, "c62[0] value");
-    assert_eq_str("cache-control", (str)hdr[1].name, "c62[1] name");
-    assert_eq_str("private", (str)hdr[1].value, "c62[1] value");
-    assert_eq_str("date", (str)hdr[2].name, "c62[2] name");
-    assert_eq_str("Mon, 21 Oct 2013 20:13:21 GMT", (str)hdr[2].value, "c62[2] value");
-    assert_eq_str("location", (str)hdr[3].name, "c62[3] name");
-    assert_eq_str("https://www.example.com", (str)hdr[3].value, "c62[3] value");
+    assert_eq_str(":status", str(hdr[0].name), "c62[0] name");
+    assert_eq_str("307", str(hdr[0].value), "c62[0] value");
+    assert_eq_str("cache-control", str(hdr[1].name), "c62[1] name");
+    assert_eq_str("private", str(hdr[1].value), "c62[1] value");
+    assert_eq_str("date", str(hdr[2].name), "c62[2] name");
+    assert_eq_str("Mon, 21 Oct 2013 20:13:21 GMT", str(hdr[2].value), "c62[2] value");
+    assert_eq_str("location", str(hdr[3].name), "c62[3] name");
+    assert_eq_str("https://www.example.com", str(hdr[3].value), "c62[3] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.6.3 third response - evictions + set-cookie
@@ -159,18 +159,18 @@ i32 main() {
     };
     n = hpack_decode(&d, &c63[0], 79, &hdr[0], 16);
     assert_eq_i64(6, n, "c63 field count");
-    assert_eq_str(":status", (str)hdr[0].name, "c63[0] name");
-    assert_eq_str("200", (str)hdr[0].value, "c63[0] value");
-    assert_eq_str("cache-control", (str)hdr[1].name, "c63[1] name");
-    assert_eq_str("private", (str)hdr[1].value, "c63[1] value");
-    assert_eq_str("date", (str)hdr[2].name, "c63[2] name");
-    assert_eq_str("Mon, 21 Oct 2013 20:13:22 GMT", (str)hdr[2].value, "c63[2] value");
-    assert_eq_str("location", (str)hdr[3].name, "c63[3] name");
-    assert_eq_str("https://www.example.com", (str)hdr[3].value, "c63[3] value");
-    assert_eq_str("content-encoding", (str)hdr[4].name, "c63[4] name");
-    assert_eq_str("gzip", (str)hdr[4].value, "c63[4] value");
-    assert_eq_str("set-cookie", (str)hdr[5].name, "c63[5] name");
-    assert_eq_str("foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1", (str)hdr[5].value, "c63[5] value");
+    assert_eq_str(":status", str(hdr[0].name), "c63[0] name");
+    assert_eq_str("200", str(hdr[0].value), "c63[0] value");
+    assert_eq_str("cache-control", str(hdr[1].name), "c63[1] name");
+    assert_eq_str("private", str(hdr[1].value), "c63[1] value");
+    assert_eq_str("date", str(hdr[2].name), "c63[2] name");
+    assert_eq_str("Mon, 21 Oct 2013 20:13:22 GMT", str(hdr[2].value), "c63[2] value");
+    assert_eq_str("location", str(hdr[3].name), "c63[3] name");
+    assert_eq_str("https://www.example.com", str(hdr[3].value), "c63[3] value");
+    assert_eq_str("content-encoding", str(hdr[4].name), "c63[4] name");
+    assert_eq_str("gzip", str(hdr[4].value), "c63[4] value");
+    assert_eq_str("set-cookie", str(hdr[5].name), "c63[5] name");
+    assert_eq_str("foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1", str(hdr[5].value), "c63[5] value");
     hpack_free_fields(&hdr[0], n);
 
     // C.1 integer examples
@@ -186,37 +186,37 @@ i32 main() {
 
     // Round-trip: encode the C.3.1 header list, then decode it back.
     HpackField req[4];
-    req[0].name = (u8*)":method";   req[0].name_len = 7;   req[0].value = (u8*)"GET";       req[0].value_len = 3;
-    req[1].name = (u8*)":scheme";   req[1].name_len = 7;   req[1].value = (u8*)"http";      req[1].value_len = 4;
-    req[2].name = (u8*)":path";     req[2].name_len = 5;   req[2].value = (u8*)"/";         req[2].value_len = 1;
-    req[3].name = (u8*)":authority";req[3].name_len = 10;  req[3].value = (u8*)"www.example.com"; req[3].value_len = 15;
+    req[0].name = Ptr<u8>(":method");   req[0].name_len = 7;   req[0].value = Ptr<u8>("GET");       req[0].value_len = 3;
+    req[1].name = Ptr<u8>(":scheme");   req[1].name_len = 7;   req[1].value = Ptr<u8>("http");      req[1].value_len = 4;
+    req[2].name = Ptr<u8>(":path");     req[2].name_len = 5;   req[2].value = Ptr<u8>("/");         req[2].value_len = 1;
+    req[3].name = Ptr<u8>(":authority");req[3].name_len = 10;  req[3].value = Ptr<u8>("www.example.com"); req[3].value_len = 15;
     u8 enc[256];
     i64 enc_len = hpack_encode(&req[0], 4, &enc[0], 256);
     assert_true(enc_len > 0, "hpack_encode wrote bytes");
     hpack_init(&d);
     n = hpack_decode(&d, &enc[0], enc_len, &hdr[0], 16);
     assert_eq_i64(4, n, "round-trip field count");
-    assert_eq_str(":method", (str)hdr[0].name, "round-trip :method");
-    assert_eq_str("GET", (str)hdr[0].value, "round-trip GET");
-    assert_eq_str(":authority", (str)hdr[3].name, "round-trip :authority");
-    assert_eq_str("www.example.com", (str)hdr[3].value, "round-trip authority value");
+    assert_eq_str(":method", str(hdr[0].name), "round-trip :method");
+    assert_eq_str("GET", str(hdr[0].value), "round-trip GET");
+    assert_eq_str(":authority", str(hdr[3].name), "round-trip :authority");
+    assert_eq_str("www.example.com", str(hdr[3].value), "round-trip authority value");
     hpack_free_fields(&hdr[0], n);
 
     // Huffman encoder: "www.example.com" must match the C.4.1 bytes, and
     // round-trip back through the decoder.
     u8 huff[64];
-    i64 huff_len = hpack_huff_encode((u8*)"www.example.com", 15, &huff[0], 64);
+    i64 huff_len = hpack_huff_encode(Ptr<u8>("www.example.com"), 15, &huff[0], 64);
     assert_eq_i64(12, huff_len, "huffman encoded length");
     u8 expect[12] = { 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff };
     i64 k = 0;
     while (k < 12) {
-        assert_eq_i64((i64)expect[k], (i64)huff[k], "huffman byte matches");
+        assert_eq_i64(i64(expect[k]), i64(huff[k]), "huffman byte matches");
         k += 1;
     }
     u8 dec[64];
     i64 dlen = hpack_huff_decode(&huff[0], 12, &dec[0], 64);
     assert_eq_i64(15, dlen, "huffman round-trip length");
-    assert_true(memcmp((const void*)&dec[0], (const void*)"www.example.com", 15) == 0, "huffman round-trip");
+    assert_true(memcmp(Ptr<const void>(&dec[0]), Ptr<const void>("www.example.com"), 15) == 0, "huffman round-trip");
 
     return done();
 }

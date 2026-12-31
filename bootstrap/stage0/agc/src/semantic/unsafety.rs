@@ -159,7 +159,7 @@ fn cast_message(operand: &ast::Expression, target: &ast::Type) -> Option<String>
         Type::Primitive(
             ast::PrimitiveType::Str | ast::PrimitiveType::Void | ast::PrimitiveType::Bool,
         ) => None,
-        // `(T*)0` is a null pointer; dereferencing it is the unsafe part.
+        // `null` is safe to make; dereferencing it is the unsafe part.
         Type::Primitive(_) => {
             (!matches!(operand.kind.as_ref(), ExpressionKind::Literal(ast::Literal::Integer(0))))
                 .then(|| msg::unsafe_int_to_pointer(&to))

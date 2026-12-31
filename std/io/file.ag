@@ -96,12 +96,12 @@ impl BufWriter {
                 self.cap = -1;   // sentinel: "initialized, no buffer"
                 return;
             }
-            i64 buf = (i64)malloc(4096);
+            i64 buf = i64(malloc(4096));
             if (__atomic_cmpxchg_i64(&self.data, 0, buf, ATOMIC_SEQ_CST, ATOMIC_SEQ_CST)) {
                 self.len = 0;
                 __atomic_store_i64(&self.cap, 4096, ATOMIC_RELEASE);
             } else {
-                free((void*)buf);
+                free(Ptr<void>(buf));
                 while (__atomic_load_i64(&self.cap, ATOMIC_ACQUIRE) == 0) {
                     cpu_relax();
                 }
@@ -117,14 +117,14 @@ impl BufWriter {
         if (new_cap < self.len + n) {
             new_cap = self.len + n;
         }
-        u8* heap = (u8*)malloc(new_cap);
+        u8* heap = Ptr<u8>(malloc(new_cap));
         if (self.len > 0) {
-            silver_rt_memcpy(heap, (u8*)self.data, self.len);
+            silver_rt_memcpy(heap, Ptr<u8>(self.data), self.len);
         }
         if (self.cap > 0) {
-            free((u8*)self.data);
+            free(Ptr<u8>(self.data));
         }
-        self.data = (i64)heap;
+        self.data = i64(heap);
         self.cap = new_cap;
     }
 
@@ -156,7 +156,7 @@ impl BufWriter {
                 active_cap = 0 - active_cap;
             }
             if (self.len + n > active_cap) { self.grow(active_cap, n); }
-            silver_rt_memcpy((u8*)(self.data + self.len), src, n);
+            silver_rt_memcpy(Ptr<u8>(self.data + self.len), src, n);
             self.len = self.len + n;
             return;
         }
@@ -180,7 +180,7 @@ impl BufWriter {
         if (self.len + n > self.cap) { self.grow(self.cap, n); }
 
         // Copy bytes into buffer.
-        u8* buf = (u8*)self.data;
+        u8* buf = Ptr<u8>(self.data);
         silver_rt_memcpy(&buf[self.len], src, n);
         self.len = self.len + n;
 
@@ -189,7 +189,7 @@ impl BufWriter {
             i64 j = self.len - n;
             i64 flushed = 0;
             while (j < self.len) {
-                if (buf[j] == (u8)10) {
+                if (buf[j] == 10) {
                     // Flush up to and including this \n.
                     self.flush();
                     flushed = 1;
@@ -205,13 +205,13 @@ impl BufWriter {
         if (s == null) {
             return;
         }
-        self.write((u8*)s, cstr_len((u8*)s));
+        self.write(Ptr<u8>(s), cstr_len(Ptr<u8>(s)));
     }
 
     /// Format and buffer an i64 value.
     void write_i64(*self, i64 v) {
         __Buf32 tmp;
-        u8* p = (u8*)&tmp;
+        u8* p = Ptr<u8>(&tmp);
         i64 n = itoa(v, p);
         self.write(p, n);
     }
@@ -219,7 +219,7 @@ impl BufWriter {
     /// Format and buffer a u64 value.
     void write_u64(*self, u64 v) {
         __Buf32 tmp;
-        u8* p = (u8*)&tmp;
+        u8* p = Ptr<u8>(&tmp);
         i64 n = utoa(v, p);
         self.write(p, n);
     }
@@ -227,7 +227,7 @@ impl BufWriter {
     /// Format and buffer a u128 value.
     void write_u128(*self, u128 v) {
         __Buf40 tmp;
-        u8* p = (u8*)&tmp;
+        u8* p = Ptr<u8>(&tmp);
         i64 n = utoa128(v, p);
         self.write(p, n);
     }
@@ -235,7 +235,7 @@ impl BufWriter {
     /// Format and buffer an i128 value.
     void write_i128(*self, i128 v) {
         __Buf40 tmp;
-        u8* p = (u8*)&tmp;
+        u8* p = Ptr<u8>(&tmp);
         i64 n = itoa128(v, p);
         self.write(p, n);
     }
@@ -243,7 +243,7 @@ impl BufWriter {
     /// Format and buffer an f64 value.
     void write_f64(*self, f64 v) {
         FmtPrintBuf tmp;
-        u8* p = (u8*)&tmp;
+        u8* p = Ptr<u8>(&tmp);
         i64 n = ftoa(v, p);
         self.write(p, n);
     }
@@ -267,25 +267,25 @@ impl BufWriter {
 
     /// Format and buffer a pointer value as 0x... hex.
     void write_ptr(*self, void* p) {
-        u64 val = (u64)p;
-        if (val == (u64)0) {
+        u64 val = u64(p);
+        if (val == 0) {
             self.write_str("0x0");
             return;
         }
         u8 buf[20];
-        buf[0] = (u8)'0';
-        buf[1] = (u8)'x';
+        buf[0] = u8('0');
+        buf[1] = u8('x');
         u8 hex_digits[16];
         i64 n = 0;
-        while (val > (u64)0) {
-            u64 d = val & (u64)0xF;
-            if (d < (u64)10) {
-                hex_digits[n] = (u8)((u8)'0' + (u8)d);
+        while (val > 0) {
+            u64 d = val & 0xF;
+            if (d < 10) {
+                hex_digits[n] = u8('0') + u8.low_bits(d);
             } else {
-                hex_digits[n] = (u8)((u8)'a' + (u8)(d - (u64)10));
+                hex_digits[n] = u8('a') + u8.low_bits(d - 10);
             }
             n = n + 1;
-            val = val >> (u64)4;
+            val = val >> 4;
         }
         i64 i = 0;
         while (i < n) {
@@ -300,9 +300,9 @@ impl BufWriter {
     /// off to a String or return it as str. No-op when already heap-owned.
     void __promote_in_memory(*self) {
         if (self.mode == IOMODE_MEMORY && self.cap < 0) {
-            u8* heap = (u8*)malloc(self.len);
-            silver_rt_memcpy(heap, (u8*)self.data, self.len);
-            self.data = (i64)heap;
+            u8* heap = Ptr<u8>(malloc(self.len));
+            silver_rt_memcpy(heap, Ptr<u8>(self.data), self.len);
+            self.data = i64(heap);
             self.cap = self.len;
         }
     }
@@ -312,10 +312,10 @@ impl BufWriter {
         self.ensure_init();
         if (self.len > 0) {
             if (self.fd >= 0) {
-                i64 written = __fmt_write_fd(self.fd, (u8*)self.data, self.len);
+                i64 written = __fmt_write_fd(self.fd, Ptr<u8>(self.data), self.len);
                 if (written > 0) {
                     if (written < self.len) {
-                        u8* buf = (u8*)self.data;
+                        u8* buf = Ptr<u8>(self.data);
                         i64 i = 0;
                         i64 remaining = self.len - written;
                         while (i < remaining) {
@@ -346,7 +346,7 @@ impl Drop for BufWriter {
 /// which are never auto-dropped).
 void free_buffer(BufWriter* self) {
     if (self.cap > 0) {
-        free((void*)self.data);
+        free(Ptr<void>(self.data));
         self.data = 0;
         self.cap = 0;
     }
@@ -414,19 +414,19 @@ impl File {
         if (mode == null) {
             return O_RDONLY;
         }
-        u8* m = (u8*)mode;
+        u8* m = Ptr<u8>(mode);
         u8 first = m[0];
         bool plus = cstr_contains(m, 43);   // '+'
         bool has_x = cstr_contains(m, 120); // 'x'
-        if (first == (u8)114) {             // 'r'
+        if (first == 114) {             // 'r'
             if (plus) {
                 return O_RDWR;
             }
             return O_RDONLY;
         }
-        if (first == (u8)119 || first == (u8)97) { // 'w' or 'a'
+        if (first == 119 || first == 97) { // 'w' or 'a'
             i64 flags = (plus ? O_RDWR : O_WRONLY) | O_CREAT;
-            flags = flags | (first == (u8)119 ? O_TRUNC : O_APPEND);
+            flags = flags | (first == 119 ? O_TRUNC : O_APPEND);
             if (has_x) {
                 flags = flags | O_EXCL;
             }
@@ -443,7 +443,7 @@ impl File {
         if (r.is_err()) {
             return File.closed();
         }
-        return File.from_fd((i32)r.value());
+        return File.from_fd(i32.low_bits(r.value()));
     }
 
     /// Opens `path` like `open`, but returns the OS error on failure.
@@ -452,7 +452,7 @@ impl File {
         if (r.is_err()) {
             return Result<File, Error>.Err(r.unwrap_err());
         }
-        return Result<File, Error>.Ok(File.from_fd((i32)r.unwrap()));
+        return Result<File, Error>.Ok(File.from_fd(i32.low_bits(r.unwrap())));
     }
 
     /// Opens `path` for reading; returns a closed `File` on failure.
@@ -513,7 +513,7 @@ impl File {
             self.owns_fd = false;
             return 0;
         }
-        return (i32)r.errno();
+        return i32.low_bits(r.errno());
     }
 
     /// Flushes user-space write buffer to fd.
@@ -538,7 +538,7 @@ impl File {
     private i64 write_all(*self, u8* p, i64 len) {
         i64 written = 0;
         while (written < len) {
-            Result<i64, Error> r = try_write(self.fd, (u8*)((i64)p + written), len - written);
+            Result<i64, Error> r = try_write(self.fd, Ptr<u8>(i64(p) + written), len - written);
             if (r.is_err() || r.value() == 0) {
                 self.had_error = true;
                 break;
@@ -558,7 +558,7 @@ impl File {
         if (self.read_pos < self.read_len) {
             u8 ch = self.read_buf[self.read_pos];
             self.read_pos = self.read_pos + 1;
-            return (i32)ch;
+            return i32(ch);
         }
         if (self.read_buf == null) {
             self.read_buf = alloc<u8>(4096);
@@ -577,7 +577,7 @@ impl File {
         }
         self.read_len = n;
         self.read_pos = 1;
-        return (i32)self.read_buf[0];
+        return i32(self.read_buf[0]);
     }
 
     /// Buffers one byte for writing; flushes when the 4 KiB buffer is full.
@@ -595,7 +595,7 @@ impl File {
                 return EOF;
             }
         }
-        self.write_buf[self.write_len] = (u8)ch;
+        self.write_buf[self.write_len] = u8.low_bits(ch);
         self.write_len = self.write_len + 1;
         return ch;
     }
@@ -611,7 +611,7 @@ impl File {
             self.had_error = true;
             return EOF;
         }
-        u8* p = (u8*)text;
+        u8* p = Ptr<u8>(text);
         i64 len = cstr_len(p);
         if (self.write_buf == null) {
             self.write_buf = alloc<u8>(4096);
@@ -629,7 +629,7 @@ impl File {
                 return EOF;
             }
         }
-        memcpy((void*)&self.write_buf[self.write_len], (const void*)p, len);
+        memcpy(Ptr<void>(&self.write_buf[self.write_len]), Ptr<const void>(p), len);
         self.write_len = self.write_len + len;
         return 0;
     }
@@ -664,12 +664,12 @@ impl File {
             if (to_copy > total) {
                 to_copy = total;
             }
-            memcpy(buffer, (const void*)&self.read_buf[self.read_pos], to_copy);
+            memcpy(buffer, Ptr<const void>(&self.read_buf[self.read_pos]), to_copy);
             self.read_pos = self.read_pos + to_copy;
             done = to_copy;
         }
         while (done < total) {
-            Result<i64, Error> r = try_read(self.fd, (u8*)((i64)buffer + done), total - done);
+            Result<i64, Error> r = try_read(self.fd, Ptr<u8>(i64(buffer) + done), total - done);
             if (r.is_err()) {
                 self.had_error = true;
                 break;
@@ -693,7 +693,7 @@ impl File {
         if (elem_size <= 0 || elem_count <= 0) {
             return 0;
         }
-        return self.write_all((u8*)buffer, elem_size * elem_count) / elem_size;
+        return self.write_all(Ptr<u8>(buffer), elem_size * elem_count) / elem_size;
     }
 
     /// Seeks to absolute byte `offset`; see `seek_from`.
@@ -721,7 +721,7 @@ impl File {
         if (!self.sync_writes()) { return false; }
         self.read_pos = 0;
         self.read_len = 0;
-        Result<i64, Error> r = try_lseek(self.fd, offset, (i64)((i32)origin));
+        Result<i64, Error> r = try_lseek(self.fd, offset, i64(i32(origin)));
         if (r.is_err()) {
             self.had_error = true;
             return false;
@@ -810,7 +810,7 @@ impl Drop for File {
 /// True when `needle` (a byte value) occurs in the null-terminated string `p`.
 bool cstr_contains(u8* p, u8 needle) {
     i64 i = 0;
-    while (p[i] != (u8)0) {
+    while (p[i] != 0) {
         if (p[i] == needle) {
             return true;
         }
@@ -844,15 +844,15 @@ i32 println(str text) {
     if (text == null) {
         return EOF;
     }
-    u8* p = (u8*)text;
+    u8* p = Ptr<u8>(text);
     i64 len = cstr_len(p);
     if (write_stdout(p, len) < 0) {
         return EOF;
     }
-    if (write_stdout((u8*)"\n", 1) < 0) {
+    if (write_stdout(Ptr<u8>("\n"), 1) < 0) {
         return EOF;
     }
-    return (i32)(len + 1);
+    return i32.low_bits(len + 1);
 }
 
 /// Writes `text` and a newline straight to fd 2. Returns the bytes written,
@@ -861,15 +861,15 @@ i32 eprintln(str text) {
     if (text == null) {
         return EOF;
     }
-    u8* p = (u8*)text;
+    u8* p = Ptr<u8>(text);
     i64 len = cstr_len(p);
     if (write_stderr(p, len) < 0) {
         return EOF;
     }
-    if (write_stderr((u8*)"\n", 1) < 0) {
+    if (write_stderr(Ptr<u8>("\n"), 1) < 0) {
         return EOF;
     }
-    return (i32)(len + 1);
+    return i32.low_bits(len + 1);
 }
 
 /// Returns true when `path` can be opened for reading. An existing file the
@@ -885,13 +885,13 @@ bool file_exists(str path) {
 
 /// Deletes the file at `path` (unlink). Returns false on any error.
 bool file_delete(str path) {
-    return sys_unlink((i64)path) == 0;
+    return sys_unlink(i64(Ptr<u8>(path))) == 0;
 }
 
 /// Renames `from` to `to`, replacing an existing `to`. Returns false on any
 /// error, including a cross-filesystem move.
 bool file_rename(str from, str to) {
-    return sys_rename((i64)from, (i64)to) == 0;
+    return sys_rename(i64(Ptr<u8>(from)), i64(Ptr<u8>(to))) == 0;
 }
 
 /// File metadata for change detection (did a document change on disk?) and
@@ -926,7 +926,7 @@ i64 read_le_i64(u8* buf, i64 off) {
     i64 v = 0;
     i64 i = 7;
     while (i >= 0) {
-        v = (v << 8) | (i64)buf[off + i];
+        v = (v << 8) | i64(buf[off + i]);
         i = i - 1;
     }
     return v;
@@ -936,7 +936,7 @@ private void file_stat_from_buf(u8* buf, FileStat* st) {
     st.size = read_le_i64(buf, 48);
     st.mtime_sec = read_le_i64(buf, 88);
     st.mtime_nsec = read_le_i64(buf, 96);
-    st.mode = (i32)read_le_i64(buf, 24);
+    st.mode = i32.low_bits(read_le_i64(buf, 24));
 }
 
 /// stat(2) for a path; Err carries the errno when it fails. The platform
@@ -945,10 +945,10 @@ Result<FileStat, Error> stat_path(str path) {
     u8 buf[144];
     i64 i = 0;
     while (i < 144) {
-        buf[i] = (u8)0;
+        buf[i] = 0;
         i += 1;
     }
-    i64 rc = sys_stat((i64)path, (i64)buf);
+    i64 rc = sys_stat(i64(Ptr<u8>(path)), i64(&buf[0]));
     if (rc != 0) {
         Error e = Error.new(-rc, "stat failed");
         return Result<FileStat, Error>.Err(move e);
@@ -967,7 +967,7 @@ Result<FileStat, Error> lstat_path(str path) {
             buf[i] = 0;
             i += 1;
         }
-        i64 rc = sys_lstat((i64)path, (i64)&buf[0]);
+        i64 rc = sys_lstat(i64(Ptr<u8>(path)), i64(&buf[0]));
         if (rc != 0) {
             Error e = Error.new(-rc, "lstat failed");
             return Result<FileStat, Error>.Err(move e);

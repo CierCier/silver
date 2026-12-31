@@ -39,7 +39,7 @@ enum RAW_MEMORY {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_mmap` seam in std/sys/os_linux.ag.
 i64 raw_sys_mmap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MEMORY.MMAP, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MEMORY.MMAP), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `mprotect` syscall (number 10). Arguments pass through
@@ -48,7 +48,7 @@ i64 raw_sys_mmap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_mprotect` seam in std/sys/os_linux.ag.
 i64 raw_sys_mprotect(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MPROTECT, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MPROTECT), a1, a2, a3);
 }
 
 /// Raw `munmap` syscall (number 11). Arguments pass through
@@ -57,7 +57,7 @@ i64 raw_sys_mprotect(i64 a1, i64 a2, i64 a3) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_munmap` seam in std/sys/os_linux.ag.
 i64 raw_sys_munmap(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.MUNMAP, a1, a2);
+    return syscall2(i64(RAW_MEMORY.MUNMAP), a1, a2);
 }
 
 /// Raw `brk` syscall (number 12). Arguments pass through
@@ -65,7 +65,7 @@ i64 raw_sys_munmap(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_brk(i64 a1) {
-    return syscall1((i64)RAW_MEMORY.BRK, a1);
+    return syscall1(i64(RAW_MEMORY.BRK), a1);
 }
 
 /// Raw `mremap` syscall (number 25). Arguments pass through
@@ -73,7 +73,7 @@ i64 sys_brk(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mremap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MEMORY.MREMAP, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MEMORY.MREMAP), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mincore` syscall (number 27). Arguments pass through
@@ -81,7 +81,7 @@ i64 sys_mremap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mincore(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MINCORE, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MINCORE), a1, a2, a3);
 }
 
 /// Raw `madvise` syscall (number 28). Arguments pass through
@@ -89,7 +89,7 @@ i64 sys_mincore(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_madvise(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MADVISE, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MADVISE), a1, a2, a3);
 }
 
 /// Raw `mlock` syscall (number 149). Arguments pass through
@@ -97,7 +97,7 @@ i64 sys_madvise(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mlock(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.MLOCK, a1, a2);
+    return syscall2(i64(RAW_MEMORY.MLOCK), a1, a2);
 }
 
 /// Raw `munlock` syscall (number 150). Arguments pass through
@@ -105,7 +105,7 @@ i64 sys_mlock(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_munlock(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.MUNLOCK, a1, a2);
+    return syscall2(i64(RAW_MEMORY.MUNLOCK), a1, a2);
 }
 
 /// Raw `mlockall` syscall (number 151). Arguments pass through
@@ -113,7 +113,7 @@ i64 sys_munlock(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mlockall(i64 a1) {
-    return syscall1((i64)RAW_MEMORY.MLOCKALL, a1);
+    return syscall1(i64(RAW_MEMORY.MLOCKALL), a1);
 }
 
 /// Raw `munlockall` syscall (number 152). Arguments pass through
@@ -121,7 +121,7 @@ i64 sys_mlockall(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_munlockall() {
-    return syscall0((i64)RAW_MEMORY.MUNLOCKALL);
+    return syscall0(i64(RAW_MEMORY.MUNLOCKALL));
 }
 
 /// Raw `remap_file_pages` syscall (number 216). Arguments pass through
@@ -129,7 +129,7 @@ i64 sys_munlockall() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_remap_file_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MEMORY.REMAP_FILE_PAGES, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MEMORY.REMAP_FILE_PAGES), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mbind` syscall (number 237). Arguments pass through
@@ -137,7 +137,7 @@ i64 sys_remap_file_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mbind(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MEMORY.MBIND, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MEMORY.MBIND), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `set_mempolicy` syscall (number 238). Arguments pass through
@@ -145,7 +145,7 @@ i64 sys_mbind(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_set_mempolicy(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.SET_MEMPOLICY, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.SET_MEMPOLICY), a1, a2, a3);
 }
 
 /// Raw `migrate_pages` syscall (number 256). Arguments pass through
@@ -153,7 +153,7 @@ i64 sys_set_mempolicy(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_migrate_pages(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MEMORY.MIGRATE_PAGES, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MEMORY.MIGRATE_PAGES), a1, a2, a3, a4);
 }
 
 /// Raw `move_pages` syscall (number 279). Arguments pass through
@@ -161,7 +161,7 @@ i64 sys_migrate_pages(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_move_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MEMORY.MOVE_PAGES, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MEMORY.MOVE_PAGES), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `mlock2` syscall (number 325). Arguments pass through
@@ -169,7 +169,7 @@ i64 sys_move_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mlock2(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MLOCK2, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MLOCK2), a1, a2, a3);
 }
 
 /// Raw `process_madvise` syscall (number 440). Arguments pass through
@@ -177,7 +177,7 @@ i64 sys_mlock2(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_madvise(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MEMORY.PROCESS_MADVISE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MEMORY.PROCESS_MADVISE), a1, a2, a3, a4);
 }
 
 /// Raw `process_mrelease` syscall (number 448). Arguments pass through
@@ -185,7 +185,7 @@ i64 sys_process_madvise(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_mrelease(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.PROCESS_MRELEASE, a1, a2);
+    return syscall2(i64(RAW_MEMORY.PROCESS_MRELEASE), a1, a2);
 }
 }
 
@@ -219,7 +219,7 @@ enum RAW_MEMORY {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_brk(i64 a1) {
-    return syscall1((i64)RAW_MEMORY.BRK, a1);
+    return syscall1(i64(RAW_MEMORY.BRK), a1);
 }
 
 /// Raw `munmap` syscall (number 215). Arguments pass through
@@ -228,7 +228,7 @@ i64 sys_brk(i64 a1) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_munmap` seam in std/sys/os_linux.ag.
 i64 raw_sys_munmap(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.MUNMAP, a1, a2);
+    return syscall2(i64(RAW_MEMORY.MUNMAP), a1, a2);
 }
 
 /// Raw `mremap` syscall (number 216). Arguments pass through
@@ -236,7 +236,7 @@ i64 raw_sys_munmap(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mremap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MEMORY.MREMAP, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MEMORY.MREMAP), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mmap` syscall (number 222). Arguments pass through
@@ -245,7 +245,7 @@ i64 sys_mremap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_mmap` seam in std/sys/os_linux.ag.
 i64 raw_sys_mmap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MEMORY.MMAP, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MEMORY.MMAP), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `mprotect` syscall (number 226). Arguments pass through
@@ -254,7 +254,7 @@ i64 raw_sys_mmap(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_mprotect` seam in std/sys/os_linux.ag.
 i64 raw_sys_mprotect(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MPROTECT, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MPROTECT), a1, a2, a3);
 }
 
 /// Raw `mlock` syscall (number 228). Arguments pass through
@@ -262,7 +262,7 @@ i64 raw_sys_mprotect(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mlock(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.MLOCK, a1, a2);
+    return syscall2(i64(RAW_MEMORY.MLOCK), a1, a2);
 }
 
 /// Raw `munlock` syscall (number 229). Arguments pass through
@@ -270,7 +270,7 @@ i64 sys_mlock(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_munlock(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.MUNLOCK, a1, a2);
+    return syscall2(i64(RAW_MEMORY.MUNLOCK), a1, a2);
 }
 
 /// Raw `mlockall` syscall (number 230). Arguments pass through
@@ -278,7 +278,7 @@ i64 sys_munlock(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mlockall(i64 a1) {
-    return syscall1((i64)RAW_MEMORY.MLOCKALL, a1);
+    return syscall1(i64(RAW_MEMORY.MLOCKALL), a1);
 }
 
 /// Raw `munlockall` syscall (number 231). Arguments pass through
@@ -286,7 +286,7 @@ i64 sys_mlockall(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_munlockall() {
-    return syscall0((i64)RAW_MEMORY.MUNLOCKALL);
+    return syscall0(i64(RAW_MEMORY.MUNLOCKALL));
 }
 
 /// Raw `mincore` syscall (number 232). Arguments pass through
@@ -294,7 +294,7 @@ i64 sys_munlockall() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mincore(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MINCORE, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MINCORE), a1, a2, a3);
 }
 
 /// Raw `madvise` syscall (number 233). Arguments pass through
@@ -302,7 +302,7 @@ i64 sys_mincore(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_madvise(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MADVISE, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MADVISE), a1, a2, a3);
 }
 
 /// Raw `remap_file_pages` syscall (number 234). Arguments pass through
@@ -310,7 +310,7 @@ i64 sys_madvise(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_remap_file_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_MEMORY.REMAP_FILE_PAGES, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_MEMORY.REMAP_FILE_PAGES), a1, a2, a3, a4, a5);
 }
 
 /// Raw `mbind` syscall (number 235). Arguments pass through
@@ -318,7 +318,7 @@ i64 sys_remap_file_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mbind(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MEMORY.MBIND, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MEMORY.MBIND), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `set_mempolicy` syscall (number 237). Arguments pass through
@@ -326,7 +326,7 @@ i64 sys_mbind(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_set_mempolicy(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.SET_MEMPOLICY, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.SET_MEMPOLICY), a1, a2, a3);
 }
 
 /// Raw `migrate_pages` syscall (number 238). Arguments pass through
@@ -334,7 +334,7 @@ i64 sys_set_mempolicy(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_migrate_pages(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MEMORY.MIGRATE_PAGES, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MEMORY.MIGRATE_PAGES), a1, a2, a3, a4);
 }
 
 /// Raw `move_pages` syscall (number 239). Arguments pass through
@@ -342,7 +342,7 @@ i64 sys_migrate_pages(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_move_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_MEMORY.MOVE_PAGES, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_MEMORY.MOVE_PAGES), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `mlock2` syscall (number 284). Arguments pass through
@@ -350,7 +350,7 @@ i64 sys_move_pages(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_mlock2(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_MEMORY.MLOCK2, a1, a2, a3);
+    return syscall3(i64(RAW_MEMORY.MLOCK2), a1, a2, a3);
 }
 
 /// Raw `process_madvise` syscall (number 440). Arguments pass through
@@ -358,7 +358,7 @@ i64 sys_mlock2(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_madvise(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_MEMORY.PROCESS_MADVISE, a1, a2, a3, a4);
+    return syscall4(i64(RAW_MEMORY.PROCESS_MADVISE), a1, a2, a3, a4);
 }
 
 /// Raw `process_mrelease` syscall (number 448). Arguments pass through
@@ -366,6 +366,6 @@ i64 sys_process_madvise(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_process_mrelease(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_MEMORY.PROCESS_MRELEASE, a1, a2);
+    return syscall2(i64(RAW_MEMORY.PROCESS_MRELEASE), a1, a2);
 }
 }

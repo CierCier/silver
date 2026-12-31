@@ -116,14 +116,14 @@ if (@cfg(os.wasi)) {
             __silver_argv = null;
             return;
         }
-        i64 ptr_bytes = ((i64)argc + 1) * 4;
-        u8* block = mem_sys_alloc(ptr_bytes + (i64)buf_size + 1);
+        i64 ptr_bytes = (i64(argc) + 1) * 4;
+        u8* block = mem_sys_alloc(ptr_bytes + i64(buf_size) + 1);
         if (block == null) {
             __silver_argc = 0;
             __silver_argv = null;
             return;
         }
-        i8** argv = (i8**)block;
+        i8** argv = Ptr<i8*>(block);
         u8* argbuf = block + ptr_bytes;
         if (wasi_args_get(argv, argbuf) != 0) {
             __silver_argc = 0;
@@ -131,7 +131,7 @@ if (@cfg(os.wasi)) {
             return;
         }
         argv[argc] = null;
-        __silver_argc = (i32)argc;
+        __silver_argc = i32.same_bits(argc);
         __silver_argv = argv;
     }
 
@@ -145,13 +145,13 @@ if (@cfg(os.wasi)) {
             __silver_envp = null;
             return;
         }
-        i64 ptr_bytes = ((i64)count + 1) * 4;
-        u8* block = mem_sys_alloc(ptr_bytes + (i64)buf_size + 1);
+        i64 ptr_bytes = (i64(count) + 1) * 4;
+        u8* block = mem_sys_alloc(ptr_bytes + i64(buf_size) + 1);
         if (block == null) {
             __silver_envp = null;
             return;
         }
-        i8** envp = (i8**)block;
+        i8** envp = Ptr<i8*>(block);
         u8* envbuf = block + ptr_bytes;
         if (wasi_environ_get(envp, envbuf) != 0) {
             __silver_envp = null;
@@ -185,14 +185,14 @@ if (@cfg(os.wasi)) {
         str prefix = "SILVER_ASAN_DRIVER=1";
         i64 i = 0;
         while (envp[i] != null) {
-            u8* entry = (u8*)envp[i];
+            u8* entry = Ptr<u8>(envp[i]);
             i64 j = 0;
             bool matched = true;
-            while (prefix[j] != (u8)0) {
-                if (entry[j] != (u8)prefix[j]) { matched = false; break; }
+            while (prefix[j] != 0) {
+                if (entry[j] != prefix[j]) { matched = false; break; }
                 j = j + 1;
             }
-            if (matched && entry[j] == (u8)0) { return true; }
+            if (matched && entry[j] == 0) { return true; }
             i = i + 1;
         }
         return false;
@@ -392,17 +392,17 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
         if (leak != 0) {
             rc = 1;
         }
-        sys_exit_group((i64)rc);
+        sys_exit_group(i64(rc));
     }
 
     /// Calls the program's `i32 main()` and returns its exit status.
     i32 __silver_call_main() {
         // Reserve the Win64 shadow space while keeping RSP 16-byte aligned.
-        return (i32)asm("
+        return i32.low_bits(asm("
         sub $$32, %rsp
         call main
         add $$32, %rsp
-    ", [], ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5"]);
+    ", [], ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5"]));
     }
 
     /// Internal: builds UTF-8 `__silver_argc`/`__silver_argv` from the UTF-16
@@ -430,7 +430,7 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
             return;
         }
         // One allocation: (argcw + 1) pointers, then UTF-8 payloads.
-        i64 ptr_bytes = ((i64)argcw + 1) * 8;
+        i64 ptr_bytes = (i64(argcw) + 1) * 8;
         i64 payload = 0;
         i64 i = 0;
         while (i < argcw) {
@@ -444,15 +444,15 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
         if (block == null) {
             __silver_argc = 0;
             __silver_argv = null;
-            win_LocalFree((u8*)argvw);
+            win_LocalFree(Ptr<u8>(argvw));
             return;
         }
-        i8** argv = (i8**)block;
+        i8** argv = Ptr<i8*>(block);
         i64 cap = payload;
         i64 off = ptr_bytes;
         i = 0;
         while (i < argcw) {
-            argv[i] = (i8*)(block + off);
+            argv[i] = Ptr<i8>(block + off);
             i64 used = win_utf16_to_utf8(argvw[i], block + off, cap);
             off += used + 1;
             cap -= used + 1;
@@ -461,7 +461,7 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
         argv[argcw] = null;
         __silver_argc = argcw;
         __silver_argv = argv;
-        win_LocalFree((u8*)argvw);
+        win_LocalFree(Ptr<u8>(argvw));
     }
 
     /// Internal: builds a UTF-8 `KEY=value` envp array (NULL-terminated, like
@@ -479,7 +479,7 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
         while (block[pos] != 0) {
             i64 len = 0;
             while (block[pos + len] != 0) { len += 1; }
-            if (block[pos] != (u16)61) {
+            if (block[pos] != 61) {
                 count += 1;
                 // Worst case 3 UTF-8 bytes per UTF-16 unit + terminator + the
                 // converter's 4-byte stop margin.
@@ -493,7 +493,7 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
             win_FreeEnvironmentStringsW(block);
             return;
         }
-        i8** envp = (i8**)mem;
+        i8** envp = Ptr<i8*>(mem);
         i64 off = ptr_bytes;
         i64 cap = payload;
         i64 n = 0;
@@ -501,8 +501,8 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
         while (block[pos] != 0) {
             i64 len = 0;
             while (block[pos + len] != 0) { len += 1; }
-            if (block[pos] != (u16)61) {
-                envp[n] = (i8*)(mem + off);
+            if (block[pos] != 61) {
+                envp[n] = Ptr<i8>(mem + off);
                 i64 used = win_utf16_to_utf8(&block[pos], mem + off, cap);
                 off += used + 1;
                 cap -= used + 1;

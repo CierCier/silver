@@ -10,5 +10,5 @@ i64 use_it<T{Same}>(&T a, &T b) { return a.get(b); }
 i32 main() {
     P a = { .x = 1 };
     P b = { .x = 2 };
-    return (i32)use_it(&a, &b) - 3;
+    return i32.low_bits(use_it(&a, &b)) - 3;
 }

@@ -101,5 +101,5 @@ i32 main() {
         o.inner = part(&mut c, &n);
     }
     by_field_overwrite = 3;
-    return (i32)(sum + *a9.r);
+    return i32.low_bits(sum + *a9.r);
 }

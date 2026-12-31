@@ -8,7 +8,7 @@ i64 read(Count count) { return count.n; }
 
 i32 main() {
     Count count = { .n = 1 };
-    Count next = (Count)count;
+    Count next = Count(count);
     if (read(count) != 1) { return 1; }
     return read(next) == 2 ? 0 : 2;
 }

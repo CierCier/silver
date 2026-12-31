@@ -27,7 +27,7 @@ one does not decide the result. `c ? a : b` evaluates one of `a` and `b`.
 | Level | Operators | Groups |
 | --- | --- | --- |
 | 1 | `f(x)` `a[i]` `a.b` | Left |
-| 2 | `-x` `+x` `!x` `~x` `*x` `&x` `&mut x` `(T)x` `move` `launch` `wait` `comptime` | Right |
+| 2 | `-x` `+x` `!x` `~x` `*x` `&x` `&mut x` `move` `launch` `wait` `comptime` | Right |
 | 3 | `*` `/` `%` | Left |
 | 4 | `+` `-` | Left |
 | 5 | `<<` `>>` | Left |
@@ -185,8 +185,8 @@ type is an error.
 ```silver error="generic call uses '+' on 'Money', which returns 'i64'"
 struct Money { i64 cents; }
 impl Money { i64 __add(&self, Money o) { return self.cents + o.cents; } }
-i64 twice<T{Copy}>(T x) { return (i64)(x + x); }
-i32 main() { Money m = { .cents = 5 }; return (i32)twice(m); }
+T twice<T{Copy}>(T x) { return x + x; }
+i32 main() { Money m = { .cents = 5 }; let _ = twice(m); return 0; }
 ```
 
 Tests: `generic_operator_result`, `generic_operator_result_nested`, `generic_operator_result_method`, `operator_result_type_ok`, `operator_operands_ok`
@@ -262,7 +262,7 @@ layout query uses only the type of its operand.
 
 ```silver error="cannot evaluate this expression at compile time"
 i32 x = 1;
-i64 address = comptime (i64)&x;
+i64 address = comptime i64(&x);
 ```
 
 ```silver prints="42 4"
@@ -322,7 +322,7 @@ i32 main() {
     Holder h = { .r = v.get_ref(0) };
     let read = () => *h.r;
     v.push(2);
-    return (i32)read();
+    return i32.low_bits(read());
 }
 ```
 
@@ -355,7 +355,7 @@ lambda owns (`borrow.live`).
     let read = () => &n;
     return read();
 }
-i32 main() { return (i32)*leak(); }
+i32 main() { return i32.low_bits(*leak()); }
 ```
 
 **`call.fn-pointer`** A lambda that captures nothing converts to a function pointer.

@@ -13,5 +13,5 @@ Slice<i64> rest() {
 }
 
 i32 main() {
-    return (i32)rest().len();
+    return i32.low_bits(rest().len());
 }

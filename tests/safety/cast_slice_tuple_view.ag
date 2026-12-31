@@ -10,5 +10,5 @@ i32 main() {
     Vec<[u8, u8]> v = Vec<[u8, u8]>.new();
     i64 n = total(v);
     v.drop();
-    return (i32)n;
+    return i32.low_bits(n);
 }

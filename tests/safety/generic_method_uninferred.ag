@@ -19,5 +19,5 @@ i32 main() {
     i64 width = source.width();
     let blank = source.blank();
     let made = Tag.make();
-    return (i32)(width + blank.n + made.n);
+    return i32.low_bits(width + blank.n + made.n);
 }

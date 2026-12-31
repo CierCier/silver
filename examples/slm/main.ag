@@ -63,14 +63,14 @@ and turns the words of silver into morning.
 
 /// Linear warmup to `PEAK_LR`, then a cosine decay to a tenth of it.
 private f32 learning_rate(i64 step) {
-    f32 warmup = fminf(1.0, (f32)(step + 1) / WARMUP_STEPS);
-    f32 progress = (f32)step / (f32)STEPS;
+    f32 warmup = fminf(1.0, f32(step + 1) / WARMUP_STEPS);
+    f32 progress = f32(step) / f32(STEPS);
     return PEAK_LR * warmup * (0.55 + 0.45 * cosf(3.1415927 * progress));
 }
 
 /// Three decimals, as f64 so the printed value stays short.
 private f64 round3(f32 x) {
-    return round((f64)x * 1000.0) / 1000.0;
+    return round(f64(x) * 1000.0) / 1000.0;
 }
 
 private void transfers(str name, &Tensor<f32, 2> t) {
@@ -83,7 +83,7 @@ private void train(&mut Slm model, &Device dev, &Vec<i64> corpus, u64* rng) {
     f32 window_loss = 0.0;
     for (i64 step = 0; step < STEPS; step += 1) {
         // Targets are the same window shifted by one token.
-        i64 at = (i64)(random_unit(rng) * (f32)(corpus.len() - seq_len));
+        i64 at = i64(random_unit(rng) * f32(corpus.len() - seq_len)) ? 0;
         let tokens = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at:at + seq_len]);
         let targets = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at + 1:at + 1 + seq_len]);
 
@@ -92,7 +92,7 @@ private void train(&mut Slm model, &Device dev, &Vec<i64> corpus, u64* rng) {
         if (step == 0) {
             @println("step 1: loss {}", round3(loss));
         } else if ((step + 1) % LOG_EVERY == 0) {
-            @println("step {}: mean loss {}", step + 1, round3(window_loss / (f32)LOG_EVERY));
+            @println("step {}: mean loss {}", step + 1, round3(window_loss / f32(LOG_EVERY)));
             window_loss = 0.0;
         }
     }

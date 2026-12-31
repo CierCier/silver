@@ -14,5 +14,5 @@ impl<T{Named}> Box<T> {
 i32 main() {
     Cat c = { .n = 1 };
     Box<Cat> box = { .value = c };
-    return (i32)box.get() - 1;
+    return i32.low_bits(box.get()) - 1;
 }

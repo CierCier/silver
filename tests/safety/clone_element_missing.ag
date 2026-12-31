@@ -8,5 +8,5 @@ struct Plain { i64 id; }
 i32 main() {
     Vec<Plain> items = Vec<Plain>.new();
     Vec<Plain> copy = items.clone();
-    return (i32)copy.len();
+    return i32.low_bits(copy.len());
 }

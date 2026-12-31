@@ -11,7 +11,7 @@ void grow(&Vec<i64> v) {
 i32 main() {
     Vec<i64> v = Vec.new();
     grow(&v);
-    i32 n = (i32)v.len();
+    i32 n = i32.low_bits(v.len());
     v.drop();
     return n;
 }

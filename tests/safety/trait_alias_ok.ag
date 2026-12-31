@@ -16,5 +16,5 @@ i64 f<T{Person}>(&T p) { return p.id() + p.age(); }
 i64 g<T{PairPerson<i64>}>(&T p) { return p.left() + p.id(); }
 i32 main() {
     P p = { .n = 12 };
-    return (i32)(f(&p) + g(&p)) - 54;
+    return i32.low_bits(f(&p) + g(&p)) - 54;
 }

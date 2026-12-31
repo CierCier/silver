@@ -23,4 +23,4 @@ i64 f() {
     return total;
 }
 
-i32 main() { return (i32)f(); }
+i32 main() { return i32.low_bits(f()); }

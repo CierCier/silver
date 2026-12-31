@@ -8,5 +8,5 @@ i64 second(&&i64[2] p) { return (*p)[1]; }
 i32 main() {
     i64 a[2] = { 5, 6 };
     &i64[2] r = &a;
-    return (i32)second(&r);
+    return i32.low_bits(second(&r));
 }

@@ -13,5 +13,5 @@ i32 main() {
     u8 b[1];
     a[0] = 1;
     b[0] = 2;
-    return (i32)first(&a[0], &b[0]) - 2;
+    return i32(first(&a[0], &b[0])) - 2;
 }

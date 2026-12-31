@@ -17,5 +17,5 @@ i32 main() {
     b.items = Vec<i64>.new();
     i64 x = s[0];
     b.items.drop();
-    return (i32)x;
+    return i32.low_bits(x);
 }

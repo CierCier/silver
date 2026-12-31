@@ -35,20 +35,20 @@ i32 main() {
         i64 align = 1 << shift;  // 8, 16, 32, 64
         u8* a = silver_rt_alloc(32, align);
         assert_true(a != null, "silver_rt_alloc(32, align) returns non-null");
-        assert_eq_i64((i64)a & (align - (i64)1), 0, "address is aligned to required boundary");
-        a[0] = (u8)shift;
-        a[31] = (u8)shift;
+        assert_eq_i64(i64(a) & (align - 1), 0, "address is aligned to required boundary");
+        a[0] = u8.low_bits(shift);
+        a[31] = u8.low_bits(shift);
         silver_rt_dealloc(a, 32, align);
     }
 
     // 4. Free-list recycling: freed block reappears for same size class
     STDOUT.write_str("\n--- Free-list recycling ---\n");
-    i64 addr1 = (i64)alloc<i64>();
-    free((i64*)addr1);
-    i64 addr2 = (i64)alloc<i64>();
+    i64 addr1 = i64(alloc<i64>());
+    free(Ptr<i64>(addr1));
+    i64 addr2 = i64(alloc<i64>());
     // The same class (16 bytes) should recycle the just-freed block.
     assert_eq_i64(addr1, addr2, "free-list recycles freed 16-byte block");
-    free((i64*)addr2);
+    free(Ptr<i64>(addr2));
 
     // 5. Multiple size classes
     STDOUT.write_str("\n--- Size classes ---\n");
@@ -77,7 +77,7 @@ i32 main() {
     STDOUT.write_str("\n--- Over-aligned huge path (>64 byte alignment) ---\n");
     u8* over = silver_rt_alloc(256, 128);
     assert_true(over != null, "over-aligned alloc returns non-null");
-    assert_eq_i64((i64)over & (i64)127, 0, "over-aligned address is 128-byte aligned");
+    assert_eq_i64(i64(over) & 127, 0, "over-aligned address is 128-byte aligned");
     over[0] = 11;
     over[255] = 22;
     free(over);
@@ -86,7 +86,7 @@ i32 main() {
     STDOUT.write_str("\n--- Realloc ---\n");
     i64* rp = alloc<i64>(4);
     rp[0] = 10; rp[1] = 20; rp[2] = 30; rp[3] = 40;
-    rp = (i64*)realloc_bytes(rp, 8 * 8);
+    rp = Ptr<i64>(realloc_bytes(rp, 8 * 8));
     assert_true(rp[0] == 10, "realloc preserved first element");
     assert_true(rp[3] == 40, "realloc preserved last element");
     rp[7] = 99;
@@ -96,7 +96,7 @@ i32 main() {
     // 9. Null free is a no-op
     STDOUT.write_str("\n--- Null/dangling safety ---\n");
     free(null);
-    free((i64*)1);
+    free(Ptr<i64>(1));
 
     STDOUT.write_str("\n--- All allocator validity tests passed ---\n");
     return done();

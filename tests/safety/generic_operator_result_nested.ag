@@ -1,14 +1,15 @@
 // safety: compile-fail
-// error: generic_operator_result_nested.ag:13:17: generic call uses '-' on 'S', which returns 'i64', but the generic body takes the result as 'S'
+// error: generic_operator_result_nested.ag:13:14: generic call uses '-' on 'S', which returns 'i64', but the generic body takes the result as 'S'
 // error: operator requirement for '-' originates here
 // The call that chose the type is at fault, not the one inside a generic body.
 struct S { u8 v; }
-impl S { i64 __sub(&self, S o) { return (i64)self.v - (i64)o.v; } }
+impl S { i64 __sub(&self, S o) { return i64(self.v) - i64(o.v); } }
 
-i64 inner<T{Copy}>(T x) { return (i64)(x - x); }
-i64 outer<T{Copy}>(T x) { return inner(x); }
+T inner<T{Copy}>(T x) { return x - x; }
+T outer<T{Copy}>(T x) { return inner(x); }
 
 i32 main() {
     S s = { .v = 100 };
-    return (i32)outer(s);
+    S zero = outer(s);
+    return i32(zero.v);
 }

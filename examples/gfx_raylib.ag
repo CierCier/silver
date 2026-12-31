@@ -24,7 +24,7 @@ i32 main() {
     SetTargetFPS(60);
 
     Vector3 cube_pos = { 0.0, 0.0, 0.0 };
-    Vector3 cube_size = { (f32)2.0, (f32)2.0, (f32)2.0 };
+    Vector3 cube_size = { 2.0, 2.0, 2.0 };
 
     f32 cube_yaw = 0.0;
 
@@ -42,7 +42,7 @@ i32 main() {
 
         BeginMode3D(camera);
 
-        DrawGrid(10, (f32)1.0);
+        DrawGrid(10, 1.0);
 
         // Save current transform state
         rlPushMatrix();
@@ -57,9 +57,9 @@ i32 main() {
         // Rotate around Y axis
         rlRotatef(
             cube_yaw,
-            (f32)0.0,
-            (f32)1.0,
-            (f32)0.0
+            0.0,
+            1.0,
+            0.0
         );
 
         // Draw cube centered at local origin

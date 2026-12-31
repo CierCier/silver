@@ -70,7 +70,7 @@ i32 main() {
         // Bind the comparison temporary: unbound owning temporaries are not
         // dropped (pre-existing Silver semantics), which leak-check flags.
         String canon = u.to_string();
-        assert_true(s.equals((str)canon), "Display matches to_string");
+        assert_true(s.equals(str(canon)), "Display matches to_string");
         @println("uuid: {}", u);
     }
 
@@ -103,7 +103,7 @@ i32 main() {
         make_calls = 0;
         String s = @format("{}", make_point());
         assert_true(s.equals("Point { x: 7, y: 8 }"), "call arg fallback text");
-        assert_eq_i64(1, (i64)make_calls, "call arg evaluated once");
+        assert_eq_i64(1, i64(make_calls), "call arg evaluated once");
     }
 
     // 6. Optional / Result (generic enum impls; Debug-style Some/Ok).
@@ -203,10 +203,10 @@ i32 main() {
         String mab = @format("{}", ab);
         assert_true(mab.equals("true"), "AtomicBool");
 
-        String mi = @format("{}", (i128)-123);
+        String mi = @format("{}", i128(-123));
         assert_true(mi.equals("-123"), "i128 Display");
 
-        String mu = @format("{}", (u128)456);
+        String mu = @format("{}", u128(456));
         assert_true(mu.equals("456"), "u128 Display");
     }
 

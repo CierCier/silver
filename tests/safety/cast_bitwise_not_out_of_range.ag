@@ -6,5 +6,5 @@
 i32 main() {
     u8 m = ~0x0F;
     u8 n = ~300;
-    return (i32)m + (i32)n;
+    return i32(m) + i32(n);
 }

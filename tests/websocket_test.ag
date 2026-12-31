@@ -53,8 +53,8 @@ i32 main() {
     assert_true(m2.success(), "binary echo received");
     WsMessage msg2 = m2.unwrap();
     bool bin_ok = msg2.kind == WS_MSG_BINARY && msg2.payload.len == 4
-        && msg2.payload.data[0] == (u8)0xde && msg2.payload.data[1] == (u8)0xad
-        && msg2.payload.data[2] == (u8)0xbe && msg2.payload.data[3] == (u8)0xef;
+        && msg2.payload.data[0] == 0xde && msg2.payload.data[1] == 0xad
+        && msg2.payload.data[2] == 0xbe && msg2.payload.data[3] == 0xef;
     assert_true(bin_ok, "binary echo round-trips");
     msg2.payload.drop();
 
@@ -72,7 +72,7 @@ i32 main() {
     u8 long_ping[126];
     assert_true(ws.send_ping(&long_ping[0], 126).get_error().code == WS_ERR_LIMIT, "long ping refused");
     String reason = String.new();
-    while (reason.len < 124) { reason.push((u8)'r'); }
+    while (reason.len < 124) { reason.push(u8('r')); }
     assert_true(ws.close(1000, reason.to_str()).get_error().code == WS_ERR_LIMIT, "long close reason refused");
 
     // Close handshake: send close, expect the echo.
@@ -89,7 +89,7 @@ i32 main() {
     assert_true(m5.success(), "server ping received");
     WsMessage msg5 = m5.unwrap();
     bool ping_ok = msg5.kind == WS_MSG_PING && msg5.payload.len == 9
-        && memcmp((const void*)msg5.payload.data, (const void*)"frag-ping", 9) == 0;
+        && memcmp(Ptr<const void>(msg5.payload.data), Ptr<const void>("frag-ping"), 9) == 0;
     assert_true(ping_ok, "server ping payload intact");
     msg5.payload.drop();
     Result<i64, Error> s5 = ws2.close(1000, null);

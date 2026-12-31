@@ -15,5 +15,5 @@ i32 main() {
         defer { r = s[0]; }
         values.drop();
     }
-    return (i32)r;
+    return i32.low_bits(r);
 }

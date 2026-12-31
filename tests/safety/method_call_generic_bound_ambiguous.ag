@@ -9,5 +9,5 @@ impl<T> Named for S<T> { i64 name(&self) { return 2; } }
 
 i32 main() {
     S<i64> s = { .n = 1 };
-    return (i32)s.name();
+    return i32.low_bits(s.name());
 }

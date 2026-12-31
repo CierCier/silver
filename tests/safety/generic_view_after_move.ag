@@ -11,4 +11,4 @@ i64 bad<T>(T owner) {
     return look(saved);
 }
 
-i32 main() { return (i32)bad(1); }
+i32 main() { return i32.low_bits(bad(1)); }

@@ -33,8 +33,8 @@ i32 main(){
     test_start("str views index through borrowed references");
     {
         str text = "hello";
-        assert_eq_i64(104, (i64)first_byte(&text), "borrowed str index reads the first byte");
-        assert_eq_i64(104, (i64)first_byte_mut(&mut text), "mutable borrowed str index reads the first byte");
+        assert_eq_i64(104, i64(first_byte(&text)), "borrowed str index reads the first byte");
+        assert_eq_i64(104, i64(first_byte_mut(&mut text)), "mutable borrowed str index reads the first byte");
     }
 
     // -- Existing tests ---------------------------------------------------
@@ -52,20 +52,20 @@ i32 main(){
 
     // Test push
     String s2 = String.new();
-    s2.push((u8)97); // 'a'
-    s2.push((u8)98); // 'b'
+    s2.push(u8(97)); // 'a'
+    s2.push(u8(98)); // 'b'
     assert_eq_i64(s2.len(), 2, "Length is 2 after two pushes via len() method");
-    assert_eq_i32((i32)s2.data[0], 97, "First char is 'a'");
-    assert_eq_i32((i32)s2.data[1], 98, "Second char is 'b'");
-    assert_eq_i32((i32)s2.data[2], 0, "Null terminator is correct");
+    assert_eq_i32(i32(s2.data[0]), 97, "First char is 'a'");
+    assert_eq_i32(i32(s2.data[1]), 98, "Second char is 'b'");
+    assert_eq_i32(i32(s2.data[2]), 0, "Null terminator is correct");
 
     // Test push_str
     s2.push_str("cde");
     assert_eq_i64(s2.len(), 5, "Length is 5 after push_str");
-    assert_eq_i32((i32)s2.data[2], 99, "Third char is 'c'");
-    assert_eq_i32((i32)s2.data[3], 100, "Fourth char is 'd'");
-    assert_eq_i32((i32)s2.data[4], 101, "Fifth char is 'e'");
-    assert_eq_i32((i32)s2.data[5], 0, "Null terminator is correct after push_str");
+    assert_eq_i32(i32(s2.data[2]), 99, "Third char is 'c'");
+    assert_eq_i32(i32(s2.data[3]), 100, "Fourth char is 'd'");
+    assert_eq_i32(i32(s2.data[4]), 101, "Fifth char is 'e'");
+    assert_eq_i32(i32(s2.data[5]), 0, "Null terminator is correct after push_str");
 
     // Test clone and equals
     String s3 = s2.clone();
@@ -73,7 +73,7 @@ i32 main(){
     assert_true(s2.equals("abcde"), "String equals literal");
     
     // Modify original and check equality
-    s2.push((u8)102); // 'f'
+    s2.push(u8(102)); // 'f'
     assert_false(s2.equals("abcde"), "Modified string no longer equals old literal");
     assert_true(s2.equals("abcdef"), "Modified string equals updated literal");
     
@@ -91,12 +91,12 @@ i32 main(){
     {
         String fs1 = String.from_str("hello");
         assert_eq_i64(fs1.len(), 5, "from_str('hello') has len 5");
-        assert_eq_str("hello", (str)fs1.to_str(), "from_str('hello') content");
+        assert_eq_str("hello", fs1.to_str(), "from_str('hello') content");
         fs1.drop();
 
         String fs2 = String.from_str("");
         assert_eq_i64(fs2.len(), 0, "from_str('') has len 0");
-        assert_eq_str("", (str)fs2.to_str(), "from_str('') content");
+        assert_eq_str("", fs2.to_str(), "from_str('') content");
         fs2.drop();
     }
 
@@ -104,25 +104,25 @@ i32 main(){
     {
         String t1 = String.from_str("  hello  ");
         String tr1 = t1.trim();
-        assert_eq_str("hello", (str)tr1.to_str(), "trim('  hello  ')");
+        assert_eq_str("hello", tr1.to_str(), "trim('  hello  ')");
         tr1.drop();
         t1.drop();
 
         String t2 = String.from_str("no_ws");
         String tr2 = t2.trim();
-        assert_eq_str("no_ws", (str)tr2.to_str(), "trim('no_ws')");
+        assert_eq_str("no_ws", tr2.to_str(), "trim('no_ws')");
         tr2.drop();
         t2.drop();
 
         String t3 = String.from_str("   ");
         String tr3 = t3.trim();
-        assert_eq_str("", (str)tr3.to_str(), "trim('   ') empty");
+        assert_eq_str("", tr3.to_str(), "trim('   ') empty");
         tr3.drop();
         t3.drop();
 
         String t4 = String.from_str("\t\n a \r");
         String tr4 = t4.trim();
-        assert_eq_str("a", (str)tr4.to_str(), "trim('\\t\\n a \\r')");
+        assert_eq_str("a", tr4.to_str(), "trim('\\t\\n a \\r')");
         tr4.drop();
         t4.drop();
     }
@@ -177,31 +177,31 @@ i32 main(){
     {
         String ss = String.from_str("hello world");
         String sub1 = ss.substr(0, 5);
-        assert_eq_str("hello", (str)sub1.to_str(), "substr(0,5)");
+        assert_eq_str("hello", sub1.to_str(), "substr(0,5)");
         sub1.drop();
 
         String sub2 = ss.substr(6, 5);
-        assert_eq_str("world", (str)sub2.to_str(), "substr(6,5)");
+        assert_eq_str("world", sub2.to_str(), "substr(6,5)");
         sub2.drop();
 
         String sub3 = ss.substr(6, 100);
-        assert_eq_str("world", (str)sub3.to_str(), "substr(6,100) truncated");
+        assert_eq_str("world", sub3.to_str(), "substr(6,100) truncated");
         sub3.drop();
 
         String sub4 = ss.substr(-5, 10);
-        assert_eq_str("hello worl", (str)sub4.to_str(), "substr(-5,10) clamped start");
+        assert_eq_str("hello worl", sub4.to_str(), "substr(-5,10) clamped start");
         sub4.drop();
 
         String sub5 = ss.substr(100, 5);
-        assert_eq_str("", (str)sub5.to_str(), "substr(100,5) start beyond len");
+        assert_eq_str("", sub5.to_str(), "substr(100,5) start beyond len");
         sub5.drop();
 
         String sub6 = ss.substr(0, 0);
-        assert_eq_str("", (str)sub6.to_str(), "substr(0,0) empty");
+        assert_eq_str("", sub6.to_str(), "substr(0,0) empty");
         sub6.drop();
 
         String sub7 = ss.substr(3, -1);
-        assert_eq_str("", (str)sub7.to_str(), "substr(3,-1) negative len");
+        assert_eq_str("", sub7.to_str(), "substr(3,-1) negative len");
         sub7.drop();
 
         ss.drop();
@@ -283,7 +283,7 @@ i32 main(){
         v.push(String.from_str("b"));
         v.push(String.from_str("c"));
         String j = String.join(",", &v);
-        assert_eq_str("a,b,c", (str)j.to_str(), "join 'a,b,c'");
+        assert_eq_str("a,b,c", j.to_str(), "join 'a,b,c'");
         j.drop();
         drop_vec_strings(&v);
     }
@@ -293,7 +293,7 @@ i32 main(){
         Vec<String> v2 = Vec<String>.new();
         v2.push(String.from_str("only"));
         String j2 = String.join(",", &v2);
-        assert_eq_str("only", (str)j2.to_str(), "join single element");
+        assert_eq_str("only", j2.to_str(), "join single element");
         j2.drop();
         drop_vec_strings(&v2);
     }
@@ -302,7 +302,7 @@ i32 main(){
     {
         Vec<String> v3 = Vec<String>.new();
         String j3 = String.join(",", &v3);
-        assert_eq_str("", (str)j3.to_str(), "join empty vec");
+        assert_eq_str("", j3.to_str(), "join empty vec");
         j3.drop();
         drop_vec_strings(&v3);
     }
@@ -311,49 +311,49 @@ i32 main(){
     {
         String s = String.from_str("hello world hello");
         String r = s.replace("hello", "hi");
-        assert_eq_str("hi world hi", (str)r.to_str(), "replace 'hello' -> 'hi'");
+        assert_eq_str("hi world hi", r.to_str(), "replace 'hello' -> 'hi'");
         r.drop();
         s.drop();
     }
     {
         String s = String.from_str("a,b,c");
         String r = s.replace(",", " :: ");
-        assert_eq_str("a :: b :: c", (str)r.to_str(), "replace ',' -> ' :: '");
+        assert_eq_str("a :: b :: c", r.to_str(), "replace ',' -> ' :: '");
         r.drop();
         s.drop();
     }
     {
         String s = String.from_str("no match here");
         String r = s.replace("xyz", "abc");
-        assert_eq_str("no match here", (str)r.to_str(), "replace no match -> clone");
+        assert_eq_str("no match here", r.to_str(), "replace no match -> clone");
         r.drop();
         s.drop();
     }
     {
         String s = String.from_str("remove-the-dashes");
         String r = s.replace("-", "");
-        assert_eq_str("removethedashes", (str)r.to_str(), "replace '-' -> '' (delete)");
+        assert_eq_str("removethedashes", r.to_str(), "replace '-' -> '' (delete)");
         r.drop();
         s.drop();
     }
     {
         String s = String.from_str("unchanged");
         String r = s.replace(null, "x");
-        assert_eq_str("unchanged", (str)r.to_str(), "replace null needle -> clone");
+        assert_eq_str("unchanged", r.to_str(), "replace null needle -> clone");
         r.drop();
         s.drop();
     }
     {
         String s = String.from_str("cut--this");
         String r = s.replace("--", null);
-        assert_eq_str("cutthis", (str)r.to_str(), "replace '--' -> null (delete)");
+        assert_eq_str("cutthis", r.to_str(), "replace '--' -> null (delete)");
         r.drop();
         s.drop();
     }
     {
         String s = String.from_str("aaa");
         String r = s.replace("aa", "X");
-        assert_eq_str("Xa", (str)r.to_str(), "replace 'aa' -> 'X' in 'aaa'");
+        assert_eq_str("Xa", r.to_str(), "replace 'aa' -> 'X' in 'aaa'");
         r.drop();
         s.drop();
     }
@@ -363,7 +363,7 @@ i32 main(){
         String a = String.from_str("hello ");
         String b = String.from_str("world");
         String c = a + b;
-        assert_eq_str("hello world", (str)c.to_str(), "String + String concatenates");
+        assert_eq_str("hello world", c.to_str(), "String + String concatenates");
         c.drop();
     }
 
@@ -371,36 +371,36 @@ i32 main(){
     {
         String a = String.from_str("foo");
         String c = a + "bar";
-        assert_eq_str("foobar", (str)c.to_str(), "String + str concatenates");
+        assert_eq_str("foobar", c.to_str(), "String + str concatenates");
         c.drop();
     }
 
     test_start("concat preserves embedded NUL bytes");
     {
         String a = String.new();
-        a.push((u8)'a');
-        a.push((u8)0);
-        a.push((u8)'b');
+        a.push(u8('a'));
+        a.push(u8(0));
+        a.push(u8('b'));
         String b = String.new();
-        b.push((u8)0);
-        b.push((u8)'c');
+        b.push(u8(0));
+        b.push(u8('c'));
         String joined = a + b;
         assert_eq_i64(5, joined.len, "String + String preserves both explicit byte lengths");
-        assert_true(joined.data[0] == (u8)'a' && joined.data[1] == (u8)0
-            && joined.data[2] == (u8)'b' && joined.data[3] == (u8)0
-            && joined.data[4] == (u8)'c' && joined.data[5] == (u8)0,
+        assert_true(joined.data[0] == u8('a') && joined.data[1] == 0
+            && joined.data[2] == u8('b') && joined.data[3] == 0
+            && joined.data[4] == u8('c') && joined.data[5] == 0,
             "String + String preserves embedded NULs and appends a terminator");
         joined.drop();
 
         String prefix = String.new();
-        prefix.push((u8)'x');
-        prefix.push((u8)0);
-        prefix.push((u8)'y');
+        prefix.push(u8('x'));
+        prefix.push(u8(0));
+        prefix.push(u8('y'));
         String suffix = prefix + "z";
         assert_eq_i64(4, suffix.len, "String + str retains the String byte length");
-        assert_true(suffix.data[0] == (u8)'x' && suffix.data[1] == (u8)0
-            && suffix.data[2] == (u8)'y' && suffix.data[3] == (u8)'z'
-            && suffix.data[4] == (u8)0,
+        assert_true(suffix.data[0] == u8('x') && suffix.data[1] == 0
+            && suffix.data[2] == u8('y') && suffix.data[3] == u8('z')
+            && suffix.data[4] == 0,
             "String + str preserves embedded NULs and appends a terminator");
         suffix.drop();
     }
@@ -410,14 +410,14 @@ i32 main(){
     test_start("String cast to str");
     {
         String sc = String.from_str("hello");
-        str v = (str)sc;
-        u8* p = (u8*)v;
+        str v = str(sc);
+        u8* p = Ptr<u8>(v);
         assert_true(
-            p[0] == (u8)'h' && p[4] == (u8)'o' && p[5] == (u8)0,
+            p[0] == u8('h') && p[4] == u8('o') && p[5] == 0,
             "cast str view is NUL-terminated"
         );
-        sc.push((u8)'!');
-        str v2 = (str)sc;
+        sc.push(u8('!'));
+        str v2 = str(sc);
         assert_eq_str("hello!", v2, "String still owns its buffer after cast");
         sc.drop();
     }
@@ -467,7 +467,7 @@ i32 main(){
         // Drop iterator before consuming the rest
         it.drop();
         // Original string must be completely intact (no NUL byte replacing ',')
-        assert_eq_str("apple,banana,cherry,date", (str)s_split.to_str(), "String intact after early iterator drop");
+        assert_eq_str("apple,banana,cherry,date", s_split.to_str(), "String intact after early iterator drop");
         s_split.drop();
     }
     test_start("parse_i64 and parse_i64_radix");
@@ -561,9 +561,9 @@ i32 main(){
         str tmp_path = "silver_string_read_test.txt";
         Result<i64, Error> r_w = try_open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 438);
         if (r_w.is_ok()) {
-            i32 fd = (i32)r_w.value();
+            i32 fd = i32.low_bits(r_w.value());
             str content = "alpha\nbeta\ngamma\n";
-            @assert(try_write(fd, (u8*)content, strlen(content)).unwrap() == strlen(content));
+            @assert(try_write(fd, Ptr<u8>(content), strlen(content)).unwrap() == strlen(content));
             @assert(try_close(fd).is_ok());
 
             Result<String, Error> res_s = read_to_string(tmp_path);

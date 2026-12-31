@@ -10,5 +10,5 @@ impl Named for Cat { i64 id(&self) { return self.n; } }
 i64 pick<T>(T a) { return a.id(); }
 i32 main() {
     Cat c = { .n = 1 };
-    return (i32)pick(c);
+    return i32.low_bits(pick(c));
 }

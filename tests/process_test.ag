@@ -17,7 +17,7 @@ str g_tricky_args[5] = { "two words", "quote\"inside", "trail\\", "back\\\\\"q",
 i32 child_check_args(Vec<String>* argv) {
     if (argv.len() != 7) { return 3; }
     for (i64 i = 0; i < 5; i = i + 1) {
-        if (!argv.get_ptr(i + 2).equals(g_tricky_args[i])) { return 4 + (i32)i; }
+        if (!argv.get_ptr(i + 2).equals(g_tricky_args[i])) { return 4 + i32.low_bits(i); }
     }
     Optional<String> marker = var("SILVER_PROCESS_TEST");
     if (marker.is_none() || !marker.unwrap().equals("on")) { return 9; }
@@ -59,9 +59,9 @@ void bounds_child(i32 container, i32 operation, i64 index, bool empty) {
 void array_boundary_child(i32 boundary) {
     i32 array[1] = {17};
     i8 negative = -1;
-    u64 high = (u64)0x8000000000000000;
-    u128 wide = (u128)1 << 64;
-    i128 low = -((i128)1 << 64);
+    u64 high = 0x8000000000000000;
+    u128 wide = u128(1) << 64;
+    i128 low = -(i128(1) << 64);
     if (boundary == 0) { exit(array[negative]); }
     if (boundary == 1) { exit(array[high]); }
     if (boundary == 2) { exit(array[wide]); }
@@ -101,7 +101,7 @@ i32 main() {
         trace_fault_site(true, -41);
     }
     if (argv.len() >= 3 && argv.get_ptr(1).equals("--child-exit")) {
-        exit((i32)argv.get_ptr(2).parse_i64().unwrap());
+        exit(i32.low_bits(argv.get_ptr(2).parse_i64().unwrap()));
     }
 
     test_start("native process management");

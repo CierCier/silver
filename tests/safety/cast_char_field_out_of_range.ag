@@ -7,5 +7,5 @@ struct Byte { u8 value; }
 Byte make() { return { .value = '€' }; }
 i32 main() {
     Byte byte = make();
-    return (i32)byte.value;
+    return i32(byte.value);
 }

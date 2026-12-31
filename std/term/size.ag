@@ -40,7 +40,7 @@ TermSize TermSize_new(i64 rows, i64 cols) {
 Result<TermSize, Error> term_get_size(i32 fd) {
     i64 rows = 0;
     i64 cols = 0;
-    i64 r = sys_console_size((i64)fd, (i64)&rows, (i64)&cols);
+    i64 r = sys_console_size(i64(fd), i64(&rows), i64(&cols));
     if (r != 0) {
         return Err(-r, "console size failed");
     }
@@ -53,15 +53,15 @@ if (@cfg(os.linux)) {
     /// are truncated. Returns 0 on success.
     Result<i64, Error> term_set_size(i32 fd, i64 rows, i64 cols) {
         Winsize w;
-        w.rows = (u16)rows;
-        w.cols = (u16)cols;
-        w.xp = (u16)0;
-        w.yp = (u16)0;
-        i64 r = sys_ioctl((i64)fd, TIOCSWINSZ, (i64)&w);
+        w.rows = u16.low_bits(rows);
+        w.cols = u16.low_bits(cols);
+        w.xp = 0;
+        w.yp = 0;
+        i64 r = sys_ioctl(i64(fd), TIOCSWINSZ, i64(&w));
         if (r != 0) {
             return Err(-r, "TIOCSWINSZ failed");
         }
-        return Ok((i64)0);
+        return Ok(0);
     }
 } else {
     // No portable console-resize primitive behind the seam yet; the Linux

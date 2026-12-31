@@ -28,7 +28,7 @@ i32 main() {
     Point pt = { .x = 1 };
     if let 0..=1 = pt {}
 
-    u8 byte = (u8)5;
+    u8 byte = 5;
     i32 e = match byte { 0..=300: 1, _: 0 };
     i32 g = match byte { -1..=5: 1, _: 0 };
     i32 h = match byte { 'Ā'..='Ȁ': 1, _: 0 };

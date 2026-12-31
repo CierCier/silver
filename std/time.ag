@@ -80,7 +80,7 @@ struct Instant {
 /// Reads the monotonic clock.
 Instant now() {
     Instant inst;
-    sys_clock_gettime(CLOCK_MONOTONIC, (i64)&inst.ts);
+    sys_clock_gettime(CLOCK_MONOTONIC, i64(&inst.ts));
     return inst;
 }
 
@@ -109,7 +109,7 @@ struct SystemTime {
 /// Reads the wall clock.
 SystemTime system_time_now() {
     SystemTime st;
-    sys_clock_gettime(CLOCK_REALTIME, (i64)&st.ts);
+    sys_clock_gettime(CLOCK_REALTIME, i64(&st.ts));
     return st;
 }
 
@@ -130,12 +130,12 @@ impl SystemTime {
 impl Display for Duration {
     void fmt(*self, BufWriter* out) {
         i64 total = self.as_nanos();
-        if (total % (i64)1000000000 == 0) {
-            @fprint(out, "{}s", total / (i64)1000000000);
-        } else if (total % (i64)1000000 == 0) {
-            @fprint(out, "{}ms", total / (i64)1000000);
-        } else if (total % (i64)1000 == 0) {
-            @fprint(out, "{}us", total / (i64)1000);
+        if (total % 1000000000 == 0) {
+            @fprint(out, "{}s", total / 1000000000);
+        } else if (total % 1000000 == 0) {
+            @fprint(out, "{}ms", total / 1000000);
+        } else if (total % 1000 == 0) {
+            @fprint(out, "{}us", total / 1000);
         } else {
             @fprint(out, "{}ns", total);
         }
@@ -164,7 +164,7 @@ void sleep(Duration d) {
     req.nsec = d.nanos;
     Timespec rem;
     while (true) {
-        i64 r = sys_nanosleep((i64)&req, (i64)&rem);
+        i64 r = sys_nanosleep(i64(&req), i64(&rem));
         if (r == 0) { break; }
         if (r == -4) { // EINTR
             req.sec = rem.sec;

@@ -284,39 +284,24 @@ f64 total = count * scale;
 
 Tests: `cast_mixed_*`
 
-**`conv.cast`** `(T)value` converts explicitly. A pointer cast may also be
-written `Ptr<T>(value)` (including `Ptr<const T>(value)`), which never fails and
-carries the same safety rules as `(T*)value`. `Node*(value)` is not a cast: `*`
-is multiplication.
+**`conv.cast`** A cast is a call of the type: `T(value)` for a value (`conv.call`)
+and `Ptr<T>(value)` for a pointer. A pointer cast takes a pointer, a reference, a
+function, a `str` or an integer, never fails and gives the same address. It is mostly
+unsafe, see `safe.ops`. `Node*(value)` is not a cast: `*` is multiplication.
 
-| Cast | Result |
-| --- | --- |
-| Integer to a narrower integer | The low bits |
-| Integer to the other signedness | The same bits |
-| Float to integer | Rounded toward zero, saturating to the target range |
-| Integer to float, or to a narrower float | The nearest value |
-| `bool` to integer | `1` or `0` |
-| Unit enum to integer | The discriminant |
-| Between pointers, and between pointers and integers | The same address. Mostly unsafe, see `safe.ops` |
-
-Integer-to-enum and integer-to-`char` conversions go through the checked call
-form `T(value)` (`conv.call`).
-
-```silver prints="44 -3 1 7 255 0"
-i32 big = 300;
+```silver prints="7"
 i32 value = 7;
 Ptr<void> raw = Ptr<void>(&value);
 Ptr<i32> back = Ptr<i32>(raw);
-f64 nan = 0.0 / 0.0;
-@println("{} {} {} {} {} {}", (u8)big, (i32)(-3.99), (i32)true, *back, (u8)999.0, (i32)nan);
+@println("{}", *back);
 ```
 
-```silver error="unchecked cast from i32 to char is not allowed"
-i32 n = 65;
-char c = (char)n;
+```silver error="to keep its bits"
+i64 wide = 7;
+i32 narrow = (i32)wide;
 ```
 
-Tests: `cast_float_saturating_ok`, `cast_unchecked_*`
+Tests: `retired_cast`, `ptr_cast_*`, `ptr_type_and_cast_ok`
 
 **`conv.call`** In `T(value)`, first determine the operand's type without using
 the result context. An integer literal written directly in the call, including
@@ -352,8 +337,7 @@ i32 main() {
 }
 ```
 
-A failed range or domain check gives `Err(CastError.OutOfRange)`. The
-legacy casts in `conv.cast` keep their existing behavior.
+A failed range or domain check gives `Err(CastError.OutOfRange)`.
 
 ```silver prints="200 7"
 u8 byte = u8(200);
@@ -387,9 +371,10 @@ Tests: `numeric_cast_text_ok`, `numeric_cast_str`
 
 **`conv.generic`** For a type parameter `T`, `T(0)` has type `T`. Each
 instance checks the literal against its destination. A nonliteral conversion
-to or from a bare type parameter requires identical types.
+to or from a bare type parameter requires identical types, and gives the value
+itself, or a `cast` block that defines it for every type argument.
 
-Tests: `numeric_cast_generic_*`, `numeric_cast_import_ok`, `numeric_cast_ok`
+Tests: `numeric_cast_generic_*`, `numeric_cast_const_ok`, `numeric_cast_import_ok`, `numeric_cast_ok`
 
 **`conv.user`** A `cast Target(Self self)` block in an `impl` defines a
 conversion. It also applies on its own, but only one step: the compiler never
@@ -415,7 +400,8 @@ as `cast T` and `cast i64` where `T` is `i64`. Using either is an error then.
 
 Tests: `cast_ambiguous_instance`
 
-**`conv.user-self`** A cast of a type to itself runs only where it is written.
+**`conv.user-self`** A `cast` block of a type to itself runs only where `T(value)` is
+written with the name of the type, and never in a generic body (`conv.generic`).
 
 **`conv.user-operand`** A `cast` block borrows its operand, which it takes by value.
 The owner keeps the value, so the block cannot move out of it, or change it if it

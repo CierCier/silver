@@ -21,7 +21,7 @@ bool fill(i32* out) { *out = 1; return true; }
 i32 read(&i32 value) { return *value; }
 
 i32 main() {
-    bool flag = fill((i32*)0);
+    bool flag = fill(Ptr<i32>(null));
     i32 number;
     i32 sum = number;
     i32 counter;

@@ -51,15 +51,15 @@ i32 main() {
     m.tags = Vec<String>.new();
     m.tags.push(String.from_str("a"));
     m.tags.push(String.from_str("b"));
-    m.priority = Optional<i32>.some((i32)3);
+    m.priority = Optional<i32>.some(i32(3));
     m.items = Vec<Nested>.new();
     m.items.push(Nested.new(1, "one"));
     m.meta = Nested.new(2, "two");
 
     JsonWriter w = JsonWriter.new();
     m.to_json(&w);
-    w.output.write_u8((u8)0);
-    str encoded = (str)w.output.data;
+    w.output.write_u8(u8(0));
+    str encoded = str(Ptr<u8>(w.output.data));
     assert_true(cstr_eq(encoded,
         "{\"id\":7,\"title\":\"t\",\"tags\":[\"a\",\"b\"],\"priority\":3,"
         "\"items\":[{\"count\":1,\"label\":\"one\"}],"
@@ -125,23 +125,23 @@ i32 main() {
     // Values that need the full 128-bit range must round-trip exactly:
     // i128::MAX, i128::MIN, u128::MAX, and u128 above u64::MAX.
     WideNums wmax;
-    wmax.big = (i128)170141183460469231731687303715884105727;
-    wmax.ubig = (u128)-1;
+    wmax.big = 170141183460469231731687303715884105727;
+    wmax.ubig = 340282366920938463463374607431768211455;
     JsonWriter wmax_w = JsonWriter.new();
     wmax.to_json(&wmax_w);
-    wmax_w.output.write_u8((u8)0);
-    str max_enc = (str)wmax_w.output.data;
+    wmax_w.output.write_u8(u8(0));
+    str max_enc = str(Ptr<u8>(wmax_w.output.data));
     Result<WideNums, JsonError> wmax_res = @from_json(WideNums, max_enc);
     assert_true(wmax_res.is_ok(), "wide extremes decode");
     if (wmax_res.is_ok()) {
         WideNums w = wmax_res.unwrap();
-        assert_true(w.big == (i128)170141183460469231731687303715884105727,
+        assert_true(w.big == 170141183460469231731687303715884105727,
             "i128::MAX round-trips");
-        assert_true(w.ubig == (u128)-1, "u128::MAX round-trips");
+        assert_true(w.ubig == 340282366920938463463374607431768211455, "u128::MAX round-trips");
         JsonWriter w2 = JsonWriter.new();
         w.to_json(&w2);
-        w2.output.write_u8((u8)0);
-        assert_true(cstr_eq((str)w2.output.data, max_enc),
+        w2.output.write_u8(u8(0));
+        assert_true(cstr_eq(str(Ptr<u8>(w2.output.data)), max_enc),
             "re-encode matches first encode");
     }
 
@@ -150,9 +150,9 @@ i32 main() {
     assert_true(wsmall.is_ok(), "i128::MIN and u128 above u64::MAX decode");
     if (wsmall.is_ok()) {
         WideNums w = wsmall.unwrap();
-        assert_true(w.big == (i128)(-170141183460469231731687303715884105727) - (i128)1,
+        assert_true(w.big == i128(-170141183460469231731687303715884105727) - i128(1),
             "i128::MIN round-trips");
-        assert_true(w.ubig == (u128)18446744073709551616,
+        assert_true(w.ubig == 18446744073709551616,
             "u128 above u64::MAX round-trips");
     }
 
@@ -166,12 +166,12 @@ i32 main() {
     assert_true(wr.is_ok(), "i128/u128 fields decode");
     if (wr.is_ok()) {
         WideNums w = wr.unwrap();
-        assert_eq_i64((i64)w.big, 42, "i128 field decoded");
-        assert_eq_i64((i64)w.ubig, 7, "u128 field decoded");
+        assert_eq_i64(i64.low_bits(w.big), 42, "i128 field decoded");
+        assert_eq_i64(i64.low_bits(w.ubig), 7, "u128 field decoded");
         JsonWriter ww = JsonWriter.new();
         w.to_json(&ww);
-        ww.output.write_u8((u8)0);
-        assert_true(cstr_eq((str)ww.output.data, "{\"big\":42,\"ubig\":7}"),
+        ww.output.write_u8(u8(0));
+        assert_true(cstr_eq(str(Ptr<u8>(ww.output.data)), "{\"big\":42,\"ubig\":7}"),
             "wide integers encode");
     }
 

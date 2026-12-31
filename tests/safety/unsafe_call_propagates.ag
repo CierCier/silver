@@ -31,5 +31,5 @@ i64 encapsulated() {
 
 i32 main() {
     i64 value = 2;
-    return (i32)(forward(&value) + ping(&value, 3) + encapsulated() - 8);
+    return i32.low_bits(forward(&value) + ping(&value, 3) + encapsulated() - 8);
 }

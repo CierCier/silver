@@ -3,11 +3,11 @@
 //
 // Changing a pointer's pointee type reinterprets the bits it points at (#117).
 f64* as_float(i64* bits) {
-    return (f64*)bits;
+    return Ptr<f64>(bits);
 }
 
 i32 main() {
     i64 bits = 0;
     f64* f = as_float(&bits);
-    return f == (f64*)0 ? 1 : 0;
+    return f == null ? 1 : 0;
 }

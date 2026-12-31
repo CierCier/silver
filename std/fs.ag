@@ -44,7 +44,7 @@ bool exists(str path) {
     if (path == null) {
         return false;
     }
-    i64 r = sys_access((i64)path, 0); // F_OK = 0
+    i64 r = sys_access(i64(Ptr<u8>(path)), 0); // F_OK = 0
     return r == 0;
 }
 
@@ -108,7 +108,7 @@ Result<Vec<String>, Error> read_dir(str path) {
     }
     // One seam call fills a NUL-separated name buffer on either platform.
     u8 buf[16384];
-    i64 n = sys_list_dir((i64)path, &buf[0], 16384);
+    i64 n = sys_list_dir(i64(Ptr<u8>(path)), &buf[0], 16384);
     if (n < 0) {
         Error e = Error.new(-n, "list directory failed");
         return Result<Vec<String>, Error>.Err(move e);
@@ -117,9 +117,9 @@ Result<Vec<String>, Error> read_dir(str path) {
     i64 off = 0;
     i64 i = 0;
     while (i < n) {
-        str name = (str)&buf[off];
+        str name = str(&buf[off]);
         entries.push(String.from_str(name));
-        while (buf[off] != (u8)0) {
+        while (buf[off] != 0) {
             off += 1;
         }
         off += 1;
@@ -133,7 +133,7 @@ bool create_dir(str path) {
     if (path == null) {
         return false;
     }
-    i64 r = sys_mkdir((i64)path, 493); // 0755 octal = 493 decimal
+    i64 r = sys_mkdir(i64(Ptr<u8>(path)), 493); // 0755 octal = 493 decimal
     return r == 0;
 }
 
@@ -142,7 +142,7 @@ bool remove_file(str path) {
     if (path == null) {
         return false;
     }
-    i64 r = sys_unlink((i64)path);
+    i64 r = sys_unlink(i64(Ptr<u8>(path)));
     return r == 0;
 }
 
@@ -151,7 +151,7 @@ bool remove_dir(str path) {
     if (path == null) {
         return false;
     }
-    i64 r = sys_rmdir((i64)path);
+    i64 r = sys_rmdir(i64(Ptr<u8>(path)));
     return r == 0;
 }
 
@@ -198,7 +198,7 @@ bool rename(str from, str to) {
     if (from == null || to == null) {
         return false;
     }
-    i64 r = sys_rename((i64)from, (i64)to);
+    i64 r = sys_rename(i64(Ptr<u8>(from)), i64(Ptr<u8>(to)));
     return r == 0;
 }
 

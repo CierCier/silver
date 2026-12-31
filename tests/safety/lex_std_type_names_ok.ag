@@ -62,5 +62,5 @@ i32 main() {
         failed += Vec - Optional;
     }
     Vec<i32> after = Vec<i32>.new();
-    return failed + (i32)after.len();
+    return failed + i32.low_bits(after.len());
 }

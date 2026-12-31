@@ -111,7 +111,7 @@ void test_tier3_file_try_open() {
     // Write content
     str message = "Structured Error Testing Payload\n";
     i64 msg_len = strlen(message);
-    i64 written = write_file.write((void*)message, 1, msg_len);
+    i64 written = write_file.write(Ptr<void>(message), 1, msg_len);
     assert_eq_i64(msg_len, written, "write wrote all bytes");
 
     // Close file
@@ -126,10 +126,10 @@ void test_tier3_file_try_open() {
 
     // Read content back
     u8 read_buffer[128];
-    i64 read_bytes = read_file.read((void*)&read_buffer[0], 1, 128);
+    i64 read_bytes = read_file.read(Ptr<void>(&read_buffer[0]), 1, 128);
     assert_eq_i64(msg_len, read_bytes, "read returned expected byte count");
-    read_buffer[read_bytes] = (u8)0;
-    assert_eq_str(message, (str)&read_buffer[0], "read payload matches written payload");
+    read_buffer[read_bytes] = 0;
+    assert_eq_str(message, str(&read_buffer[0]), "read payload matches written payload");
 
     read_file.close();
 

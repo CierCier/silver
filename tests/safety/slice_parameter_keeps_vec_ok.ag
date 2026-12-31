@@ -5,7 +5,7 @@ import std.collections;
 
 i64 dropped;
 struct Own { i32 id; }
-impl Drop for Own { void drop(*self) { dropped = dropped * 10 + (i64)self.id; } }
+impl Drop for Own { void drop(*self) { dropped = dropped * 10 + i64(self.id); } }
 
 i64 bracket([Own] items) { return items.len; }
 i64 named(Slice<Own> items) { return items.len; }

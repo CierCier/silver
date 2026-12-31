@@ -572,7 +572,10 @@ impl<'a> Analysis<'a, '_> {
             E::Cast { expression, .. } => self.lent(expression),
             E::Wait(task) => self.eval(task).into_iter().map(Origin::deep).collect(),
             E::Launch(call) => self.eval_any(call),
-            E::Call { function, arguments } => self.call(expr, function, arguments),
+            E::Call { function, arguments } => match expr.converted() {
+                Some(operand) => self.lent(operand),
+                None => self.call(expr, function, arguments),
+            },
             E::MethodCall { receiver, method, arguments } => {
                 self.method_call(expr, receiver, &method.name, arguments)
             }

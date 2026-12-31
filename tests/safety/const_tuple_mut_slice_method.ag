@@ -8,5 +8,5 @@ import std.slice;
 i32 main() {
     const [i64, i64] t = [1, 2];
     t.reverse();
-    return (i32)t[0];
+    return i32.low_bits(t[0]);
 }

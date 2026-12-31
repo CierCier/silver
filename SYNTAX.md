@@ -320,16 +320,15 @@ unsafe:
 | Field access through a raw pointer | `p.x` with `p: T*` |
 | Indexing or slicing a raw pointer (no bounds check) | `p[i]`, `p[a:b]` |
 | Pointer arithmetic | `p + n`, `p - n`, `p - q` |
-| Casting an integer to a pointer | `(T*)address`, `Ptr<T>(address)` |
-| Casting a pointer to a different pointee | `(f64*)bits`, `Ptr<f64>(bits)` with `bits: i64*` |
-| Casting to or from a function type | `(i64(i64))p` |
+| Casting an integer to a pointer | `Ptr<T>(address)` |
+| Casting a pointer to a different pointee | `Ptr<f64>(bits)` with `bits: i64*` |
+| Casting to or from a function type | `Callback(p)` with `type Callback = i64(i64);` |
 | Raw memory builtins | `@memcpy`, `@memmove`, `@memset`, `@drop_in_place` |
 | Inline assembly | `asm(...)` |
 | Calling a foreign function (`extern "C"` and other non-Silver ABIs) | `abs(-3)` |
 
 Making, passing, returning, storing and comparing pointers is safe, and so
-are `&x`, null checks, `null`, `Ptr<T>(null)` / `(T*)0`, casts to `void*` /
-`Ptr<void>`, adding or dropping `const`, reinterpreting between the one-byte
+are `&x`, null checks, `null`, casts to `Ptr<void>`, adding or dropping `const`, reinterpreting between the one-byte
 types `u8*` and `i8*`, and casts from a pointer to an integer. Fields reached through the
 method receiver `self` are safe: method syntax always hands it a live place.
 So are the pointers a `lock` block makes.
@@ -379,7 +378,7 @@ i64 own() {
 }
 
 i32 main() {
-    return (i32)own();   // safe
+    return i32.low_bits(own()); // safe
 }
 ```
 
@@ -1218,29 +1217,22 @@ Result<T, MathError> sum3<T{Integer}>(T a, T b, T c) {
 A trait or `impl` cannot give an integer type another method with the name of a
 built-in one, such as `checked_add` or `low_bits`.
 
-### Pointer Casts, Legacy Casts & Implicit Conversions
+### Pointer Casts, User Casts & Implicit Conversions
 
 ```silver
-f64 float_val = (f64)int_val;       // primitive numeric cast
-Ptr<void> raw_ptr = Ptr<void>(buf); // pointer cast using Ptr<T>(value)
-Ptr<Node> node = Ptr<Node>(raw);    // pointer cast (never fails; same safety rules as (Node*)raw)
-void* legacy_ptr = (void*)buffer;   // legacy pointer cast
-f64 magnitude = (f64)p;             // custom struct cast (triggers cast block)
+Ptr<void> raw = Ptr<void>(buf);     // a pointer cast never fails
+Ptr<Node> node = Ptr<Node>(raw);    // and says nothing about what is there
+type Callback = i64(i64);
+Callback run = Callback(address);   // a function type needs an alias
+f64 magnitude = f64(point);         // calls the `cast f64` block of its type
 ```
 
-Pointer casts can be written `Ptr<T>(expression)` (including
-`Ptr<const T>(expression)`). `Node*(expression)` is **not** a cast — it parses
-as multiplication. The legacy `(Type)expression` cast syntax remains supported
-during the cast migration. Pointer casts and primitive type names are
-unambiguous. A bare user-defined type name in `(Type)expression` can be
-ambiguous with a parenthesized expression; use a pointer cast, a fully
-qualified/function type, or an implemented `cast` block when the parser cannot
-disambiguate it. The `cast` declaration form defines a user conversion; it is
-not a prefix cast operator.
+`Node*(expression)` is **not** a cast: it parses as multiplication. The older
+`(T)value` was removed, and the compiler names what replaces it.
 
 A `cast` block takes one operand of its impl's type by value and only borrows
 it: the operand's owner still drops it, so the block can neither move out of it
-nor change it. A temporary operand is dropped with the scope. `(Type)view` converts the value a
+nor change it. A temporary operand is dropped with the scope. `Type(view)` converts the value a
 reference refers to, while a raw pointer converts as an address. Casts of a
 generic type may use its parameters, and importing a module brings its casts.
 If `S<T>` defines both `cast T` and `cast i64`, converting an `S<i64>` to
@@ -1250,20 +1242,20 @@ If `S<T>` defines both `cast T` and `cast i64`, converting an `S<i64>` to
 
 A scalar converts implicitly only when no value can change (#214), as in Zig:
 
-| Implicit | Needs a `(T)value` cast |
+| Implicit | Needs a cast |
 | --- | --- |
 | Widening with the same signedness (`u8` → `u32`, `i16` → `i64`) | Narrowing (`i64` → `i32`) |
 | Unsigned to a strictly wider signed type (`u8` → `i16`, `u32` → `i64`) | Signed to unsigned, or unsigned to the same-width signed type |
 | Integer to a float whose mantissa holds every value (`i32` → `f64`, `u16` → `f32`) | `i64` → `f64`, float to integer |
 | Float widening (`f32` → `f64` → `f80`) | Float narrowing (`f64` → `f32`) |
-| `u8` → `char`; `char` → `u32`, `i64`, `u64`, `i128`, `u128` | `char` → `u8`, any other integer → `char` (use checked `char(x)`) |
-| `str` ↔ `u8*`, `const u8*`, `i8*`, `const i8*` | Anything to or from `bool`, a unit enum to an integer (for integer → enum, use checked `Enum(x)`) |
+| `u8` → `char`; `char` → `u32`, `i64`, `u64`, `i128`, `u128` | `char` → `u8`, any other integer → `char` (`char(x)`) |
+| `str` ↔ `u8*`, `const u8*`, `i8*`, `const i8*` | Anything to or from `bool`, or between integers and enums |
 
 ```silver
 u8 byte = 200;
 i32 wide = byte;          // implicit: every u8 fits an i32
-u8 back = (u8)wide;       // explicit: an i32 may not fit a u8
-i64 bits = (i64)flag;     // explicit: a bool is 1 or 0 only through a cast
+u8 back = u8.low_bits(wide); // explicit: an i32 may not fit a u8
+i64 bits = i64(flag);     // explicit: a bool is 1 or 0 only through a cast
 ```
 
 Integer literals, and literal-only expressions such as `-1` or `1 << 4`,
@@ -1288,7 +1280,7 @@ exactly (`f32 x = 16777217` is an error, `f32 x = 33554432` is 2^25 and
 fits). A fractional literal never takes an integer type: with an `i32 x`,
 `x + 0.5` is `f64`. `@size(T)` and `@align(T)` are `i64` without a context
 and take an integer type of 64 bits or more from it; a narrower one needs a
-cast (`(i32)@size(T)`), since the layout may only be known later and a
+cast (`i32.low_bits(@size(T))`), since the layout may only be known later and a
 narrower type could not hold every size.
 
 Arithmetic, bitwise and comparison operators on two different numeric types
@@ -1298,13 +1290,13 @@ error until one operand is cast, so `-1 < 1u` never becomes an unsigned
 comparison. A shift has its left operand's type and signedness, whatever the
 amount's type: `i8 x >> u16 n` is an arithmetic `i8` shift.
 A user `cast` block also converts implicitly, in one step: conversions never
-chain. A cast of a type to itself runs only where it is written.
+chain. A cast of a type to itself runs only where it is written, as in `Step(step)`.
 
 ### Compile-Time (`comptime`) Expressions
 
 ```silver
 const i32 BLOCK_SIZE = comptime (1024 * 64);
-i32 folded_val = comptime (i32)3.99;   // → 3
+u8 low_byte = comptime u8.low_bits(BLOCK_SIZE + 7); // → 7
 ```
 
 A `comptime` operand must have a value the compiler can compute. It can
@@ -1313,7 +1305,7 @@ evaluate. A `const` local initialized from a runtime parameter still depends
 on that parameter.
 
 **Migration for `expr.comptime`.** To take a local's address at run time,
-replace `i64 address = comptime (i64)&x;` with `i64 address = (i64)&x;`.
+replace `i64 address = comptime i64(&x);` with `i64 address = i64(&x);`.
 
 ### Function Calls & Method Invocations
 
@@ -2383,10 +2375,7 @@ invalid Unicode scalars with U+FFFD. `BufWriter.write_u8` writes a raw byte.
 
 `std.convert.TryFrom<i128>` provides explicit checked integer narrowing and
 Unicode scalar conversion through `Result`, alongside built-in checked `T(value)`
-conversions. Implicit conversions never narrow (see "Implicit conversions"); an
-ordinary `(T)value` cast truncates or wraps for integer-to-integer, saturates to
-the target range (`NaN` → `0`) for float-to-integer, and is rejected for
-integer-to-`char` or integer-to-enum (use `char(x)` or `Enum(x)`).
+conversions. Implicit conversions never narrow (see "Implicit conversions").
 
 On Linux, `std.dma.DmaBuffer` owns a DMA-BUF descriptor, supports explicit
 DMA-heap allocation and fd import, and brackets scoped CPU access with kernel

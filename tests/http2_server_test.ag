@@ -29,19 +29,19 @@ void server_h2_worker(i32 fd) {
     });
     s.get("/large-header", (ResponseWriter* w, HttpRequest* r) => {
         String value = String.new();
-        for (i64 i = 0; i < 40000; i = i + 1) { value.push((u8)'b'); }
-        w.set_header("X-Large", (str)value.data);
+        for (i64 i = 0; i < 40000; i = i + 1) { value.push(u8('b')); }
+        w.set_header("X-Large", str(value.data));
         assert_true(w.write_str("large").is_ok(), "large headers sent");
     });
     s.get("/hundred", (ResponseWriter* w, HttpRequest* r) => {
         String body = String.new();
-        for (i64 i = 0; i < 100; i = i + 1) { body.push((u8)'c'); }
-        let _ = w.write_str((str)body.data); // one client resets the stream
+        for (i64 i = 0; i < 100; i = i + 1) { body.push(u8('c')); }
+        let _ = w.write_str(str(body.data)); // one client resets the stream
     });
     s.get("/huge-header", (ResponseWriter* w, HttpRequest* r) => {
         String value = String.new();
-        for (i64 i = 0; i < 70000; i = i + 1) { value.push((u8)'a'); }
-        w.set_header("X-Huge", (str)value.data);
+        for (i64 i = 0; i < 70000; i = i + 1) { value.push(u8('a')); }
+        w.set_header("X-Huge", str(value.data));
         assert_true(w.write_str("lost").is_err(), "oversized headers reach the handler");
     });
     s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
@@ -56,7 +56,7 @@ void server_h2_worker(i32 fd) {
         Result<i64, Error> a = listener.accept();
         match a {
             Ok(fd) : {
-                TcpStream stream = TcpStream.from_fd((i32)fd);
+                TcpStream stream = TcpStream.from_fd(i32.low_bits(fd));
                 s.serve_conn(move stream);
                 count = count + 1;
             },
@@ -67,22 +67,22 @@ void server_h2_worker(i32 fd) {
 }
 
 Result<i64, Error> tcp_read_cb(void* ctx, u8* buf, i64 len) {
-    TcpStream* s = (TcpStream*)ctx;
+    TcpStream* s = Ptr<TcpStream>(ctx);
     return s.read(buf, len);
 }
 
 Result<i64, Error> tcp_write_cb(void* ctx, u8* buf, i64 len) {
-    TcpStream* s = (TcpStream*)ctx;
+    TcpStream* s = Ptr<TcpStream>(ctx);
     return s.write(buf, len);
 }
 
 /// Sends a request's headers by hand, padded and with priority fields.
 void send_padded_headers(H2Connection* c, i64 sid, str method, str path, bool end_stream) {
     u8 block[1024];
-    block[0] = (u8)3; // padding length
-    for (i64 i = 1; i < 6; i = i + 1) { block[i] = (u8)0; }
+    block[0] = 3; // padding length
+    for (i64 i = 1; i < 6; i = i + 1) { block[i] = 0; }
     i64 len = h2_build_headers(method, "http", "127.0.0.1", path, null, 0, &block[6], 1000);
-    for (i64 i = 0; i < 3; i = i + 1) { block[6 + len + i] = (u8)0; }
+    for (i64 i = 0; i < 3; i = i + 1) { block[6 + len + i] = 0; }
     i64 flags = H2_FLAG_END_HEADERS | H2_FLAG_PADDED | H2_FLAG_PRIORITY | (end_stream ? H2_FLAG_END_STREAM : 0);
     assert_eq_i64(0, h2_send_frame(c, H2_HEADERS, flags, sid, &block[0], len + 9), "padded headers sent");
 }
@@ -109,19 +109,19 @@ void check_flow_control(SocketAddr* addr) {
     assert_true(connected.success(), "connect_timeout ok (flow control)");
     TcpStream stream = connected.unwrap();
     StreamIo io;
-    io.ctx = (void*)&stream;
+    io.ctx = Ptr<void>(&stream);
     io.read = tcp_read_cb;
     io.write = tcp_write_cb;
     H2Connection c;
     h2_init(&c, &io);
     assert_eq_i64(0, h2_send_preface(&c), "h2 preface sent");
     u8 settings[6];
-    settings[0] = (u8)0;
-    settings[1] = (u8)H2_SET_INITIAL_WINDOW_SIZE;
-    settings[2] = (u8)0;
-    settings[3] = (u8)0;
-    settings[4] = (u8)0;
-    settings[5] = (u8)10;
+    settings[0] = 0;
+    settings[1] = u8.low_bits(H2_SET_INITIAL_WINDOW_SIZE);
+    settings[2] = 0;
+    settings[3] = 0;
+    settings[4] = 0;
+    settings[5] = 10;
     assert_eq_i64(0, h2_send_frame(&c, H2_SETTINGS, 0, 0, &settings[0], 6), "window of 10 sent");
 
     send_padded_headers(&c, 1, "GET", "/hundred", true);
@@ -130,10 +130,10 @@ void check_flow_control(SocketAddr* addr) {
     // Another request and its padded body, in the middle of the response.
     send_padded_headers(&c, 3, "POST", "/echo", false);
     u8 body[8];
-    body[0] = (u8)2;
-    silver_rt_memcpy(&body[1], (u8*)"hello", 5);
-    body[6] = (u8)0;
-    body[7] = (u8)0;
+    body[0] = 2;
+    silver_rt_memcpy(&body[1], Ptr<u8>("hello"), 5);
+    body[6] = 0;
+    body[7] = 0;
     assert_eq_i64(0, h2_send_frame(&c, H2_DATA, H2_FLAG_END_STREAM | H2_FLAG_PADDED, 3, &body[0], 8), "padded body sent");
     u8 ping[8];
     silver_rt_memset(&ping[0], 0, 8);
@@ -164,7 +164,7 @@ void check_flow_control(SocketAddr* addr) {
 
 // Alternate a full frame for another stream with an empty one for stream 1.
 Result<i64, Error> queue_read(void* ctx, u8* buf, i64 len) {
-    i64* frame = (i64*)ctx;
+    i64* frame = Ptr<i64>(ctx);
     if (len == 9) {
         if (*frame % 2 == 0) {
             h2_put_header(buf, 16384, H2_DATA, 0, *frame + 3);
@@ -187,7 +187,7 @@ Result<i64, Error> queue_window_update(void* _ctx, u8* _buf, i64 len) {
 void check_queue_reuse() {
     i64 frame = 0;
     StreamIo io;
-    io.ctx = (void*)&frame;
+    io.ctx = Ptr<void>(&frame);
     io.read = queue_read;
     io.write = queue_window_update;
     H2Connection c;
@@ -202,7 +202,7 @@ void check_queue_reuse() {
     for (i64 i = 1; ok && i < 3000; i = i + 1) {
         ok = h2_read_stream_frame(&c, &payload[0], &mut len, &mut kind, &mut flags) == 0
             && h2_read_frame(&c, &payload[0], &mut len, &mut kind, &mut flags, &mut sid) == 0
-            && sid == 2 * i + 1 && len == 16384 && payload[16383] == (u8)7;
+            && sid == 2 * i + 1 && len == 16384 && payload[16383] == 7;
     }
     assert_true(ok, "queue space is reused");
     c.drop();
@@ -211,7 +211,7 @@ void check_queue_reuse() {
 i32 main() {
     test_start("http2 server: native Silver implementation");
 
-    Result<SocketAddr, AddrError> bind_result = SocketAddr.v4("127.0.0.1", (u16)0);
+    Result<SocketAddr, AddrError> bind_result = SocketAddr.v4("127.0.0.1", u16(0));
     assert_true(bind_result.success(), "bind_result.success()");
     SocketAddr bind_addr = bind_result.unwrap();
 
@@ -220,7 +220,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
+    @assert(try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i32 lfd = listener.take_fd();
@@ -235,7 +235,7 @@ i32 main() {
     TcpStream stream1 = cr1.unwrap();
 
     StreamIo io1;
-    io1.ctx = (void*)&stream1;
+    io1.ctx = Ptr<void>(&stream1);
     io1.read = tcp_read_cb;
     io1.write = tcp_write_cb;
 
@@ -262,7 +262,7 @@ i32 main() {
     assert_eq_i64(0, rc1, "h2 request succeeded");
     assert_eq_i64(200, resp1.status, "status is 200");
     assert_true(resp1.body != null, "body non-null");
-    assert_true(memcmp((const void*)resp1.body, (const void*)"hello h2 world", 14) == 0, "body content");
+    assert_true(memcmp(Ptr<const void>(resp1.body), Ptr<const void>("hello h2 world"), 14) == 0, "body content");
     h2_free_response(&resp1);
     c1.drop();
     stream1.close();
@@ -273,7 +273,7 @@ i32 main() {
     TcpStream stream2 = cr2.unwrap();
 
     StreamIo io2;
-    io2.ctx = (void*)&stream2;
+    io2.ctx = Ptr<void>(&stream2);
     io2.read = tcp_read_cb;
     io2.write = tcp_write_cb;
 
@@ -283,20 +283,20 @@ i32 main() {
 
     H2Response resp2;
     str echo_body = "fast silver";
-    i64 rc2 = h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", null, 0, (u8*)echo_body, strlen(echo_body), &resp2);
+    i64 rc2 = h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", null, 0, Ptr<u8>(echo_body), strlen(echo_body), &resp2);
     assert_eq_i64(0, rc2, "h2 POST request succeeded");
     assert_eq_i64(200, resp2.status, "status is 200");
     assert_true(resp2.body != null, "echo body non-null");
-    assert_true(memcmp((const void*)resp2.body, (const void*)echo_body, strlen(echo_body)) == 0, "echo body matches");
+    assert_true(memcmp(Ptr<const void>(resp2.body), Ptr<const void>(echo_body), strlen(echo_body)) == 0, "echo body matches");
     h2_free_response(&resp2);
 
     // More than one window, each way.
     String big = String.new();
-    for (i64 i = 0; i < 300000; i = i + 1) { big.push((u8)('a' + i % 26)); }
+    for (i64 i = 0; i < 300000; i = i + 1) { big.push(u8.low_bits('a' + i % 26)); }
     H2Response echoed;
     assert_eq_i64(0, h2_request_body(&c2, "POST", "http", "127.0.0.1", "/echo", null, 0, big.data, big.len, &echoed), "large body echoed");
     assert_eq_i64(big.len, echoed.body_len, "large echo length");
-    assert_true(memcmp((const void*)echoed.body, (const void*)big.data, big.len) == 0, "large echo content");
+    assert_true(memcmp(Ptr<const void>(echoed.body), Ptr<const void>(big.data), big.len) == 0, "large echo content");
     h2_free_response(&echoed);
     c2.drop();
     stream2.close();
@@ -307,15 +307,15 @@ i32 main() {
     // --- Client 3: HTTP/1.1 client connecting to SAME server port ---
     String url = String.from_str("http://127.0.0.1:");
     u8 digits[8];
-    i64 n = itoa((i64)port, &digits[0]);
+    i64 n = itoa(i64(port), &digits[0]);
     for (i64 i = 0; i < n; i = i + 1) { url.push(digits[i]); }
     url.push_str("/hello");
 
-    Result<HttpResponse, Error> r3 = http_get((str)url.data);
+    Result<HttpResponse, Error> r3 = http_get(str(url.data));
     assert_true(r3.success(), "HTTP/1.1 client to same server succeeded");
     HttpResponse resp3 = r3.unwrap();
-    assert_eq_i64((i64)resp3.status, 200, "status 200");
-    assert_true(strcmp((str)resp3.body.data, "hello h2 world") == 0, "HTTP/1.1 received same response");
+    assert_eq_i64(i64(resp3.status), 200, "status 200");
+    assert_true(strcmp(str(resp3.body.data), "hello h2 world") == 0, "HTTP/1.1 received same response");
     resp3.drop();
     url.drop();
     wait srv;

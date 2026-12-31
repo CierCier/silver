@@ -6,7 +6,7 @@
 i32 narrow(i32 argc) {
     bool flag = argc > 1;
     u8 n = (flag ? 200 : 1) + 100;
-    return (i32)n;
+    return i32(n);
 }
 
 i32 main() { return narrow(1); }

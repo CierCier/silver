@@ -31,5 +31,5 @@ i32 main() {
     &S ro = &s;
     Bump.bump(ro);
     Drop.drop(&s);
-    return (i32)(a + b + c + d + e);
+    return i32.low_bits(a + b + c + d + e);
 }

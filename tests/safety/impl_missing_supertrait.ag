@@ -13,5 +13,5 @@ impl B for S {
 
 i32 main() {
     S s = { .n = 1 };
-    return (i32)s.b();
+    return i32.low_bits(s.b());
 }

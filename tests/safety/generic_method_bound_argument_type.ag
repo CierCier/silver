@@ -20,5 +20,5 @@ i64 pick<T{Source<i64>}>(&mut T t) {
 
 i32 main() {
     S s = { .n = 1 };
-    return (i32)pick(&mut s);
+    return i32.low_bits(pick(&mut s));
 }

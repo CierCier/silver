@@ -10,7 +10,7 @@ import std.time;
 
 // pipe2(fds, O_NONBLOCK|O_CLOEXEC). Returns 0 or a negative errno.
 i64 make_pipe(i32* fds) {
-    return sys_pipe2((i64)fds, O_NONBLOCK | O_CLOEXEC);
+    return sys_pipe2(i64(fds), O_NONBLOCK | O_CLOEXEC);
 }
 
 i32 main() {
@@ -22,7 +22,7 @@ i32 main() {
         assert_eq_i64(0, make_pipe(&b[0]), "pipe B");
         // Empty source pumps nothing.
         assert_eq_i64(0, pty_pump_once(a[0], b[1]), "empty pump is 0");
-        u8* msg = (u8*)"hello pump";
+        u8* msg = Ptr<u8>("hello pump");
         Result<i64, Error> w = try_write(a[1], msg, 10);
         assert_true(w.is_ok() && w.value() == 10, "pipe write");
         assert_eq_i64(10, pty_pump_once(a[0], b[1]), "pump moves 10");
@@ -30,7 +30,7 @@ i32 main() {
         Result<i64, Error> r = try_read(b[0], &buf[0], 16);
         assert_true(r.is_ok() && r.value() == 10, "pipe read back");
         for (i64 i = 0; i < 10; i = i + 1) {
-            assert_eq_i32((i32)msg[i], (i32)buf[i], "byte round-trips");
+            assert_eq_i32(i32(msg[i]), i32(buf[i]), "byte round-trips");
         }
         @assert(try_close(a[0]).is_ok());
         @assert(try_close(a[1]).is_ok());

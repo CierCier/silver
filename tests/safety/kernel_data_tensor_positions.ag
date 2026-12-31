@@ -29,5 +29,5 @@ void writes(Output<u64*, 1> _v) {}
 i32 main() {
     i64 x = 0;
     i64* p = &x;
-    return (i32)generic(p);
+    return i32.low_bits(generic(p));
 }

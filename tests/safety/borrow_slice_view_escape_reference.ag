@@ -15,5 +15,5 @@ Slice<i64> view() {
 }
 
 i32 main() {
-    return (i32)view().len();
+    return i32.low_bits(view().len());
 }

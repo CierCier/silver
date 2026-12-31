@@ -14,5 +14,5 @@ impl<T{Copy}> Pair<T> {
 
 i32 main() {
     Pair<i32> pair = { .a = 1, .b = 2 };
-    return (i32)pair.grow(1);
+    return i32.low_bits(pair.grow(1));
 }

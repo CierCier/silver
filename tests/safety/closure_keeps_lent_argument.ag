@@ -15,5 +15,5 @@ i32 main() {
     Vec<&i64> kept;
     show((&i64 x) => { kept.push(x); });
     show_bound((&i64 x) => { kept.push(x); });
-    return (i32)*kept[0];
+    return i32.low_bits(*kept[0]);
 }

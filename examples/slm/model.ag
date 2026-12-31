@@ -28,7 +28,7 @@ f32 random_unit(u64* state) {
     x ^= x << 17;
     *state = x;
     // The top 24 bits fit an f32 mantissa exactly.
-    return (f32)(x >> 40) / 16777216.0;
+    return f32(x >> 40) / 16777216.0;
 }
 
 // ---- Trainable parameters ----
@@ -154,7 +154,7 @@ impl Block {
     Block new(&SlmConfig cfg, f32 scale, u64* rng) {
         i64 d = cfg.d_model;
         // Residual outputs start smaller so depth does not inflate the stream.
-        f32 out_scale = scale / sqrtf((f32)(2 * cfg.n_layers));
+        f32 out_scale = scale / sqrtf(f32(2 * cfg.n_layers));
         Block b = {
             .ln1 = Param1D.ones(d),
             .wq = Param2D.uniform(d, d, scale, rng),
@@ -250,7 +250,7 @@ impl Slm {
     /// The same nonzero `seed` always builds the same weights.
     Slm new(SlmConfig cfg, u64 seed) {
         u64 rng = seed;
-        f32 scale = 1.5 / sqrtf((f32)cfg.d_model);
+        f32 scale = 1.5 / sqrtf(f32(cfg.d_model));
         Vec<Block> blocks = Vec<Block>.with_capacity(cfg.n_layers);
         for (i64 i = 0; i < cfg.n_layers; i += 1) {
             blocks.push(Block.new(&cfg, scale, &rng));
@@ -315,7 +315,7 @@ impl Slm {
     f32 train_step(&mut self, &Device dev, &Tensor<i64, 1> tokens, &Tensor<i64, 1> targets, f32 lr) {
         SlmTape tape = self.forward(dev, tokens);
         let probs = softmax_rows(dev, &tape.logits);
-        let dlogits = ce_grad(dev, &tape.logits, &probs, targets, 1.0 / (f32)tokens.len());
+        let dlogits = ce_grad(dev, &tape.logits, &probs, targets, 1.0 / f32(tokens.len()));
 
         AdamParams adam = self.next_adam(lr);
         let dx_norm = linear_bwd(dev, &tape.x_norm, &mut self.lm_head, &dlogits, adam);
@@ -344,5 +344,5 @@ private f32 cross_entropy(&Tensor<f32, 2> probs, &Tensor<i64, 1> targets) {
     for (i64 t = 0; t < targets.len(); t += 1) {
         total -= logf(fmaxf(probs[{ t, targets[{ t }] }], 0.0000001));
     }
-    return total / (f32)targets.len();
+    return total / f32(targets.len());
 }

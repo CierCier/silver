@@ -18,5 +18,5 @@ i32 main() {
     }
     i64 x = views.get(0)[0];
     views.drop();
-    return (i32)x;
+    return i32.low_bits(x);
 }

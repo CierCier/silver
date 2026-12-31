@@ -37,13 +37,13 @@ impl IoVec {
 /// Write data from multiple buffers in one call (writev(2)). On Windows,
 /// non-socket descriptors are written from one gathered copy of the buffers.
 Result<i64, Error> try_writev(i32 fd, IoVec* iov, i64 count) {
-    return Result<i64, Error>.from_raw(sys_writev((i64)fd, (i64)iov, count));
+    return Result<i64, Error>.from_raw(sys_writev(i64(fd), i64(iov), count));
 }
 
 /// Read data into multiple buffers in one call (readv(2)). On Windows,
 /// non-socket descriptors are read into one buffer, then scattered.
 Result<i64, Error> try_readv(i32 fd, IoVec* iov, i64 count) {
-    return Result<i64, Error>.from_raw(sys_readv((i64)fd, (i64)iov, count));
+    return Result<i64, Error>.from_raw(sys_readv(i64(fd), i64(iov), count));
 }
 
 /// Transfer from file descriptor `in_fd` to `out_fd` (sendfile(2)): zero-copy
@@ -51,6 +51,6 @@ Result<i64, Error> try_readv(i32 fd, IoVec* iov, i64 count) {
 /// reading starts at `*offset` and updates it upon completion; on Windows,
 /// another thread must not use `in_fd` during such a call.
 Result<i64, Error> try_sendfile(i32 out_fd, i32 in_fd, i64* offset, i64 count) {
-    return Result<i64, Error>.from_raw(sys_sendfile((i64)out_fd, (i64)in_fd, (i64)offset, count));
+    return Result<i64, Error>.from_raw(sys_sendfile(i64(out_fd), i64(in_fd), i64(offset), count));
 }
 }

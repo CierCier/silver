@@ -19,7 +19,7 @@ i64 byte_count<C{AsSlice<u8>}>(&C source, u8 byte) {
 
 i32 main() {
     String text = String.from_str("banana");
-    return byte_count<String>(&text, (u8)'a') == 3 ? 0 : 1;
+    return byte_count<String>(&text, u8('a')) == 3 ? 0 : 1;
 }
 ```
 

@@ -4,18 +4,18 @@
 // the tuple, so each of its elements is still dropped once.
 i64 dropped;
 struct Own { i32 id; }
-impl Drop for Own { void drop(*self) { dropped = dropped * 10 + (i64)self.id; } }
-impl Own { cast i64(Own self) { return (i64)self.id * 10; } }
+impl Drop for Own { void drop(*self) { dropped = dropped * 10 + i64(self.id); } }
+impl Own { cast i64(Own self) { return i64(self.id) * 10; } }
 struct Holder { [i64, i32] pair; }
 
 Own own(i32 id) { Own o = { .id = id }; return o; }
 i64 first([i64, i32] pair) { return pair[0]; }
-i64 both([i64, Own] pair) { return pair[0] + (i64)pair[1].id; }
+i64 both([i64, Own] pair) { return pair[0] + i64(pair[1].id); }
 u64 wide([u64, i64] pair) { return pair[0]; }
 [i64, i32] converted() { [Own, i32] pair = [own(4), 7]; return move pair; }
 
 i32 main() {
-    [u32, i32] small = [(u32)4000000000, -1];
+    [u32, i32] small = [4000000000, -1];
     [u64, i64] large = small;
     if (large[0] != 4000000000 || large[1] != -1 || wide(small) != 4000000000) { return 1; }
     {

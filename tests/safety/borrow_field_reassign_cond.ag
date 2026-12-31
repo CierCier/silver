@@ -20,5 +20,5 @@ W f(&i64 p, bool c) {
 i32 main() {
     i64 x = 3;
     W w = f(&x, true);
-    return (i32)(*w.r - 3);
+    return i32.low_bits(*w.r - 3);
 }

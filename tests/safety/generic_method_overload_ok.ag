@@ -6,7 +6,7 @@ impl Source {
     i64 count(&self) { return 7; }
     i64 count<U>(&self, U _x) { return 70 + @size(U); }
     i64 count<U>(&self, U _x, bool _more) { return 700 + @size(U); }
-    i64 both(&self) { return 1000 * self.count((i64)1) + self.count(); }
+    i64 both(&self) { return 1000 * self.count(i64(1)) + self.count(); }
 }
 struct Cell<T> { T value; }
 impl<T> Cell<T> {
@@ -16,9 +16,9 @@ impl<T> Cell<T> {
 
 i32 main() {
     Source source = { .n = 1 };
-    if (source.count() != 7 || source.count((i32)1) != 74 || source.count((u8)1, true) != 701) { return 1; }
+    if (source.count() != 7 || source.count(i32(1)) != 74 || source.count(u8(1), true) != 701) { return 1; }
     if (source.both() != 78007) { return 2; }
     Cell<i32> cell = { .value = 1 };
-    if (cell.width() != 4 || cell.width((i16)1) != 42 || cell.width((i64)1) != 48) { return 3; }
+    if (cell.width() != 4 || cell.width(i16(1)) != 42 || cell.width(i64(1)) != 48) { return 3; }
     return 0;
 }

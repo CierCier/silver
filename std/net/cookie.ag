@@ -35,23 +35,23 @@ const str HTTP_RFC1123_MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
 
 /// Returns true for HTTP optional whitespace (space or tab).
 bool http_is_space(u8 ch) {
-    return ch == (u8)' ' || ch == (u8)'\t';
+    return ch == u8(' ') || ch == u8('\t');
 }
 
 /// Returns true for an ASCII decimal digit.
 bool http_is_digit(u8 ch) {
-    return ch >= (u8)'0' && ch <= (u8)'9';
+    return ch >= u8('0') && ch <= u8('9');
 }
 
 /// Lowercases an ASCII letter; other bytes are returned unchanged.
 u8 http_lower(u8 ch) {
-    if (ch >= (u8)'A' && ch <= (u8)'Z') { return ch - (u8)'A' + (u8)'a'; }
+    if (ch >= u8('A') && ch <= u8('Z')) { return ch - u8('A') + u8('a'); }
     return ch;
 }
 
 /// Case-insensitive compare of `data[start..end]` against `expected`.
 bool http_equal_ci(u8* data, i64 start, i64 end, str expected) {
-    u8* wanted = (u8*)expected;
+    u8* wanted = Ptr<u8>(expected);
     i64 wanted_len = strlen(expected);
     if (end - start != wanted_len) { return false; }
     i64 i = 0;
@@ -71,7 +71,7 @@ bool http_parse_i64(u8* data, i64 start, i64 end, i64* out) {
     i64 value = 0;
     i64 digits = 0;
     while (i < end && http_is_digit(data[i])) {
-        value = value * 10 + (i64)(data[i] - (u8)'0');
+        value = value * 10 + i64(data[i] - u8('0'));
         digits = digits + 1;
         i = i + 1;
     }
@@ -86,7 +86,7 @@ bool http_parse_i64(u8* data, i64 start, i64 end, i64* out) {
 /// Current wall-clock time in unix seconds (CLOCK_REALTIME).
 i64 http_unix_now() {
     Timespec ts;
-    sys_clock_gettime(HTTP_CLOCK_REALTIME, (i64)&ts);
+    sys_clock_gettime(HTTP_CLOCK_REALTIME, i64(&ts));
     return ts.sec;
 }
 
@@ -157,27 +157,27 @@ impl Cookie {
     /// follow Go 1.26's order (Path, Domain, Expires, Max-Age, HttpOnly,
     /// Secure, SameSite). Max-Age < 0 serializes as "Max-Age=0" (deletion).
     void to_string(*self, String* out) {
-        if (!http_cookie_name_valid((str)self.name.data)) { return; }
-        out.push_str((str)self.name.data);
-        out.push((u8)'=');
+        if (!http_cookie_name_valid(str(self.name.data))) { return; }
+        out.push_str(str(self.name.data));
+        out.push(u8('='));
         bool needs_quotes = self.quoted;
         i64 i = 0;
         while (i < self.value.len) {
-            if (self.value.data[i] == (u8)' ' || self.value.data[i] == (u8)',') { needs_quotes = true; break; }
+            if (self.value.data[i] == u8(' ') || self.value.data[i] == u8(',')) { needs_quotes = true; break; }
             i = i + 1;
         }
-        if (needs_quotes) { out.push((u8)'"'); }
-        out.push_str((str)self.value.data);
-        if (needs_quotes) { out.push((u8)'"'); }
+        if (needs_quotes) { out.push(u8('"')); }
+        out.push_str(str(self.value.data));
+        if (needs_quotes) { out.push(u8('"')); }
         if (self.path.len > 0) {
             out.push_str("; Path=");
-            out.push_str((str)self.path.data);
+            out.push_str(str(self.path.data));
         }
         if (self.domain.len > 0) {
             out.push_str("; Domain=");
             u8* d = self.domain.data;
-            if (d[0] == (u8)'.') { out.push_str((str)&d[1]); }
-            else { out.push_str((str)d); }
+            if (d[0] == u8('.')) { out.push_str(str(&d[1])); }
+            else { out.push_str(str(d)); }
         }
         if (self.expires >= 0 && http_expires_year_ok(self.expires)) {
             out.push_str("; Expires=");
@@ -216,26 +216,26 @@ void http_cookie_vec_drop(Vec<Cookie>* v) {
 /// Go's isToken (RFC 2616 token / RFC 7230 tchar): letters, digits, and
 /// "!#$%&'*+-.^_`|~" — everything else is invalid in a cookie name.
 bool http_cookie_name_byte_ok(u8 ch) {
-    if ((ch >= (u8)'0' && ch <= (u8)'9')
-        || (ch >= (u8)'A' && ch <= (u8)'Z')
-        || (ch >= (u8)'a' && ch <= (u8)'z')) { return true; }
-    if (ch == (u8)'!' || ch == (u8)'#' || ch == (u8)'$' || ch == (u8)'%'
-        || ch == (u8)'&' || ch == (u8)'\'' || ch == (u8)'*' || ch == (u8)'+'
-        || ch == (u8)'-' || ch == (u8)'.' || ch == (u8)'^' || ch == (u8)'_'
-        || ch == (u8)'`' || ch == (u8)'|' || ch == (u8)'~') { return true; }
+    if ((ch >= u8('0') && ch <= u8('9'))
+        || (ch >= u8('A') && ch <= u8('Z'))
+        || (ch >= u8('a') && ch <= u8('z'))) { return true; }
+    if (ch == u8('!') || ch == u8('#') || ch == u8('$') || ch == u8('%')
+        || ch == u8('&') || ch == u8('\'') || ch == u8('*') || ch == u8('+')
+        || ch == u8('-') || ch == u8('.') || ch == u8('^') || ch == u8('_')
+        || ch == u8('`') || ch == u8('|') || ch == u8('~')) { return true; }
     return false;
 }
 
 /// Go's validCookieValueByte: printable ASCII (space and comma included)
 /// except " ; and backslash; control bytes and DEL are invalid.
 bool http_cookie_value_byte_ok(u8 ch) {
-    return ch >= (u8)' ' && ch < (u8)127
-        && ch != (u8)'"' && ch != (u8)';' && ch != (u8)'\\';
+    return ch >= u8(' ') && ch < 127
+        && ch != u8('"') && ch != u8(';') && ch != u8('\\');
 }
 
 /// Go's isToken over a whole name: non-empty, every byte a token char.
 bool http_cookie_name_valid(str name) {
-    u8* p = (u8*)name;
+    u8* p = Ptr<u8>(name);
     i64 len = strlen(name);
     if (len == 0) { return false; }
     i64 i = 0;
@@ -279,7 +279,7 @@ void http_parse_one_set_cookie(u8* data, i64 start, i64 end, Vec<Cookie>* out) {
     while (e > s && http_is_space(data[e - 1])) { e = e - 1; }
     if (s == e) { return; }
     i64 eq = s;
-    while (eq < e && data[eq] != (u8)'=') { eq = eq + 1; }
+    while (eq < e && data[eq] != u8('=')) { eq = eq + 1; }
     if (eq == e || eq == s) { return; }
     i64 k = s;
     while (k < eq) {
@@ -287,13 +287,13 @@ void http_parse_one_set_cookie(u8* data, i64 start, i64 end, Vec<Cookie>* out) {
         k = k + 1;
     }
     i64 attr_start = eq + 1;
-    while (attr_start < e && data[attr_start] != (u8)';') { attr_start = attr_start + 1; }
+    while (attr_start < e && data[attr_start] != u8(';')) { attr_start = attr_start + 1; }
     // Main value: strip surrounding quotes when properly quoted (Go's
     // parseCookieValue with allowDoubleQuote=true), then byte-validate.
     bool quoted = false;
     i64 vstart = eq + 1;
     i64 vend = attr_start;
-    if (vend - vstart >= 2 && data[vstart] == (u8)'"' && data[vend - 1] == (u8)'"') {
+    if (vend - vstart >= 2 && data[vstart] == u8('"') && data[vend - 1] == u8('"')) {
         quoted = true;
         vstart = vstart + 1;
         vend = vend - 1;
@@ -306,7 +306,7 @@ void http_parse_one_set_cookie(u8* data, i64 start, i64 end, Vec<Cookie>* out) {
         v = v + 1;
     }
     String name = http_string_from_bytes(data, s, eq);
-    Cookie cookie = Cookie.new((str)name.data, (str)value.data);
+    Cookie cookie = Cookie.new(str(name.data), str(value.data));
     name.drop();
     value.drop();
     cookie.quoted = quoted;
@@ -314,14 +314,14 @@ void http_parse_one_set_cookie(u8* data, i64 start, i64 end, Vec<Cookie>* out) {
     i64 a = attr_start;
     while (a < e) {
         i64 aend = a;
-        while (aend < e && data[aend] != (u8)';') { aend = aend + 1; }
+        while (aend < e && data[aend] != u8(';')) { aend = aend + 1; }
         i64 astart = a;
         while (astart < aend && http_is_space(data[astart])) { astart = astart + 1; }
         i64 ae = aend;
         while (ae > astart && http_is_space(data[ae - 1])) { ae = ae - 1; }
         if (astart < ae) {
             i64 av_eq = astart;
-            while (av_eq < ae && data[av_eq] != (u8)'=') { av_eq = av_eq + 1; }
+            while (av_eq < ae && data[av_eq] != u8('=')) { av_eq = av_eq + 1; }
             i64 aname_end = av_eq;
             while (aname_end > astart && http_is_space(data[aname_end - 1])) { aname_end = aname_end - 1; }
             i64 avalue_start = av_eq;
@@ -351,7 +351,7 @@ void http_parse_one_set_cookie(u8* data, i64 start, i64 end, Vec<Cookie>* out) {
                     // becomes the -1 delete marker.
                     i64 v = 0;
                     if (http_parse_i64(data, avalue_start, avalue_end, &v)
-                        && !(v != 0 && data[avalue_start] == (u8)'0')) {
+                        && !(v != 0 && data[avalue_start] == u8('0'))) {
                         if (v <= 0) { v = -1; }
                         cookie.max_age = v;
                     }
@@ -423,20 +423,20 @@ bool http_parse_rfc1123(u8* data, i64 start, i64 end, i64* out) {
     i64 j = 0;
     while (j < 3) {
         u8 ch = data[i + j];
-        if (!((ch >= (u8)'A' && ch <= (u8)'Z') || (ch >= (u8)'a' && ch <= (u8)'z'))) { return false; }
+        if (!((ch >= u8('A') && ch <= u8('Z')) || (ch >= u8('a') && ch <= u8('z')))) { return false; }
         j = j + 1;
     }
     i = i + 3;
-    if (data[i] != (u8)',' || data[i + 1] != (u8)' ') { return false; }
+    if (data[i] != u8(',') || data[i + 1] != u8(' ')) { return false; }
     i = i + 2;
     if (!http_is_digit(data[i]) || !http_is_digit(data[i + 1])) { return false; }
-    i64 day = (i64)(data[i] - (u8)'0') * 10 + (i64)(data[i + 1] - (u8)'0');
+    i64 day = i64(data[i] - u8('0')) * 10 + i64(data[i + 1] - u8('0'));
     i = i + 2;
-    if (data[i] != (u8)' ') { return false; }
+    if (data[i] != u8(' ')) { return false; }
     i = i + 1;
     i64 month = 0;
     bool month_ok = false;
-    u8* months = (u8*)HTTP_RFC1123_MONTHS;
+    u8* months = Ptr<u8>(HTTP_RFC1123_MONTHS);
     j = 1;
     while (j <= 12) {
         i64 moff = (j - 1) * 3;
@@ -451,30 +451,30 @@ bool http_parse_rfc1123(u8* data, i64 start, i64 end, i64* out) {
     }
     if (!month_ok) { return false; }
     i = i + 3;
-    if (data[i] != (u8)' ') { return false; }
+    if (data[i] != u8(' ')) { return false; }
     i = i + 1;
     if (!http_is_digit(data[i]) || !http_is_digit(data[i + 1])
         || !http_is_digit(data[i + 2]) || !http_is_digit(data[i + 3])) { return false; }
-    i64 year = (i64)(data[i] - (u8)'0') * 1000 + (i64)(data[i + 1] - (u8)'0') * 100
-        + (i64)(data[i + 2] - (u8)'0') * 10 + (i64)(data[i + 3] - (u8)'0');
+    i64 year = i64(data[i] - u8('0')) * 1000 + i64(data[i + 1] - u8('0')) * 100
+        + i64(data[i + 2] - u8('0')) * 10 + i64(data[i + 3] - u8('0'));
     i = i + 4;
-    if (data[i] != (u8)' ') { return false; }
+    if (data[i] != u8(' ')) { return false; }
     i = i + 1;
     if (!http_is_digit(data[i]) || !http_is_digit(data[i + 1])) { return false; }
-    i64 hour = (i64)(data[i] - (u8)'0') * 10 + (i64)(data[i + 1] - (u8)'0');
+    i64 hour = i64(data[i] - u8('0')) * 10 + i64(data[i + 1] - u8('0'));
     i = i + 2;
-    if (data[i] != (u8)':') { return false; }
+    if (data[i] != u8(':')) { return false; }
     i = i + 1;
     if (!http_is_digit(data[i]) || !http_is_digit(data[i + 1])) { return false; }
-    i64 minute = (i64)(data[i] - (u8)'0') * 10 + (i64)(data[i + 1] - (u8)'0');
+    i64 minute = i64(data[i] - u8('0')) * 10 + i64(data[i + 1] - u8('0'));
     i = i + 2;
-    if (data[i] != (u8)':') { return false; }
+    if (data[i] != u8(':')) { return false; }
     i = i + 1;
     if (!http_is_digit(data[i]) || !http_is_digit(data[i + 1])) { return false; }
-    i64 second = (i64)(data[i] - (u8)'0') * 10 + (i64)(data[i + 1] - (u8)'0');
+    i64 second = i64(data[i] - u8('0')) * 10 + i64(data[i + 1] - u8('0'));
     i = i + 2;
     // Optional " GMT" suffix.
-    if (end - i == 4 && data[i] == (u8)' ' && http_equal_ci(data, i + 1, end, "gmt")) {
+    if (end - i == 4 && data[i] == u8(' ') && http_equal_ci(data, i + 1, end, "gmt")) {
         i = end;
     }
     if (i != end) { return false; }
@@ -485,7 +485,7 @@ bool http_parse_rfc1123(u8* data, i64 start, i64 end, i64* out) {
 
 /// Append a two-digit (padded) decimal to `out`.
 void http_append_padded2(String* out, i64 v) {
-    if (v < 10) { out.push((u8)'0'); }
+    if (v < 10) { out.push(u8('0')); }
     out.push_display(&v);
 }
 
@@ -503,29 +503,29 @@ void http_format_rfc1123(String* out, i64 unix_seconds) {
     // 1970-01-01 was a Thursday; (days + 4) % 7 with Sunday = 0.
     i64 wday = (days + 4) % 7;
     if (wday < 0) { wday = wday + 7; }
-    u8* weekdays = (u8*)HTTP_RFC1123_WEEKDAYS;
+    u8* weekdays = Ptr<u8>(HTTP_RFC1123_WEEKDAYS);
     out.push(weekdays[wday * 3]);
     out.push(weekdays[wday * 3 + 1]);
     out.push(weekdays[wday * 3 + 2]);
-    out.push((u8)',');
-    out.push((u8)' ');
+    out.push(u8(','));
+    out.push(u8(' '));
     http_append_padded2(out, day);
-    out.push((u8)' ');
-    u8* months = (u8*)HTTP_RFC1123_MONTHS;
+    out.push(u8(' '));
+    u8* months = Ptr<u8>(HTTP_RFC1123_MONTHS);
     i64 moff = (month - 1) * 3;
     out.push(months[moff]);
     out.push(months[moff + 1]);
     out.push(months[moff + 2]);
-    out.push((u8)' ');
-    if (year < 1000) { out.push((u8)'0'); }
-    if (year < 100) { out.push((u8)'0'); }
-    if (year < 10) { out.push((u8)'0'); }
+    out.push(u8(' '));
+    if (year < 1000) { out.push(u8('0')); }
+    if (year < 100) { out.push(u8('0')); }
+    if (year < 10) { out.push(u8('0')); }
     out.push_display(&year);
-    out.push((u8)' ');
+    out.push(u8(' '));
     http_append_padded2(out, hour);
-    out.push((u8)':');
+    out.push(u8(':'));
     http_append_padded2(out, minute);
-    out.push((u8)':');
+    out.push(u8(':'));
     http_append_padded2(out, second);
     out.push_str(" GMT");
 }
@@ -562,7 +562,7 @@ impl CookieJar {
             // equal the host exactly (no leading-dot strip), and the cookie
             // is treated as host-only.
             u8* d = incoming.domain.data;
-            u8* h = (u8*)host;
+            u8* h = Ptr<u8>(host);
             i64 dlen = incoming.domain.len;
             i64 hlen = strlen(host);
             bool same = dlen == hlen;
@@ -580,10 +580,10 @@ impl CookieJar {
             // Strip a leading dot; the cookie must domain-match the host.
             u8* d = incoming.domain.data;
             i64 dstart = 0;
-            if (d[0] == (u8)'.') { dstart = 1; }
+            if (d[0] == u8('.')) { dstart = 1; }
             String domain = incoming.domain.substr(dstart, incoming.domain.len - dstart);
             incoming.domain = move domain;
-            if (!http_domain_match(host, (str)incoming.domain.data)) {
+            if (!http_domain_match(host, str(incoming.domain.data))) {
                 incoming.drop();
                 return;
             }
@@ -633,8 +633,8 @@ impl CookieJar {
         i64 i = 0;
         while (i < self.cookies.len) {
             Cookie* c = &self.cookies.data[i];
-            if (http_domain_match(host, (str)c.domain.data)
-                && http_path_match(path, (str)c.path.data)
+            if (http_domain_match(host, str(c.domain.data))
+                && http_path_match(path, str(c.path.data))
                 && !c.is_expired(now)
                 && (!c.secure || secure || localhost)) {
                 idx.push(i);
@@ -659,9 +659,9 @@ impl CookieJar {
         while (k < idx.len) {
             Cookie* c = &self.cookies.data[idx.get(k)];
             if (k > 0) { out.push_str("; "); }
-            out.push_str((str)c.name.data);
-            out.push((u8)'=');
-            out.push_str((str)c.value.data);
+            out.push_str(str(c.name.data));
+            out.push(u8('='));
+            out.push_str(str(c.value.data));
             k = k + 1;
         }
         idx.drop();
@@ -688,9 +688,9 @@ void http_jar_remove_matching(CookieJar* self, Cookie* target) {
     i64 i = 0;
     while (i < self.cookies.len) {
         Cookie* existing = &self.cookies.data[i];
-        if (existing.name.equals((str)target.name.data)
-            && existing.domain.equals((str)target.domain.data)
-            && existing.path.equals((str)target.path.data)) {
+        if (existing.name.equals(str(target.name.data))
+            && existing.domain.equals(str(target.domain.data))
+            && existing.path.equals(str(target.path.data))) {
             Cookie old = self.cookies.take(i);
             old.drop();
             return;
@@ -704,9 +704,9 @@ void http_jar_store(CookieJar* self, Cookie incoming) {
     i64 i = 0;
     while (i < self.cookies.len) {
         Cookie* existing = &self.cookies.data[i];
-        if (existing.name.equals((str)incoming.name.data)
-            && existing.domain.equals((str)incoming.domain.data)
-            && existing.path.equals((str)incoming.path.data)) {
+        if (existing.name.equals(str(incoming.name.data))
+            && existing.domain.equals(str(incoming.domain.data))
+            && existing.path.equals(str(incoming.path.data))) {
             Cookie old = self.cookies.take(i);
             old.drop();
             // take() removed index i (tail shifted left); append instead of
@@ -724,8 +724,8 @@ void http_jar_store(CookieJar* self, Cookie incoming) {
 /// Domain-match: exact match always; for non-IP hosts, a suffix match behind
 /// a dot. IP hosts only match exactly (Go's domainMatch).
 bool http_domain_match(str host, str domain) {
-    u8* h = (u8*)host;
-    u8* d = (u8*)domain;
+    u8* h = Ptr<u8>(host);
+    u8* d = Ptr<u8>(domain);
     i64 hlen = strlen(host);
     i64 dlen = strlen(domain);
     if (hlen == dlen) {
@@ -740,7 +740,7 @@ bool http_domain_match(str host, str domain) {
     if (inet_pton4(host, &ip4)) { return false; }
     if (dlen >= hlen) { return false; }
     i64 off = hlen - dlen - 1;
-    if (h[off] != (u8)'.') { return false; }
+    if (h[off] != u8('.')) { return false; }
     i64 i = 0;
     while (i < dlen) {
         if (h[off + 1 + i] != d[i]) { return false; }
@@ -753,8 +753,8 @@ bool http_domain_match(str host, str domain) {
 /// descends under the cookie path ("any/" matches "/any/path" and "/any"
 /// matches "/any/path").
 bool http_path_match(str request_path, str path) {
-    u8* r = (u8*)request_path;
-    u8* p = (u8*)path;
+    u8* r = Ptr<u8>(request_path);
+    u8* p = Ptr<u8>(path);
     i64 rlen = strlen(request_path);
     i64 plen = strlen(path);
     if (rlen == plen) {
@@ -772,30 +772,30 @@ bool http_path_match(str request_path, str path) {
         i = i + 1;
     }
     if (i != plen) { return false; }
-    if (p[plen - 1] == (u8)'/') { return true; }
-    return rlen > plen && r[plen] == (u8)'/';
+    if (p[plen - 1] == u8('/')) { return true; }
+    return rlen > plen && r[plen] == u8('/');
 }
 
 /// Go's isLocalhost + loopback-IP check: the host's last label is
 /// "localhost", or it is a 127.0.0.0/8 address.
 bool http_is_localhost(str host) {
-    u8* h = (u8*)host;
+    u8* h = Ptr<u8>(host);
     i64 len = strlen(host);
     i64 start = 0;
     i64 i = 0;
     while (i < len) {
-        if (h[i] == (u8)'.') { start = i + 1; }
+        if (h[i] == u8('.')) { start = i + 1; }
         i = i + 1;
     }
     if (len - start == 9) {
-        u8* want = (u8*)"localhost";
+        u8* want = Ptr<u8>("localhost");
         i = 0;
         bool same = true;
         while (i < 9) {
             u8 c = h[start + i];
             u8 w = want[i];
-            if (c >= (u8)'A' && c <= (u8)'Z') { c = c - (u8)'A' + (u8)'a'; }
-            if (w >= (u8)'A' && w <= (u8)'Z') { w = w - (u8)'A' + (u8)'a'; }
+            if (c >= u8('A') && c <= u8('Z')) { c = c - u8('A') + u8('a'); }
+            if (w >= u8('A') && w <= u8('Z')) { w = w - u8('A') + u8('a'); }
             if (c != w) { same = false; break; }
             i = i + 1;
         }
@@ -804,7 +804,7 @@ bool http_is_localhost(str host) {
     // 127.0.0.0/8 loopback.
     u32 ip4 = 0;
     if (inet_pton4(host, &ip4)) {
-        return ((ip4 >> 24) & (u32)0xFF) == (u32)127;
+        return ((ip4 >> 24) & 0xFF) == 127;
     }
     return false;
 }
@@ -812,13 +812,13 @@ bool http_is_localhost(str host) {
 /// Default cookie path (Go's defaultPath): the request path up to its last
 /// slash, or "/" when the path has no directory component.
 String http_default_path(str path) {
-    u8* p = (u8*)path;
+    u8* p = Ptr<u8>(path);
     i64 len = strlen(path);
-    if (len == 0 || p[0] != (u8)'/') { return String.from_str("/"); }
+    if (len == 0 || p[0] != u8('/')) { return String.from_str("/"); }
     i64 last = 0;
     i64 i = 0;
     while (i < len) {
-        if (p[i] == (u8)'/') { last = i; }
+        if (p[i] == u8('/')) { last = i; }
         i = i + 1;
     }
     if (last == 0) { return String.from_str("/"); }

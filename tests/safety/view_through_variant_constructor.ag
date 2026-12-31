@@ -15,5 +15,5 @@ i32 main() {
     v.push(7);
     let o = Optional.Some(v.as_slice());
     v.drop();
-    return match o { Some(s) : (i32)s[0], None : 0 };
+    return match o { Some(s) : i32.low_bits(s[0]), None : 0 };
 }

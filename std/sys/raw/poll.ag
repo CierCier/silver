@@ -43,7 +43,7 @@ enum RAW_POLL {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_poll` seam in std/sys/os_linux.ag.
 i64 raw_sys_poll(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_POLL.POLL, a1, a2, a3);
+    return syscall3(i64(RAW_POLL.POLL), a1, a2, a3);
 }
 
 /// Raw `select` syscall (number 23). Arguments pass through
@@ -51,7 +51,7 @@ i64 raw_sys_poll(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_select(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_POLL.SELECT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_POLL.SELECT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `epoll_create` syscall (number 213). Arguments pass through
@@ -59,7 +59,7 @@ i64 sys_select(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_create(i64 a1) {
-    return syscall1((i64)RAW_POLL.EPOLL_CREATE, a1);
+    return syscall1(i64(RAW_POLL.EPOLL_CREATE), a1);
 }
 
 /// Raw `epoll_wait` syscall (number 232). Arguments pass through
@@ -68,7 +68,7 @@ i64 sys_epoll_create(i64 a1) {
 /// Does not set errno and does not retry on EINTR.
 /// Prefer the typed `sys_epoll_wait` seam in std/sys/os_linux.ag.
 i64 raw_sys_epoll_wait(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_POLL.EPOLL_WAIT, a1, a2, a3, a4);
+    return syscall4(i64(RAW_POLL.EPOLL_WAIT), a1, a2, a3, a4);
 }
 
 /// Raw `epoll_ctl` syscall (number 233). Arguments pass through
@@ -76,7 +76,7 @@ i64 raw_sys_epoll_wait(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_ctl(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_POLL.EPOLL_CTL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_POLL.EPOLL_CTL), a1, a2, a3, a4);
 }
 
 /// Raw `inotify_init` syscall (number 253). Arguments pass through
@@ -84,7 +84,7 @@ i64 sys_epoll_ctl(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_inotify_init() {
-    return syscall0((i64)RAW_POLL.INOTIFY_INIT);
+    return syscall0(i64(RAW_POLL.INOTIFY_INIT));
 }
 
 /// Raw `inotify_add_watch` syscall (number 254). Arguments pass through
@@ -92,7 +92,7 @@ i64 sys_inotify_init() {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_inotify_add_watch(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_POLL.INOTIFY_ADD_WATCH, a1, a2, a3);
+    return syscall3(i64(RAW_POLL.INOTIFY_ADD_WATCH), a1, a2, a3);
 }
 
 /// Raw `inotify_rm_watch` syscall (number 255). Arguments pass through
@@ -100,7 +100,7 @@ i64 sys_inotify_add_watch(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_inotify_rm_watch(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.INOTIFY_RM_WATCH, a1, a2);
+    return syscall2(i64(RAW_POLL.INOTIFY_RM_WATCH), a1, a2);
 }
 
 /// Raw `pselect6` syscall (number 270). Arguments pass through
@@ -108,7 +108,7 @@ i64 sys_inotify_rm_watch(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pselect6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_POLL.PSELECT6, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_POLL.PSELECT6), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `ppoll` syscall (number 271). Arguments pass through
@@ -116,7 +116,7 @@ i64 sys_pselect6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ppoll(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_POLL.PPOLL, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_POLL.PPOLL), a1, a2, a3, a4, a5);
 }
 
 /// Raw `epoll_pwait` syscall (number 281). Arguments pass through
@@ -124,7 +124,7 @@ i64 sys_ppoll(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_pwait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_POLL.EPOLL_PWAIT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_POLL.EPOLL_PWAIT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `signalfd` syscall (number 282). Arguments pass through
@@ -132,7 +132,7 @@ i64 sys_epoll_pwait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_signalfd(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_POLL.SIGNALFD, a1, a2, a3);
+    return syscall3(i64(RAW_POLL.SIGNALFD), a1, a2, a3);
 }
 
 /// Raw `eventfd` syscall (number 284). Arguments pass through
@@ -140,7 +140,7 @@ i64 sys_signalfd(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_eventfd(i64 a1) {
-    return syscall1((i64)RAW_POLL.EVENTFD, a1);
+    return syscall1(i64(RAW_POLL.EVENTFD), a1);
 }
 
 /// Raw `signalfd4` syscall (number 289). Arguments pass through
@@ -148,7 +148,7 @@ i64 sys_eventfd(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_signalfd4(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_POLL.SIGNALFD4, a1, a2, a3, a4);
+    return syscall4(i64(RAW_POLL.SIGNALFD4), a1, a2, a3, a4);
 }
 
 /// Raw `eventfd2` syscall (number 290). Arguments pass through
@@ -156,7 +156,7 @@ i64 sys_signalfd4(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_eventfd2(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.EVENTFD2, a1, a2);
+    return syscall2(i64(RAW_POLL.EVENTFD2), a1, a2);
 }
 
 /// Raw `epoll_create1` syscall (number 291). Arguments pass through
@@ -164,7 +164,7 @@ i64 sys_eventfd2(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_create1(i64 a1) {
-    return syscall1((i64)RAW_POLL.EPOLL_CREATE1, a1);
+    return syscall1(i64(RAW_POLL.EPOLL_CREATE1), a1);
 }
 
 /// Raw `inotify_init1` syscall (number 294). Arguments pass through
@@ -172,7 +172,7 @@ i64 sys_epoll_create1(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_inotify_init1(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.INOTIFY_INIT1, a1, a2);
+    return syscall2(i64(RAW_POLL.INOTIFY_INIT1), a1, a2);
 }
 
 /// Raw `fanotify_init` syscall (number 300). Arguments pass through
@@ -180,7 +180,7 @@ i64 sys_inotify_init1(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fanotify_init(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.FANOTIFY_INIT, a1, a2);
+    return syscall2(i64(RAW_POLL.FANOTIFY_INIT), a1, a2);
 }
 
 /// Raw `fanotify_mark` syscall (number 301). Arguments pass through
@@ -188,7 +188,7 @@ i64 sys_fanotify_init(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fanotify_mark(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_POLL.FANOTIFY_MARK, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_POLL.FANOTIFY_MARK), a1, a2, a3, a4, a5);
 }
 
 /// Raw `io_uring_setup` syscall (number 425). Arguments pass through
@@ -196,7 +196,7 @@ i64 sys_fanotify_mark(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_uring_setup(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.IO_URING_SETUP, a1, a2);
+    return syscall2(i64(RAW_POLL.IO_URING_SETUP), a1, a2);
 }
 
 /// Raw `io_uring_enter` syscall (number 426). Arguments pass through
@@ -204,7 +204,7 @@ i64 sys_io_uring_setup(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_uring_enter(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_POLL.IO_URING_ENTER, a1, a2, a3, a4);
+    return syscall4(i64(RAW_POLL.IO_URING_ENTER), a1, a2, a3, a4);
 }
 
 /// Raw `io_uring_enter` syscall (number 426). Arguments pass through
@@ -213,7 +213,7 @@ i64 sys_io_uring_enter(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Does not set errno and does not retry on EINTR.
 /// Passes all 6 kernel arguments.
 i64 sys_io_uring_enter6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_POLL.IO_URING_ENTER, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_POLL.IO_URING_ENTER), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `io_uring_register` syscall (number 427). Arguments pass through
@@ -221,7 +221,7 @@ i64 sys_io_uring_enter6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_uring_register(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_POLL.IO_URING_REGISTER, a1, a2, a3);
+    return syscall3(i64(RAW_POLL.IO_URING_REGISTER), a1, a2, a3);
 }
 
 /// Raw `epoll_pwait2` syscall (number 441). Arguments pass through
@@ -229,7 +229,7 @@ i64 sys_io_uring_register(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_pwait2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_POLL.EPOLL_PWAIT2, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_POLL.EPOLL_PWAIT2), a1, a2, a3, a4, a5, a6);
 }
 }
 
@@ -260,7 +260,7 @@ enum RAW_POLL {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_eventfd2(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.EVENTFD2, a1, a2);
+    return syscall2(i64(RAW_POLL.EVENTFD2), a1, a2);
 }
 
 /// Raw `epoll_create1` syscall (number 20). Arguments pass through
@@ -268,7 +268,7 @@ i64 sys_eventfd2(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_create1(i64 a1) {
-    return syscall1((i64)RAW_POLL.EPOLL_CREATE1, a1);
+    return syscall1(i64(RAW_POLL.EPOLL_CREATE1), a1);
 }
 
 /// Raw `epoll_ctl` syscall (number 21). Arguments pass through
@@ -276,7 +276,7 @@ i64 sys_epoll_create1(i64 a1) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_ctl(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_POLL.EPOLL_CTL, a1, a2, a3, a4);
+    return syscall4(i64(RAW_POLL.EPOLL_CTL), a1, a2, a3, a4);
 }
 
 /// Raw `epoll_pwait` syscall (number 22). Arguments pass through
@@ -284,7 +284,7 @@ i64 sys_epoll_ctl(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_pwait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_POLL.EPOLL_PWAIT, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_POLL.EPOLL_PWAIT), a1, a2, a3, a4, a5);
 }
 
 /// Raw `inotify_init1` syscall (number 26). Arguments pass through
@@ -292,7 +292,7 @@ i64 sys_epoll_pwait(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_inotify_init1(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.INOTIFY_INIT1, a1, a2);
+    return syscall2(i64(RAW_POLL.INOTIFY_INIT1), a1, a2);
 }
 
 /// Raw `inotify_add_watch` syscall (number 27). Arguments pass through
@@ -300,7 +300,7 @@ i64 sys_inotify_init1(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_inotify_add_watch(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_POLL.INOTIFY_ADD_WATCH, a1, a2, a3);
+    return syscall3(i64(RAW_POLL.INOTIFY_ADD_WATCH), a1, a2, a3);
 }
 
 /// Raw `inotify_rm_watch` syscall (number 28). Arguments pass through
@@ -308,7 +308,7 @@ i64 sys_inotify_add_watch(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_inotify_rm_watch(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.INOTIFY_RM_WATCH, a1, a2);
+    return syscall2(i64(RAW_POLL.INOTIFY_RM_WATCH), a1, a2);
 }
 
 /// Raw `pselect6` syscall (number 72). Arguments pass through
@@ -316,7 +316,7 @@ i64 sys_inotify_rm_watch(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_pselect6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_POLL.PSELECT6, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_POLL.PSELECT6), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `ppoll` syscall (number 73). Arguments pass through
@@ -324,7 +324,7 @@ i64 sys_pselect6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_ppoll(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_POLL.PPOLL, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_POLL.PPOLL), a1, a2, a3, a4, a5);
 }
 
 /// Raw `signalfd4` syscall (number 74). Arguments pass through
@@ -332,7 +332,7 @@ i64 sys_ppoll(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_signalfd4(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_POLL.SIGNALFD4, a1, a2, a3, a4);
+    return syscall4(i64(RAW_POLL.SIGNALFD4), a1, a2, a3, a4);
 }
 
 /// Raw `fanotify_init` syscall (number 262). Arguments pass through
@@ -340,7 +340,7 @@ i64 sys_signalfd4(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fanotify_init(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.FANOTIFY_INIT, a1, a2);
+    return syscall2(i64(RAW_POLL.FANOTIFY_INIT), a1, a2);
 }
 
 /// Raw `fanotify_mark` syscall (number 263). Arguments pass through
@@ -348,7 +348,7 @@ i64 sys_fanotify_init(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_fanotify_mark(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
-    return syscall5((i64)RAW_POLL.FANOTIFY_MARK, a1, a2, a3, a4, a5);
+    return syscall5(i64(RAW_POLL.FANOTIFY_MARK), a1, a2, a3, a4, a5);
 }
 
 /// Raw `io_uring_setup` syscall (number 425). Arguments pass through
@@ -356,7 +356,7 @@ i64 sys_fanotify_mark(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_uring_setup(i64 a1, i64 a2) {
-    return syscall2((i64)RAW_POLL.IO_URING_SETUP, a1, a2);
+    return syscall2(i64(RAW_POLL.IO_URING_SETUP), a1, a2);
 }
 
 /// Raw `io_uring_enter` syscall (number 426). Arguments pass through
@@ -364,7 +364,7 @@ i64 sys_io_uring_setup(i64 a1, i64 a2) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_uring_enter(i64 a1, i64 a2, i64 a3, i64 a4) {
-    return syscall4((i64)RAW_POLL.IO_URING_ENTER, a1, a2, a3, a4);
+    return syscall4(i64(RAW_POLL.IO_URING_ENTER), a1, a2, a3, a4);
 }
 
 /// Raw `io_uring_enter` syscall (number 426). Arguments pass through
@@ -373,7 +373,7 @@ i64 sys_io_uring_enter(i64 a1, i64 a2, i64 a3, i64 a4) {
 /// Does not set errno and does not retry on EINTR.
 /// Passes all 6 kernel arguments.
 i64 sys_io_uring_enter6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_POLL.IO_URING_ENTER, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_POLL.IO_URING_ENTER), a1, a2, a3, a4, a5, a6);
 }
 
 /// Raw `io_uring_register` syscall (number 427). Arguments pass through
@@ -381,7 +381,7 @@ i64 sys_io_uring_enter6(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_io_uring_register(i64 a1, i64 a2, i64 a3) {
-    return syscall3((i64)RAW_POLL.IO_URING_REGISTER, a1, a2, a3);
+    return syscall3(i64(RAW_POLL.IO_URING_REGISTER), a1, a2, a3);
 }
 
 /// Raw `epoll_pwait2` syscall (number 441). Arguments pass through
@@ -389,6 +389,6 @@ i64 sys_io_uring_register(i64 a1, i64 a2, i64 a3) {
 /// Returns the kernel result: non-negative on success, `-errno` on failure.
 /// Does not set errno and does not retry on EINTR.
 i64 sys_epoll_pwait2(i64 a1, i64 a2, i64 a3, i64 a4, i64 a5, i64 a6) {
-    return syscall6((i64)RAW_POLL.EPOLL_PWAIT2, a1, a2, a3, a4, a5, a6);
+    return syscall6(i64(RAW_POLL.EPOLL_PWAIT2), a1, a2, a3, a4, a5, a6);
 }
 }

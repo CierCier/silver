@@ -10,5 +10,5 @@ impl Getter for S { Box<i64> get(&self) { Box<i64> b = { .v = self.n }; return b
 i64 f<T{Getter}>(T t) { Box<i64> b = t.Box(); return b.v; }
 i32 main() {
     S s = { .n = 1 };
-    return (i32)f(s);
+    return i32.low_bits(f(s));
 }

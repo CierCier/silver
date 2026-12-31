@@ -9,5 +9,5 @@ impl Reader { i64 size(&String text) { return text.len(); } }
 
 i32 main() {
     String text;
-    return (i32)Reader.size(&text);
+    return i32.low_bits(Reader.size(&text));
 }

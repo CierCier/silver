@@ -22,23 +22,23 @@ i32 main() {
     test_start("push and len");
     {
         Bytes b = Bytes.new();
-        b.push((u8)65); // 'A'
-        b.push((u8)66); // 'B'
-        b.push((u8)67); // 'C'
+        b.push(u8(65)); // 'A'
+        b.push(u8(66)); // 'B'
+        b.push(u8(67)); // 'C'
         assert_eq_i64(b.len(), 3, "len is 3 after three pushes");
-        assert_eq_i32((i32)b.get(0), 65, "get(0) is 'A'");
-        assert_eq_i32((i32)b.get(1), 66, "get(1) is 'B'");
-        assert_eq_i32((i32)b.get(2), 67, "get(2) is 'C'");
+        assert_eq_i32(i32(b.get(0)), 65, "get(0) is 'A'");
+        assert_eq_i32(i32(b.get(1)), 66, "get(1) is 'B'");
+        assert_eq_i32(i32(b.get(2)), 67, "get(2) is 'C'");
         b.drop();
     }
 
     test_start("push grows capacity");
     {
         Bytes b = Bytes.with_capacity(2);
-        b.push((u8)1);
-        b.push((u8)2);
+        b.push(u8(1));
+        b.push(u8(2));
         assert_eq_i64(b.capacity(), 2, "capacity still 2 before growth");
-        b.push((u8)3);
+        b.push(u8(3));
         assert_eq_i64(b.len(), 3, "len is 3 after pushing past capacity");
         assert_true(b.capacity() >= 3, "capacity grew to fit");
         b.drop();
@@ -48,14 +48,14 @@ i32 main() {
     {
         Bytes b = Bytes.new();
         u8 src[3];
-        src[0] = (u8)10;
-        src[1] = (u8)20;
-        src[2] = (u8)30;
+        src[0] = 10;
+        src[1] = 20;
+        src[2] = 30;
         b.extend(src, 3);
         assert_eq_i64(b.len(), 3, "len is 3 after extend");
-        assert_eq_i32((i32)b.get(0), 10, "extend[0] = 10");
-        assert_eq_i32((i32)b.get(1), 20, "extend[1] = 20");
-        assert_eq_i32((i32)b.get(2), 30, "extend[2] = 30");
+        assert_eq_i32(i32(b.get(0)), 10, "extend[0] = 10");
+        assert_eq_i32(i32(b.get(1)), 20, "extend[1] = 20");
+        assert_eq_i32(i32(b.get(2)), 30, "extend[2] = 30");
         b.drop();
     }
 
@@ -70,46 +70,46 @@ i32 main() {
     test_start("get and set indexing");
     {
         Bytes b = Bytes.new();
-        b.push((u8)100);
-        b.push((u8)200);
-        b.push((u8)255);
-        assert_eq_i32((i32)b.get(2), 255, "get(2) = 255");
-        b.set(1, (u8)150);
-        assert_eq_i32((i32)b.get(1), 150, "after set(1, 150) = 150");
+        b.push(u8(100));
+        b.push(u8(200));
+        b.push(u8(255));
+        assert_eq_i32(i32(b.get(2)), 255, "get(2) = 255");
+        b.set(1, u8(150));
+        assert_eq_i32(i32(b.get(1)), 150, "after set(1, 150) = 150");
         b.drop();
     }
 
     test_start("as_ptr");
     {
         Bytes b = Bytes.new();
-        b.push((u8)42);
+        b.push(u8(42));
         u8* ptr = b.as_ptr();
         assert_true(ptr != null, "as_ptr returns non-null");
-        assert_eq_i32((i32)ptr[0], 42, "ptr[0] = 42");
+        assert_eq_i32(i32(ptr[0]), 42, "ptr[0] = 42");
         b.drop();
     }
 
     test_start("clear");
     {
         Bytes b = Bytes.new();
-        b.push((u8)1);
-        b.push((u8)2);
+        b.push(u8(1));
+        b.push(u8(2));
         b.clear();
         assert_eq_i64(b.len(), 0, "len is 0 after clear");
-        b.push((u8)99);
-        assert_eq_i32((i32)b.get(0), 99, "can push after clear");
+        b.push(u8(99));
+        assert_eq_i32(i32(b.get(0)), 99, "can push after clear");
         b.drop();
     }
 
     test_start("indexed access via []");
     {
         Bytes b = Bytes.new();
-        b.push((u8)7);
-        b.push((u8)8);
-        assert_eq_i32((i32)b[0], 7, "b[0] = 7");
-        assert_eq_i32((i32)b[1], 8, "b[1] = 8");
-        b[1] = (u8)9;
-        assert_eq_i32((i32)b[1], 9, "b[1] = 9 after assignment");
+        b.push(u8(7));
+        b.push(u8(8));
+        assert_eq_i32(i32(b[0]), 7, "b[0] = 7");
+        assert_eq_i32(i32(b[1]), 8, "b[1] = 8");
+        b[1] = 9;
+        assert_eq_i32(i32(b[1]), 9, "b[1] = 9 after assignment");
         b.drop();
     }
 
@@ -117,32 +117,32 @@ i32 main() {
     {
         Bytes b = Bytes.new();
         u8 sample[10];
-        sample[0] = (u8)'a';
-        sample[1] = (u8)'b';
-        sample[2] = (u8)'c';
-        sample[3] = (u8)'b';
-        sample[4] = (u8)'a';
-        sample[5] = (u8)'d';
-        sample[6] = (u8)'b';
-        sample[7] = (u8)'e';
-        sample[8] = (u8)'f';
-        sample[9] = (u8)'b';
+        sample[0] = u8('a');
+        sample[1] = u8('b');
+        sample[2] = u8('c');
+        sample[3] = u8('b');
+        sample[4] = u8('a');
+        sample[5] = u8('d');
+        sample[6] = u8('b');
+        sample[7] = u8('e');
+        sample[8] = u8('f');
+        sample[9] = u8('b');
         b.extend(sample, 10);
 
-        assert_eq_i64(b.find((u8)'b'), 1, "find first 'b'");
-        assert_eq_i64(b.rfind((u8)'b'), 9, "rfind last 'b'");
-        assert_eq_i64(b.count((u8)'b'), 4, "count 'b' = 4");
-        assert_true(b.contains((u8)'d'), "contains 'd'");
-        assert_true(!b.contains((u8)'z'), "!contains 'z'");
-        assert_eq_i64(b.find((u8)'z'), -1, "find 'z' = -1");
-        assert_eq_i64(b.rfind((u8)'z'), -1, "rfind 'z' = -1");
+        assert_eq_i64(b.find(u8('b')), 1, "find first 'b'");
+        assert_eq_i64(b.rfind(u8('b')), 9, "rfind last 'b'");
+        assert_eq_i64(b.count(u8('b')), 4, "count 'b' = 4");
+        assert_true(b.contains(u8('d')), "contains 'd'");
+        assert_true(!b.contains(u8('z')), "!contains 'z'");
+        assert_eq_i64(b.find(u8('z')), -1, "find 'z' = -1");
+        assert_eq_i64(b.rfind(u8('z')), -1, "rfind 'z' = -1");
 
         Slice<u8> all = b.as_slice();
         Slice<u8> middle = b.__slice_get(2, 5);
         assert_eq_i64(10, all.len, "as_slice exposes all bytes");
         assert_eq_i64(3, middle.len, "subslice uses exclusive end");
-        assert_eq_i32((i32)middle.data[0], (i32)'c', "subslice starts at offset");
-        assert_eq_i32((i32)middle.data[2], (i32)'a', "subslice ends at expected byte");
+        assert_eq_i32(i32(middle.data[0]), i32('c'), "subslice starts at offset");
+        assert_eq_i32(i32(middle.data[2]), i32('a'), "subslice ends at expected byte");
 
         b.drop();
     }
@@ -152,7 +152,7 @@ i32 main() {
         Bytes b1 = Bytes.new();
         Bytes b2 = Bytes.new();
         u8 p1[4];
-        p1[0] = (u8)'T'; p1[1] = (u8)'E'; p1[2] = (u8)'S'; p1[3] = (u8)'T';
+        p1[0] = u8('T'); p1[1] = u8('E'); p1[2] = u8('S'); p1[3] = u8('T');
         b1.extend(p1, 4);
         b2.extend(p1, 4);
 
@@ -160,7 +160,7 @@ i32 main() {
         assert_true(b1.starts_with(p1, 2), "starts_with TE");
         assert_true(b1.ends_with(&p1[2], 2), "ends_with ST");
 
-        b2.push((u8)'!');
+        b2.push(u8('!'));
         assert_true(!b1.equals(&b2), "b1 != b2 after push");
 
         b1.drop();
@@ -169,46 +169,46 @@ i32 main() {
     test_start("unchecked access");
     {
         Bytes b = Bytes.new();
-        b.push((u8)11);
-        b.push((u8)22);
-        assert_eq_i32((i32)b.get_unchecked(0), 11, "get_unchecked(0) = 11");
-        b.set_unchecked(1, (u8)99);
-        assert_eq_i32((i32)b.get_unchecked(1), 99, "set_unchecked(1, 99)");
+        b.push(u8(11));
+        b.push(u8(22));
+        assert_eq_i32(i32(b.get_unchecked(0)), 11, "get_unchecked(0) = 11");
+        b.set_unchecked(1, u8(99));
+        assert_eq_i32(i32(b.get_unchecked(1)), 99, "set_unchecked(1, 99)");
         b.drop();
     }
 
     test_start("extend self-overlap with reallocation");
     {
         Bytes b = Bytes.with_capacity(4);
-        b.push((u8)'H');
-        b.push((u8)'E');
-        b.push((u8)'L');
-        b.push((u8)'P');
+        b.push(u8('H'));
+        b.push(u8('E'));
+        b.push(u8('L'));
+        b.push(u8('P'));
         // Extending with its own buffer triggers reallocation when len + src_len > cap
         b.extend(b.as_ptr(), b.len());
         assert_eq_i64(b.len(), 8, "len doubled after self-extend");
-        assert_eq_i32((i32)b.get(0), (i32)'H', "b[0] = 'H'");
-        assert_eq_i32((i32)b.get(1), (i32)'E', "b[1] = 'E'");
-        assert_eq_i32((i32)b.get(2), (i32)'L', "b[2] = 'L'");
-        assert_eq_i32((i32)b.get(3), (i32)'P', "b[3] = 'P'");
-        assert_eq_i32((i32)b.get(4), (i32)'H', "b[4] = 'H'");
-        assert_eq_i32((i32)b.get(5), (i32)'E', "b[5] = 'E'");
-        assert_eq_i32((i32)b.get(6), (i32)'L', "b[6] = 'L'");
-        assert_eq_i32((i32)b.get(7), (i32)'P', "b[7] = 'P'");
+        assert_eq_i32(i32(b.get(0)), i32('H'), "b[0] = 'H'");
+        assert_eq_i32(i32(b.get(1)), i32('E'), "b[1] = 'E'");
+        assert_eq_i32(i32(b.get(2)), i32('L'), "b[2] = 'L'");
+        assert_eq_i32(i32(b.get(3)), i32('P'), "b[3] = 'P'");
+        assert_eq_i32(i32(b.get(4)), i32('H'), "b[4] = 'H'");
+        assert_eq_i32(i32(b.get(5)), i32('E'), "b[5] = 'E'");
+        assert_eq_i32(i32(b.get(6)), i32('L'), "b[6] = 'L'");
+        assert_eq_i32(i32(b.get(7)), i32('P'), "b[7] = 'P'");
         b.drop();
     }
 
     test_start("extend self-overlap without reallocation");
     {
         Bytes b = Bytes.with_capacity(16);
-        b.push((u8)'A');
-        b.push((u8)'B');
-        b.push((u8)'C');
+        b.push(u8('A'));
+        b.push(u8('B'));
+        b.push(u8('C'));
         b.extend(b.as_ptr(), 3);
         assert_eq_i64(b.len(), 6, "len is 6");
-        assert_eq_i32((i32)b.get(3), (i32)'A', "b[3] = 'A'");
-        assert_eq_i32((i32)b.get(4), (i32)'B', "b[4] = 'B'");
-        assert_eq_i32((i32)b.get(5), (i32)'C', "b[5] = 'C'");
+        assert_eq_i32(i32(b.get(3)), i32('A'), "b[3] = 'A'");
+        assert_eq_i32(i32(b.get(4)), i32('B'), "b[4] = 'B'");
+        assert_eq_i32(i32(b.get(5)), i32('C'), "b[5] = 'C'");
         b.drop();
     }
 

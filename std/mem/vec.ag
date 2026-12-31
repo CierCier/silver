@@ -30,7 +30,7 @@ impl<T> Vec<T> {
         Vec<T> v;
         v.data = null;
         if (capacity != 0) {
-            v.data = (T*)silver_rt_alloc(@size(T) * capacity, @align(T));
+            v.data = Ptr<T>(silver_rt_alloc(@size(T) * capacity, @align(T)));
         }
         v.len = 0;
         v.cap = capacity;
@@ -97,7 +97,7 @@ impl<T> Vec<T> {
                 new_cap = self.cap * 2;
             }
             // realloc tolerates the null buffer of a fresh Vec.
-            self.data = (T*)mem_realloc_impl((u8*)self.data, @size(T) * new_cap, @align(T));
+            self.data = Ptr<T>(mem_realloc_impl(Ptr<u8>(self.data), @size(T) * new_cap, @align(T)));
             self.cap = new_cap;
         }
         self.data[self.len] = move value;
@@ -125,7 +125,7 @@ impl<T> Vec<T> {
         T result = move tmp0;
         i64 tail = self.len - index - 1;
         if (tail > 0) {
-            silver_rt_memmove((u8*)&self.data[index], (u8*)&self.data[index + 1], tail * @size(T));
+            silver_rt_memmove(Ptr<u8>(&self.data[index]), Ptr<u8>(&self.data[index + 1]), tail * @size(T));
         }
         self.len = self.len - 1;
         return move result;
@@ -177,7 +177,7 @@ impl<T> Vec<T> {
         if (self.data == null || self.len <= 1) { return; }
         i64 n = self.len;
         i64 size = @size(T);
-        T* buffer = (T*)silver_rt_alloc(size * n, @align(T));
+        T* buffer = Ptr<T>(silver_rt_alloc(size * n, @align(T)));
         T* src = self.data;
         T* dst = buffer;
         i64 width = 1;
@@ -199,10 +199,10 @@ impl<T> Vec<T> {
                         take_right = right_key < left_key;
                     }
                     if (take_right) {
-                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[j], size);
+                        silver_rt_memcpy(Ptr<u8>(&dst[k]), Ptr<u8>(&src[j]), size);
                         j = j + 1;
                     } else {
-                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[i], size);
+                        silver_rt_memcpy(Ptr<u8>(&dst[k]), Ptr<u8>(&src[i]), size);
                         i = i + 1;
                     }
                     k = k + 1;
@@ -215,7 +215,7 @@ impl<T> Vec<T> {
             width = width * 2;
         }
         if (src != self.data) {
-            silver_rt_memcpy((u8*)self.data, (u8*)src, size * n);
+            silver_rt_memcpy(Ptr<u8>(self.data), Ptr<u8>(src), size * n);
         }
         free(buffer);
     }
@@ -230,7 +230,7 @@ impl<T> Vec<T> {
         if (self.data == null || self.len <= 1) { return; }
         i64 n = self.len;
         i64 size = @size(T);
-        T* buffer = (T*)silver_rt_alloc(size * n, @align(T));
+        T* buffer = Ptr<T>(silver_rt_alloc(size * n, @align(T)));
         T* src = self.data;
         T* dst = buffer;
         i64 width = 1;
@@ -258,10 +258,10 @@ impl<T> Vec<T> {
                         }
                     }
                     if (take_right) {
-                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[j], size);
+                        silver_rt_memcpy(Ptr<u8>(&dst[k]), Ptr<u8>(&src[j]), size);
                         j = j + 1;
                     } else {
-                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[i], size);
+                        silver_rt_memcpy(Ptr<u8>(&dst[k]), Ptr<u8>(&src[i]), size);
                         i = i + 1;
                     }
                     k = k + 1;
@@ -274,7 +274,7 @@ impl<T> Vec<T> {
             width = width * 2;
         }
         if (src != self.data) {
-            silver_rt_memcpy((u8*)self.data, (u8*)src, size * n);
+            silver_rt_memcpy(Ptr<u8>(self.data), Ptr<u8>(src), size * n);
         }
         free(buffer);
     }
@@ -303,7 +303,7 @@ impl<T> Vec<T> {
         if (self.cap >= min_capacity) {
             return;
         }
-        self.data = (T*)mem_realloc_impl((u8*)self.data, @size(T) * min_capacity, @align(T));
+        self.data = Ptr<T>(mem_realloc_impl(Ptr<u8>(self.data), @size(T) * min_capacity, @align(T)));
         self.cap = min_capacity;
     }
 
@@ -319,7 +319,7 @@ impl<T> Vec<T> {
             self.cap = 0;
         } else {
             if (self.len < self.cap) {
-                self.data = (T*)mem_realloc_impl((u8*)self.data, @size(T) * self.len, @align(T));
+                self.data = Ptr<T>(mem_realloc_impl(Ptr<u8>(self.data), @size(T) * self.len, @align(T)));
                 self.cap = self.len;
             }
         }

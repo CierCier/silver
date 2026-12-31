@@ -204,7 +204,7 @@ i32 main() {
     i64 y = 4;
     &i64 r = first(&x, &y);
     y = 9;
-    return (i32)(*r - 1);
+    return i32.low_bits(*r - 1);
 }
 ```
 

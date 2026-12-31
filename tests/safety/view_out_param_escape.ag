@@ -13,5 +13,5 @@ i32 main() {
     i64[1] b = { 0 };
     Slice<i64> s = b[:];
     fill(&mut s);
-    return (i32)s[0];
+    return i32.low_bits(s[0]);
 }

@@ -133,18 +133,18 @@ impl PtySession {
         while (i < n) {
             u64 tag = evs[i].data;
             u32 evts = evs[i].events;
-            if (tag == (u64)1) {
-                if ((evts & EPOLLIN) != (u32)0) {
+            if (tag == 1) {
+                if ((evts & EPOLLIN) != 0) {
                     pty_pump_once(self.pty.master, 1);
                 }
             } else if (self.watch_stdin) {
-                if (!self.stdin_eof && (evts & EPOLLIN) != (u32)0) {
+                if (!self.stdin_eof && (evts & EPOLLIN) != 0) {
                     i64 moved = pty_pump_once(0, self.pty.master);
                     if (moved == 0) {
                         self.stdin_eof = true;
                     }
                 }
-                if ((evts & (EPOLLHUP | EPOLLERR)) != (u32)0) {
+                if ((evts & (EPOLLHUP | EPOLLERR)) != 0) {
                     self.stdin_eof = true;
                 }
             }

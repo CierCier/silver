@@ -10,7 +10,7 @@ i32 main() {
     // Range slicing [start:end]
     Slice<i32> mid = numbers[1:5];
     @println("numbers[1:5] length: {}", mid.len);
-    for i in (i64)0..mid.len {
+    for i in i64(0)..mid.len {
         @println("  mid[{}] = {}", i, mid[i]);
     }
 

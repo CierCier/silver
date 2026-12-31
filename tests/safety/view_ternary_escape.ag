@@ -13,5 +13,5 @@ Slice<i64> pick(bool local, Slice<i64> fallback) {
 i32 main() {
     i64[1] b = { 0 };
     Slice<i64> s = pick(false, b[:]);
-    return (i32)s[0];
+    return i32.low_bits(s[0]);
 }

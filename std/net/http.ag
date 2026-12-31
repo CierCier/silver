@@ -151,7 +151,7 @@ impl Drop for HttpConnection {
 /// single transport read of up to 1 KiB when empty.
 #[inline(always)]
 Result<i64, Error> http_transport_read(void* ctx, u8* buf, i64 len) {
-    HttpConnection* conn = (HttpConnection*)ctx;
+    HttpConnection* conn = Ptr<HttpConnection>(ctx);
     i64 avail = conn.read_buf_len - conn.read_buf_pos;
     if (avail <= 0) {
         // Refill the buffer.
@@ -185,7 +185,7 @@ Result<i64, Error> http_transport_read(void* ctx, u8* buf, i64 len) {
 /// Internal `StreamIo` write callback: writes through TLS or TCP.
 #[inline(always)]
 Result<i64, Error> http_transport_write(void* ctx, u8* buf, i64 len) {
-    HttpConnection* conn = (HttpConnection*)ctx;
+    HttpConnection* conn = Ptr<HttpConnection>(ctx);
     Result<i64, Error> r;
     if (conn.use_tls) {
         Result<i64, Error>(void*, u8*, i64) f = g_tls_provider.write;
@@ -201,7 +201,7 @@ Result<i64, Error> http_transport_write(void* ctx, u8* buf, i64 len) {
 /// must not move while the view is in use.
 StreamIo http_transport_io(HttpConnection* conn) {
     StreamIo io;
-    io.ctx = (void*)conn;
+    io.ctx = Ptr<void>(conn);
     io.read = http_transport_read;
     io.write = http_transport_write;
     return io;
@@ -268,12 +268,12 @@ PoolEntry http_pool_remove_at(Vec<PoolEntry>* entries, i64 index) {
 /// Returns true when the NUL-terminated host names are byte-equal
 /// (case-sensitive).
 bool http_host_eq(str a, str b) {
-    u8* pa = (u8*)a;
-    u8* pb = (u8*)b;
+    u8* pa = Ptr<u8>(a);
+    u8* pb = Ptr<u8>(b);
     i64 i = 0;
     while (true) {
         if (pa[i] != pb[i]) { return false; }
-        if (pa[i] == (u8)0) { return true; }
+        if (pa[i] == 0) { return true; }
         i = i + 1;
     }
     // Unreachable — the loop above only exits via `return`.
@@ -282,13 +282,13 @@ bool http_host_eq(str a, str b) {
 
 /// Internal: copies at most 254 bytes of `host` into a `u8[255]` pool key.
 private void http_copy_host(u8* dst, str host) {
-    u8* src = (u8*)host;
+    u8* src = Ptr<u8>(host);
     i64 k = 0;
-    while (k < 254 && src[k] != (u8)0) {
+    while (k < 254 && src[k] != 0) {
         dst[k] = src[k];
         k = k + 1;
     }
-    dst[k] = (u8)0;
+    dst[k] = 0;
 }
 
 /// A parsed `http://` or `https://` URL. `path` borrows the input URL.
@@ -307,7 +307,7 @@ impl Display for HttpUrl {
         if (self.https) {
             scheme = "https";
         }
-        @fprint(out, "{}://{}:{}{}", scheme, (str)&(*self).host[0], self.port, self.path);
+        @fprint(out, "{}://{}:{}{}", scheme, str(&(*self).host[0]), self.port, self.path);
     }
 }
 
@@ -331,7 +331,7 @@ private bool http_next_header(u8* data, i64 len, i64* pos, i64* start, i64* colo
     *end = http_find_crlf(data, len, *pos);
     if (*end < 0) { *end = len; }
     *colon = *start;
-    while (*colon < *end && data[*colon] != (u8)':') { *colon = *colon + 1; }
+    while (*colon < *end && data[*colon] != u8(':')) { *colon = *colon + 1; }
     *pos = *end + 2;
     return true;
 }
@@ -364,7 +364,7 @@ private String http_header_value(String* block, str name) {
 /// Append `block` minus Authorization/Cookie/Cookie2/WWW-Authenticate header
 /// lines. Go drops these sensitive headers when a redirect crosses hosts.
 void http_strip_sensitive_headers(str block, String* out) {
-    u8* data = (u8*)block;
+    u8* data = Ptr<u8>(block);
     i64 len = strlen(block);
     i64 pos = 0;
     i64 start = 0;
@@ -386,7 +386,7 @@ void http_strip_sensitive_headers(str block, String* out) {
 /// Parse CRLF-separated "Name: value\r\n" header block into HpackField array views.
 i64 http_parse_headers_to_hpack(str raw_headers, HpackField* extra, i64 max_extra) {
     if (raw_headers == null) { return 0; }
-    u8* data = (u8*)raw_headers;
+    u8* data = Ptr<u8>(raw_headers);
     i64 len = strlen(raw_headers);
     i64 pos = 0;
     i64 start = 0;
@@ -411,7 +411,7 @@ i64 http_parse_headers_to_hpack(str raw_headers, HpackField* extra, i64 max_extr
 i64 http_find_crlf(u8* data, i64 len, i64 start) {
     i64 i = start;
     while (i + 1 < len) {
-        if (data[i] == (u8)'\r' && data[i + 1] == (u8)'\n') { return i; }
+        if (data[i] == u8('\r') && data[i + 1] == u8('\n')) { return i; }
         i = i + 1;
     }
     return -1;
@@ -430,7 +430,7 @@ i64 http_find_crlfcrlf(u8* carry, i64 carry_len, u8* data, i64 len) {
         u8 b1 = i + 1 < carry_len ? carry[i + 1] : data[i + 1 - carry_len];
         u8 b2 = i + 2 < carry_len ? carry[i + 2] : data[i + 2 - carry_len];
         u8 b3 = i + 3 < carry_len ? carry[i + 3] : data[i + 3 - carry_len];
-        if (b0 == (u8)'\r' && b1 == (u8)'\n' && b2 == (u8)'\r' && b3 == (u8)'\n') { return i; }
+        if (b0 == u8('\r') && b1 == u8('\n') && b2 == u8('\r') && b3 == u8('\n')) { return i; }
         i = i + 1;
     }
     return -1;
@@ -445,9 +445,9 @@ bool http_parse_hex(u8* data, i64 start, i64 end, i64* out) {
     while (i < end) {
         u8 ch = data[i];
         i64 digit = -1;
-        if (ch >= (u8)'0' && ch <= (u8)'9') { digit = (i64)(ch - (u8)'0'); }
-        else if (ch >= (u8)'A' && ch <= (u8)'F') { digit = (i64)(ch - (u8)'A') + 10; }
-        else if (ch >= (u8)'a' && ch <= (u8)'f') { digit = (i64)(ch - (u8)'a') + 10; }
+        if (ch >= u8('0') && ch <= u8('9')) { digit = i64(ch - u8('0')); }
+        else if (ch >= u8('A') && ch <= u8('F')) { digit = i64(ch - u8('A')) + 10; }
+        else if (ch >= u8('a') && ch <= u8('f')) { digit = i64(ch - u8('a')) + 10; }
         else { break; }
         value = value * 16 + digit;
         digits = digits + 1;
@@ -456,7 +456,7 @@ bool http_parse_hex(u8* data, i64 start, i64 end, i64* out) {
     if (digits == 0) { return false; }
     i = http_skip_space(data, i, end);
     // Chunk extensions (RFC 9112 §7.1.1): ignore unrecognized chunk extensions starting with ';'
-    if (i < end && data[i] == (u8)';') {
+    if (i < end && data[i] == u8(';')) {
         i = end;
     }
     if (i != end) { return false; }
@@ -470,7 +470,7 @@ bool http_parse_hex(u8* data, i64 start, i64 end, i64* out) {
 /// http or https (https defaults to port 443). `path` is a view into `url`,
 /// which must therefore outlive the parsed value.
 bool http_parse_url(str url, HttpUrl* out) {
-    u8* p = (u8*)url;
+    u8* p = Ptr<u8>(url);
     i64 len = strlen(url);
     i64 i = 0;
     bool https = false;
@@ -478,7 +478,7 @@ bool http_parse_url(str url, HttpUrl* out) {
     else if (len >= 7 && http_equal_ci(p, 0, 7, "http://")) { i = 7; }
     else { return false; }
     i64 host_start = i;
-    while (i < len && p[i] != (u8)':' && p[i] != (u8)'/') { i = i + 1; }
+    while (i < len && p[i] != u8(':') && p[i] != u8('/')) { i = i + 1; }
     i64 host_len = i - host_start;
     if (host_len == 0 || host_len >= 255) { return false; }
     // Hosts must be printable ASCII without spaces or control bytes, so the
@@ -486,27 +486,27 @@ bool http_parse_url(str url, HttpUrl* out) {
     i64 j = 0;
     while (j < host_len) {
         u8 ch = p[host_start + j];
-        if (ch < (u8)0x21 || ch > (u8)0x7e) { return false; }
+        if (ch < 0x21 || ch > 0x7e) { return false; }
         out.host[j] = ch;
         j = j + 1;
     }
-    out.host[j] = (u8)0;
+    out.host[j] = 0;
     u16 port = 80;
     if (https) { port = 443; }
-    if (i < len && p[i] == (u8)':') {
+    if (i < len && p[i] == u8(':')) {
         i = i + 1;
         i64 port_start = i;
-        while (i < len && p[i] != (u8)'/') { i = i + 1; }
+        while (i < len && p[i] != u8('/')) { i = i + 1; }
         i64 port_value = 0;
         if (port_start == i || !http_parse_i64(p, port_start, i, &port_value)
             || port_value <= 0 || port_value > 65535) {
             return false;
         }
-        port = (u16)port_value;
+        port = u16.low_bits(port_value);
     }
     out.port = port;
     out.https = https;
-    out.path = (str)&p[i];
+    out.path = str(&p[i]);
     if (strlen(out.path) == 0) { out.path = "/"; }
     return true;
 }
@@ -519,28 +519,28 @@ bool http_parse_url(str url, HttpUrl* out) {
 /// following).
 String http_resolve_url(str base, str location) {
     String result = String.new();
-    u8* loc = (u8*)location;
+    u8* loc = Ptr<u8>(location);
     i64 loc_len = strlen(location);
     if ((loc_len >= 8 && http_equal_ci(loc, 0, 8, "https://"))
         || (loc_len >= 7 && http_equal_ci(loc, 0, 7, "http://"))) {
         result.push_str(location);
         return move result;
     }
-    u8* b = (u8*)base;
+    u8* b = Ptr<u8>(base);
     i64 base_len = strlen(base);
     i64 scheme_len = 0;
     if (base_len >= 8 && http_equal_ci(b, 0, 8, "https://")) { scheme_len = 8; }
     else if (base_len >= 7 && http_equal_ci(b, 0, 7, "http://")) { scheme_len = 7; }
     else { return move result; }
-    if (loc_len >= 2 && loc[0] == (u8)'/' && loc[1] == (u8)'/') {
+    if (loc_len >= 2 && loc[0] == u8('/') && loc[1] == u8('/')) {
         i64 s = 0;
         while (s < scheme_len - 3) { result.push(b[s]); s = s + 1; }
         result.push_str(location);
         return move result;
     }
-    if (loc_len >= 1 && loc[0] == (u8)'/') {
+    if (loc_len >= 1 && loc[0] == u8('/')) {
         i64 i = scheme_len;
-        while (i < base_len && b[i] != (u8)'/') { i = i + 1; }
+        while (i < base_len && b[i] != u8('/')) { i = i + 1; }
         i64 s = 0;
         while (s < i) { result.push(b[s]); s = s + 1; }
         result.push_str(location);
@@ -570,12 +570,12 @@ private Result<HttpConnection, Error> http_connect(SocketAddr* addr, i64 timeout
 Result<HttpConnection, Error> http_open(str host, u16 port, i64 timeout_secs) {
     u32 ip4 = 0;
     i32 ip = 0;
-    if (inet_pton4(host, &ip4)) { ip = (i32)ip4; }
+    if (inet_pton4(host, &ip4)) { ip = i32.same_bits(ip4); }
     else { ip = dns_resolve(host); }
     if (ip == 0) {
         return Err(HTTP_ERR_DNS, "DNS resolution failed");
     }
-    Result<SocketAddr, AddrError> addr_result = SocketAddr.v4_network((u32)ip, port);
+    Result<SocketAddr, AddrError> addr_result = SocketAddr.v4_network(u32.same_bits(ip), port);
     if (addr_result.failed()) {
         return Err(HTTP_ERR_MALFORMED, "malformed address");
     }
@@ -591,7 +591,7 @@ Result<HttpConnection, Error> http_open(str host, u16 port, i64 timeout_secs) {
 #[inline(always)]
 void http_transport_rewind(StreamIo* io, i64 n) {
     if (n <= 0) { return; }
-    HttpConnection* conn = (HttpConnection*)io.ctx;
+    HttpConnection* conn = Ptr<HttpConnection>(io.ctx);
     conn.read_buf_pos = conn.read_buf_pos - n;
 }
 
@@ -610,7 +610,7 @@ bool http_read_line(StreamIo* io, String* line, i64 max_len) {
         i64 strip = 0;   // CRLF bytes already in `line` (straddling CR)
         i64 consume = n; // bytes to take from this chunk
         bool done = false;
-        if (carry_len == 1 && carry[0] == (u8)'\r' && n >= 1 && chunk[0] == (u8)'\n') {
+        if (carry_len == 1 && carry[0] == u8('\r') && n >= 1 && chunk[0] == u8('\n')) {
             // CR straddles the boundary: strip it from the line, consume the LF.
             strip = 1;
             consume = 1;
@@ -625,7 +625,7 @@ bool http_read_line(StreamIo* io, String* line, i64 max_len) {
         if (line.len + consume - strip - (done ? 2 : 0) > max_len) { return false; }
         line.push_bytes(&chunk[0], consume);
         line.len = line.len - strip - 2;
-        line.data[line.len] = (u8)0;
+        line.data[line.len] = 0;
         if (done) {
             http_transport_rewind(io, n - consume);
             return true;
@@ -679,9 +679,9 @@ private i64 http_read_raw_head(StreamIo* io, String* raw, i64 max_header) {
 private bool http_read_crlf(StreamIo* io) {
     u8 byte[1];
     Result<i64, Error> r = transport_read(io, &byte[0], 1);
-    if (r.failed() || r.value() != 1 || byte[0] != (u8)'\r') { return false; }
+    if (r.failed() || r.value() != 1 || byte[0] != u8('\r')) { return false; }
     r = transport_read(io, &byte[0], 1);
-    return !r.failed() && r.value() == 1 && byte[0] == (u8)'\n';
+    return !r.failed() && r.value() == 1 && byte[0] == u8('\n');
 }
 
 /// Internal: consumes the trailer lines after a zero-size chunk, up to the
@@ -691,7 +691,7 @@ private bool http_read_trailers(StreamIo* io, String* line, String* trailers) {
         if (!http_read_line(io, line, HTTP_CHUNK_LINE_MAX)) { return false; }
         if (line.len == 0) { return true; }
         if (trailers != null) {
-            trailers.push_str((str)line.data);
+            trailers.push_str(str(line.data));
             trailers.push_str("\r\n");
         }
     }
@@ -805,7 +805,7 @@ impl HttpRequest {
     /// Returns the negotiated TLS version name, or "" for plain HTTP.
     str tls_version(*self) {
         if (self.tls_version_str.len > 0) {
-            return (str)self.tls_version_str.data;
+            return str(self.tls_version_str.data);
         }
         return "";
     }
@@ -841,19 +841,19 @@ impl HttpRequest {
             String head = self.headers.substr(0, end);
             String tail = self.headers.substr(end, self.headers.len - end);
             String updated = String.new();
-            updated.push_str((str)head.data);
+            updated.push_str(str(head.data));
             updated.push_str("; ");
             updated.push_str(name);
-            updated.push((u8)'=');
+            updated.push(u8('='));
             updated.push_str(value);
-            updated.push_str((str)tail.data);
+            updated.push_str(str(tail.data));
             self.headers.drop();
             self.headers = move updated;
             return;
         }
         self.headers.push_str("Cookie: ");
         self.headers.push_str(name);
-        self.headers.push((u8)'=');
+        self.headers.push(u8('='));
         self.headers.push_str(value);
         self.headers.push_str("\r\n");
     }
@@ -902,7 +902,7 @@ impl HttpRequest {
 
     /// Request path component without query string. Mirrors Go's req.URL.Path.
     str path(*self) {
-        if (self.path_str.len > 0) { return (str)self.path_str.data; }
+        if (self.path_str.len > 0) { return str(self.path_str.data); }
         if (self.target != null) { return self.target; }
         return "/";
     }
@@ -925,13 +925,13 @@ impl HttpRequest {
 
     /// Query string component without '?'. Mirrors Go's req.URL.RawQuery.
     str query(*self) {
-        if (self.query_str.len > 0) { return (str)self.query_str.data; }
+        if (self.query_str.len > 0) { return str(self.query_str.data); }
         return "";
     }
 
     /// Request body as a null-terminated string.
     str body_str(*self) {
-        if (self.body_buf.len > 0) { return (str)self.body_buf.data; }
+        if (self.body_buf.len > 0) { return str(self.body_buf.data); }
         if (self.body != null) { return self.body; }
         return "";
     }
@@ -953,29 +953,29 @@ impl HttpRequest {
             return Err(HTTP_ERR_MALFORMED, "malformed request");
         }
         i64 sp1 = 0;
-        while (sp1 < line_end && self.raw_buf.data[sp1] != (u8)' ') { sp1 = sp1 + 1; }
+        while (sp1 < line_end && self.raw_buf.data[sp1] != u8(' ')) { sp1 = sp1 + 1; }
         if (sp1 == 0 || sp1 >= line_end) {
             return Err(HTTP_ERR_MALFORMED, "malformed request line");
         }
         i64 sp2 = sp1 + 1;
-        while (sp2 < line_end && self.raw_buf.data[sp2] != (u8)' ') { sp2 = sp2 + 1; }
+        while (sp2 < line_end && self.raw_buf.data[sp2] != u8(' ')) { sp2 = sp2 + 1; }
         if (sp2 == sp1 + 1 || sp2 >= line_end) {
             return Err(HTTP_ERR_MALFORMED, "malformed request line");
         }
 
         self.method_str.clear();
         self.method_str.push_bytes(&self.raw_buf.data[0], sp1);
-        self.method = (str)self.method_str.data;
+        self.method = str(self.method_str.data);
         self.method_slice = self.raw_buf.as_slice().sub_slice(0, sp1);
 
         self.target_str.clear();
         self.target_str.push_bytes(&self.raw_buf.data[sp1 + 1], sp2 - sp1 - 1);
-        self.target = (str)self.target_str.data;
+        self.target = str(self.target_str.data);
 
 
         i64 qmark = 0;
         i64 tlen = self.target_str.len;
-        while (qmark < tlen && self.target_str.data[qmark] != (u8)'?') {
+        while (qmark < tlen && self.target_str.data[qmark] != u8('?')) {
             qmark = qmark + 1;
         }
         self.path_str.clear();
@@ -1016,7 +1016,7 @@ impl HttpRequest {
                 self.host_slice = Slice<u8>.from_raw(&data[value_start], end - value_start);
                 self.host_str.clear();
                 self.host_str.push_bytes(&data[value_start], end - value_start);
-                self.host = (str)self.host_str.data;
+                self.host = str(self.host_str.data);
             } else if (http_equal_ci(data, header_start, colon, "content-length")) {
                 i64 cl = 0;
                 if (!http_parse_i64(data, value_start, end, &mut cl)) {
@@ -1052,7 +1052,7 @@ impl HttpRequest {
     Result<i64, Error> read_exact(*self, StreamIo* io, i64 count, i64 max_body) {
         if (count < 0 || count > max_body) { return Err(HTTP_ERR_LIMIT, "request body exceeds limit"); }
         if (!http_read_into(io, &self.body_buf, count)) { return Err(HTTP_ERR_IO, "I/O error"); }
-        self.body = (str)self.body_buf.data;
+        self.body = str(self.body_buf.data);
         return Ok(count);
     }
 
@@ -1068,7 +1068,7 @@ impl HttpRequest {
             }
             if (size == 0) {
                 if (!http_read_trailers(io, &line, null)) { return Err(HTTP_ERR_IO, "I/O error"); }
-                self.body = (str)self.body_buf.data;
+                self.body = str(self.body_buf.data);
                 return Ok(total);
             }
             if (total + size > max_body) { return Err(HTTP_ERR_LIMIT, "chunked body exceeds limit"); }
@@ -1095,7 +1095,7 @@ impl HttpRequest {
     Result<i64, Error> write(*self, StreamIo* io) {
         String head = String.new();
         head.push_str(self.method);
-        head.push((u8)' ');
+        head.push(u8(' '));
         head.push_str(self.target);
         head.push_str(" HTTP/");
         if (self.version == HttpVersion.Http10) { head.push_str("1.0"); }
@@ -1110,12 +1110,12 @@ impl HttpRequest {
             head.push_str("\r\n");
         }
         if (self.close) { head.push_str("Connection: close\r\n"); }
-        head.push_str((str)self.headers.data);
+        head.push_str(str(self.headers.data));
         head.push_str("\r\n");
-        Result<i64, Error> written = transport_write(io, (u8*)head.data, head.len);
+        Result<i64, Error> written = transport_write(io, head.data, head.len);
         if (written.is_err()) { return written; }
         if (self.body != null && strlen(self.body) > 0) {
-            return transport_write(io, (u8*)self.body, strlen(self.body));
+            return transport_write(io, Ptr<u8>(self.body), strlen(self.body));
         }
         return Ok(written.value());
     }
@@ -1157,24 +1157,24 @@ impl HttpResponse {
         // from the raw head (no intermediate substr allocations).
         i64 line_end = http_find_crlf(raw.data, raw.len, 0);
         if (line_end < 0) { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
-        if (line_end < 12 || raw[8] != (u8)' ') {
+        if (line_end < 12 || raw[8] != u8(' ')) {
             return Err(HTTP_ERR_MALFORMED, "malformed response");
         }
-        if (raw[5] != (u8)'1' || raw[6] != (u8)'.') {
+        if (raw[5] != u8('1') || raw[6] != u8('.')) {
             return Err(HTTP_ERR_MALFORMED, "malformed response");
         }
-        if (raw[7] == (u8)'0') { self.version = HttpVersion.Http10; }
-        else if (raw[7] == (u8)'1') { self.version = HttpVersion.Http11; }
+        if (raw[7] == u8('0')) { self.version = HttpVersion.Http10; }
+        else if (raw[7] == u8('1')) { self.version = HttpVersion.Http11; }
         else { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
         if (!http_is_digit(raw[9]) || !http_is_digit(raw[10])
             || !http_is_digit(raw[11])) {
             return Err(HTTP_ERR_MALFORMED, "malformed response");
         }
-        self.status = (i32)((i64)(raw[9] - (u8)'0') * 100
-            + (i64)(raw[10] - (u8)'0') * 10
-            + (i64)(raw[11] - (u8)'0'));
+        self.status = i32.low_bits(i64(raw[9] - u8('0')) * 100
+            + i64(raw[10] - u8('0')) * 10
+            + i64(raw[11] - u8('0')));
         self.reason.len = 0;
-        if (line_end > 12 && raw[12] == (u8)' ') {
+        if (line_end > 12 && raw[12] == u8(' ')) {
             self.reason.push_bytes(&raw.data[13], line_end - 13);
         }
 
@@ -1306,10 +1306,10 @@ impl HttpResponse {
     /// "200 OK"-style status text. Mirrors Go's Response.Status.
     String status_text(*self) {
         String text = String.new();
-        i64 status = (i64)self.status;
+        i64 status = i64(self.status);
         text.push_display(&status);
-        text.push((u8)' ');
-        text.push_str((str)self.reason.data);
+        text.push(u8(' '));
+        text.push_str(str(self.reason.data));
         return move text;
     }
 
@@ -1331,7 +1331,7 @@ impl HttpResponse {
         Result<i64, Error> h = self.read_head(io, max_header);
         if (h.is_err()) { return h; }
         while (http_status_is_informational(self.status)
-            && self.status != (i32)HttpStatus.SwitchingProtocols) {
+            && self.status != i32(HttpStatus.SwitchingProtocols)) {
             h = self.read_head(io, max_header);
             if (h.is_err()) { return h; }
         }
@@ -1492,7 +1492,7 @@ impl HttpStream {
             self.conn.clear_timeout();
             HttpConnection pooled = move self.conn;
             self.conn = HttpConnection.closed();
-            self.pool_owner.release((str)&self.key_host[0], self.key_port, self.key_https,
+            self.pool_owner.release(str(&self.key_host[0]), self.key_port, self.key_https,
                 move pooled);
         } else {
             self.conn.close();
@@ -1532,7 +1532,7 @@ impl HttpRedirect {
         hop.url = request.url;
         hop.method = request.method;
         hop.body = request.body;
-        hop.headers = (str)request.headers.data;
+        hop.headers = str(request.headers.data);
         hop.count = 0;
         hop.limit = limit;
         hop.has_origin = http_parse_url(request.url, &hop.origin);
@@ -1547,13 +1547,13 @@ impl HttpRedirect {
         self.hop_headers.clear();
         HttpUrl parsed;
         if (!http_parse_url(self.url, &parsed)) { return self.headers; }
-        String cookie_block = jar.cookies_for((str)&parsed.host[0], parsed.path, parsed.https);
+        String cookie_block = jar.cookies_for(str(&parsed.host[0]), parsed.path, parsed.https);
         if (cookie_block.len == 0) { return self.headers; }
         if (self.headers != null) { self.hop_headers.push_str(self.headers); }
         self.hop_headers.push_str("Cookie: ");
-        self.hop_headers.push_str((str)cookie_block.data);
+        self.hop_headers.push_str(str(cookie_block.data));
         self.hop_headers.push_str("\r\n");
-        return (str)self.hop_headers.data;
+        return str(self.hop_headers.data);
     }
 
     /// Internal: stores response cookies against this hop's URL (Go stores
@@ -1562,7 +1562,7 @@ impl HttpRedirect {
         HttpUrl parsed;
         if (http_parse_url(self.url, &parsed)) {
             Vec<Cookie> incoming = response.cookies();
-            jar.set_cookies((str)&parsed.host[0], parsed.path, &mut incoming);
+            jar.set_cookies(str(&parsed.host[0]), parsed.path, &mut incoming);
             incoming.drop();
         }
     }
@@ -1571,32 +1571,32 @@ impl HttpRedirect {
     /// redirect that can be followed, else 1.
     private Result<i64, Error> follow(*self, HttpResponse* response) {
         i32 status = response.status;
-        bool preserve = status == (i32)HttpStatus.TemporaryRedirect
-            || status == (i32)HttpStatus.PermanentRedirect;
-        if (!preserve && status != (i32)HttpStatus.MovedPermanently
-            && status != (i32)HttpStatus.Found && status != (i32)HttpStatus.SeeOther) {
+        bool preserve = status == i32(HttpStatus.TemporaryRedirect)
+            || status == i32(HttpStatus.PermanentRedirect);
+        if (!preserve && status != i32(HttpStatus.MovedPermanently)
+            && status != i32(HttpStatus.Found) && status != i32(HttpStatus.SeeOther)) {
             return Ok(0);
         }
         String location = response.location();
         if (location.len == 0) { return Ok(0); }
         if (self.count >= self.limit) { return Err(HTTP_ERR_REDIRECT, "too many redirects"); }
         // `url` may point into `next_url`, so resolve before dropping it.
-        String resolved = http_resolve_url(self.url, (str)location.data);
+        String resolved = http_resolve_url(self.url, str(location.data));
         if (resolved.len == 0) { return Ok(0); }
         self.next_url.drop();
         self.next_url = move resolved;
         if (!preserve && self.method != "HEAD") { self.method = "GET"; self.body = null; }
-        self.url = (str)self.next_url.data;
+        self.url = str(self.next_url.data);
         // Cross-host redirect: drop sensitive headers (Go's rule).
         HttpUrl next;
         if (self.has_origin && http_parse_url(self.url, &next)
-            && (!http_host_eq((str)&next.host[0], (str)&self.origin.host[0])
+            && (!http_host_eq(str(&next.host[0]), str(&self.origin.host[0]))
                 || next.port != self.origin.port)) {
             String scrubbed = String.new();
             http_strip_sensitive_headers(self.headers, &scrubbed);
             self.scrubbed.drop();
             self.scrubbed = move scrubbed;
-            self.headers = (str)self.scrubbed.data;
+            self.headers = str(self.scrubbed.data);
         }
         self.count = self.count + 1;
         return Ok(1);
@@ -1703,7 +1703,7 @@ impl HttpClient {
     /// Complete the TLS handshake on a fresh connection for an https URL.
     bool tls_handshake(*self, HttpConnection* conn, str host, Error* err) {
         bool ok = transport_tls_handshake(&conn.tls_state[0], conn.stream.sock.fd, host,
-            self.tls_verify, (str)self.tls_ca_file.data, err);
+            self.tls_verify, str(self.tls_ca_file.data), err);
         if (ok) { conn.use_tls = true; }
         return ok;
     }
@@ -1720,7 +1720,7 @@ impl HttpClient {
             while (i < self.pool.entries.len) {
                 PoolEntry* e = &self.pool.entries.data[i];
                 if (e.port == port && e.https == https
-                    && http_host_eq((str)&e.host[0], host)) {
+                    && http_host_eq(str(&e.host[0]), host)) {
                     if (best < 0 || e.last_used > self.pool.entries.data[best].last_used) {
                         best = i;
                     }
@@ -1752,7 +1752,7 @@ impl HttpClient {
             return;
         }
         self.pool.lock.lock();
-        if (self.pool.entries.len >= (i64)self.pool.max_idle) {
+        if (self.pool.entries.len >= i64(self.pool.max_idle)) {
             // Close the least recently used idle connection.
             i64 oldest = 0;
             i64 i = 1;
@@ -1864,7 +1864,7 @@ impl HttpClient {
         if (!http_parse_url(url, &parsed)) {
             return Err(HTTP_ERR_MALFORMED, "malformed URL");
         }
-        str host = (str)&parsed.host[0];
+        str host = str(&parsed.host[0]);
         bool reused = false;
         Result<HttpConnection, Error> opened = self.open_hop(host, parsed.port, parsed.https, &mut reused);
         if (opened.failed()) { return Err(opened.get_error()); }
@@ -1883,7 +1883,7 @@ impl HttpClient {
             i64 rc = 0;
             if (body != null && strlen(body) > 0) {
                 rc = h2_request_body(&h2c, method, "https", host, parsed.path,
-                                     &extra[0], n_extra, (u8*)body, strlen(body), &h2resp);
+                                     &extra[0], n_extra, Ptr<u8>(body), strlen(body), &h2resp);
             } else {
                 rc = h2_request(&h2c, method, "https", host, parsed.path,
                                 &extra[0], n_extra, &h2resp);
@@ -1894,7 +1894,7 @@ impl HttpClient {
             }
             HttpResponse response = HttpResponse.empty();
             response.version = HttpVersion.Http20;
-            response.status = (i32)h2resp.status;
+            response.status = i32.low_bits(h2resp.status);
             response.reason.push_str(http_status_reason(response.status));
             http_append_fields(&response.headers, &h2resp.headers[0], h2resp.header_count);
             http_append_fields(&response.trailers, &h2resp.trailers[0], h2resp.trailer_count);
@@ -1921,7 +1921,7 @@ impl HttpClient {
         if (!http_parse_url(url, &parsed)) {
             return Err(HTTP_ERR_MALFORMED, "malformed URL");
         }
-        str host = (str)&parsed.host[0];
+        str host = str(&parsed.host[0]);
         bool reused = false;
         Result<HttpConnection, Error> opened = self.open_hop(host, parsed.port, parsed.https, &mut reused);
         if (opened.failed()) { return Err(opened.get_error()); }
@@ -2144,7 +2144,7 @@ impl HttpConnection {
         if (self.use_tls) { transport_tls_close(&self.tls_state[0]); }
         self.stream.close();
         if (self.read_buf != null) {
-            free((void*)self.read_buf);
+            free(Ptr<void>(self.read_buf));
             self.read_buf = null;
         }
     }
@@ -2166,7 +2166,7 @@ impl HttpConnection {
     /// True when the connection has negotiated HTTP/2 via ALPN.
     bool is_http2(*self) {
         if (self.is_h2) { return true; }
-        if (self.use_tls && transport_tls_is_h2((void*)&self.tls_state[0])) {
+        if (self.use_tls && transport_tls_is_h2(Ptr<void>(&self.tls_state[0]))) {
             self.is_h2 = true;
             return true;
         }
@@ -2180,7 +2180,7 @@ impl HttpConnection {
         conn.use_tls = false;
         conn.version = HttpVersion.Http11;
         conn.is_h2 = false;
-        conn.read_buf = (u8*)malloc(4096);
+        conn.read_buf = Ptr<u8>(malloc(4096));
         conn.read_buf_len = 0;
         conn.read_buf_pos = 0;
         conn.timed_out = false;
@@ -2204,7 +2204,7 @@ impl HttpConnection {
     void push_back(*self, u8* buf, i64 len) {
         if (len <= 0) { return; }
         if (self.read_buf == null) {
-            self.read_buf = (u8*)malloc(4096);
+            self.read_buf = Ptr<u8>(malloc(4096));
         }
         for (i64 i = 0; i < len; i = i + 1) {
             self.read_buf[i] = buf[i];
@@ -2219,7 +2219,7 @@ impl HttpConnection {
 /// Appends `val` in lowercase hex (for chunk-size lines). `val` must be >= 0.
 void http_append_hex(String* out, i64 val) {
     if (val == 0) {
-        out.push((u8)'0');
+        out.push(u8('0'));
         return;
     }
     u8 digits[16];
@@ -2227,8 +2227,8 @@ void http_append_hex(String* out, i64 val) {
     i64 v = val;
     while (v > 0) {
         i64 rem = v % 16;
-        if (rem < 10) { digits[n] = (u8)('0' + rem); }
-        else { digits[n] = (u8)('a' + (rem - 10)); }
+        if (rem < 10) { digits[n] = u8.low_bits('0' + rem); }
+        else { digits[n] = u8.low_bits('a' + (rem - 10)); }
         v = v / 16;
         n = n + 1;
     }
@@ -2248,24 +2248,24 @@ void http_parse_host_port(str addr, String* out_ip, u16* out_port, u16 default_p
         *out_port = default_port;
         return;
     }
-    u8* s = (u8*)addr;
+    u8* s = Ptr<u8>(addr);
     i64 len = strlen(addr);
-    if (s[0] == (u8)':') {
+    if (s[0] == u8(':')) {
         out_ip.push_str("0.0.0.0");
         i64 p = 0;
         http_parse_i64(s, 1, len, &mut p);
-        *out_port = (u16)p;
+        *out_port = u16.low_bits(p);
         return;
     }
     i64 colon = -1;
     for (i64 i = 0; i < len; i = i + 1) {
-        if (s[i] == (u8)':') { colon = i; break; }
+        if (s[i] == u8(':')) { colon = i; break; }
     }
     if (colon >= 0) {
         out_ip.push_bytes(s, colon);
         i64 p = 0;
         http_parse_i64(s, colon + 1, len, &mut p);
-        *out_port = (u16)p;
+        *out_port = u16.low_bits(p);
         return;
     }
     out_ip.push_str(addr);
@@ -2274,7 +2274,7 @@ void http_parse_host_port(str addr, String* out_ip, u16* out_port, u16 default_p
 
 /// Same as the four-argument form with default port 80.
 void http_parse_host_port(str addr, String* out_ip, u16* out_port) {
-    http_parse_host_port(addr, out_ip, out_port, (u16)80);
+    http_parse_host_port(addr, out_ip, out_port, u16(80));
 }
 
 // --- ResponseWriter (Go's http.ResponseWriter) ----------------------------
@@ -2329,7 +2329,7 @@ impl ResponseWriter {
 
     /// Set response header field. Mirrors Go's w.Header().Set(k, v).
     void set_header(&mut self, str name, str value) {
-        if (http_equal_ci((u8*)name, 0, strlen(name), "content-length")) {
+        if (http_equal_ci(Ptr<u8>(name), 0, strlen(name), "content-length")) {
             self.has_content_length = true;
         }
         self.headers.push_str(name);
@@ -2351,8 +2351,8 @@ impl ResponseWriter {
         self.header_written = true;
 
         if (self.is_h2) {
-            H2Connection* conn = (H2Connection*)self.h2_conn_ptr;
-            i64 sent = h2_send_response_headers(conn, self.h2_stream_id, self.status_code, (str)self.headers.data, content_len == 0);
+            H2Connection* conn = Ptr<H2Connection>(self.h2_conn_ptr);
+            i64 sent = h2_send_response_headers(conn, self.h2_stream_id, self.status_code, str(self.headers.data), content_len == 0);
             self.write_failed = sent != 0;
             if (sent == H2_ERR_HEADERS_TOO_LARGE) {
                 self.stream_reset = h2_send_rst_stream(conn, self.h2_stream_id, 0x2) == 0; // INTERNAL_ERROR
@@ -2361,9 +2361,9 @@ impl ResponseWriter {
         }
         self.wire_buf.clear();
         self.wire_buf.push_str("HTTP/1.1 ");
-        i64 status_code = (i64)self.status_code;
+        i64 status_code = i64(self.status_code);
         self.wire_buf.push_display(&status_code);
-        self.wire_buf.push((u8)' ');
+        self.wire_buf.push(u8(' '));
         self.wire_buf.push_str(http_status_reason(self.status_code));
         self.wire_buf.push_str("\r\n");
 
@@ -2385,12 +2385,12 @@ impl ResponseWriter {
             self.wire_buf.push_str("Connection: keep-alive\r\n");
         }
 
-        self.wire_buf.push_str((str)self.headers.data);
+        self.wire_buf.push_str(str(self.headers.data));
         self.wire_buf.push_str("\r\n");
     }
 
     private void send_h2_data(&mut self, u8* buf, i64 len, bool end_stream) {
-        i64 sent = h2_send_response_data((H2Connection*)self.h2_conn_ptr, self.h2_stream_id, buf, len, end_stream);
+        i64 sent = h2_send_response_data(Ptr<H2Connection>(self.h2_conn_ptr), self.h2_stream_id, buf, len, end_stream);
         self.write_failed = sent != 0;
         self.stream_reset = sent == H2_ERR_STREAM_RESET;
     }
@@ -2416,13 +2416,13 @@ impl ResponseWriter {
             self.flush_header(-1);
             if (!self.is_h2 && !self.chunked && len > 0) {
                 self.wire_buf.push_bytes(buf, len);
-                Result<i64, Error> wr = self.write_bytes((u8*)self.wire_buf.data, self.wire_buf.len);
+                Result<i64, Error> wr = self.write_bytes(self.wire_buf.data, self.wire_buf.len);
                 self.wire_buf.clear();
                 if (wr.is_err()) { return wr; }
                 return Ok(len);
             }
             if (!self.is_h2) {
-                let header = self.write_bytes((u8*)self.wire_buf.data, self.wire_buf.len);
+                let header = self.write_bytes(self.wire_buf.data, self.wire_buf.len);
                 self.wire_buf.clear();
                 if (header.is_err()) { return header; }
             }
@@ -2442,7 +2442,7 @@ impl ResponseWriter {
     /// Write string response payload.
     Result<i64, Error> write_str(&mut self, str text) {
         if (text == null) { return Ok(0); }
-        return self.write((u8*)text, strlen(text));
+        return self.write(Ptr<u8>(text), strlen(text));
     }
 
     /// Writes one HTTP/1.1 chunk (size line, data, CRLF). Blocks.
@@ -2451,12 +2451,12 @@ impl ResponseWriter {
         String ch = String.new();
         http_append_hex(&mut ch, len);
         ch.push_str("\r\n");
-        Result<i64, Error> r1 = self.write_bytes((u8*)ch.data, ch.len);
+        Result<i64, Error> r1 = self.write_bytes(ch.data, ch.len);
         ch.drop();
         if (r1.is_err()) { return r1; }
         Result<i64, Error> r2 = self.write_bytes(buf, len);
         if (r2.is_err()) { return r2; }
-        Result<i64, Error> r3 = self.write_bytes((u8*)"\r\n", 2);
+        Result<i64, Error> r3 = self.write_bytes(Ptr<u8>("\r\n"), 2);
         if (r3.is_err()) { return r3; }
         return Ok(len);
     }
@@ -2468,7 +2468,7 @@ impl ResponseWriter {
         if (!self.header_written) {
             self.flush_header(0);
             if (!self.is_h2) {
-                let header = self.write_bytes((u8*)self.wire_buf.data, self.wire_buf.len);
+                let header = self.write_bytes(self.wire_buf.data, self.wire_buf.len);
                 self.wire_buf.clear();
                 if (header.is_err()) { return; }
             }
@@ -2479,7 +2479,7 @@ impl ResponseWriter {
             return;
         }
         if (self.chunked) {
-            let _ = self.write_bytes((u8*)"0\r\n\r\n", 5);
+            let _ = self.write_bytes(Ptr<u8>("0\r\n\r\n"), 5);
         }
     }
 }
@@ -2611,7 +2611,7 @@ impl ServeMux {
                 }
             }
         }
-        w.set_header("Allow", (str)allow.data);
+        w.set_header("Allow", str(allow.data));
         w.set_header("Content-Type", "text/plain; charset=utf-8");
         w.write_header(405);
         let _ = w.write_str("405 Method Not Allowed\n");
@@ -2786,28 +2786,28 @@ void h2_serve_conn(StreamIo* io, ServeMux* mux, i64 max_body, bool is_tls, str t
                 }
 
                 for (i64 i = 0; i < nf; i = i + 1) {
-                    if (strcmp((str)fields[i].name, ":method") == 0) {
+                    if (strcmp(str(fields[i].name), ":method") == 0) {
                         req.method_str.push_bytes(fields[i].value, fields[i].value_len);
-                        req.method = (str)req.method_str.data;
+                        req.method = str(req.method_str.data);
                         // Slices must view the request-owned copies: the HPACK
                         // field buffers are freed before routing runs.
                         req.method_slice = Slice<u8>.from_raw(req.method_str.data, req.method_str.len);
-                    } else if (strcmp((str)fields[i].name, ":path") == 0) {
+                    } else if (strcmp(str(fields[i].name), ":path") == 0) {
                         req.target_str.push_bytes(fields[i].value, fields[i].value_len);
-                        req.target = (str)req.target_str.data;
+                        req.target = str(req.target_str.data);
                         i64 q = 0;
                         i64 qlen = fields[i].value_len;
-                        while (q < qlen && fields[i].value[q] != (u8)'?') { q += 1; }
+                        while (q < qlen && fields[i].value[q] != u8('?')) { q += 1; }
                         req.path_str.push_bytes(fields[i].value, q);
                         req.path_slice = Slice<u8>.from_raw(req.path_str.data, req.path_str.len);
                         if (q < qlen) {
                             req.query_str.push_bytes(&fields[i].value[q + 1], qlen - q - 1);
                         }
-                    } else if (strcmp((str)fields[i].name, ":authority") == 0) {
+                    } else if (strcmp(str(fields[i].name), ":authority") == 0) {
                         req.host_str.push_bytes(fields[i].value, fields[i].value_len);
-                        req.host = (str)req.host_str.data;
-                    } else if (fields[i].name[0] != (u8)':') {
-                        req.header((str)fields[i].name, (str)fields[i].value);
+                        req.host = str(req.host_str.data);
+                    } else if (fields[i].name[0] != u8(':')) {
+                        req.header(str(fields[i].name), str(fields[i].value));
                     }
                 }
                 hpack_free_fields(&fields[0], nf);
@@ -2821,13 +2821,13 @@ void h2_serve_conn(StreamIo* io, ServeMux* mux, i64 max_body, bool is_tls, str t
                     break;
                 }
                 if (req.body_buf.len > 0) {
-                    req.body = (str)req.body_buf.data;
+                    req.body = str(req.body_buf.data);
                 }
 
                 ResponseWriter w = ResponseWriter.new(c.io, HttpVersion.Http20, false);
                 w.is_h2 = true;
                 w.h2_stream_id = fsid;
-                w.h2_conn_ptr = (void*)&c;
+                w.h2_conn_ptr = Ptr<void>(&c);
 
                 mux.serve_http(&mut w, &mut req);
                 w.finish();
@@ -2841,8 +2841,8 @@ void h2_serve_conn(StreamIo* io, ServeMux* mux, i64 max_body, bool is_tls, str t
             break;
         }
     }
-    free((void*)hbuf);
-    free((void*)payload);
+    free(Ptr<void>(hbuf));
+    free(Ptr<void>(payload));
     c.drop();
 }
 
@@ -2883,7 +2883,7 @@ private void http_accept_loop(HttpServer* s, i32 lfd, bool tls, str cert, str ke
         }
         match a {
             Ok(fd) : {
-                TcpStream stream = http_accepted_stream(s, (i32)fd);
+                TcpStream stream = http_accepted_stream(s, i32.low_bits(fd));
                 if (tls) {
                     s.serve_tls_conn(move stream, cert, key);
                 } else {
@@ -3018,7 +3018,7 @@ impl HttpServer {
 
             if (is_tls) {
                 req.is_tls_req = true;
-                str tls_ver = transport_tls_version((void*)&conn.tls_state[0]);
+                str tls_ver = transport_tls_version(Ptr<void>(&conn.tls_state[0]));
                 if (tls_ver != null && strlen(tls_ver) > 0) {
                     req.tls_version_str.push_str(tls_ver);
                 }
@@ -3040,7 +3040,7 @@ impl HttpServer {
             // Expect: 100-continue handling (RFC 9110 §10.1.1)
             Slice<u8> expect = req.header_slice("expect");
             if (expect.len > 0 && expect.equals_str("100-continue")) {
-                let interim = transport_write(&io, (u8*)"HTTP/1.1 100 Continue\r\n\r\n", 25);
+                let interim = transport_write(&io, Ptr<u8>("HTTP/1.1 100 Continue\r\n\r\n"), 25);
                 if (interim.is_err() || interim.value() != 25) { break; }
             }
 
@@ -3074,7 +3074,7 @@ impl HttpServer {
             u8 magic[24];
             Result<i64, Error> mr = transport_read(&io, &magic[0], H2_CLIENT_PREFACE_LEN);
             if (mr.success() && mr.value() == H2_CLIENT_PREFACE_LEN) {
-                if (memcmp((const void*)&magic[0], (const void*)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN) == 0) {
+                if (memcmp(Ptr<const void>(&magic[0]), Ptr<const void>(H2_CLIENT_PREFACE), H2_CLIENT_PREFACE_LEN) == 0) {
                     h2_serve_conn(&io, self.active_mux(), self.max_body_bytes);
                     conn.close();
                     conn.drop();
@@ -3097,7 +3097,7 @@ impl HttpServer {
         u16 port = default_port;
         http_parse_host_port(self.addr, &mut ip, &mut port, default_port);
 
-        Result<SocketAddr, AddrError> ar = SocketAddr.v4((str)ip.data, port);
+        Result<SocketAddr, AddrError> ar = SocketAddr.v4(str(ip.data), port);
         ip.drop();
         if (ar.failed()) {
             return Err(HTTP_ERR_CONNECT, "invalid bind address");
@@ -3116,7 +3116,7 @@ impl HttpServer {
             Result<i64, Error> a = listener.accept();
             match a {
                 Ok(fd) : {
-                    TcpStream stream = http_accepted_stream(Ptr<HttpServer>(self), (i32)fd);
+                    TcpStream stream = http_accepted_stream(Ptr<HttpServer>(self), i32.low_bits(fd));
                     if (tls) {
                         self.serve_tls_conn(move stream, cert, key);
                     } else {
@@ -3136,7 +3136,7 @@ impl HttpServer {
     /// Binds `addr`, starts the extra worker threads, and serves forever on the
     /// calling thread. Returns only when binding fails or the listener breaks.
     Result<i64, Error> listen_and_serve(&mut self) {
-        Result<TcpListener, Error> bound = self.bind_listener((u16)80);
+        Result<TcpListener, Error> bound = self.bind_listener(u16(80));
         if (bound.failed()) { return Err(bound.get_error()); }
         TcpListener listener = bound.unwrap();
 
@@ -3161,7 +3161,7 @@ impl HttpServer {
     void serve_tls_conn(&self, TcpStream stream, str cert_file, str key_file) {
         HttpConnection conn = HttpConnection.from_stream(move stream);
         Error err;
-        bool ok = transport_tls_accept((void*)&conn.tls_state[0], conn.stream.sock.fd, cert_file, key_file, &err);
+        bool ok = transport_tls_accept(Ptr<void>(&conn.tls_state[0]), conn.stream.sock.fd, cert_file, key_file, &err);
         if (!ok) {
             conn.close();
             conn.drop();
@@ -3171,13 +3171,13 @@ impl HttpServer {
         StreamIo io = http_transport_io(&conn);
 
         // Transparent HTTP/2 ALPN check
-        if (self.enable_h2 && transport_tls_is_h2((void*)&conn.tls_state[0])) {
+        if (self.enable_h2 && transport_tls_is_h2(Ptr<void>(&conn.tls_state[0]))) {
             conn.is_h2 = true;
             u8 magic[24];
             Result<i64, Error> mr = transport_read(&io, &magic[0], H2_CLIENT_PREFACE_LEN);
             if (mr.success() && mr.value() == H2_CLIENT_PREFACE_LEN) {
-                if (memcmp((const void*)&magic[0], (const void*)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN) == 0) {
-                    str tls_ver = transport_tls_version((void*)&conn.tls_state[0]);
+                if (memcmp(Ptr<const void>(&magic[0]), Ptr<const void>(H2_CLIENT_PREFACE), H2_CLIENT_PREFACE_LEN) == 0) {
+                    str tls_ver = transport_tls_version(Ptr<void>(&conn.tls_state[0]));
                     h2_serve_conn(&io, self.active_mux(), self.max_body_bytes, true, tls_ver);
                 }
             }
@@ -3193,7 +3193,7 @@ impl HttpServer {
     /// Like `listen_and_serve`, over TLS with the given PEM files. Requires
     /// `tls_init()`. The first certificate loaded is reused process-wide.
     Result<i64, Error> listen_and_serve_tls(&mut self, str cert_file, str key_file) {
-        Result<TcpListener, Error> bound = self.bind_listener((u16)443);
+        Result<TcpListener, Error> bound = self.bind_listener(u16(443));
         if (bound.failed()) { return Err(bound.get_error()); }
         TcpListener listener = bound.unwrap();
 

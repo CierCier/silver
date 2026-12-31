@@ -78,7 +78,7 @@ private DecimalResult round_decimal(u8* p, i64 digits, i64 exp10, bool tail, i64
     i64 chunk = 0;
     for (i64 i = 0; digits > 0; i += 1) {
         if (p[i] == 46) { continue; }
-        chunk = chunk * 10 + (i64)p[i] - 48;
+        chunk = chunk * 10 + i64(p[i]) - 48;
         factor *= 10;
         digits -= 1;
         if (factor == 1000000000 || digits == 0) {
@@ -127,7 +127,7 @@ private DecimalResult pack_decimal(u128 mantissa, i64 exponent, i64 cmp, bool ta
                                    i64 precision, i64 bias, u128 sign, u128 infinity) {
     DecimalResult result = { .bits = sign, .valid = true, .overflow = false };
     if (cmp > 0 || (cmp == 0 && (tail || (mantissa & 1) != 0))) { mantissa += 1; }
-    u128 leading = (u128)1 << (precision - 1);
+    u128 leading = u128(1) << (precision - 1);
     if (mantissa == leading * 2) {
         mantissa = leading;
         exponent += 1;
@@ -138,9 +138,9 @@ private DecimalResult pack_decimal(u128 mantissa, i64 exponent, i64 cmp, bool ta
     } else if (mantissa < leading) {
         result.bits = sign | mantissa;
     } else if (precision == 64) {
-        result.bits = sign | ((u128)(exponent + bias) << 64) | mantissa;
+        result.bits = sign | (u128.same_bits(i128(exponent + bias)) << 64) | mantissa;
     } else {
-        result.bits = sign | ((u128)(exponent + bias) << (precision - 1)) | (mantissa - leading);
+        result.bits = sign | (u128.same_bits(i128(exponent + bias)) << (precision - 1)) | (mantissa - leading);
     }
     return result;
 }
@@ -191,39 +191,39 @@ private DecimalResult round_short_decimal(u64 m, i64 exp10, i64 precision, i64 b
     };
 
     i64 n = exp10 < 0 ? -exp10 : exp10;
-    u128 power = (u128)DECIMAL_FIVES[n];
+    u128 power = u128(DECIMAL_FIVES[n]);
     i64 scale = exp10;
     u128 value = 0;
     bool tail = false;
     if (exp10 >= 0) {
         // m < 10^19 and 5^27 < 2^63, so this product is exact.
-        value = (u128)m * power;
+        value = u128(m) * power;
     } else {
         // The dividend is >= 2^127 and the divisor < 2^63. The quotient
         // always has at least 65 bits, including the round bit for f80.
         i64 shift = __fmt_clz64(m);
-        u128 normalized = (u128)m << shift;
+        u128 normalized = u128(m) << shift;
         u128 dividend = normalized << 64;
         // Divide by multiplying by the reciprocal, avoiding the runtime's
         // bitwise u128 division. Flooring the reciprocal reduces the quotient
         // by less than normalized / 2^64 < 1. One correction is sufficient.
-        u128 hi = (u128)DECIMAL_RECIPROCAL[2 * n];
-        u128 lo = (u128)DECIMAL_RECIPROCAL[2 * n + 1];
+        u128 hi = u128(DECIMAL_RECIPROCAL[2 * n]);
+        u128 lo = u128(DECIMAL_RECIPROCAL[2 * n + 1]);
         value = normalized * hi + ((normalized * lo) >> 64);
         u128 remainder = dividend - value * power;
         if (remainder >= power) { value += 1; remainder -= power; }
         tail = remainder != 0;
         scale -= shift + 64;
     }
-    u64 high = (u64)(value >> 64);
-    i64 bits = high != 0 ? 128 - __fmt_clz64(high) : 64 - __fmt_clz64((u64)value);
+    u64 high = u64.low_bits(value >> 64);
+    i64 bits = high != 0 ? 128 - __fmt_clz64(high) : 64 - __fmt_clz64(u64.low_bits(value));
     i64 discard = bits - precision;
     i64 cmp = -1;
     u128 mantissa = 0;
     if (discard > 0) {
         mantissa = value >> discard;
         u128 rest = value - (mantissa << discard);
-        u128 half = (u128)1 << (discard - 1);
+        u128 half = u128(1) << (discard - 1);
         if (rest >= half) { cmp = rest == half ? 0 : 1; }
     } else {
         mantissa = value << (-discard);
@@ -250,19 +250,19 @@ private DecimalResult scan_decimal(u8* p, i64 len, i64 precision, i64* consumed)
     if (len <= 0 || p == null) { return invalid; }
     i64 bias = 1023;
     i64 width = 64;
-    u128 infinity = (u128)2047 << 52;
+    u128 infinity = u128(2047) << 52;
     if (precision == 24) {
         bias = 127;
         width = 32;
-        infinity = (u128)255 << 23;
+        infinity = u128(255) << 23;
     } else if (precision == 64) {
         bias = 16383;
         width = 80;
-        infinity = ((u128)32767 << 64) | ((u128)1 << 63);
+        infinity = (u128(32767) << 64) | (u128(1) << 63);
     } else if (precision != 53 && !(json && precision == 0)) { return invalid; }
     i64 i = 0;
     u128 sign = 0;
-    if (p[0] == 45) { sign = (u128)1 << (width - 1); }
+    if (p[0] == 45) { sign = u128(1) << (width - 1); }
     if (p[0] == 45 || p[0] == 43) { i += 1; }
     if (json) {
         if (p[0] == 43) { return invalid; }
@@ -288,7 +288,7 @@ private DecimalResult scan_decimal(u8* p, i64 len, i64 precision, i64* consumed)
         if (point) { exp10 -= 1; }
         if (digits == 0 && c == 48) { continue; }
         if (digits < 11600) {
-            u64 digit = (u64)c - 48;
+            u64 digit = u64(c) - 48;
             if (digits == 0) { first = i - 1; }
             digits += 1;
             if (digits <= 19) { small = small * 10 + digit; }
@@ -311,7 +311,7 @@ private DecimalResult scan_decimal(u8* p, i64 len, i64 precision, i64* consumed)
         while (i < len) {
             if (p[i] < 48 || p[i] > 57) { break; }
             // No decimal point in this input can cancel a larger exponent.
-            if (e <= len + 20000) { e = e * 10 + (i64)p[i] - 48; }
+            if (e <= len + 20000) { e = e * 10 + i64(p[i]) - 48; }
             i += 1;
         }
         exp10 += negative ? -e : e;
@@ -330,8 +330,8 @@ private DecimalResult scan_decimal(u8* p, i64 len, i64 precision, i64* consumed)
         f64 scale = 1.0;
         i64 n = exp10 < 0 ? -exp10 : exp10;
         while (n > 0) { scale *= 10.0; n -= 1; }
-        f64 v = exp10 < 0 ? (f64)small / scale : (f64)small * scale;
-        result.bits = sign | (u128)(*(u64*)&v);
+        f64 v = exp10 < 0 ? f64(small) / scale : f64(small) * scale;
+        result.bits = sign | u128(*Ptr<u64>(&v));
         return result;
     }
     if (digits <= 19 && exp10 >= -27 && exp10 <= 27) {

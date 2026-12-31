@@ -26,5 +26,5 @@ T copy<T{Echo}>(T t) { T other = t.echo(); return other; }
 i32 main() {
     S s = { .n = 3 };
     S c = copy(s);
-    return (i32)(through_child(s) + through_source(c) + associated(s) - 15);
+    return i32.low_bits(through_child(s) + through_source(c) + associated(s) - 15);
 }

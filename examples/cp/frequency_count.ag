@@ -28,7 +28,7 @@ i32 main() {
         if (counts.contains_key(x)) {
             @println("{}", counts.get(x));
         } else {
-            @println("{}", (i64)0);
+            @println("{}", i64(0));
         }
         i = i + 1;
     }

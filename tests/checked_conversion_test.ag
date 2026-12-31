@@ -51,10 +51,10 @@ struct Window { Extent extent; u8 depth; }
 impl OrdinalBox {
     void set(*self, Ordinal ordinal) { self.ordinal = ordinal; }
 }
-i64 ordinal_code(Ordinal ordinal) { return (i64)ordinal; }
+i64 ordinal_code(Ordinal ordinal) { return i64(ordinal); }
 i64 widen(i64 value) { return value; }
 Ordinal ordinal_from(i64 raw) { return Ordinal(raw).unwrap(); }
-i64 offset_code(Offset offset) { return (i64)offset; }
+i64 offset_code(Offset offset) { return i64(offset); }
 // A literal argument rules out an overload that cannot hold it (#214).
 i64 pick(u8 _value) { return 1; }
 i64 pick(u16 _value) { return 2; }
@@ -79,64 +79,64 @@ i64 wide_literal(i64 _value) { return 2; }
 // designated forms, each converted to the declared type.
 Extent origin = { 5, 6 };
 Extent corners[2] = { { .start = 1, .width = 2 }, { 3, 4 } };
-Extent shifted = { (i64)-2, 3 };
+Extent shifted = { -2, 3 };
 Slot<i64> large_slot = { 5000000000, 2 };
 i32 grid[4] = { [0] = 1, [0b10] = 5 };
 
 i32 main() {
-    Result<u8, Error> byte = u8.try_from((i128)255);
-    assert_true(byte.unwrap() == (u8)255, "checked byte upper bound");
-    Result<u8, Error> large = u8.try_from((i128)256);
+    Result<u8, Error> byte = u8.try_from(i128(255));
+    assert_true(byte.unwrap() == 255, "checked byte upper bound");
+    Result<u8, Error> large = u8.try_from(i128(256));
     Error range = large.unwrap_err();
     assert_eq_i64(34, range.code, "checked conversion reports ERANGE");
-    Result<u8, Error> negative = u8.try_from((i128)-1);
+    Result<u8, Error> negative = u8.try_from(i128(-1));
     assert_true(negative.is_err(), "negative to unsigned rejected");
-    Result<i8, Error> signed_min = i8.try_from((i128)-128);
-    assert_true(signed_min.unwrap() == (i8)-128, "signed byte lower bound");
-    Result<i8, Error> signed_overflow = i8.try_from((i128)128);
+    Result<i8, Error> signed_min = i8.try_from(i128(-128));
+    assert_true(signed_min.unwrap() == -128, "signed byte lower bound");
+    Result<i8, Error> signed_overflow = i8.try_from(i128(128));
     assert_true(signed_overflow.is_err(), "signed byte overflow rejected");
-    Result<i16, Error> half = i16.try_from((i128)-32768);
-    assert_true(half.unwrap() == (i16)-32768, "i16 lower bound");
-    Result<u16, Error> unsigned_half = u16.try_from((i128)65536);
+    Result<i16, Error> half = i16.try_from(i128(-32768));
+    assert_true(half.unwrap() == -32768, "i16 lower bound");
+    Result<u16, Error> unsigned_half = u16.try_from(i128(65536));
     assert_true(unsigned_half.is_err(), "u16 overflow rejected");
-    Result<i32, Error> word = narrow<i32>((i128)2147483647);
+    Result<i32, Error> word = narrow<i32>(i128(2147483647));
     assert_true(word.unwrap() == 2147483647, "generic conversion trait dispatch");
     Converter<u8> converter = { .unused = 0 };
-    Result<u8, Error> converted = converter.convert((i128)255);
-    assert_true(converted.unwrap() == (u8)255, "conversion from an impl type parameter");
-    Result<i16, Error> other = converter.convert_other((i16)0, (i128)32767);
-    assert_true(other.unwrap() == (i16)32767, "conversion from a method type parameter");
+    Result<u8, Error> converted = converter.convert(i128(255));
+    assert_true(converted.unwrap() == 255, "conversion from an impl type parameter");
+    Result<i16, Error> other = converter.convert_other(i16(0), i128(32767));
+    assert_true(other.unwrap() == 32767, "conversion from a method type parameter");
     Tagged<String> tagged;
     tagged.value = String.from_str("owned");
     assert_eq_i64(17, converter.describe_text(&tagged), "generic impl binds named trait arguments");
-    Result<u32, Error> unsigned_word = u32.try_from((i128)4294967295);
-    assert_true(unsigned_word.unwrap() == (u32)4294967295, "u32 upper bound");
-    Result<i64, Error> low = i64.try_from((i128)-9223372036854775808);
-    assert_true(low.unwrap() == (i64)-9223372036854775808, "i64 lower bound");
-    Result<i64, Error> wide = i64.try_from((i128)9223372036854775808);
+    Result<u32, Error> unsigned_word = u32.try_from(i128(4294967295));
+    assert_true(unsigned_word.unwrap() == 4294967295, "u32 upper bound");
+    Result<i64, Error> low = i64.try_from(i128(-9223372036854775808));
+    assert_true(low.unwrap() == -9223372036854775808, "i64 lower bound");
+    Result<i64, Error> wide = i64.try_from(i128(9223372036854775808));
     assert_true(wide.is_err(), "i64 overflow rejected before narrowing");
-    Result<u64, Error> high = u64.try_from((i128)18446744073709551615);
-    assert_true(high.unwrap() == (u64)18446744073709551615, "u64 upper bound");
-    Result<u64, Error> unsigned_wide = u64.try_from((i128)18446744073709551616);
+    Result<u64, Error> high = u64.try_from(i128(18446744073709551615));
+    assert_true(high.unwrap() == 18446744073709551615, "u64 upper bound");
+    Result<u64, Error> unsigned_wide = u64.try_from(i128(18446744073709551616));
     assert_true(unsigned_wide.is_err(), "u64 overflow rejected");
-    Result<char, Error> scalar = char.try_from((i128)0x10ffff);
+    Result<char, Error> scalar = char.try_from(i128(0x10ffff));
     assert_true(scalar.unwrap() == char(0x10ffff).unwrap(), "Unicode scalar upper bound");
-    Result<char, Error> surrogate = char.try_from((i128)0xd800);
+    Result<char, Error> surrogate = char.try_from(i128(0xd800));
     assert_true(surrogate.is_err(), "surrogates rejected");
-    Result<char, Error> invalid = char.try_from((i128)0x110000);
+    Result<char, Error> invalid = char.try_from(i128(0x110000));
     assert_true(invalid.is_err(), "codepoint overflow rejected");
     // Char literals hold one Unicode scalar, however many UTF-8 bytes it
     // takes in the source (#216).
     char e_acute = 'é';
     char euro = '€';
     char emoji = '😀';
-    assert_eq_i64(233, (i64)e_acute, "two-byte char literal");
-    assert_eq_i64(8364, (i64)euro, "three-byte char literal");
-    assert_eq_i64(128512, (i64)emoji, "four-byte char literal");
+    assert_eq_i64(233, i64(e_acute), "two-byte char literal");
+    assert_eq_i64(8364, i64(euro), "three-byte char literal");
+    assert_eq_i64(128512, i64(emoji), "four-byte char literal");
     u8 latin = 'é';
-    assert_eq_i64(233, (i64)latin, "a char literal up to U+00FF fits u8");
+    assert_eq_i64(233, i64(latin), "a char literal up to U+00FF fits u8");
     i32 picked = match euro { 'é': 1, '€': 2, _: 3 };
-    assert_eq_i64(2, (i64)picked, "non-ASCII char patterns match");
+    assert_eq_i64(2, i64(picked), "non-ASCII char patterns match");
     // A literal-only expression computes in the type it fills, so it does
     // not wrap at 32 bits before widening (#216).
     i64 product = 3000000 * 1000;
@@ -147,75 +147,75 @@ i32 main() {
 
     u32 raw = 2;
     assert_eq_i64(2, ordinal_code(Ordinal(raw).unwrap()), "integer argument becomes a unit enum tag");
-    assert_eq_i64(2, widen((i64)Ordinal.Third), "unit enum argument becomes an integer");
-    assert_eq_i64(1, (i64)ordinal_from(1), "returned integer becomes a unit enum");
+    assert_eq_i64(2, widen(i64(Ordinal.Third)), "unit enum argument becomes an integer");
+    assert_eq_i64(1, i64(ordinal_from(1)), "returned integer becomes a unit enum");
     OrdinalBox box = { .ordinal = Ordinal.First };
     i8 two = 2;
     box.set(Ordinal(two).unwrap());
-    assert_eq_i64(2, (i64)box.ordinal, "method argument becomes a unit enum tag");
+    assert_eq_i64(2, i64(box.ordinal), "method argument becomes a unit enum tag");
     i8 minus = -2;
     assert_eq_i64(-2, offset_code(Offset(minus).unwrap()), "negative integer keeps its sign as a tag");
-    assert_eq_i64(-2, widen((i64)Offset.Minus), "negative tag widens with its sign");
+    assert_eq_i64(-2, widen(i64(Offset.Minus)), "negative tag widens with its sign");
 
     Window window = { { 3, 4 }, 1 };
     assert_eq_i64(3, window.extent.start, "positional initializer fills fields in order");
-    assert_eq_i64(4, (i64)window.extent.width, "nested positional value converts to i32");
-    assert_eq_i64(1, (i64)window.depth, "positional value converts to u8");
+    assert_eq_i64(4, i64(window.extent.width), "nested positional value converts to i32");
+    assert_eq_i64(1, i64(window.depth), "positional value converts to u8");
     Extent extents[2] = { { 7, 8 }, { 9, 10 } };
-    assert_eq_i64(10, (i64)extents[1].width, "nested braces fill struct array elements");
+    assert_eq_i64(10, i64(extents[1].width), "nested braces fill struct array elements");
     assert_eq_i64(707, extents[0].offset(extents[0]), "method argument runs its cast block");
     assert_eq_i64(900, Extent.scaled(extents[1]), "static method argument runs its cast block");
     i32 sparse[6] = { [1]=100, [4]=-2 };
-    assert_eq_i64(100, (i64)sparse[1], "designated element is set");
-    assert_eq_i64(-2, (i64)sparse[4], "designated negative element is set");
-    assert_eq_i64(0, (i64)sparse[0], "element before a designator stays zero");
-    assert_eq_i64(0, (i64)sparse[2], "element between designators stays zero");
-    assert_eq_i64(0, (i64)sparse[3], "element before the next designator stays zero");
-    assert_eq_i64(0, (i64)sparse[5], "element after the last designator stays zero");
+    assert_eq_i64(100, i64(sparse[1]), "designated element is set");
+    assert_eq_i64(-2, i64(sparse[4]), "designated negative element is set");
+    assert_eq_i64(0, i64(sparse[0]), "element before a designator stays zero");
+    assert_eq_i64(0, i64(sparse[2]), "element between designators stays zero");
+    assert_eq_i64(0, i64(sparse[3]), "element before the next designator stays zero");
+    assert_eq_i64(0, i64(sparse[5]), "element after the last designator stays zero");
     assert_eq_i64(5, origin.start, "positional global fills the first field");
-    assert_eq_i64(6, (i64)origin.width, "positional global converts to i32");
-    assert_eq_i64(2, (i64)corners[0].width, "named struct element in a global array");
+    assert_eq_i64(6, i64(origin.width), "positional global converts to i32");
+    assert_eq_i64(2, i64(corners[0].width), "named struct element in a global array");
     assert_eq_i64(3, corners[1].start, "positional struct element in a global array");
-    assert_eq_i64(1, (i64)grid[0], "global array designator sets the first element");
-    assert_eq_i64(0, (i64)grid[1], "global array zero-fills a skipped element");
-    assert_eq_i64(5, (i64)grid[2], "binary global array designator sets its element");
+    assert_eq_i64(1, i64(grid[0]), "global array designator sets the first element");
+    assert_eq_i64(0, i64(grid[1]), "global array zero-fills a skipped element");
+    assert_eq_i64(5, i64(grid[2]), "binary global array designator sets its element");
     assert_eq_i64(-2, shifted.start, "cast negative fills the first field");
-    assert_eq_i64(3, (i64)shifted.width, "field after a cast negative keeps its value");
+    assert_eq_i64(3, i64(shifted.width), "field after a cast negative keeps its value");
     assert_eq_i64(5000000000, large_slot.value, "generic global field takes the instance type");
-    assert_eq_i64(2, (i64)large_slot.tag, "field after a generic field keeps its value");
+    assert_eq_i64(2, i64(large_slot.tag), "field after a generic field keeps its value");
     u8 high_byte = 200;
     i32 stored = high_byte;
-    assert_eq_i64(200, (i64)stored, "u8 widens without sign extension when stored");
+    assert_eq_i64(200, i64(stored), "u8 widens without sign extension when stored");
     u16 high_half = 60000;
     assert_eq_i64(60000, widen(high_half), "u16 widens without sign extension as an argument");
 
     // A shift keeps its left operand's type and signedness (#214).
     i8 shifted_value = -2;
     u16 count = 1;
-    assert_eq_i64(-1, (i64)(shifted_value >> count), "i8 >> u16 stays an arithmetic shift");
+    assert_eq_i64(-1, i64(shifted_value >> count), "i8 >> u16 stays an arithmetic shift");
     u8 small = 1;
-    assert_eq_i64(-4, (i64)-8 >> small, "i64 >> u8 stays an arithmetic shift");
+    assert_eq_i64(-4, i64(-8) >> small, "i64 >> u8 stays an arithmetic shift");
     // `u8 + i16` is an i16, so its result compares signed.
     u8 one = 1;
     i16 minus_two = -2;
-    assert_eq_i64(1, (one + minus_two) < (i16)0 ? 1 : 0, "u8 + i16 compares as i16");
+    assert_eq_i64(1, (one + minus_two) < 0 ? 1 : 0, "u8 + i16 compares as i16");
     // Literal-only constants fold exactly across the 128-bit ranges.
     u128 top_bit = 85070591730234615865843651857942052864 + 85070591730234615865843651857942052864;
-    assert_eq_i64(1, top_bit == (u128)1 << (u128)127 ? 1 : 0, "a u128 sum reaching 2^127 fits");
+    assert_eq_i64(1, top_bit == u128(1) << 127 ? 1 : 0, "a u128 sum reaching 2^127 fits");
     i128 min = 2 * -85070591730234615865843651857942052864;
-    assert_eq_i64(-2, (i64)(min >> (i128)126), "a product equal to i128::MIN fits");
+    assert_eq_i64(-2, i64.low_bits(min >> 126), "a product equal to i128::MIN fits");
     u128 near_max = 340282366920938463463374607431768211455 - 1;
-    assert_eq_i64(1, (i64)(near_max >> (u128)127), "u128::MAX - 1 keeps its high bits");
+    assert_eq_i64(1, i64.low_bits(near_max >> 127), "u128::MAX - 1 keeps its high bits");
     u8 low_mask = ~0x0F;
-    assert_eq_i64(240, (i64)low_mask, "~ flips the bits in the destination type");
-    assert_eq_i64(1, pick((u8)200), "a u8 argument picks the u8 overload");
+    assert_eq_i64(240, i64(low_mask), "~ flips the bits in the destination type");
+    assert_eq_i64(1, pick(u8(200)), "a u8 argument picks the u8 overload");
     assert_eq_i64(2, pick(300), "a literal past u8 picks the u16 overload");
     Picker picker = { .x = 1 };
     assert_eq_i64(2, picker.pick(300), "a literal past u8 picks the u16 method");
     assert_eq_i64(2, picker.real(4.5), "a float literal skips an integer method overload");
     assert_eq_i64(1, picker.ldexp(3), "a method wins over a C function of its name");
     assert_eq_i64(2, pick_rest(1, 300), "a variadic literal past u8 picks the u16 overload");
-    bool past_i128 = high_byte > (u8)0;
+    bool past_i128 = high_byte > 0;
     f32 half_step = 4.5;
     i32 seven = 7;
     assert_eq_i64(2, real(4.5), "a float literal skips an integer overload");

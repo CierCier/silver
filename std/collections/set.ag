@@ -13,9 +13,9 @@ import std.mem.drop;
 /// Number of buckets allocated by the first insert.
 const i64 SET_INITIAL_CAPACITY = 16;
 /// Control byte for an empty bucket.
-const u8 SET_CTRL_EMPTY = (u8)0x80;
+const u8 SET_CTRL_EMPTY = 0x80;
 /// Control byte for a deleted bucket (tombstone).
-const u8 SET_CTRL_DELETED = (u8)0xFE;
+const u8 SET_CTRL_DELETED = 0xFE;
 
 /// Max live entries for `cap` at 7/8 load, via integer math (see map_max_load).
 i64 set_max_load(i64 cap) {
@@ -24,8 +24,8 @@ i64 set_max_load(i64 cap) {
 
 /// Internal: the 7-bit control fingerprint taken from a hash's top bits.
 u8 set_h2(i64 hash) {
-    i64 h = (hash >> 57) & (i64)0x7F;
-    return (u8)h;
+    i64 h = (hash >> 57) & 0x7F;
+    return u8.low_bits(h);
 }
 
 /// Internal: bitmask of the 16 control bytes at `ctrl_ptr` equal to `h2`.
@@ -35,7 +35,7 @@ i64 set_probe_match(u8* ctrl_ptr, u8 h2) {
         i64 i = 0;
         while (i < 16) {
             if (ctrl_ptr[i] == h2) {
-                mask = mask | ((i64)1 << i);
+                mask = mask | (i64(1) << i);
             }
             i = i + 1;
         }
@@ -52,7 +52,7 @@ i64 set_probe_match(u8* ctrl_ptr, u8 h2) {
         pcmpeqb %xmm0, %xmm1
         pmovmskb %xmm1, %eax
         movzwq %ax, %rax
-    ", [ctrl_ptr, (i64)h2], ["rdx", "r8", "xmm0", "xmm1"]);
+    ", [ctrl_ptr, i64(h2)], ["rdx", "r8", "xmm0", "xmm1"]);
 }
 
 /// Internal: bitmask of the 16 control bytes at `ctrl_ptr` that are empty.
@@ -61,8 +61,8 @@ i64 set_probe_empty(u8* ctrl_ptr) {
         i64 mask = 0;
         i64 i = 0;
         while (i < 16) {
-            if (ctrl_ptr[i] == (u8)0x80) {
-                mask = mask | ((i64)1 << i);
+            if (ctrl_ptr[i] == 0x80) {
+                mask = mask | (i64(1) << i);
             }
             i = i + 1;
         }
@@ -87,8 +87,8 @@ i64 set_probe_free(u8* ctrl_ptr) {
         i64 mask = 0;
         i64 i = 0;
         while (i < 16) {
-            if ((ctrl_ptr[i] & (u8)0x80) != (u8)0) {
-                mask = mask | ((i64)1 << i);
+            if ((ctrl_ptr[i] & 0x80) != 0) {
+                mask = mask | (i64(1) << i);
             }
             i = i + 1;
         }
@@ -123,7 +123,7 @@ i64 set_trailing_zeros(i64 mask) {
 /// Drops the keys in buckets `[from, capacity)` and frees both buffers.
 private void set_free_table<K>(K* keys, u8* ctrl, i64 from, i64 capacity) {
     for (i64 i = from; i < capacity; i = i + 1) {
-        if (ctrl[i] < (u8)0x80) {
+        if (ctrl[i] < 0x80) {
             @drop_in_place(&keys[i], 1);
         }
     }
@@ -190,7 +190,7 @@ impl<K> HashSet<K> {
         if (self.ctrl != null) {
             i64 mask = new_cap - 1;
             for (i64 i = 0; i < self.capacity; i = i + 1) {
-                if (self.ctrl[i] < (u8)0x80) {
+                if (self.ctrl[i] < 0x80) {
                     K key = move self.keys[i];
                     i64 h = @hash(key);
                     if (h < 0) { h = -h; }
@@ -419,7 +419,7 @@ impl<K> HashSet<K> {
     /// Returns true when some key's presence in `other` is `present`.
     private bool any_where(&self, &HashSet<K> other, bool present) {
         for (i64 i = 0; i < self.capacity; i = i + 1) {
-            if (self.ctrl[i] < (u8)0x80) {
+            if (self.ctrl[i] < 0x80) {
                 if (other.holds(&self.keys[i]) == present) {
                     return true;
                 }
@@ -468,7 +468,7 @@ impl<K{Clone}> HashSet<K> {
     /// Inserts the keys of `source` whose presence in `filter` is `present`.
     private void insert_where(&mut self, &HashSet<K> source, &HashSet<K> filter, bool present) {
         for (i64 i = 0; i < source.capacity; i = i + 1) {
-            if (source.ctrl[i] < (u8)0x80) {
+            if (source.ctrl[i] < 0x80) {
                 if (filter.holds(&source.keys[i]) == present) {
                     self.insert(source.keys[i].clone());
                 }
@@ -481,12 +481,12 @@ impl<K{Clone}> HashSet<K> {
         HashSet<K> out = HashSet<K>.new();
         out.reserve(self.len + other.len);
         for (i64 i = 0; i < self.capacity; i = i + 1) {
-            if (self.ctrl[i] < (u8)0x80) {
+            if (self.ctrl[i] < 0x80) {
                 out.insert(self.keys[i].clone());
             }
         }
         for (i64 i = 0; i < other.capacity; i = i + 1) {
-            if (other.ctrl[i] < (u8)0x80) {
+            if (other.ctrl[i] < 0x80) {
                 out.insert(other.keys[i].clone());
             }
         }
@@ -543,7 +543,7 @@ impl<K{Clone}> Clone for HashSet<K> {
         HashSet<K> copy = HashSet<K>.new();
         copy.reserve(self.len);
         for i in 0..self.capacity {
-            if (self.ctrl[i] < (u8)0x80) {
+            if (self.ctrl[i] < 0x80) {
                 copy.insert(self.keys[i].clone());
             }
         }
@@ -573,7 +573,7 @@ impl<K> Iterator for HashSetIter<K> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 K k = self.keys[self.idx];
                 self.idx = self.idx + 1;
                 return Some(k);
@@ -618,7 +618,7 @@ impl<K> Iterator for HashSetDrain<K> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 K k = move self.keys[self.idx];
                 self.idx = self.idx + 1;
                 return Some(move k);
@@ -687,7 +687,7 @@ impl<K> Iterator for HashSetIntoIter<K> {
         }
         while (self.idx < self.capacity) {
             u8 ctrl = self.ctrl[self.idx];
-            if (ctrl < (u8)0x80) {
+            if (ctrl < 0x80) {
                 K k = move self.keys[self.idx];
                 self.idx = self.idx + 1;
                 return Some(move k);

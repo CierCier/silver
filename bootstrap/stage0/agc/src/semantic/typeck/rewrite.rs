@@ -152,7 +152,7 @@ impl VisitMut for WrittenCasts<'_> {
     }
 }
 
-/// Replaces `(T)place`, where `place` is a `T` already, by `place`. Otherwise
+/// Replaces a cast of `place` to the type it has already by `place`. Otherwise
 /// later passes would take the cast for a new value with an owner of its own.
 /// A user-defined `cast T(T self)` stays. Generic instances have to be there
 /// already: in a template, `T` does not tell whether it has such a cast.
@@ -235,7 +235,7 @@ fn named_type(name: &str, generics: Vec<ast::Type>, span: Span) -> ast::Type {
     }
 }
 
-/// `Err(code, msg)` is `Err(Error.new((i64)code, msg))`; literal operands
+/// `Err(code, msg)` is `Err(Error.new(code, msg))`; literal operands
 /// take those parameter types.
 fn error_value(code: ast::Expression, message: ast::Expression, span: Span) -> ast::Expression {
     record_literal_type(&code, &Type::Primitive(ast::PrimitiveType::I64));

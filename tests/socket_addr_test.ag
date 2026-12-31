@@ -4,10 +4,10 @@ import std.test;
  i32 main() {
     test_start("socket address constructors");
 
-    Result<SocketAddr, AddrError> v4 = SocketAddr.v4("127.0.0.1", (u16)8080);
+    Result<SocketAddr, AddrError> v4 = SocketAddr.v4("127.0.0.1", u16(8080));
     assert_true(v4.success(), "valid IPv4 constructor");
 
-    Result<SocketAddr, AddrError> v6 = SocketAddr.v6("::1", (u16)443);
+    Result<SocketAddr, AddrError> v6 = SocketAddr.v6("::1", u16(443));
     assert_true(v6.success(), "valid IPv6 constructor");
 
     Result<SocketAddr, AddrError> unix_addr = SocketAddr.unix("silver.sock");

@@ -10,5 +10,5 @@ i64 read(Node* node) {
 
 i32 main() {
     Node node = { .value = 3 };
-    return (i32)(read(&node) - 3);
+    return i32.low_bits(read(&node) - 3);
 }

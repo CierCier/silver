@@ -92,7 +92,7 @@ void test_io_uring_file_io() {
     str path = "__silver_uring_test.txt";
     Result<i64, Error> wr_fd = try_open(path, O_RDWR | O_CREAT | O_TRUNC, 438);
     @assert(wr_fd.is_ok());
-    i32 fd = (i32)wr_fd.value();
+    i32 fd = i32.low_bits(wr_fd.value());
 
     Result<IoUring, Error> ring_res = IoUring.new(8);
     @assert(ring_res.is_ok());
@@ -102,7 +102,7 @@ void test_io_uring_file_io() {
     IoUringSqe* sqe_w = ring.get_sqe();
     assert_true(sqe_w != null, "got write sqe");
     str text = "Hello from Silver io_uring async!";
-    ring.prep_write(sqe_w, fd, (void*)text, 33, 0, 0xcafe);
+    ring.prep_write(sqe_w, fd, Ptr<void>(text), 33, 0, 0xcafe);
 
     Result<i64, Error> sub1 = ring.submit_and_wait(1);
     assert_true(sub1.is_ok(), "submitted write");
@@ -115,11 +115,11 @@ void test_io_uring_file_io() {
 
     // 2. Async Read back at offset 0
     u8 read_buf[64];
-    memset((void*)&read_buf[0], (u8)0, 64);
+    memset(Ptr<void>(&read_buf[0]), u8(0), 64);
 
     IoUringSqe* sqe_r = ring.get_sqe();
     assert_true(sqe_r != null, "got read sqe");
-    ring.prep_read(sqe_r, fd, (void*)&read_buf[0], 33, 0, 0xbabe);
+    ring.prep_read(sqe_r, fd, Ptr<void>(&read_buf[0]), 33, 0, 0xbabe);
 
     Result<i64, Error> sub2 = ring.submit_and_wait(1);
     assert_true(sub2.is_ok(), "submitted read");
@@ -130,10 +130,10 @@ void test_io_uring_file_io() {
     assert_true(cqe_r.res == 33, "read 33 bytes");
     ring.cqe_seen(&cqe_r);
 
-    assert_true(memcmp((void*)&read_buf[0], (void*)text, 33) == 0, "file contents match");
+    assert_true(memcmp(Ptr<void>(&read_buf[0]), Ptr<void>(text), 33) == 0, "file contents match");
 
     @assert(try_close(fd).is_ok());
-    sys_unlink((i64)path);
+    sys_unlink(i64(Ptr<u8>(path)));
 }
 
 void test_io_uring_socket_io() {
@@ -144,11 +144,11 @@ void test_io_uring_socket_io() {
         return;
     }
 
-    SocketAddr addr = SocketAddr.v4("127.0.0.1", (u16)0).unwrap();
+    SocketAddr addr = SocketAddr.v4("127.0.0.1", u16(0)).unwrap();
     TcpListener listener = TcpListener.bind(&addr, 16);
     SockAddrIn sa;
     u32 slen = 16;
-    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &slen).is_ok());
+    @assert(try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &slen).is_ok());
     SocketAddr local = SocketAddr.v4("127.0.0.1", ntoh16(sa.sin_port)).unwrap();
 
     Result<TcpStream, Error> client_res = TcpStream.connect(&local);
@@ -157,7 +157,7 @@ void test_io_uring_socket_io() {
 
     Result<i64, Error> accept_res = listener.accept();
     assert_true(accept_res.is_ok(), "server accepted");
-    TcpStream server = TcpStream.from_fd((i32)accept_res.value());
+    TcpStream server = TcpStream.from_fd(i32.low_bits(accept_res.value()));
 
     Result<IoUring, Error> ring_res = IoUring.new(8);
     assert_true(ring_res.is_ok(), "created socket ring");
@@ -167,14 +167,14 @@ void test_io_uring_socket_io() {
     IoUringSqe* sqe_s = ring.get_sqe();
     assert_true(sqe_s != null, "got send sqe");
     str msg = "async socket uring message!";
-    ring.prep_send(sqe_s, client.sock.fd, (void*)msg, 27, 0, 0x1111);
+    ring.prep_send(sqe_s, client.sock.fd, Ptr<void>(msg), 27, 0, 0x1111);
 
     // Submit async recv on server socket in same batch!
     u8 recv_buf[64];
-    memset((void*)&recv_buf[0], (u8)0, 64);
+    memset(Ptr<void>(&recv_buf[0]), u8(0), 64);
     IoUringSqe* sqe_r = ring.get_sqe();
     assert_true(sqe_r != null, "got recv sqe");
-    ring.prep_recv(sqe_r, server.sock.fd, (void*)&recv_buf[0], 64, 0, 0x2222);
+    ring.prep_recv(sqe_r, server.sock.fd, Ptr<void>(&recv_buf[0]), 64, 0, 0x2222);
 
     // Submit both and wait for 2 completions
     Result<i64, Error> sub = ring.submit_and_wait(2);
@@ -197,7 +197,7 @@ void test_io_uring_socket_io() {
         }
     }
 
-    assert_true(memcmp((void*)&recv_buf[0], (void*)msg, 27) == 0, "socket message match");
+    assert_true(memcmp(Ptr<void>(&recv_buf[0]), Ptr<void>(msg), 27) == 0, "socket message match");
 }
 
 i32 main() {

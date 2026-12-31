@@ -143,13 +143,7 @@ impl<'t> Parser<'t> {
                 && !self.is_arrow(close + 1)
                 && let Some(target_type) = self.cast_type(close)
             {
-                self.pos = close + 1;
-                let value = self.nested(Self::unary)?;
-                let span = start.with_end(value.span.end);
-                return Ok(expr(
-                    E::Cast { expression: Box::new(value), target_type: Box::new(target_type) },
-                    span,
-                ));
+                return self.retired_cast(close, &target_type);
             }
             return self.postfix();
         }

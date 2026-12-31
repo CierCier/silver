@@ -18,13 +18,13 @@ i32 main() {
     if (pos_inf64 == neg_inf64 || !(pos_inf64 != neg_inf64)) { return 8; }
     if (!(-0.0 == 0.0) || (-0.0 != 0.0)) { return 9; }
 
-    f32 nan32 = (f32)0.0 / (f32)0.0;
-    f32 one32 = (f32)1.0;
+    f32 nan32 = 0.0 / 0.0;
+    f32 one32 = 1.0;
     if (!(nan32 == nan32)) { return 10; }
     if (nan32 != nan32) { return 11; }
     if (nan32 == one32 || !(nan32 != one32)) { return 12; }
     if (one32 == nan32 || !(one32 != nan32)) { return 13; }
-    if (!((f32)-0.0 == (f32)0.0) || ((f32)-0.0 != (f32)0.0)) { return 14; }
+    if (!(f32(-0.0) == f32(0.0)) || (f32(-0.0) != f32(0.0))) { return 14; }
 
     // Ordered comparisons still treat NaN as unordered (false).
     if (nan64 < nan64 || nan64 <= nan64 || nan64 > nan64 || nan64 >= nan64) { return 15; }

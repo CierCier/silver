@@ -74,15 +74,15 @@ Result<T, Error> narrow<T{TryFrom<i128>}>(i128 value) {
 }
 
 i32 main() {
-    Result<u8, Error> byte = narrow<u8>((i128)255);
-    return byte.unwrap() == (u8)255 ? 0 : 1;
+    Result<u8, Error> byte = narrow<u8>(255);
+    return byte.unwrap() == 255 ? 0 : 1;
 }
 ```
 
 This is an integer conversion API. It does not promise checked floating-point
 conversion or accept the whole `u128` range. Convert an integer source to `i128`
-before calling it. A floating-point argument needs an explicit `(i128)` cast,
-which truncates before the method runs.
+before calling it. A floating-point argument needs `i128(value)` first, which gives a
+`Result` of its own.
 
 Implicit numeric conversions are lossless only (#214): narrowing, sign changes,
 float to integer, and conversions to or from `bool` need an explicit conversion.
@@ -92,9 +92,8 @@ every source value (same type, widening integer-to-integer, `bool`-to-integer,
 numeric-to-float, and unit-enum-to-integer when all tags fit), and return
 `Result<T, CastError>` for checked conversions (narrowing or sign-changing
 integer-to-integer, float-to-integer, integer-to-`char`, integer-to-unit-enum,
-non-fitting unit-enum-to-integer, and `str`-to-number). `(T)value` performs an
-explicit cast (saturating for float-to-integer, wrapping/truncating for
-integer-to-integer).
+non-fitting unit-enum-to-integer, and `str`-to-number). `T.low_bits(value)` and
+`T.same_bits(value)` keep an integer's bits instead of checking its range.
 `TryFrom` is a separate opt-in contract and never runs implicitly.
 Calls and trait bounds inside ordinary casts are still validated.
 

@@ -17,5 +17,5 @@ i32 main() {
     i64 x = b.view[0];
     b.items.drop();
     other.drop();
-    return (i32)x - 3;
+    return i32.low_bits(x) - 3;
 }

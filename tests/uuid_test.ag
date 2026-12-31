@@ -18,7 +18,7 @@ i32 main() {
         assert_eq_i32(0, nil_id.version(), "nil_id version is 0");
         String nil_str = nil_id.to_string();
         assert_true(nil_str.equals("00000000-0000-0000-0000-000000000000"), "nil string representation");
-        assert_eq_i64(0, (i64)nil_id.to_u128(), "nil_id to_u128 is 0");
+        assert_eq_i64(0, i64.low_bits(nil_id.to_u128()), "nil_id to_u128 is 0");
 
         Uuid max_id = Uuid.max();
         assert_true(max_id.is_max(), "max_id.is_max() is true");
@@ -49,11 +49,11 @@ i32 main() {
 
         String s1 = u1.to_string();
         assert_eq_i64(36, s1.len(), "v4 string length is 36");
-        assert_true(s1[8] == (u8)'-', "hyphen at 8");
-        assert_true(s1[13] == (u8)'-', "hyphen at 13");
-        assert_true(s1[18] == (u8)'-', "hyphen at 18");
-        assert_true(s1[23] == (u8)'-', "hyphen at 23");
-        assert_true(s1[14] == (u8)'4', "version character in string is '4'");
+        assert_true(s1[8] == u8('-'), "hyphen at 8");
+        assert_true(s1[13] == u8('-'), "hyphen at 13");
+        assert_true(s1[18] == u8('-'), "hyphen at 18");
+        assert_true(s1[23] == u8('-'), "hyphen at 23");
+        assert_true(s1[14] == u8('4'), "version character in string is '4'");
     }
 
     // Test 3: UUIDv7 generation & timestamp ordering
@@ -143,15 +143,15 @@ i32 main() {
         // write_buf into stack buffer
         u8 stack_buf[37];
         u.write_buf(&stack_buf[0]);
-        stack_buf[36] = (u8)0;
-        str stack_str = (str)&stack_buf[0];
-        assert_eq_i64(0, (i64)strcmp(canon_str, stack_str), "write_buf matches canon_str");
+        stack_buf[36] = 0;
+        str stack_str = str(&stack_buf[0]);
+        assert_eq_i64(0, i64(strcmp(canon_str, stack_str)), "write_buf matches canon_str");
 
         // write_simple_buf
         u8 simple_buf[33];
         u.write_simple_buf(&simple_buf[0]);
-        simple_buf[32] = (u8)0;
-        assert_true(u.to_simple_string().equals((str)&simple_buf[0]), "write_simple_buf matches to_simple_string");
+        simple_buf[32] = 0;
+        assert_true(u.to_simple_string().equals(str(&simple_buf[0])), "write_simple_buf matches to_simple_string");
         assert_true(u.to_simple_string().equals("6ba7b8109dad11d180b400c04fd430c8"), "to_simple_string expected value");
     }
 
@@ -163,7 +163,7 @@ i32 main() {
         assert_true(u == reconstructed, "to_u128 -> from_u128 roundtrip matches");
 
         u8 raw[16];
-        memcpy((void*)&raw[0], (const void*)u.as_ptr(), 16);
+        memcpy(Ptr<void>(&raw[0]), Ptr<const void>(u.as_ptr()), 16);
         Uuid from_raw = Uuid.from_bytes(&raw[0]);
         assert_true(u == from_raw, "as_ptr -> from_bytes roundtrip matches");
         assert_eq_i64(16, u.as_slice().len(), "as_slice len is 16");

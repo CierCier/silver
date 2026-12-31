@@ -6,5 +6,5 @@
 i32 main() {
     [i64, i64] pair = [3, 4];
     i64 i = 1;
-    return (i32)pair[i];
+    return i32.low_bits(pair[i]);
 }

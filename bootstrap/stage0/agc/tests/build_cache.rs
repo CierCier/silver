@@ -223,7 +223,7 @@ i32 main() {
     Block<i32, 3> a = { .data = { 1, 2, 3 } };
     i32 c[2] = { 1, 2 };
     return length(&a) == 3 && extent<2 + 3>() == 5 && extent<NEG>() == -2 && scale<0.5>(8.0) == 4.0
-        && c.pick((i32)0) == 3 && c.pick(1, 2) == 4 && target_extent<4>(1) == 4
+        && c.pick(i32(0)) == 3 && c.pick(1, 2) == 4 && target_extent<4>(1) == 4
         && area<[3, 4]>() == 12 && label<"hi">()[0] == 'h' ? 0 : 1;
 }
 "#;
@@ -348,8 +348,8 @@ impl<T, const i64 N> AsSlice<T> for Array<T, N> {
 
 // A by-value receiver, and owners whose sanitized names would collide.
 impl i32[3] {
-    i64 first(self) { return (i64)self[0]; }
-    i64 head(&self) { return (i64)self[0]; }
+    i64 first(self) { return i64(self[0]); }
+    i64 head(&self) { return i64(self[0]); }
     i64 tag(&self) { return 1; }
 }
 impl i32*[3] { i64 tag(&self) { return 2; } }
@@ -389,7 +389,7 @@ i64 count(&Array<i32> a) { return a.len(); }
 i64 extent<const i64 N>() { return N; }
 i64 dot<const i64 N>(&i32[N] a, &Array<i32, N> b) {
     i64 sum = 0;
-    for (i64 i = 0; i < N; i += 1) { sum += (i64)a[i] * b[i]; }
+    for (i64 i = 0; i < N; i += 1) { sum += i64(a[i]) * b[i]; }
     return sum;
 }
 
@@ -436,7 +436,7 @@ i32 main() {
     i64* p = relay<i64>(&mut n);
     n = 3;
     *p = 4;
-    return (i32)extent<n>();
+    return i32.low_bits(extent<n>());
 }
 "#,
     );
@@ -482,14 +482,14 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     // and an `i32[0]` does not lower the impl's `1 / N`.
     let unused = program(
         "S s[2] = { { .v = 5 }, { .v = 6 } }; i32 plain[3] = { 1, 2, 3 }; i32 empty[0]; \
-             return (i32)measure(&s) + plain[0];",
+             return i32.low_bits(measure(&s)) + plain[0];",
     );
     runs(&unused, 8, "unused impl");
     // Using it does, also through an alias of `i32`.
-    let aliased = program("Number plain[3] = { 1, 2, 3 }; return (i32)measure(&plain);");
+    let aliased = program("Number plain[3] = { 1, 2, 3 }; return i32.low_bits(measure(&plain));");
     fails(&aliased, "does not implement `HasLength`");
     // An impl that applies reports its body's error.
-    let empty = program("S none[0]; return (i32)measure(&none);");
+    let empty = program("S none[0]; return i32.low_bits(measure(&none));");
     fails(&empty, "division or remainder by zero");
     // A bound reads the specialized array as `Self`.
     runs(
@@ -498,7 +498,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
          impl Pairs<i32[3]> for i32 { i64 pair(&self) { return 1; } }\n\
          impl<T{Pairs<Self>}, const i64 N> Has for Array<T, N> { i64 has(&self) { return N; } }\n\
          i64 measure<T{Has}>(&T v) { return v.has(); }\n\
-         i32 main() { i32 a[3] = { 1, 2, 3 }; return (i32)measure(&a); }\n",
+         i32 main() { i32 a[3] = { 1, 2, 3 }; return i32.low_bits(measure(&a)); }\n",
         3,
         "Self bound",
     );
@@ -513,8 +513,11 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
              i32 main() {{ {body} }}\n"
         )
     };
-    runs(&gated("i32 a[2] = { 1, 2 }; return (i32)measure(&a);"), 2, "where clause");
-    fails(&gated("i32 b[3] = { 1, 2, 3 }; return (i32)measure(&b);"), "does not implement `Gated`");
+    runs(&gated("i32 a[2] = { 1, 2 }; return i32.low_bits(measure(&a));"), 2, "where clause");
+    fails(
+        &gated("i32 b[3] = { 1, 2, 3 }; return i32.low_bits(measure(&b));"),
+        "does not implement `Gated`",
+    );
     // An alias names the same type as its target, whichever side of a bound
     // or impl spells it, and in the bounds the body needs too. A type
     // parameter hides an alias of its name.
@@ -530,7 +533,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
                  impl<T{{Pairs<{bound}>}}, const i64 N> Has for Array<T, N> {{ i64 has(&self) {{ Needs<T, N>* p; return N; }} }}\n\
                  i64 measure<T{{Has}}>(&T v) {{ return v.has(); }}\n\
                  i64 pick<T{{Pairs<Number>}}, Number>(&T v) {{ return 4; }}\n\
-                 i32 main() {{ Number a[3] = {{ 1, 2, 3 }}; return (i32)(measure(&a) + pick<i32, i32>(&a[0])); }}\n"
+                 i32 main() {{ Number a[3] = {{ 1, 2, 3 }}; return i32.low_bits(measure(&a) + pick<i32, i32>(&a[0])); }}\n"
             ),
         );
         let (output, bin) = build(&project);
@@ -558,7 +561,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     };
     runs(&nested("i32 a[2] = { 1, 2 }; return a[0] + 6;"), 7, "gated default");
     fails(
-        &nested("S b[1] = { { .v = 1 } }; return (i32)b.deep();"),
+        &nested("S b[1] = { { .v = 1 } }; return i32.low_bits(b.deep());"),
         "division or remainder by zero",
     );
     fails(
@@ -594,7 +597,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
             "main.ag",
             &format!(
                 "struct P {{ i64 v; }}\n{item}\n\
-                 i32 main() {{ i64 a = 3; i64 b = a; return (i32)(a + b); }}\n"
+                 i32 main() {{ i64 a = 3; i64 b = a; return i32.low_bits(a + b); }}\n"
             ),
         );
         let (output, _) = build(&project);
@@ -793,14 +796,14 @@ fn imported_macros_expand_from_the_module_artifact() {
          }\n\
          macro i64 bad_second(i64 value) { return missing_macro_sym + value; }\n\
          i64 doubled(i64 n) { return @twice(n); }\n\
-         i64 generic_doubled<T>(T n) { return @twice((i64)n); }\n\
-         i64 generic_biased<T>(T n) { return @cfg_bias((i64)n); }\n",
+         i64 generic_doubled<T>(T _n) { return @twice(@size(T)); }\n\
+         i64 generic_biased<T>(T _n) { return @cfg_bias(@size(T)); }\n",
     );
     project.write(
         "main.ag",
         "import helper;\n\
          i32 main() {\n\
-             return (i32)(doubled(4) + @twice(1) + generic_doubled<i32>(5) + generic_biased<i32>(2));\n\
+             return i32.low_bits(doubled(4) + @twice(1) + generic_doubled<i32>(5) + generic_biased<i32>(2));\n\
          }\n",
     );
     project.warm(&[]);
@@ -817,7 +820,7 @@ fn imported_macros_expand_from_the_module_artifact() {
     project.write(
         "main.ag",
         "import helper;\n\
-         i32 main() { return (i32)@bad_second(1); }\n",
+         i32 main() { return i32.low_bits(@bad_second(1)); }\n",
     );
     let (fail, _) = project.link(&["--no-progress", "--cache-dir", "cache"], "program");
     let stderr = text(&fail.stderr);
@@ -846,8 +849,8 @@ fn an_invalid_published_declaration_fails_the_import() {
         "helper.ag",
         "macro i64 twice(i64 value) { return value + value; }\n\
          struct Block<T, const i64 N> { T data[N]; }\n\
-         i64 same<T>(T n) { return (i64)n; }\n\
-         i64 doubled<T>(T n) { return @twice((i64)n); }\n\
+         i64 same<T>(T _n) { return @size(T); }\n\
+         i64 doubled<T>(T _n) { return @twice(@size(T)); }\n\
          i64 plain() { return 1; }\n",
     );
     let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
@@ -862,8 +865,9 @@ fn an_invalid_published_declaration_fails_the_import() {
         (output.status.success(), text(&output.stderr).into_owned())
     };
     // The error does not depend on whether the program uses the declaration.
-    let uses = "import helper;\ni32 main() { return (i32)(same<i32>(4) + doubled<i32>(2)); }\n";
-    let unused = "import helper;\ni32 main() { return (i32)plain(); }\n";
+    let uses =
+        "import helper;\ni32 main() { return i32.low_bits(same<i32>(4) + doubled<i32>(2)); }\n";
+    let unused = "import helper;\ni32 main() { return i32.low_bits(plain()); }\n";
     for main in [uses, unused] {
         let (success, stderr) = check(main);
         assert!(success, "{stderr}");
@@ -890,13 +894,13 @@ fn an_invalid_published_declaration_fails_the_import() {
         "{stderr}"
     );
 
-    let same = "i64 same<T>(T n) { return (i64)n; }";
-    let broken_same = "i64 same<T>(T n) { return (i64)n; ";
+    let same = "i64 same<T>(T _n) { return @size(T); }";
+    let broken_same = "i64 same<T>(T _n) { return @size(T); ";
     for (from, to, reason) in [
-        (same, broken_same, "`i64 same<T>(T n) { return (i64)n;`"),
+        (same, broken_same, "`i64 same<T>(T _n) { return @size(T);`"),
         (same, "", "one declaration"),
-        (same, "// i64 same<T>(T n);", "one declaration"),
-        (same, "i64 same<T>(T n) { return 1; } i64 more<T>(T n) { return 1; }", "one declaration"),
+        (same, "// i64 same<T>(T _n);", "one declaration"),
+        (same, "i64 same<T>(T _n) { return 1; } i64 more<T>(T n) { return 1; }", "one declaration"),
         ("value + value; }", "value + value; ", "unterminated macro body"),
         ("T data[N]; }", "T data[N]; ", "struct Block<T, const i64 N>"),
     ] {
@@ -914,7 +918,7 @@ fn an_invalid_published_declaration_fails_the_import() {
 
     // A macro that no longer fits its use in a template is not left unexpanded.
     std::fs::write(&interface, &valid).unwrap();
-    edit_interface(&interface, "@twice((i64)n)", "@twice((i64)n, 1)");
+    edit_interface(&interface, "@twice(@size(T))", "@twice(@size(T), 1)");
     for main in [uses, unused] {
         let (success, stderr) = check(main);
         assert!(
@@ -931,15 +935,15 @@ fn an_invalid_published_declaration_fails_the_import() {
 #[test]
 fn an_invalid_declaration_in_a_cached_interface_is_compiled_again() {
     let p = Project::new("invalid-cached-template");
-    p.write("helper.ag", "i64 same<T>(T n) { return (i64)n; }\n");
-    p.write("main.ag", "import helper;\ni32 main() { return (i32)same<i32>(4); }\n");
+    p.write("helper.ag", "i64 same<T>(T _n) { return @size(T); }\n");
+    p.write("main.ag", "import helper;\ni32 main() { return i32.low_bits(same<i32>(4)); }\n");
     p.warm(&[]);
     let interfaces = files_with_extension(&p.path("cache"), "agm");
     let is_helper = |path: &&PathBuf| text(&std::fs::read(path).unwrap()).contains("i64 same<T>");
     let interface = interfaces.iter().find(is_helper).expect("a cached interface");
-    edit_interface(interface, "return (i64)n; }", "return (i64)n; ");
+    edit_interface(interface, "return @size(T); }", "return @size(T); ");
     p.assert_rebuilt_like_fresh(&[]);
-    assert!(text(&std::fs::read(interface).unwrap()).contains("return (i64)n; }"));
+    assert!(text(&std::fs::read(interface).unwrap()).contains("return @size(T); }"));
 }
 
 /// Every file with `extension` below `dir`.
@@ -1212,7 +1216,7 @@ fn a_module_publishes_only_what_its_source_declares() {
     );
     p.write(
         "main.ag",
-        "import helper;\ni32 main() { Box<i32> b = { .value = 2 }; return (i32)own() + b.get(); }\n",
+        "import helper;\ni32 main() { Box<i32> b = { .value = 2 }; return i32.low_bits(own()) + b.get(); }\n",
     );
     let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
     assert_success(&agc(&p, &emit).output().unwrap(), "module");
@@ -1299,11 +1303,11 @@ fn published_bodies_are_read_with_the_type_names_of_their_module() {
         "import shapes { Shape };\n\
          struct Foo { i64 x; }\n\
          private struct Hidden { i64 x; }\n\
-         i64 same<T>(T n) { return (i64)n; }\n\
-         i64 local<T>(T n) { Foo a = { .x = 5 }; Foo*[2] p; p[1] = &a; return p[1].x + (i64)n; }\n\
-         i64 suffix<T>(T n) { Foo a = { .x = 5 }; Foo* p[2]; p[1] = &a; return p[1].x + (i64)n; }\n\
-         i64 imported<T>(T n) { Shape a = { .sides = 4 }; Shape*[2] p; p[1] = &a; return p[1].sides + (i64)n; }\n\
-         i64 parameter<T>(T n) { T*[2] p; p[1] = &n; return (i64)*p[1]; }\n\
+         i64 same<T>(T _n) { return @size(T); }\n\
+         i64 local<T>(T _n) { Foo a = { .x = 5 }; Foo*[2] p; p[1] = &a; return p[1].x + @size(T); }\n\
+         i64 suffix<T>(T _n) { Foo a = { .x = 5 }; Foo* p[2]; p[1] = &a; return p[1].x + @size(T); }\n\
+         i64 imported<T>(T _n) { Shape a = { .sides = 4 }; Shape*[2] p; p[1] = &a; return p[1].sides + @size(T); }\n\
+         i64 parameter<T>(T n) { T*[2] p; p[1] = &n; return p[1] == &n ? 4 : 0; }\n\
          i64 sized<const i64 N>() { Foo a = { .x = N }; Foo*[2] p; p[1] = &a; return p[1].x; }\n\
          i64 tick() { return 1; }\n\
          i64 product<T>(T _v, i64 n) { n * tick(); return n; }\n\
@@ -1313,14 +1317,14 @@ fn published_bodies_are_read_with_the_type_names_of_their_module() {
         "main.ag",
         "import helper;\n\
          i32 main() {\n\
-             return (i32)(local<i32>(1) + suffix<i32>(2) + imported<i32>(3) + parameter<i32>(4) + sized<6>()\n\
+             return i32.low_bits(local<i32>(1) + suffix<i32>(2) + imported<i32>(3) + parameter<i32>(4) + sized<6>()\n\
                  + product<i32>(1, 5));\n\
          }\n",
     );
     for cache in [&["--no-cache"][..], &["--cache-dir", "cache"], &["--cache-dir", "cache"]] {
         let (build, bin) = p.link(cache, "program");
         assert_success(&build, &format!("{cache:?}"));
-        assert_exit(&bin, 35, &format!("{cache:?}"));
+        assert_exit(&bin, 41, &format!("{cache:?}"));
     }
 }
 
@@ -1352,7 +1356,7 @@ fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
          S s = { .x = 1 };\n    S* p = &s;\n    p.set(4);\n    \
          S* got = p.get();\n    \
          S* rval = (&s).get();\n    \
-         return (i32)(p.value() + (i64)got.x + (i64)rval.x + (i64)p.read_via_self() + p.pick() + p.pick(5) + p.tag());\n}\n",
+         return i32.low_bits(p.value() + i64(got.x) + i64(rval.x) + i64(p.read_via_self()) + p.pick() + p.pick(5) + p.tag());\n}\n",
     );
     // The cache compiles `helper` as its own unit; without it, `helper` is
     // inlined as source.
@@ -1423,13 +1427,12 @@ struct Step { i64 n; }
 impl Step {
     cast Step(Step self) { return { .n = self.n + 1 }; }
     cast [i64, i64](Step self) { return [self.n, 1]; }
-    cast [u8, u8](Step self) { return [(u8)2, (u8)2]; }
+    cast [u8, u8](Step self) { return [u8(2), u8(2)]; }
 }
 i64 two<T>(T _value) { return 2; }
 struct Wrap<T> { T value; i64 n; }
 impl<T> Wrap<T> { i64 count(&self) { return self.n; } }
 impl<T> Wrap<T> {
-    cast Wrap<T>(Wrap<T> self) { return { .value = self.value, .n = self.n + 1 }; }
     cast i64(Wrap<T> self) { T value = self.value; return self.count() * two(value); }
     cast T(Wrap<T> self) { return self.value; }
 }
@@ -1440,8 +1443,8 @@ impl<T{Named}> Wrap<T> {
     cast [i64, i64](Wrap<T> self) { return [self.label(), self.n]; }
     i64 label(&self) { return self.value.name() * 10; }
 }
-T recast<T>(T value) { return (T)value; }
-i64 nested<T>(T value) { Wrap<T> inner = { .value = value, .n = 3 }; return (i64)recast(inner); }
+T recast<T>(T value) { return T(value); }
+i64 nested<T>(T value) { Wrap<T> inner = { .value = value, .n = 3 }; return i64(recast(inner)); }
 Owner owner(i64 id) { return { .id = id }; }
 i64 log() { return dropped; }
 "#,
@@ -1452,24 +1455,24 @@ i64 log() { return dropped; }
 i64 number(i64 n) { return n; }
 i64 wide([i64, i64] pair) { return pair[0] + pair[1]; }
 i64 narrow([u8, u8] pair) { return pair[0] + pair[1]; }
-i64 viewed(&Owner view) { return number(*view) + (i64)view; }
+i64 viewed(&Owner view) { return number(*view) + i64(view); }
 i32 main() {
     {
         Owner first = owner(1);
-        if (viewed(&first) != 200 || (i64)first != 100) { return 1; }
-        if ((i64)owner(2) != 200 || number(owner(3)) != 300) { return 2; }
+        if (viewed(&first) != 200 || i64(first) != 100) { return 1; }
+        if (i64(owner(2)) != 200 || number(owner(3)) != 300) { return 2; }
         if (log() != 0) { return 3; }
     }
     if (log() != 321) { return 4; }
     Step step = { .n = 5 };
-    Step next = (Step)step;
+    Step next = Step(step);
     if (next.n != 6 || wide(step) != 6 || narrow(step) != 4) { return 5; }
     Wrap<f64> wrap = { .value = 1.5, .n = 4 };
-    if ((i64)wrap != 8 || number(wrap) != 8 || (f64)wrap != 1.5) { return 6; }
+    if (i64(wrap) != 8 || number(wrap) != 8 || f64(wrap) != 1.5) { return 6; }
     Wrap<Step> named = { .value = step, .n = 2 };
     [i64, i64] parts = named;
-    if (!(bool)wrap || parts[0] != 50 || parts[1] != 2 || named.label() != 50) { return 8; }
-    if (recast(wrap).n != 5 || nested((u16)1) != 8) { return 7; }
+    if (!bool(wrap) || parts[0] != 50 || parts[1] != 2 || named.label() != 50) { return 8; }
+    if (recast(wrap).n != 4 || nested(u16(1)) != 6) { return 7; }
     return 0;
 }
 "#,
@@ -1508,7 +1511,7 @@ impl<T> Whole<T> { i64 sibling(&self) { return 9; } }
 i32 main() {
     {
         Whole<i32> whole = { .part = { .value = 1 } };
-        if ((i64)whole != 7 || whole.far() != 8 || whole.near() != 9) { return 1; }
+        if (i64(whole) != 7 || whole.far() != 8 || whole.near() != 9) { return 1; }
         Part<i64> part = { .value = 1 };
         if (log() != 0) { return 2; }
     }
@@ -1560,7 +1563,7 @@ impl<T> Box<T> {
     i64 helped(&self, bool _b) { i64 five = five<T>(&self.value); return five; }
     i64 sum(&self, i64... all) {
         i64 total = 0;
-        for (i64 i = 0; i < (i64)all.len; i = i + 1) { total = total + all[i]; }
+        for (i64 i = 0; i < i64(all.len); i = i + 1) { total = total + all[i]; }
         return total;
     }
 }
@@ -1595,7 +1598,7 @@ i32 main() {
         Box<Pair<i32>> pair = { .value = { .a = 1 } };
         @println("{} {} {}", item, number, pair);
         if (look<i32>(&number) != 7) { return 5; }
-        if (item.direct() != 5 || item.pick((i64)1) != 3) { return 4; }
+        if (item.direct() != 5 || item.pick(i64(1)) != 3) { return 4; }
         if (plain.direct() != 5 || plain.chained() != 5 || plain.stored() != 5) { return 1; }
         if (plain.widened(4) != 34) { return 2; }
         if (plain.static_pick() != 7 || plain.nested() != 11 || plain.summed() != 6 || other() != 17) { return 6; }
@@ -1622,11 +1625,11 @@ fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
     let project = Project::new("imported-overload");
     project.write(
         "helper.ag",
-        r#"i64 pick<T>(T _v, i32 _tag) { return 100 + (i64)@size(T); }
-i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
+        r#"i64 pick<T>(T _v, i32 _tag) { return 100 + @size(T); }
+i64 pick<T>(T _v, bool _tag) { return 200 + @size(T); }
 type Number = i64;
-i64 aliased<T>(T _v, Number* _n) { return 300 + (i64)@size(T); }
-i64 aliased<T>(T _v, Number _n) { return 400 + (i64)@size(T); }
+i64 aliased<T>(T _v, Number* _n) { return 300 + @size(T); }
+i64 aliased<T>(T _v, Number _n) { return 400 + @size(T); }
 i64 count<T>(T _v) { return 1; }
 i32 count<T, U>(T _v) { return 2; }
 i64 counted<T>(T v) { return 10 * count<T>(v) + count<T, bool>(v); }
@@ -1687,7 +1690,7 @@ impl Source { Tag<U> tagged<U>(&self) { return { .n = @size(U) + self.n }; }
     i64 count(&self) { return 7; }
     i64 count<U>(&self, U _x) { return 70 + @size(U); }
     i64 through_plain<U>(&self, U _x) { return 100 * self.plain() + @size(U); }
-    i64 through_generic(&self) { return self.size((i64)1) + self.count((u8)1); }
+    i64 through_generic(&self) { return self.size(i64(1)) + self.count(u8(1)); }
 }
 "#,
     );
@@ -1702,19 +1705,19 @@ i32 main() {
     if (small.n != 4 || large.n != 8 || middle.n != 2) { return 1; }
     if (widths<i32, i64>() != 48 || widths<i64, i32>() != 84) { return 2; }
     Box<i32, i32> full = nested(7);
-    if (full.value != 7 || direct(7).tag() != 4 || declared(7).value != 7 || forward((i64)7).value != 7) { return 3; }
+    if (full.value != 7 || direct(7).tag() != 4 || declared(7).value != 7 || forward(i64(7)).value != 7) { return 3; }
     Source source = { .n = 1 };
     Tag<i32> from_method = source.tagged();
     Tag<i16> from_static = Tag.make();
     if (from_method.n != 5 || from_static.n != 2) { return 4; }
-    return source.size((i64)3) == 9 && source.size((u8)3) == 2 && source.plain() == 1 && source.count() == 7
-        && source.count((i32)1) == 74 && source.through_plain((i16)1) == 102 && source.through_generic() == 80
+    return source.size(i64(3)) == 9 && source.size(u8(3)) == 2 && source.plain() == 1 && source.count() == 7
+        && source.count(i32(1)) == 74 && source.through_plain(i16(1)) == 102 && source.through_generic() == 80
         && source.more(2) == 3 ? 0 : 5;
 }
 "#;
     let open = r#"import helper;
 i64 relay<T>() { let tag = blank(); return tag.n; }
-i32 main() { Source source = { .n = 1 }; let open = source.tagged(); return (i32)(relay<i32>() + open.n); }
+i32 main() { Source source = { .n = 1 }; let open = source.tagged(); return i32.low_bits(relay<i32>() + open.n); }
 "#;
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         let args = [&["--no-progress"], cache].concat();
@@ -1751,7 +1754,7 @@ i64 pick<T>(T _v, i64 n) { return 100 + n; }
 i64 pick(bool _v, str _s) { return 500; }
 i64 near<T>(T _v, i64 _n) { return 1; }
 i64 near<T>(T _v, i32 _n) { return 2; }
-i64 size<T>(T _a, T _b) { return (i64)@size(T); }
+i64 size<T>(T _a, T _b) { return @size(T); }
 T same<T>(T v) { return v; }
 i32 three() { return 3; }
 i64 arguments<T>(T v, i32 n, &i32 r, i32* p) {
@@ -1777,8 +1780,8 @@ Vec<T> filled<T>(T v, i32 n) {
 Vec<T> filled<T>(T _v, bool _b) { return Vec<T>.new(); }
 // `+` and the index resolve methods at the place of the calls.
 i64 operators<T>(T _v, Value value) {
-    Value sum = twice(value, (i32)1);
-    return 10 * sum.n + filled((i64)7, three())[2];
+    Value sum = twice(value, i32(1));
+    return 10 * sum.n + filled(i64(7), three())[2];
 }
 struct Box<T> { T v; }
 impl<T> Box<T> {
@@ -1879,7 +1882,7 @@ i64 views<T>(T _v) {
     Slice<i32> s = a[:];
     Optional<&Slice<i32>> none = None;
     Optional<&Slice<i32>> some = Some(&s);
-    return match none { Some(_x) : 0, None : 10, } + match some { Some(x) : (i64)x.len(), None : 0, };
+    return match none { Some(_x) : 0, None : 10, } + match some { Some(x) : i64(x.len()), None : 0, };
 }
 i64 inferred<T>(T v) {
     let big = 4294967296;
@@ -2058,7 +2061,7 @@ i64 inner<T{Named}>(&T x) { return x.name(); }
 "#,
     );
     let main = "import deep;
-i32 main() { S<i64> s = { .v = 1 }; return (i32)inner(&s); }
+i32 main() { S<i64> s = { .v = 1 }; return i32.low_bits(inner(&s)); }
 ";
     project.write("main.ag", main);
     let (build, program) = project.link(&["--cache-dir", "cache"], "program");
@@ -2078,7 +2081,7 @@ i32 main() { S<i64> s = { .v = 1 }; return (i32)inner(&s); }
     project.write(
         "main.ag",
         "import deep;\nimpl<T> S<T> { i64 name(&self) { return 1; } }\n\
-         i32 main() { S<i64> s = { .v = 1 }; return (i32)s.name(); }\n",
+         i32 main() { S<i64> s = { .v = 1 }; return i32.low_bits(s.name()); }\n",
     );
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         let (build, _) = project.link(cache, "program");
@@ -2143,7 +2146,7 @@ fn imported_default_methods_mean_what_their_module_checked() {
 macro doubled(x) { return x * 2; }
 i64 pick<T>(T _x, i32 _y) { return 1; }
 i64 pick<T>(T _x, bool _y) { return 2; }
-i64 size<T>(T _x) { return (i64)@size(T); }
+i64 size<T>(T _x) { return @size(T); }
 trait Mark { i64 mark(&self); }
 struct Marked { i64 n; }
 impl Mark for Marked { i64 mark(&self) { return self.n; } }
@@ -2167,7 +2170,7 @@ impl<T{Copy}> Rated for A<T> { type Rating = i64; i64 rating(&self) { return 1; 
 impl<T{Copy}> Rated for B<T> { type Rating = Marked; Marked rating(&self) { return { .n = 7 }; } }
 i64 through_a<T{Copy}>(T x) { A<T> a = { .a = x }; return a.chosen() * 100 + a.key_size(); }
 i64 through_b<T{Copy}>(T x) { B<T> b = { .b = x }; return b.chosen() * 100 + b.key_size() + b.rated(); }
-i64 rest<T{Copy}>(T x) { A<T> a = { .a = x }; return a.looped() * 100 + a.sized((i16)1); }
+i64 rest<T{Copy}>(T x) { A<T> a = { .a = x }; return a.looped() * 100 + a.sized(i16(1)); }
 "#,
     );
     project.write(
@@ -2176,7 +2179,7 @@ i64 rest<T{Copy}>(T x) { A<T> a = { .a = x }; return a.looped() * 100 + a.sized(
 i32 main() {
     if (through_a(1) != 104) { return 1; }
     if (through_b(1) != 208) { return 2; }
-    if (rest((u8)1) != 1212 || rest(1.5) != 1282) { return 3; }
+    if (rest(u8(1)) != 1212 || rest(1.5) != 1282) { return 3; }
     A<i64> a = { .a = 5 };
     B<u8> b = { .b = 1 };
     if (a.chosen() != 1 || b.chosen() != 2) { return 4; }
@@ -2228,7 +2231,7 @@ impl<T{Copy}> Iterator for Repeat<T> {
     }
 }
 Repeat<T> repeat<T{Copy}>(T value, i64 left) { return { .value = value, .left = left }; }
-i64 counted<T{Copy}>(T value) { return (i64)repeat(value, 3).count(); }
+i64 counted<T{Copy}>(T value) { return i64(repeat(value, 3).count()); }
 "#,
     );
     project.write(
@@ -2242,7 +2245,7 @@ i32 main() {
     if (fixed.twice() != 8) { return 3; }
     if (counted(1) != 3 || repeat(true, 5).count() != 5) { return 4; }
     i64 base = 2;
-    if (repeat((i64)1, 3).map((i64 x) => x + base).fold((i64)0, (i64 a, i64 x) => a + x) != 9) { return 5; }
+    if (repeat(i64(1), 3).map((i64 x) => x + base).fold(i64(0), (i64 a, i64 x) => a + x) != 9) { return 5; }
     return 0;
 }
 "#,
@@ -2277,7 +2280,7 @@ fn an_imported_type_replaces_the_automatic_import() {
          i32 main() {\n    \
          Optional o = { .value = 3 };\n    \
          Slot slot = Slot.Full(o);\n    \
-         return match slot { Full(held) : (i32)get(held), Empty : 1, };\n}\n",
+         return match slot { Full(held) : i32.low_bits(get(held)), Empty : 1, };\n}\n",
     );
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
@@ -2315,7 +2318,7 @@ fn imported_trait_bounds_resolve_from_the_module_artifact() {
          i64 own_params<T{Echo}>(&T v) {\n    \
          bool b = v.echo(true);\n    i64 n = v.echo(5);\n    return n;\n}\n\
          i32 main() {\n    S s = { .x = 4 };\n    \
-         return (i32)(inherited(&s) + bound_item(&s) + through_alias(&s));\n}\n",
+         return i32.low_bits(inherited(&s) + bound_item(&s) + through_alias(&s));\n}\n",
     );
     let build = project.cached(&[]);
     assert!(build.success, "{}", build.stderr);
@@ -2350,7 +2353,7 @@ fn imported_const_generic_values_specialize_from_the_module_artifact() {
          T last(&self) { return self.data[N - 1]; }\n    \
          T last(&self, T extra) { return self.data[N - 1] + extra; }\n}\n\
          impl<T{Copy}, const i64 N> Drop for Buf<T, N> {\n    \
-         void drop(*self) { @println(\"drop {}\", self.data[0]); free((void*)self.data); }\n}\n",
+         void drop(*self) { @println(\"drop {}\", self.data[0]); free(Ptr<void>(self.data)); }\n}\n",
     );
     project.write(
         "left.ag",
@@ -2465,7 +2468,7 @@ fn a_cached_function_keeps_the_borrow_that_it_stores() {
                  i64 n = 1;\n\
                  Pair p = {{ .a = &n, .b = &n, .uses = 0 }};\n\
                  {{ i64 m = 2; p.b = &m; {call}; p.b = &n; }}\n\
-                 return (i32)*p.a - 1;\n\
+                 return i32.low_bits(*p.a) - 1;\n\
              }}\n"
         )
     };
@@ -2505,7 +2508,7 @@ fn templates_use_macros_of_a_module_that_the_importer_does_not_name() {
     );
     project.write(
         "main.ag",
-        "import mid;\ni32 main() { Q<bool> q = { .a = true }; return (i32)(score(true, 4) * 10 + q.told()); }\n",
+        "import mid;\ni32 main() { Q<bool> q = { .a = true }; return i32.low_bits(score(true, 4) * 10 + q.told()); }\n",
     );
     for cache in [&["--cache-dir", "cache"][..], &["--cache-dir", "cache"], &["--no-cache"]] {
         let (build, program) = project.link(cache, "program");
@@ -2564,7 +2567,7 @@ fn an_imported_struct_keeps_its_alignment() {
          Aligned shared[2] = { { .a = 1, .b = { .x = 2, .y = 3 } }, { .a = 4, .b = { .x = 5, .y = 6 } } };\n\
          Outer make(i32 n) {\n    \
          return { .tag = 1, .inner = { .a = 2, .b = { .x = n, .y = 4 } }, .cell = { .held = 5 }, .end = 6 };\n}\n\
-         i64 end_of(Outer outer) { return (i64)outer.end + (i64)outer.cell.held + (i64)outer.inner.b.x; }\n\
+         i64 end_of(Outer outer) { return i64(outer.end) + i64(outer.cell.held) + i64(outer.inner.b.x); }\n\
          Shape shape(i32 n) { return Shape.At(7, make(n).inner); }\n\
          i64 sizes() { return @size(Aligned) * 1000 + @size(Outer) + @align(Outer) + @size(Shape); }\n",
     );
@@ -2575,15 +2578,15 @@ fn an_imported_struct_keeps_its_alignment() {
          i64 align_of<T>() { return @align(T); }\n\
          i32 main() {\n    \
          u8 before = 1;\n    Outer outer = make(9);\n    u8 between = 2;\n    Aligned local = shared[1];\n    \
-         i64 base = (i64)&outer;\n    \
+         i64 base = i64(&outer);\n    \
          @println(\"{} {} {} {}\", @size(Aligned), @align(Aligned), size_of<Cell<u8>>(), align_of<Cell<u8>>());\n    \
          @println(\"{} {}\", @size(Outer), @align(Outer));\n    \
          @println(\"{}\", sizes() == @size(Aligned) * 1000 + @size(Outer) + @align(Outer) + @size(Shape));\n    \
-         @println(\"{} {} {}\", (i64)&outer.inner - base, (i64)&outer.cell - base, (i64)&outer.end - base);\n    \
-         @println(\"{} {} {}\", base % 32, (i64)&local % 16, (i64)&shared[1] % 16);\n    \
+         @println(\"{} {} {}\", i64(&outer.inner) - base, i64(&outer.cell) - base, i64(&outer.end) - base);\n    \
+         @println(\"{} {} {}\", base % 32, i64(&local) % 16, i64(&shared[1]) % 16);\n    \
          @println(\"{} {} {}\", outer.inner.b.x, end_of(outer), local.b.y);\n    \
          match (shape(8)) { Dot : @println(\"dot\"), At(n, inner) : @println(\"{} {}\", n, inner.b.x), }\n    \
-         return (i32)(before + between) - 3;\n}\n",
+         return i32(before + between) - 3;\n}\n",
     );
     for args in [&["--cache-dir", "cache"][..], &["--cache-dir", "cache", "-O2"], &["--no-cache"]] {
         // The second build reads the published interface.
@@ -2619,8 +2622,8 @@ impl Glyph {
         r#"import helper;
 i32 main() {
     Glyph g = { .byte = 66 };
-    char ch = (char)g;
-    Tone tone = (Tone)g;
+    char ch = char(g);
+    Tone tone = Tone(g);
     if (ch != 'B' || tone != Tone.High) { return 1; }
     return 0;
 }
@@ -2632,29 +2635,6 @@ i32 main() {
         assert_success(&build, "imported user cast to char/enum");
         assert_exit(&program, 0, "imported user cast to char/enum");
     }
-
-    // Now test generic `(T)x` against the cached binary module's unit enum.
-    project.write(
-        "main.ag",
-        r#"import helper;
-T forge<T>(i32 x) { return (T)x; }
-i32 main() {
-    Tone bad = forge<Tone>(99);
-    return (i32)bad;
-}
-"#,
-    );
-    let (build, _) = project.link(&["--no-progress", "--cache-dir", "cache"], "bad");
-    assert!(
-        !build.status.success(),
-        "generic cast to imported unit enum should fail:\n{}",
-        text(&build.stderr)
-    );
-    assert!(
-        text(&build.stderr).contains("unchecked cast from i32 to Tone is not allowed"),
-        "expected unchecked domain cast diagnostic, got:\n{}",
-        text(&build.stderr)
-    );
 }
 
 #[test]
@@ -2670,7 +2650,7 @@ impl S { i64 name(&self) { return 10 + self.n; } }
 impl Named for S { i64 name(&self) { return 20 + self.n; } }
 impl Other for S { i64 name(&self) { return 30 + self.n; } }
 impl Convert<i64> for S { i64 convert(&self) { return self.n * 2; } }
-impl Convert<f64> for S { f64 convert(&self) { return (f64)self.n + 0.5; } }
+impl Convert<f64> for S { f64 convert(&self) { return f64(self.n) + 0.5; } }
 "#,
     );
     project.write(

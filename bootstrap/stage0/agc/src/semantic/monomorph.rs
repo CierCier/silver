@@ -626,7 +626,7 @@ pub fn append_monomorphs(
             collect_struct_instantiations(program, &generic_types, &mut instantiations)?;
         }
     }
-    check_instance_calls(program, &generic_fns, &methods, checker)?;
+    check_instance_calls(program, &generic_fns, &methods)?;
     check_packed_instances(
         program,
         original_len,
@@ -1774,7 +1774,6 @@ pub(crate) fn check_instance_calls(
     program: &ast::Program,
     generic_fns: &HashSet<String>,
     methods: &MethodTemplates,
-    checker: &TypeChecker,
 ) -> Result<(), Vec<Diagnostic>> {
     struct InstanceCalls<'a> {
         functions: HashMap<&'a str, String>,
@@ -1783,7 +1782,6 @@ pub(crate) fn check_instance_calls(
         methods: HashMap<String, String>,
         /// The casts from one type to another.
         casts: HashMap<(String, String), Vec<&'a ast::ImplCast>>,
-        checker: &'a TypeChecker,
         templates: &'a MethodTemplates,
         generic: HashSet<&'a str>,
         errors: Vec<Diagnostic>,
@@ -1801,21 +1799,6 @@ pub(crate) fn check_instance_calls(
                     span,
                     msg::ambiguous_cast(&key.0, &key.1, &candidates),
                 ));
-                return;
-            }
-            if !self.casts.contains_key(&key)
-                && self.checker.is_unchecked_domain_cast(&from_ty, &to_ty)
-            {
-                let from_is_int_or_enum = self
-                    .checker
-                    .enum_backing_type(&from_ty)
-                    .is_some_and(|p| TypeChecker::integer_layout(&p).is_some());
-                let message = if from_is_int_or_enum {
-                    msg::unchecked_domain_cast(&from_ty, &to_ty)
-                } else {
-                    msg::invalid_cast(&from_ty, &to_ty)
-                };
-                self.errors.push(Diagnostic::error(span, message));
             }
         }
 
@@ -1899,6 +1882,12 @@ pub(crate) fn check_instance_calls(
             if let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() {
                 self.cast(expression, target_type, expr.span);
             }
+            if let ast::ExpressionKind::Call { arguments, .. } = expr.kind.as_ref()
+                && let Some(ast::NumericCast::User) = expr.ty.numeric_cast.borrow().as_deref()
+                && let Some(target) = expr.ty.get()
+            {
+                self.cast(&arguments[0], &target, expr.span);
+            }
             walk_expression(self, expr);
         }
     }
@@ -1947,7 +1936,6 @@ pub(crate) fn check_instance_calls(
         functions,
         methods: defined,
         casts,
-        checker,
         templates: methods,
         generic,
         errors: Vec::new(),

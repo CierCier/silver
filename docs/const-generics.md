@@ -532,7 +532,7 @@ signature, as in `Array<f64, N> reverse<const i64 N>(&Array<f64, N> values)`.
 i64 dot<const i64 N>(&i32[N] a, &Array<i32, N> b) {
 	i64 total = 0;
 	for (i64 i = 0; i < N; i += 1) {
-		total += (i64)a[i] * b[i];
+		total += i64(a[i]) * b[i];
 	}
 	return total;
 }

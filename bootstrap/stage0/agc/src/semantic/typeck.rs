@@ -2236,29 +2236,17 @@ impl TypeChecker {
             ast::ExpressionKind::Cast { expression, target_type } => {
                 let to = Type::from_ast(target_type);
                 self.reject_wasm_extended_float(&to, target_type.span);
-                // `Ptr<Node>(null)`, `(Node*)null`, `(str)null` type `null` from the target.
+                // `Ptr<Node>(null)` types `null` from the target.
                 let wide = Type::Primitive(ast::PrimitiveType::U128);
                 let expected_operand = match expression.kind.as_ref() {
                     ast::ExpressionKind::Literal(ast::Literal::Null) => Some(&to),
                     _ => Self::needs_u128(expression).then_some(&wide),
                 };
                 let from = self.check_expr(expression, expected_operand);
-                if self.is_unchecked_domain_cast(&from, &to) {
-                    if self
-                        .enum_backing_type(&from)
-                        .is_some_and(|p| Self::integer_layout(&p).is_some())
-                    {
-                        self.error(msg::unchecked_domain_cast(&from, &to), expr.span);
-                    } else {
-                        self.error(msg::invalid_cast(&from, &to), expr.span);
-                    }
-                } else if !self.is_castable(&from, &to) {
+                // Only `Ptr<T>(value)` is written. Any other target is the type of a
+                // const argument that was computed before this check.
+                if matches!(to, Type::Pointer { .. }) && !self.is_pointer_castable(&from, &to) {
                     self.error(msg::invalid_cast(&from, &to), expr.span);
-                }
-                // Explicit `Ptr<T>(r)` / `(T*)r` is allowed to convert a
-                // reference to a raw pointer, but `(&T)p` is not.
-                if matches!(to, Type::Reference { .. }) {
-                    self.reject_raw_pointer(expression, &to);
                 }
                 to
             }
@@ -4145,66 +4133,27 @@ impl TypeChecker {
         }
     }
 
-    pub(super) fn is_unchecked_domain_cast(&self, from: &Type, to: &Type) -> bool {
+    /// Whether `Ptr<T>(value)` takes a value of type `from`, for the pointer type `to`.
+    fn is_pointer_castable(&self, from: &Type, to: &Type) -> bool {
+        // Each instance of a generic body has its own operand type.
         if from == to
             || matches!(from, Type::Unknown)
             || from.bare_name().is_some_and(|name| self.current_type_params.contains(name))
-            || self.has_user_cast(from, to)
         {
-            return false;
-        }
-        matches!(to, Type::Primitive(ast::PrimitiveType::Char))
-            || (matches!(to, Type::Named { .. }) && self.enum_backing_type(to).is_some())
-    }
-
-    fn is_castable(&self, from: &Type, to: &Type) -> bool {
-        if from == to {
             return true;
-        }
-        if matches!(from, Type::Unknown) || matches!(to, Type::Unknown) {
-            return true;
-        }
-        // `(T)0` in a generic body: each instance's concrete cast is checked
-        // when it is monomorphized.
-        let is_type_param =
-            |ty: &Type| ty.bare_name().is_some_and(|name| self.current_type_params.contains(name));
-        if is_type_param(from) || is_type_param(to) {
-            return true;
-        }
-        if self.is_unchecked_domain_cast(from, to) {
-            return false;
         }
         if Self::is_void_like(from) || Self::is_void_like(to) {
             return Self::void_compatible(from, to);
         }
-        let from_ok = self.enum_backing_type(from).is_some()
-            || matches!(
-                from,
-                Type::Pointer { .. }
-                    | Type::Reference { .. }
-                    | Type::Function { .. }
-                    | Type::Array { .. }
-            );
-        let to_ok = self.enum_backing_type(to).is_some()
-            || matches!(to, Type::Pointer { .. } | Type::Reference { .. } | Type::Function { .. });
-        if from_ok && to_ok {
-            return true;
-        }
-        if let Type::Slice { element } = to
-            && self.can_coerce_to_slice(from, element)
-        {
-            return true;
-        }
-        if let (Some(from_backing), Some(to_backing)) =
-            (self.enum_backing_type(from), self.enum_backing_type(to))
-            && (!matches!(from, Type::Primitive(_)) || !matches!(to, Type::Primitive(_)))
-        {
-            return self.is_castable(&Type::Primitive(from_backing), &Type::Primitive(to_backing));
-        }
-        if self.enum_backing_type(from).is_some() && self.enum_backing_type(to).is_some() {
-            return true;
-        }
-        self.has_user_cast(from, to)
+        matches!(
+            from,
+            Type::Pointer { .. }
+                | Type::Reference { .. }
+                | Type::Function { .. }
+                | Type::Array { .. }
+                | Type::Primitive(ast::PrimitiveType::Str)
+        ) || is_integer(from)
+            || self.has_user_cast(from, to)
     }
 
     /// Rejects a raw pointer where a reference is stored, returned or passed:
@@ -5430,8 +5379,8 @@ impl TypeChecker {
     }
 
     /// Explains why `from` does not convert to `to` implicitly when both are
-    /// scalars and the conversion could change the value, naming the `as`
-    /// fix (#214). Empty when the pair is not a lossy scalar conversion.
+    /// scalars and the conversion could change the value, naming the cast
+    /// that does it (#214). Empty when the pair is not a lossy scalar conversion.
     fn lossy_conversion_note(&self, from: &Type, to: &Type) -> String {
         let (Some(from_p), Some(to_p)) = (self.enum_backing_type(from), self.enum_backing_type(to))
         else {
@@ -5444,13 +5393,25 @@ impl TypeChecker {
             }
             return msg::enum_integer_conversion_note(to, is_enum(to));
         }
-        match Self::scalar_conversion_loss(&from_p, &to_p) {
-            Some(Some(reason)) if matches!(to_p, ast::PrimitiveType::Char) => {
-                msg::checked_conversion_note(from, to, reason)
+        let Some(Some(reason)) = Self::scalar_conversion_loss(&from_p, &to_p) else {
+            return String::new();
+        };
+        let bits = |primitive| Self::integer_layout(primitive).map(|(bits, _)| bits);
+        let cast = match (bits(&from_p), bits(&to_p)) {
+            _ if to_p == ast::PrimitiveType::Bool => msg::LossyCast::Test,
+            _ if Self::float_layout(&to_p).is_some() => match from_p {
+                ast::PrimitiveType::Bool => msg::LossyCast::Choice,
+                _ => msg::LossyCast::Total,
+            },
+            _ if from_p == ast::PrimitiveType::Bool => msg::LossyCast::Total,
+            _ if from_p == ast::PrimitiveType::Char || to_p == ast::PrimitiveType::Char => {
+                msg::LossyCast::Checked
             }
-            Some(Some(reason)) => msg::lossy_conversion_note(from, to, reason),
-            _ => String::new(),
-        }
+            (Some(from), Some(to)) if from > to => msg::LossyCast::LowBits,
+            (Some(from), Some(to)) if from == to => msg::LossyCast::SameBits,
+            _ => msg::LossyCast::Checked,
+        };
+        msg::lossy_conversion_note(from, to, reason, cast)
     }
 
     fn is_numeric_type(&self, ty: &Type) -> bool {
@@ -7363,9 +7324,7 @@ mod tests {
     /// The errors of the calls in `program`.
     fn call_errors(program: &ast::Program) -> Vec<String> {
         let methods = crate::semantic::methods::MethodTemplates::new(program.items.iter());
-        let checker = TypeChecker::new();
-        let errors =
-            monomorph::check_instance_calls(program, &Default::default(), &methods, &checker).err();
+        let errors = monomorph::check_instance_calls(program, &Default::default(), &methods).err();
         errors.into_iter().flatten().map(|error| error.message).collect()
     }
 
@@ -7427,7 +7386,7 @@ mod tests {
     #[test]
     fn literal_ranges_cover_ternaries_bitwise_not_and_overloads() {
         let prelude = "bool flag() { return true; }\n\
-             i32 take(u8 v) { return (i32)v; }\n\
+             i32 take(u8 v) { return i32(v); }\n\
              i32 pick(u8 v) { return 1; }\n\
              i32 pick(u16 v) { return 2; }\n";
         let errors = |body: &str| {
@@ -7480,7 +7439,7 @@ mod tests {
              struct S { i64 n; }
              impl S { i64 name(&self) { return 1; } }
              impl Named for S { i64 name(&self) { return 2; } }
-             i32 main() { S s = { .n = 1 }; return (i32)s.name(); }",
+             i32 main() { S s = { .n = 1 }; return i32.low_bits(s.name()); }",
         );
         assert!(errors.iter().any(|e| e.contains("ambiguous overload for 'name'")), "{errors:?}");
         assert!(!errors.iter().any(|e| e.contains("no matching overload")), "{errors:?}");
@@ -7494,7 +7453,7 @@ mod tests {
              struct S { i64 x; }\n\
              impl Echo for S { U echo<U>(&self, U value) { return value; } }\n\
              i64 go<T{Echo}>(&T v) { return v.echo(5); }\n\
-             i32 main() { S s = { .x = 4 }; return (i32)go(&s) - 5; }\n";
+             i32 main() { S s = { .x = 4 }; return i32.low_bits(go(&s)) - 5; }\n";
         let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(
@@ -7524,9 +7483,9 @@ mod tests {
         let source = "macro call_id(v) { return id(v); }\n\
              i64 id<T>(T value) { return 1; }\n\
              i32 main() {\n\
-             i64 a = @call_id((i64)3);\n\
-             i64 b = @call_id((i64)4);\n\
-             return (i32)(a + b);\n\
+             i64 a = @call_id(i64(3));\n\
+             i64 b = @call_id(i64(4));\n\
+             return i32.low_bits(a + b);\n\
              }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
         let mut program = parse_tokens(tokens).expect("probe should parse");
@@ -7575,7 +7534,7 @@ mod tests {
              struct S { i64 x; }\n\
              impl Echo for S { U echo_ref<U>(&self, &U value) { return *value; } }\n\
              i64 go<T{Echo}>(&T v, i64 n) { return v.echo_ref(&n); }\n\
-             i32 main() { S s = { .x = 1 }; return (i32)go(&s, (i64)9); }\n";
+             i32 main() { S s = { .x = 1 }; return i32.low_bits(go(&s, i64(9))); }\n";
         let program = specialized(source);
         let mut names = Vec::new();
         for (_, root) in concrete_roots(&program) {
@@ -7606,7 +7565,7 @@ mod tests {
     fn a_call_of_another_types_instance_is_reported() {
         let source = "i64 inner<T>(&T v) { return 1; }\n\
              i64 outer<T>(&T v) { return inner(v); }\n\
-             i32 main() { i32 a = 1; i64 b = 2; return (i32)(outer(&a) + outer(&b)); }\n";
+             i32 main() { i32 a = 1; i64 b = 2; return i32.low_bits(outer(&a) + outer(&b)); }\n";
         let mut program = specialized(source);
         assert_eq!(call_errors(&program), [""; 0]);
         let mut names = Vec::new();
@@ -7632,7 +7591,7 @@ mod tests {
         let source = "struct S { i64 n; }\n\
              impl S { i64 size<U>(&self, U v) { return @size(U); } }\n\
              i64 relay<T>(&S s, T v) { return s.size(v); }\n\
-             i32 main() { S s = { .n = 0 }; return (i32)(relay(&s, (i32)1) + relay(&s, (i64)2)); }\n";
+             i32 main() { S s = { .n = 0 }; return i32.low_bits(relay(&s, i32(1)) + relay(&s, i64(2))); }\n";
         let mut program = specialized(source);
         assert_eq!(call_errors(&program), [""; 0]);
         // The call of `relay<i32>`: the record of another instance, another
@@ -7703,7 +7662,7 @@ mod tests {
     #[test]
     fn a_generic_call_without_an_instance_is_reported() {
         let source = "i64 size<T>(&T v) { return @size(T); }\n\
-             i32 main() { i32 a = 1; return (i32)size(&a); }\n";
+             i32 main() { i32 a = 1; return i32.low_bits(size(&a)); }\n";
         let (mut program, errors, mut checked) = checked(source);
         assert!(errors.is_empty(), "{errors:?}");
         checked.requests.clear();
@@ -7722,7 +7681,7 @@ mod tests {
                  struct S {{ i32 n; }}\n\
                  impl S {{ Tag<U> blank<U>(&self) {{ return {{ .n = @size(U) }}; }} }}\n\
                  i64 relay<{param}>(&S s) {{ Tag<{param}> t = s.blank(); return t.n; }}\n\
-                 i32 main() {{ S s = {{ .n = 0 }}; return (i32)relay<i32>(&s); }}\n"
+                 i32 main() {{ S s = {{ .n = 0 }}; return i32.low_bits(relay<i32>(&s)); }}\n"
             )
         };
         for param in ["T", "W"] {
@@ -7794,7 +7753,7 @@ mod tests {
              struct S { i64 x; }\n\
              impl Echo for S { i64 echo<U>(&self, U _value, i64 extra) { return extra; } }\n\
              i64 go<T{Echo}>(&T v, i32 small) { return v.echo(5, small); }\n\
-             i32 main() { S s = { .x = 1 }; return (i32)go(&s, (i32)3); }\n";
+             i32 main() { S s = { .x = 1 }; return i32.low_bits(go(&s, i32(3))); }\n";
         let program = specialized(source);
         assert!(
             concrete_roots(&program).iter().any(|(_, root)| matches!(
@@ -7816,9 +7775,9 @@ mod tests {
              V relay<T{Echo}, V>(&T v, V x) { return v.echo(x); }\n\
              i32 main() {\n\
              S s = { .x = 1 };\n\
-             i32 a = relay(&s, (i32)7);\n\
-             i64 b = relay(&s, (i64)99);\n\
-             return a + (i32)b;\n\
+             i32 a = relay(&s, i32(7));\n\
+             i64 b = relay(&s, i64(99));\n\
+             return a + i32.low_bits(b);\n\
              }\n";
         let program = specialized(source);
         let mut names = Vec::new();
@@ -7924,11 +7883,11 @@ mod tests {
              i64 f<T{Person}>(&T p) { return p.id() + p.age(); }\n";
         let ok = type_errors_in(&format!(
             "{base}impl Aged for P {{ i64 age(&self) {{ return 1; }} }}\n\
-             i32 main() {{ P p = {{ .n = 1 }}; return (i32)f(&p); }}\n"
+             i32 main() {{ P p = {{ .n = 1 }}; return i32.low_bits(f(&p)); }}\n"
         ));
         assert!(ok.is_empty(), "{ok:?}");
         let missing = type_errors_in(&format!(
-            "{base}i32 main() {{ P p = {{ .n = 1 }}; return (i32)f(&p); }}\n"
+            "{base}i32 main() {{ P p = {{ .n = 1 }}; return i32.low_bits(f(&p)); }}\n"
         ));
         assert!(
             missing.iter().any(|m| m.contains("`P` does not implement `Aged` (through trait alias `Person`)")),

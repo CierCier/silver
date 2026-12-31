@@ -18,5 +18,5 @@ i64 pick<T{Source<String>}>(T t) {
 
 i32 main() {
     S s = { .n = 1 };
-    return (i32)pick(s);
+    return i32.low_bits(pick(s));
 }

@@ -151,7 +151,7 @@ RustFfiSlice rust_ffi_text(str text) {
     if (text == null) {
         return rust_ffi_slice(null, 0);
     }
-    return rust_ffi_slice((const u8*)text, strlen(text));
+    return rust_ffi_slice(Ptr<const u8>(text), strlen(text));
 }
 
 /// Creates an empty bridge buffer.
@@ -165,7 +165,7 @@ RustFfiBuffer rust_ffi_buffer_new() {
 
 /// Returns a borrowed view of `buffer`'s contents.
 RustFfiSlice rust_ffi_buffer_slice(&RustFfiBuffer buffer) {
-    return rust_ffi_slice((const u8*)buffer.data, buffer.len);
+    return rust_ffi_slice(Ptr<const u8>(buffer.data), buffer.len);
 }
 
 /// Creates a success-state error value.

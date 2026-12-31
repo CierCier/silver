@@ -5,5 +5,5 @@
 // i8 cannot hold, so it must not wrap to 23 (#216).
 i32 main() {
     i8 value = -'é';
-    return (i32)value;
+    return i32(value);
 }

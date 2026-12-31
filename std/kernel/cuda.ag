@@ -35,6 +35,23 @@ private const i64 CUDA_MAX_PARAM_BYTES = 4096;
 private const i64 CUDA_MAX_ARGS_BYTES = CUDA_MAX_PARAM_BYTES - 8;
 
 private type CuSyncFn = i32();
+private type CuInitFn = i32(u32);
+private type CuDeviceGetCountFn = i32(i32*);
+private type CuDeviceGetFn = i32(i32*, i32);
+private type CuDeviceGetNameFn = i32(u8*, i32, i32);
+private type CuDeviceTotalMemFn = i32(u64*, i32);
+private type CuPrimaryCtxRetainFn = i32(void**, i32);
+private type CuPrimaryCtxReleaseFn = i32(i32);
+private type CuHandleFn = i32(void*);
+private type CuCtxPopCurrentFn = i32(void**);
+private type CuMemAllocFn = i32(u64*, u64);
+private type CuMemFreeFn = i32(u64);
+private type CuMemsetD8Fn = i32(u64, u8, u64);
+private type CuMemcpyHtodFn = i32(u64, const void*, u64);
+private type CuMemcpyDtohFn = i32(void*, u64, u64);
+private type CuModuleLoadDataFn = i32(void**, const void*);
+private type CuModuleGetFunctionFn = i32(void**, void*, str);
+private type CuLaunchKernelFn = i32(void*, u32, u32, u32, u32, u32, u32, u32, void*, void**, void**);
 
 // Serializes every libcuda call in the process. Silver's `launch` threads share
 // one glibc TLS block, so libcuda and libdl would otherwise see every thread as
@@ -45,12 +62,12 @@ private type CuSyncFn = i32();
 private i64 cuda_driver_lock_word = 0;
 
 private void cuda_driver_lock() {
-    while (!__atomic_cmpxchg_i64(&cuda_driver_lock_word, (i64)0, (i64)1, ATOMIC_SEQ_CST, ATOMIC_SEQ_CST)) {
+    while (!__atomic_cmpxchg_i64(&cuda_driver_lock_word, i64(0), i64(1), ATOMIC_SEQ_CST, ATOMIC_SEQ_CST)) {
     }
 }
 
 private void cuda_driver_unlock() {
-    __atomic_store_i64(&cuda_driver_lock_word, (i64)0, ATOMIC_SEQ_CST);
+    __atomic_store_i64(&cuda_driver_lock_word, i64(0), ATOMIC_SEQ_CST);
 }
 
 /// Cached compiled CUDA module paired with an owned copy of its PTX source so
@@ -156,7 +173,7 @@ private bool cuda_is_fatal_error(i32 code) {
 private i32 cuda_init_driver(i32(u32) init) {
     __silver_leak_loader_scope(true);
     defer __silver_leak_loader_scope(false);
-    return init((u32)0);
+    return init(u32(0));
 }
 
 /// Static Silver-owned CUDA error names.
@@ -196,11 +213,11 @@ private Result<i64, KernelError> cuda_pop_ctx(CudaState* st) {
     i32 pr = pop_ctx(&popped);
     if (pr != 0) {
         if (cuda_is_fatal_error(pr)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
         }
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 private bool cuda_resolve_symbols(CudaState* st, void* lib) {
@@ -232,35 +249,35 @@ private bool cuda_resolve_symbols(CudaState* st, void* lib) {
         || p16 == null || p17 == null || p18 == null) {
         return false;
     }
-    st.cu_init = (i32(u32))p0;
-    st.cu_device_get_count = (i32(i32*))p1;
-    st.cu_device_get = (i32(i32*, i32))p2;
-    st.cu_device_get_name = (i32(u8*, i32, i32))p3;
-    st.cu_device_total_mem = (i32(u64*, i32))p4;
-    st.cu_primary_ctx_retain = (i32(void**, i32))p5;
-    st.cu_primary_ctx_release = (i32(i32))p6;
-    st.cu_ctx_push_current = (i32(void*))p7;
-    st.cu_ctx_pop_current = (i32(void**))p8;
-    st.cu_ctx_synchronize = (CuSyncFn)p9;
-    st.cu_mem_alloc = (i32(u64*, u64))p10;
-    st.cu_mem_free = (i32(u64))p11;
-    st.cu_memset_d8 = (i32(u64, u8, u64))p12;
-    st.cu_memcpy_htod = (i32(u64, const void*, u64))p13;
-    st.cu_memcpy_dtoh = (i32(void*, u64, u64))p14;
-    st.cu_module_load_data = (i32(void**, const void*))p15;
-    st.cu_module_unload = (i32(void*))p16;
-    st.cu_module_get_function = (i32(void**, void*, str))p17;
-    st.cu_launch_kernel = (i32(void*, u32, u32, u32, u32, u32, u32, u32, void*, void**, void**))p18;
+    st.cu_init = CuInitFn(p0);
+    st.cu_device_get_count = CuDeviceGetCountFn(p1);
+    st.cu_device_get = CuDeviceGetFn(p2);
+    st.cu_device_get_name = CuDeviceGetNameFn(p3);
+    st.cu_device_total_mem = CuDeviceTotalMemFn(p4);
+    st.cu_primary_ctx_retain = CuPrimaryCtxRetainFn(p5);
+    st.cu_primary_ctx_release = CuPrimaryCtxReleaseFn(p6);
+    st.cu_ctx_push_current = CuHandleFn(p7);
+    st.cu_ctx_pop_current = CuCtxPopCurrentFn(p8);
+    st.cu_ctx_synchronize = CuSyncFn(p9);
+    st.cu_mem_alloc = CuMemAllocFn(p10);
+    st.cu_mem_free = CuMemFreeFn(p11);
+    st.cu_memset_d8 = CuMemsetD8Fn(p12);
+    st.cu_memcpy_htod = CuMemcpyHtodFn(p13);
+    st.cu_memcpy_dtoh = CuMemcpyDtohFn(p14);
+    st.cu_module_load_data = CuModuleLoadDataFn(p15);
+    st.cu_module_unload = CuHandleFn(p16);
+    st.cu_module_get_function = CuModuleGetFunctionFn(p17);
+    st.cu_launch_kernel = CuLaunchKernelFn(p18);
     return true;
 }
 
 private void cuda_lock_deferred(CudaState* st) {
-    while (!st.deferred_lock.compare_exchange((i64)0, (i64)1)) {
+    while (!st.deferred_lock.compare_exchange(i64(0), i64(1))) {
     }
 }
 
 private void cuda_unlock_deferred(CudaState* st) {
-    st.deferred_lock.set((i64)0);
+    st.deferred_lock.set(i64(0));
 }
 
 private void cuda_push_deferred_free(CudaState* st, i64 dev_ptr) {
@@ -275,7 +292,7 @@ private void cuda_push_deferred_free(CudaState* st, i64 dev_ptr) {
             next[i] = st.deferred_ptrs[i];
         }
         if (st.deferred_ptrs != null) {
-            free((void*)st.deferred_ptrs);
+            free(Ptr<void>(st.deferred_ptrs));
         }
         st.deferred_ptrs = next;
         st.deferred_cap = new_cap;
@@ -299,27 +316,27 @@ private void cuda_drain_deferred_locked_ctx(CudaState* st) {
         i32(u64) mem_free = st.cu_mem_free;
         for (i64 i = 0; i < count; i += 1) {
             if (ptrs[i] != 0) {
-                mem_free((u64)ptrs[i]);
+                mem_free(u64.same_bits(ptrs[i]));
             }
         }
-        free((void*)ptrs);
+        free(Ptr<void>(ptrs));
     }
 }
 
 private void cuda_state_retain(void* raw) {
-    CudaState* st = (CudaState*)raw;
+    CudaState* st = Ptr<CudaState>(raw);
     if (st == null) {
         return;
     }
-    st.live_refs.fetch_add((i64)1);
+    st.live_refs.fetch_add(i64(1));
 }
 
 private void cuda_state_release(void* raw) {
     if (raw == null) {
         return;
     }
-    CudaState* st = (CudaState*)raw;
-    i64 prev = st.live_refs.fetch_sub((i64)1);
+    CudaState* st = Ptr<CudaState>(raw);
+    i64 prev = st.live_refs.fetch_sub(i64(1));
     if (prev != 1) {
         return;
     }
@@ -340,7 +357,7 @@ private void cuda_state_release(void* raw) {
                 unload(st.mods[i].cu_mod);
             }
             if (st.mods[i].ptx_copy != null) {
-                free((void*)st.mods[i].ptx_copy);
+                free(Ptr<void>(st.mods[i].ptx_copy));
             }
         }
         if (pushed) {
@@ -352,17 +369,17 @@ private void cuda_state_release(void* raw) {
     } else {
         for (i64 i = 0; i < st.mod_count; i += 1) {
             if (st.mods[i].ptx_copy != null) {
-                free((void*)st.mods[i].ptx_copy);
+                free(Ptr<void>(st.mods[i].ptx_copy));
             }
         }
     }
     if (st.deferred_ptrs != null) {
-        free((void*)st.deferred_ptrs);
+        free(Ptr<void>(st.deferred_ptrs));
     }
     if (st.mods != null) {
-        free((void*)st.mods);
+        free(Ptr<void>(st.mods));
     }
-    free((void*)st);
+    free(Ptr<void>(st));
 }
 
 private Result<i64, KernelError> cuda_check_owner(CudaState* st) {
@@ -377,11 +394,11 @@ private Result<i64, KernelError> cuda_check_owner(CudaState* st) {
             KernelError.Device("CUDA context invalidated by prior device fault")
         );
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 private Result<i64, KernelError> cuda_alloc_buf(void* raw, i64 bytes) {
-    CudaState* st = (CudaState*)raw;
+    CudaState* st = Ptr<CudaState>(raw);
     Result<i64, KernelError> ok = cuda_check_owner(st);
     if (ok.is_err()) {
         return ok;
@@ -397,17 +414,17 @@ private Result<i64, KernelError> cuda_alloc_buf(void* raw, i64 bytes) {
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
     cuda_drain_deferred_locked_ctx(st);
-    u64 dptr = (u64)0;
+    u64 dptr = 0;
     i32(u64*, u64) mem_alloc = st.cu_mem_alloc;
-    i32 ar = mem_alloc(&dptr, (u64)bytes);
+    i32 ar = mem_alloc(&dptr, u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (ar != 0) {
         if (cuda_is_fatal_error(ar)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
         }
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(ar)));
     }
-    if (dptr == (u64)0) {
+    if (dptr == 0) {
         return Result<i64, KernelError>.Err(KernelError.Device("cuMemAlloc_v2 returned null"));
     }
     if (pop_r.is_err()) {
@@ -422,15 +439,15 @@ private Result<i64, KernelError> cuda_alloc_buf(void* raw, i64 bytes) {
         return pop_r;
     }
     // Retain state only after allocation and context restoration succeed.
-    st.live_refs.fetch_add((i64)1);
-    return Result<i64, KernelError>.Ok((i64)dptr);
+    st.live_refs.fetch_add(i64(1));
+    return Result<i64, KernelError>.Ok(i64.same_bits(dptr));
 }
 
 private void cuda_free_buf(void* raw, i64 dev_ptr) {
     if (raw == null) {
         return;
     }
-    CudaState* st = (CudaState*)raw;
+    CudaState* st = Ptr<CudaState>(raw);
     if (sys_gettid() != st.owner_tid) {
         // Queue the device pointer without taking `cuda_driver_lock`, so this
         // drop never waits for a running launch. The owner drains it on its
@@ -449,7 +466,7 @@ private void cuda_free_buf(void* raw, i64 dev_ptr) {
             cuda_drain_deferred_locked_ctx(st);
             if (dev_ptr != 0) {
                 i32(u64) mem_free = st.cu_mem_free;
-                mem_free((u64)dev_ptr);
+                mem_free(u64.same_bits(dev_ptr));
             }
             void* popped = null;
             pop_ctx(&popped);
@@ -461,13 +478,13 @@ private void cuda_free_buf(void* raw, i64 dev_ptr) {
 }
 
 private Result<i64, KernelError> cuda_memset_zero(void* raw, i64 dev_ptr, i64 bytes) {
-    CudaState* st = (CudaState*)raw;
+    CudaState* st = Ptr<CudaState>(raw);
     Result<i64, KernelError> ok = cuda_check_owner(st);
     if (ok.is_err()) {
         return ok;
     }
     if (bytes <= 0) {
-        return Result<i64, KernelError>.Ok((i64)0);
+        return Result<i64, KernelError>.Ok(0);
     }
     cuda_driver_lock();
     defer cuda_driver_unlock();
@@ -477,28 +494,28 @@ private Result<i64, KernelError> cuda_memset_zero(void* raw, i64 dev_ptr, i64 by
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
     i32(u64, u8, u64) memset_d8 = st.cu_memset_d8;
-    i32 mr = memset_d8((u64)dev_ptr, (u8)0, (u64)bytes);
+    i32 mr = memset_d8(u64.same_bits(dev_ptr), u8(0), u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (mr != 0) {
         if (cuda_is_fatal_error(mr)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
         }
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(mr)));
     }
     if (pop_r.is_err()) {
         return pop_r;
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 private Result<i64, KernelError> cuda_upload(void* raw, i64 dev_ptr, const void* src, i64 bytes) {
-    CudaState* st = (CudaState*)raw;
+    CudaState* st = Ptr<CudaState>(raw);
     Result<i64, KernelError> ok = cuda_check_owner(st);
     if (ok.is_err()) {
         return ok;
     }
     if (bytes <= 0) {
-        return Result<i64, KernelError>.Ok((i64)0);
+        return Result<i64, KernelError>.Ok(0);
     }
     cuda_driver_lock();
     defer cuda_driver_unlock();
@@ -508,28 +525,28 @@ private Result<i64, KernelError> cuda_upload(void* raw, i64 dev_ptr, const void*
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
     i32(u64, const void*, u64) htod = st.cu_memcpy_htod;
-    i32 ur = htod((u64)dev_ptr, src, (u64)bytes);
+    i32 ur = htod(u64.same_bits(dev_ptr), src, u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (ur != 0) {
         if (cuda_is_fatal_error(ur)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
         }
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(ur)));
     }
     if (pop_r.is_err()) {
         return pop_r;
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 private Result<i64, KernelError> cuda_download(void* raw, void* dst, i64 dev_ptr, i64 bytes) {
-    CudaState* st = (CudaState*)raw;
+    CudaState* st = Ptr<CudaState>(raw);
     Result<i64, KernelError> ok = cuda_check_owner(st);
     if (ok.is_err()) {
         return ok;
     }
     if (bytes <= 0) {
-        return Result<i64, KernelError>.Ok((i64)0);
+        return Result<i64, KernelError>.Ok(0);
     }
     cuda_driver_lock();
     defer cuda_driver_unlock();
@@ -539,18 +556,18 @@ private Result<i64, KernelError> cuda_download(void* raw, void* dst, i64 dev_ptr
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
     i32(void*, u64, u64) dtoh = st.cu_memcpy_dtoh;
-    i32 dr = dtoh(dst, (u64)dev_ptr, (u64)bytes);
+    i32 dr = dtoh(dst, u64.same_bits(dev_ptr), u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (dr != 0) {
         if (cuda_is_fatal_error(dr)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
         }
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(dr)));
     }
     if (pop_r.is_err()) {
         return pop_r;
     }
-    return Result<i64, KernelError>.Ok((i64)0);
+    return Result<i64, KernelError>.Ok(0);
 }
 
 private bool cuda_bytes_equal(const u8* a, const u8* b, i64 len) {
@@ -569,7 +586,7 @@ private Result<void*, KernelError> cuda_get_or_load_module(
 ) {
     if (static_ptx) {
         for (i64 i = 0; i < st.mod_count; i += 1) {
-            if ((i64)st.mods[i].static_ptx == (i64)ptx) {
+            if (i64(Ptr<u8>(st.mods[i].static_ptx)) == i64(Ptr<u8>(ptx))) {
                 return Result<void*, KernelError>.Ok(st.mods[i].cu_mod);
             }
         }
@@ -577,7 +594,7 @@ private Result<void*, KernelError> cuda_get_or_load_module(
     i64 len = strlen(ptx);
     for (i64 i = 0; i < st.mod_count; i += 1) {
         if (st.mods[i].ptx_len == len) {
-            if (cuda_bytes_equal((const u8*)st.mods[i].ptx_copy, (const u8*)ptx, len)) {
+            if (cuda_bytes_equal(Ptr<const u8>(st.mods[i].ptx_copy), Ptr<const u8>(ptx), len)) {
                 if (static_ptx) {
                     st.mods[i].static_ptx = ptx;
                 }
@@ -591,24 +608,24 @@ private Result<void*, KernelError> cuda_get_or_load_module(
     i32(void**, const void*) load_data = st.cu_module_load_data;
     // A cache miss loads the PTX compiler into the driver's namespace.
     __silver_leak_loader_scope(true);
-    i32 lr = load_data(&cu_mod, (const void*)ptx);
+    i32 lr = load_data(&cu_mod, Ptr<const void>(ptx));
     __silver_leak_loader_scope(false);
     if (lr != 0 || cu_mod == null) {
         if (cuda_is_fatal_error(lr)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
         }
         return Result<void*, KernelError>.Err(KernelError.Device(cuda_err_name(lr)));
     }
 
     // Store an owned NUL-terminated copy so future cache hits are content-verified.
-    i8* copy = (i8*)silver_rt_alloc_zeroed(len + 1, 1);
+    i8* copy = Ptr<i8>(silver_rt_alloc_zeroed(len + 1, 1));
     if (copy == null) {
         i32(void*) unload = st.cu_module_unload;
         unload(cu_mod);
         return Result<void*, KernelError>.Err(KernelError.Device("out of host memory caching PTX"));
     }
-    silver_rt_memcpy((u8*)copy, (u8*)ptx, len);
-    copy[len] = (i8)0;
+    silver_rt_memcpy(Ptr<u8>(copy), Ptr<u8>(ptx), len);
+    copy[len] = 0;
 
     if (st.mod_count == st.mod_cap) {
         i64 new_cap = st.mod_cap == 0 ? 4 : st.mod_cap * 2;
@@ -617,7 +634,7 @@ private Result<void*, KernelError> cuda_get_or_load_module(
             next[i] = st.mods[i];
         }
         if (st.mods != null) {
-            free((void*)st.mods);
+            free(Ptr<void>(st.mods));
         }
         st.mods = next;
         st.mod_cap = new_cap;
@@ -633,7 +650,7 @@ private Result<void*, KernelError> cuda_get_or_load_module(
 }
 
 private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
-    CudaState* st = (CudaState*)raw;
+    CudaState* st = Ptr<CudaState>(raw);
     Result<i64, KernelError> ok = cuda_check_owner(st);
     if (ok.is_err()) {
         return ok;
@@ -679,25 +696,25 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
     i64 count_arg = job.count;
     void*[2] params;
     params[0] = job.args;
-    params[1] = (void*)&count_arg;
+    params[1] = Ptr<void>(&count_arg);
 
     i32(void*, u32, u32, u32, u32, u32, u32, u32, void*, void**, void**) launch_fn = st.cu_launch_kernel;
     i32 lr = launch_fn(
         cu_func,
-        (u32)grid_x,
-        (u32)1,
-        (u32)1,
-        (u32)CUDA_BLOCK_SIZE,
-        (u32)1,
-        (u32)1,
-        (u32)0,
+        u32.low_bits(grid_x),
+        u32(1),
+        u32(1),
+        u32.low_bits(CUDA_BLOCK_SIZE),
+        u32(1),
+        u32(1),
+        u32(0),
         null,
         &params[0],
         null
     );
     if (lr != 0) {
         if (cuda_is_fatal_error(lr)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
             job.launched = true;
         }
         let _ = cuda_pop_ctx(st);
@@ -712,7 +729,7 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (sr != 0) {
         if (cuda_is_fatal_error(sr)) {
-            st.fatal_fault.set((i64)1);
+            st.fatal_fault.set(i64(1));
         }
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(sr)));
     }
@@ -746,8 +763,8 @@ impl CudaDevice {
         if (p_init == null || p_cnt == null) {
             return 0;
         }
-        i32(u32) cu_init = (i32(u32))p_init;
-        i32(i32*) cu_cnt = (i32(i32*))p_cnt;
+        i32(u32) cu_init = CuInitFn(p_init);
+        i32(i32*) cu_cnt = CuDeviceGetCountFn(p_cnt);
         if (cuda_init_driver(cu_init) != 0) {
             return 0;
         }
@@ -756,7 +773,7 @@ impl CudaDevice {
         if (r != 0 || n < 0) {
             return 0;
         }
-        return (i64)n;
+        return i64(n);
     }
 
     /// Opens GPU `ordinal`, falling back to the CPU on any error.
@@ -791,19 +808,19 @@ impl CudaDevice {
         st.cu_dev = 0;
         st.cu_ctx = null;
         st.owner_tid = sys_gettid();
-        st.live_refs = AtomicI64.new((i64)0);
-        st.fatal_fault = AtomicI64.new((i64)0);
+        st.live_refs = AtomicI64.new(i64(0));
+        st.fatal_fault = AtomicI64.new(i64(0));
         st.mods = null;
         st.mod_count = 0;
         st.mod_cap = 0;
-        st.deferred_lock = AtomicI64.new((i64)0);
+        st.deferred_lock = AtomicI64.new(i64(0));
         st.deferred_ptrs = null;
         st.deferred_count = 0;
         st.deferred_cap = 0;
 
         if (!cuda_resolve_symbols(st, lib)) {
             cuda_driver_unlock();
-            free((void*)st);
+            free(Ptr<void>(st));
             return Result<CudaDevice, KernelError>.Err(
                 KernelError.Device("missing required CUDA driver symbols")
             );
@@ -814,26 +831,26 @@ impl CudaDevice {
         if (ir != 0) {
             str msg = cuda_err_name(ir);
             cuda_driver_unlock();
-            free((void*)st);
+            free(Ptr<void>(st));
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
 
         i32 count = 0;
         i32(i32*) get_count = st.cu_device_get_count;
         i32 cr = get_count(&count);
-        if (cr != 0 || count <= (i32)ordinal) {
+        if (cr != 0 || count <= i32.low_bits(ordinal)) {
             str msg = cr != 0 ? cuda_err_name(cr) : "CUDA device ordinal out of range";
             cuda_driver_unlock();
-            free((void*)st);
+            free(Ptr<void>(st));
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
 
         i32(i32*, i32) get_dev = st.cu_device_get;
-        i32 dr = get_dev(&st.cu_dev, (i32)ordinal);
+        i32 dr = get_dev(&st.cu_dev, i32.low_bits(ordinal));
         if (dr != 0) {
             str msg = cuda_err_name(dr);
             cuda_driver_unlock();
-            free((void*)st);
+            free(Ptr<void>(st));
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
 
@@ -842,13 +859,13 @@ impl CudaDevice {
         if (rr != 0 || st.cu_ctx == null) {
             str msg = cuda_err_name(rr);
             cuda_driver_unlock();
-            free((void*)st);
+            free(Ptr<void>(st));
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
 
         cuda_driver_unlock();
 
-        st.backend.ctx = (void*)st;
+        st.backend.ctx = Ptr<void>(st);
         st.backend.alloc_buf = cuda_alloc_buf;
         st.backend.free_buf = cuda_free_buf;
         st.backend.memset_zero = cuda_memset_zero;
@@ -877,24 +894,24 @@ impl CudaDevice {
     /// Human-readable GPU name (e.g. "NVIDIA GeForce RTX 4050 Laptop GPU").
     String name(&self) {
         u8[256] buf;
-        silver_rt_memset(&buf[0], (u8)0, 256);
+        silver_rt_memset(&buf[0], u8(0), 256);
         cuda_driver_lock();
         defer cuda_driver_unlock();
         i32(u8*, i32, i32) get_name = self.state.cu_device_get_name;
-        if (get_name(&buf[0], (i32)256, self.state.cu_dev) == 0) {
-            return String.from_str((str)&buf[0]);
+        if (get_name(&buf[0], i32(256), self.state.cu_dev) == 0) {
+            return String.from_str(str(&buf[0]));
         }
         return String.from_str("unknown CUDA device");
     }
 
     /// Total GPU VRAM in bytes.
     i64 total_memory(&self) {
-        u64 bytes = (u64)0;
+        u64 bytes = 0;
         cuda_driver_lock();
         defer cuda_driver_unlock();
         i32(u64*, i32) total_mem = self.state.cu_device_total_mem;
         if (total_mem(&bytes, self.state.cu_dev) == 0) {
-            return (i64)bytes;
+            return i64.same_bits(bytes);
         }
         return 0;
     }

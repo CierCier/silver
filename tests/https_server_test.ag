@@ -38,7 +38,7 @@ void ignore_sigpipe() {
     act.flags = 0;
     act.restorer = 0;
     act.mask = 0;
-    sys_rt_sigaction(13, (i64)&act, 0, 8);
+    sys_rt_sigaction(13, i64(&act), 0, 8);
 }
 
 void handle_hello(ResponseWriter* w, HttpRequest* r) {
@@ -66,7 +66,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
+    @assert(try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i64 pid = sys_fork();
@@ -95,10 +95,10 @@ i32 main() {
         i64 count = 0;
         while (count < 6) {
             // Two last connections without HTTP/2, which the client pools.
-            if (count == 4) { g_server_alpn_protos[1] = (u8)'-'; }
+            if (count == 4) { g_server_alpn_protos[1] = u8('-'); }
             Result<i64, Error> a = listener.accept();
             if (a.success()) {
-                TcpStream stream = TcpStream.from_fd((i32)a.unwrap());
+                TcpStream stream = TcpStream.from_fd(i32.low_bits(a.unwrap()));
                 s.serve_tls_conn(move stream, "tests/certs/server.pem", "tests/certs/server.pem");
                 count = count + 1;
             }
@@ -112,7 +112,7 @@ i32 main() {
     TimeSpec req_ts;
     req_ts.tv_sec = 0;
     req_ts.tv_nsec = 150000000; // 150ms startup delay
-    sys_nanosleep((i64)&req_ts, 0);
+    sys_nanosleep(i64(&req_ts), 0);
 
     test_start("HTTPS server: native Silver implementation");
 
@@ -120,53 +120,53 @@ i32 main() {
     client.set_ca_file("tests/certs/ca.pem");
 
     u8 digits[8];
-    i64 n = itoa((i64)port, &digits[0]);
+    i64 n = itoa(i64(port), &digits[0]);
 
     String url_base = String.from_str("https://127.0.0.1:");
     for (i64 i = 0; i < n; i = i + 1) { url_base.push(digits[i]); }
 
     // 1. GET /hello over HTTPS
-    String url_hello = String.from_str((str)url_base.data);
+    String url_hello = String.from_str(str(url_base.data));
     url_hello.push_str("/hello");
-    Result<HttpResponse, Error> r1 = client.get((str)url_hello.data);
+    Result<HttpResponse, Error> r1 = client.get(str(url_hello.data));
     assert_true(r1.success(), "GET /hello success");
     if (r1.success()) {
         HttpResponse resp = r1.unwrap();
-        assert_eq_i64(200, (i64)resp.status, "status 200");
+        assert_eq_i64(200, i64(resp.status), "status 200");
         assert_true(resp.body.contains("secure https"), "body contains secure https");
         resp.drop();
     }
 
     // 2. POST /echo with body over HTTPS
-    String url_echo = String.from_str((str)url_base.data);
+    String url_echo = String.from_str(str(url_base.data));
     url_echo.push_str("/echo");
-    Result<HttpResponse, Error> r2 = client.post((str)url_echo.data, "text/plain", "silver_https_rocks");
+    Result<HttpResponse, Error> r2 = client.post(str(url_echo.data), "text/plain", "silver_https_rocks");
     assert_true(r2.success(), "POST /echo success");
     if (r2.success()) {
         HttpResponse resp = r2.unwrap();
-        assert_eq_i64(200, (i64)resp.status, "status 200");
+        assert_eq_i64(200, i64(resp.status), "status 200");
         assert_true(resp.body.equals("silver_https_rocks"), "body matches silver_https_rocks");
         resp.drop();
     }
 
     // 3. GET /search?q=silver&type=tls query string parsing
-    String url_search = String.from_str((str)url_base.data);
+    String url_search = String.from_str(str(url_base.data));
     url_search.push_str("/search?q=silver&type=tls");
-    Result<HttpResponse, Error> r3 = client.get((str)url_search.data);
+    Result<HttpResponse, Error> r3 = client.get(str(url_search.data));
     assert_true(r3.success(), "GET /search success");
     if (r3.success()) {
         HttpResponse resp = r3.unwrap();
-        assert_eq_i64(200, (i64)resp.status, "status 200");
+        assert_eq_i64(200, i64(resp.status), "status 200");
         assert_true(resp.body.equals("q=silver&type=tls"), "query matches");
         resp.drop();
     }
 
     // 4. DELETE /hello (Method Not Allowed 405 with Allow header)
-    Result<HttpResponse, Error> r4 = client.delete((str)url_hello.data, "", "");
+    Result<HttpResponse, Error> r4 = client.delete(str(url_hello.data), "", "");
     assert_true(r4.success(), "DELETE /hello success (405)");
     if (r4.success()) {
         HttpResponse resp = r4.unwrap();
-        assert_eq_i64(405, (i64)resp.status, "status 405");
+        assert_eq_i64(405, i64(resp.status), "status 405");
         String allow = resp.get_header("Allow");
         assert_true(allow.contains("GET"), "Allow header contains GET");
         allow.drop();
@@ -175,12 +175,12 @@ i32 main() {
 
     // 5. The server ends an idle session with a `close_notify` before its FIN.
     // The client has to notice, because it never sends a POST twice.
-    Result<HttpResponse, Error> r5 = client.get((str)url_hello.data);
+    Result<HttpResponse, Error> r5 = client.get(str(url_hello.data));
     assert_true(r5.success(), "GET over HTTP/1.1");
     assert_true(client.pool.entries.len == 1, "the connection is kept");
     req_ts.tv_nsec = 400000000;
-    sys_nanosleep((i64)&req_ts, 0);
-    Result<HttpResponse, Error> r6 = client.post((str)url_echo.data, "text/plain", "again");
+    sys_nanosleep(i64(&req_ts), 0);
+    Result<HttpResponse, Error> r6 = client.post(str(url_echo.data), "text/plain", "again");
     assert_true(r6.success(), "POST after the server closed the idle connection");
 
     url_base.drop();
@@ -190,7 +190,7 @@ i32 main() {
     client.drop();
 
     i64 status = 0;
-    sys_wait4(pid, (i64)&status, 0, 0);
+    sys_wait4(pid, i64(&status), 0, 0);
 
     return done();
 }

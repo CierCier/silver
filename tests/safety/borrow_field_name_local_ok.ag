@@ -18,5 +18,5 @@ i64 good(&mut Bag bag) {
 i32 main() {
     Bag b = { .items = Vec<i64>.new() };
     b.items.push(1);
-    return (i32)good(&mut b) - 2;
+    return i32.low_bits(good(&mut b)) - 2;
 }

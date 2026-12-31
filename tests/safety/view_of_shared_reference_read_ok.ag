@@ -16,5 +16,5 @@ i32 main() {
     bump(&mut a);
     i64 total = first(&v) + a[2];
     v.drop();
-    return (i32)(total - 11);
+    return i32.low_bits(total - 11);
 }

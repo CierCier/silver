@@ -104,7 +104,7 @@ void server_worker(i32 fd) {
         Result<i64, Error> a = listener.accept();
         match a {
             Ok(fd) : {
-                TcpStream stream = TcpStream.from_fd((i32)fd);
+                TcpStream stream = TcpStream.from_fd(i32.low_bits(fd));
                 s.serve_conn(move stream);
                 count = count + 1;
             },
@@ -119,7 +119,7 @@ i32 main() {
     check_failed_response();
     check_route_methods();
 
-    Result<SocketAddr, AddrError> bind_result = SocketAddr.v4("127.0.0.1", (u16)0);
+    Result<SocketAddr, AddrError> bind_result = SocketAddr.v4("127.0.0.1", u16(0));
     assert_true(bind_result.success(), "bind_result.success()");
     SocketAddr bind_addr = bind_result.unwrap();
 
@@ -128,7 +128,7 @@ i32 main() {
 
     SockAddrIn sa;
     u32 len = 16;
-    @assert(try_getsockname(listener.raw_fd(), (void*)&sa, &len).is_ok());
+    @assert(try_getsockname(listener.raw_fd(), Ptr<void>(&sa), &len).is_ok());
     u16 port = ntoh16(sa.sin_port);
 
     i32 lfd = listener.take_fd();
@@ -137,17 +137,17 @@ i32 main() {
     // Test 1: GET /hello
     String url = String.from_str("http://127.0.0.1:");
     u8 digits[8];
-    i64 n = itoa((i64)port, &digits[0]);
+    i64 n = itoa(i64(port), &digits[0]);
     for (i64 i = 0; i < n; i = i + 1) { url.push(digits[i]); }
     url.push_str("/hello");
 
-    Result<HttpResponse, Error> r1 = http_get((str)url.data);
+    Result<HttpResponse, Error> r1 = http_get(str(url.data));
     assert_true(r1.success(), "GET /hello success");
     HttpResponse resp1 = r1.unwrap();
-    assert_eq_i64((i64)resp1.status, 200, "status 200");
-    assert_true(strcmp((str)resp1.body.data, "hello from silver server") == 0, "hello body");
+    assert_eq_i64(i64(resp1.status), 200, "status 200");
+    assert_true(strcmp(str(resp1.body.data), "hello from silver server") == 0, "hello body");
     String h_srv = resp1.get_header("X-Silver-Server");
-    assert_true(strcmp((str)h_srv.data, "true") == 0, "X-Silver-Server header");
+    assert_true(strcmp(str(h_srv.data), "true") == 0, "X-Silver-Server header");
     h_srv.drop();
     resp1.drop();
 
@@ -156,11 +156,11 @@ i32 main() {
     for (i64 i = 0; i < n; i = i + 1) { url_echo.push(digits[i]); }
     url_echo.push_str("/echo");
 
-    Result<HttpResponse, Error> r2 = http_post((str)url_echo.data, "text/plain", "silver rocks!");
+    Result<HttpResponse, Error> r2 = http_post(str(url_echo.data), "text/plain", "silver rocks!");
     assert_true(r2.success(), "POST /echo success");
     HttpResponse resp2 = r2.unwrap();
-    assert_eq_i64((i64)resp2.status, 200, "status 200");
-    assert_true(strcmp((str)resp2.body.data, "silver rocks!") == 0, "echo body match");
+    assert_eq_i64(i64(resp2.status), 200, "status 200");
+    assert_true(strcmp(str(resp2.body.data), "silver rocks!") == 0, "echo body match");
     resp2.drop();
 
     // Test 3: GET /search?q=testing&page=1
@@ -168,11 +168,11 @@ i32 main() {
     for (i64 i = 0; i < n; i = i + 1) { url_q.push(digits[i]); }
     url_q.push_str("/search?q=testing&page=1");
 
-    Result<HttpResponse, Error> r3 = http_get((str)url_q.data);
+    Result<HttpResponse, Error> r3 = http_get(str(url_q.data));
     assert_true(r3.success(), "GET /search success");
     HttpResponse resp3 = r3.unwrap();
-    assert_eq_i64((i64)resp3.status, 200, "status 200");
-    assert_true(strcmp((str)resp3.body.data, "q=testing&page=1") == 0, "query string match");
+    assert_eq_i64(i64(resp3.status), 200, "status 200");
+    assert_true(strcmp(str(resp3.body.data), "q=testing&page=1") == 0, "query string match");
     resp3.drop();
 
     // Test 4: GET /nonexistent -> 404 page not found
@@ -180,28 +180,28 @@ i32 main() {
     for (i64 i = 0; i < n; i = i + 1) { url_404.push(digits[i]); }
     url_404.push_str("/nonexistent");
 
-    Result<HttpResponse, Error> r4 = http_get((str)url_404.data);
+    Result<HttpResponse, Error> r4 = http_get(str(url_404.data));
     assert_true(r4.success(), "GET 404 success");
     HttpResponse resp4 = r4.unwrap();
-    assert_eq_i64((i64)resp4.status, 404, "status 404");
-    assert_true(strcmp((str)resp4.body.data, "404 page not found\n") == 0, "404 body");
+    assert_eq_i64(i64(resp4.status), 404, "status 404");
+    assert_true(strcmp(str(resp4.body.data), "404 page not found\n") == 0, "404 body");
     resp4.drop();
 
     // Test 5: POST /hello -> 405 Method Not Allowed (only GET is registered)
-    Result<HttpResponse, Error> r5 = http_post((str)url.data, "text/plain", "invalid method payload");
+    Result<HttpResponse, Error> r5 = http_post(str(url.data), "text/plain", "invalid method payload");
     assert_true(r5.success(), "POST /hello completed");
     HttpResponse resp5 = r5.unwrap();
-    assert_eq_i64((i64)resp5.status, 405, "status 405 Method Not Allowed");
+    assert_eq_i64(i64(resp5.status), 405, "status 405 Method Not Allowed");
     String allow5 = resp5.get_header("Allow");
     assert_true(allow5.contains("GET"), "Allow header specifies GET");
     allow5.drop();
     resp5.drop();
 
     // Test 6: GET /echo -> 405 Method Not Allowed (only POST is registered)
-    Result<HttpResponse, Error> r6 = http_get((str)url_echo.data);
+    Result<HttpResponse, Error> r6 = http_get(str(url_echo.data));
     assert_true(r6.success(), "GET /echo completed");
     HttpResponse resp6 = r6.unwrap();
-    assert_eq_i64((i64)resp6.status, 405, "status 405 Method Not Allowed");
+    assert_eq_i64(i64(resp6.status), 405, "status 405 Method Not Allowed");
     String allow6 = resp6.get_header("Allow");
     assert_true(allow6.contains("POST"), "Allow header specifies POST");
     allow6.drop();

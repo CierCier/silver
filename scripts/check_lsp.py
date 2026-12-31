@@ -829,7 +829,7 @@ class NativeLsp(unittest.TestCase):
                 "i64 sum(i64* items, i64 n) {\n    i64 total = 0;\n"
                 "    for (i64 i = 0; i < n; i += 1) {\n        total += items[i];\n    }\n"
                 "    if (n > 0) {\n        { total += *items; }\n    }\n    return total;\n}\n"
-                "i32 main() {\n    Node n = { .value = 1 };\n    return (i32)read(&n);\n}\n")
+                "i32 main() {\n    Node n = { .value = 1 };\n    return i32.low_bits(read(&n));\n}\n")
         session = self.start({
             "textDocument": {"diagnostic": {}}})
         uri = self.uri("unsafe_hint.ag")
@@ -866,7 +866,7 @@ class NativeLsp(unittest.TestCase):
         (self.root / "src").mkdir()
         (self.root / "silver.toml").write_text('name = "app"\nversion = "1"\n[bin."app"]\nentry = "src/main.ag"\n')
         library = "i64 peek(i64* p) {\n    return *p;\n}\ni64 peek_own() {\n    i64 v = 1;\n    i64* p = &v;\n    return *p;\n}\n"
-        main_text = "import used;\ni32 main() {\n    i64 v = 1;\n    return (i32)(peek(&v) - peek_own());\n}\n"
+        main_text = "import used;\ni32 main() {\n    i64 v = 1;\n    return i32.low_bits(peek(&v) - peek_own());\n}\n"
         (self.root / "src/used.ag").write_text(library)
         (self.root / "src/main.ag").write_text(main_text)
         session = self.pull_client()
@@ -901,7 +901,7 @@ class NativeLsp(unittest.TestCase):
     def test_cast_block_bodies_are_checked_like_methods(self):
         text = ("struct Point { f64 x; f64 y; }\nimpl Point {\n"
                 " cast f64(Point self) {\n  return \"far\";\n }\n"
-                " cast i64(Point self) {\n  return (i64)self.x;\n }\n}\n")
+                " cast i64(Point self) {\n  return i64(self.x);\n }\n}\n")
         self.assert_reports(text, [(3, "return type mismatch: expected f64, found str")])
 
     def test_generic_calls_require_the_methods_their_bodies_call(self):
@@ -945,8 +945,8 @@ class NativeLsp(unittest.TestCase):
                 "i64 calls() { return 1; }\n"
                 "i64 demo() {\n"
                 " i32 past[2] = { [1] = 7, 8 };\n"
-                " return first + sum + ordered.x + (i64)grid[2] + (i64)past[1];\n}\n"
-                "i64 dynamic() {\n i32 slots[4] = { [calls()] = 7 };\n return (i64)slots[1];\n}\n")
+                " return first + sum + ordered.x + i64(grid[2]) + i64(past[1]);\n}\n"
+                "i64 dynamic() {\n i32 slots[4] = { [calls()] = 7 };\n return i64(slots[1]);\n}\n")
         self.assert_reports(text, [(2, "global initializer must be a compile-time constant expression"),
             (4, "cannot mix positional/indexed items with named struct initializer"),
             (5, "type mismatch: expected i64, found str"),
@@ -1168,7 +1168,7 @@ class NativeLsp(unittest.TestCase):
                 "i64 by_int(i64 f) { return f(1); }\n"
                 "i64 by_struct(Record f) { return f(1); }\n"
                 "i64 by_generic<F>(F f) { return f(1); }\n"
-                "i32 main() { Record r = { .n = 1 }; return (i32)(by_int(2) + by_struct(r) + by_generic(f)); }\n")
+                "i32 main() { Record r = { .n = 1 }; return i32.low_bits(by_int(2) + by_struct(r) + by_generic(f)); }\n")
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics
@@ -1253,7 +1253,7 @@ class NativeLsp(unittest.TestCase):
                 "Doc** leak_slot(Doc* doc) { return &doc; }\n"
                 "f64* leak_cast() {\n i64 local = 3;\n return reinterpret(&local);\n}\n"
                 "&i64 leak_ref() {\n i64 local = 3;\n return view(&local);\n}\n"
-                "void* leak_address() {\n void* slot = (void*)0;\n return slot_address(&slot);\n}\n")
+                "void* leak_address() {\n void* slot = null;\n return slot_address(&slot);\n}\n")
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual({item["range"]["start"]["line"] for item in diagnostics}, {13, 15, 18, 22, 26})
@@ -5587,23 +5587,23 @@ class NativeLsp(unittest.TestCase):
             "struct Node { Node* next; }\n"
             "void walk() {\n"
             "    Node* nd = alloc<Node>(1);\n"
-            "    nd.next = (Node*)0;\n"
+            "    nd.next = null;\n"
             "    nd = nd.next;\n"
             "    Node* nc = alloc<Node>(1);\n"
-            "    nc.next = (Node*)0;\n"
+            "    nc.next = null;\n"
             "    nc = /* ; */ nc.next;\n"
             "    i32* cp = alloc<i32>(2);\n"
             "    cp += 1;\n"
             "}\n"
             "void two_on_line() {\n"
-            "    i32* tp = (i32*)0;\n"
+            "    i32* tp = null;\n"
             "    *tp = 1; i32 extra = 2;\n"
             "    i32 again = extra;\n"
             "}\n"
             "i32 main() {\n"
             "    i32 arr[3] = { 1, 2, 3 };\n"
             "    i32 oob = arr[5];\n"
-            "    i32* np = (i32*)0;\n"
+            "    i32* np = null;\n"
             "    *np = 1;\n"
             "    i32 nv = *np;\n"
             "    i32* u = alloc<i32>(1);\n"
@@ -5749,10 +5749,10 @@ class NativeLsp(unittest.TestCase):
             "import std.mem.alloc;\n"
             "i32 read_at(i32* p) { return *p; }\n"
             "i32 main() {\n"
-            "    sys_write(1, (i64)\"program stdout must not break LSP framing\\n\", 40);\n"
+            "    sys_write(1, i64(\"program stdout must not break LSP framing\\n\"), 40);\n"
             "    u8 nul[1];\n"
-            "    nul[0] = (u8)0;\n"
-            "    sys_write(2, (i64)&nul[0], 1); // a NUL before the report must not hide it\n"
+            "    nul[0] = u8(0);\n"
+            "    sys_write(2, i64(&nul[0]), 1); // a NUL before the report must not hide it\n"
             "    i32* p = alloc<i32>(1);\n"
             "    *p = 7;\n"
             "    free(p);\n"
@@ -5966,7 +5966,7 @@ class NativeLsp(unittest.TestCase):
 
     def test_hover_shows_struct_layout_and_field_offsets(self):
         text = ("struct Header { u8 tag; i64 length; u16 flags; }\n"
-                "i32 main() { Header h = { .tag = 1 }; return (i32)h.length; }\n")
+                "i32 main() { Header h = { .tag = 1 }; return i32.low_bits(h.length); }\n")
         uri = self.open(text)
         shown = lambda word: self.session.result("textDocument/hover", self.at(uri, text, word))["contents"]["value"]
         self.assertIn("size 24, align 8", shown("Header h"))

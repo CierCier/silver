@@ -3,8 +3,8 @@
 // type of each instance: a local, a parameter or a field.
 import std.collections;
 
-i64 width<T>(T value) { return (i64)@size(T); }
-i64 width_behind<T>(&T value) { return (i64)@size(T); }
+i64 width<T>(T value) { return @size(T); }
+i64 width_behind<T>(&T value) { return @size(T); }
 
 struct Inner<T> { T x; }
 struct Wrap<T> { T v; Inner<T> inner; }
@@ -19,7 +19,7 @@ impl<T> Wrap<T> {
 }
 
 impl<T> Slice<T> {
-    cast i64(Slice<T> self) { return (i64)self.len; }
+    cast i64(Slice<T> self) { return self.len; }
 }
 
 // std has functions named `count` as well; this one only views the vector.
@@ -27,7 +27,7 @@ i64 count(Slice<i32> items) { return items; }
 
 bool measures<T>(Wrap<T> w, i64 size) {
     return w.of_local() == size && w.in_let() == size && w.of_parameter(w.v) == size
-        && w.of_field() == 2 * size && (i64)w == size;
+        && w.of_field() == 2 * size && i64(w) == size;
 }
 
 i32 main() {

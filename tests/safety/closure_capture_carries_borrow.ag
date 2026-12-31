@@ -152,7 +152,7 @@ i64 moved_copy() {
 }
 
 i32 main() {
-    return (i32)(grown_vec() + struct_field() + nested_struct() + tuple() + enum_payload()
+    return i32.low_bits(grown_vec() + struct_field() + nested_struct() + tuple() + enum_payload()
         + optional_payload() + vec_element() + slice() + other_lambda() + lazy_adapter()
         + mutable_borrow() + call_argument() + returned_view() + moved_copy());
 }

@@ -14,5 +14,5 @@ impl Bag {
 
 i32 main() {
     Bag bag = { .n = 2 };
-    return (i32)*bag.first();
+    return i32.low_bits(*bag.first());
 }

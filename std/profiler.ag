@@ -100,7 +100,7 @@ i64 utf8_display_width(str s) {
     i64 len = 0;
     i64 i = 0;
     while (s[i] != '\0') {
-        u8 b = (u8)s[i];
+        u8 b = s[i];
         if ((b & 0xC0) != 0x80) {
             len += 1;
         }
@@ -170,7 +170,7 @@ impl Profiler {
             frame = self.stack.pop();
         }
         Instant finish = now();
-        f64 elapsed_ms = (f64)finish.elapsed_ns(frame.start) / 1000000.0;
+        f64 elapsed_ms = f64(finish.elapsed_ns(frame.start)) / 1000000.0;
         i64 memory_after_kb = read_rss_kb();
         PhaseRecord rec;
         rec.name = move frame.name;
@@ -456,8 +456,8 @@ void append_f64_2dp(String* out, f64 ms) {
         out.push_str("-");
         ms = -ms;
     }
-    i64 whole = (i64)ms;
-    i64 frac = (i64)((ms - (f64)whole) * 100.0 + 0.5);
+    i64 whole = i64(ms) ? 0;
+    i64 frac = i64((ms - f64(whole)) * 100.0 + 0.5) ? 0;
     if (frac >= 100) {
         whole += 1;
         frac -= 100;
@@ -586,7 +586,7 @@ i64 read_rss_kb() {
     }
     i64 val = 0;
     while (p < status.len() && text[p] >= '0' && text[p] <= '9') {
-        val = val * 10 + (i64)(text[p] - '0');
+        val = val * 10 + i64(text[p] - '0');
         p += 1;
     }
     status.drop();

@@ -9,7 +9,7 @@ impl Owner { cast i64(Owner self) { return self.id; } }
 
 struct Tagged<T> { T value; }
 impl Tagged<i64> {
-    cast Tagged<u64>(Tagged<i64> self) { return { .value = (u64)self.value + 1 }; }
+    cast Tagged<u64>(Tagged<i64> self) { return { .value = u64.same_bits(self.value) + 1 }; }
 }
 u64 read(Tagged<u64> tagged) { return tagged.value; }
 

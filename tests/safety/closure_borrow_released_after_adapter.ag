@@ -18,5 +18,5 @@ i32 main() {
     i64 once = apply((i64 x) => { seen += 1; return x; }, 4);
     seen += 1;
     v.drop();
-    return (i32)(total + seen + once);
+    return i32.low_bits(total + seen + once);
 }

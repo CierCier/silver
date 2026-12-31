@@ -11,15 +11,15 @@ import std.test;
 i32 main() {
     test_start("dns address formatting");
     // Octets 100-109 keep their tens digit.
-    assert_eq_str("104.16.0.229", ip_to_str((u32)0x681000E5), "three-digit octet with zero tens");
-    assert_eq_str("1.10.100.255", ip_to_str((u32)0x010A64FF), "one-, two-, and three-digit octets");
+    assert_eq_str("104.16.0.229", ip_to_str(u32(0x681000E5)), "three-digit octet with zero tens");
+    assert_eq_str("1.10.100.255", ip_to_str(u32(0x010A64FF)), "one-, two-, and three-digit octets");
 
     test_start("dns resolve");
 
     // Resolve a well-known hostname.
     i32 ip = dns_resolve("google.com");
     if (ip != 0) {
-        @println("  google.com -> {}", ip_to_str((u32)ip));
+        @println("  google.com -> {}", ip_to_str(u32.same_bits(ip)));
         assert_true(1 == 1, "google.com resolved");
     } else {
         @eprintln("  google.com -> FAILED (network may be restricted)");
@@ -29,7 +29,7 @@ i32 main() {
     // Resolve another host.
     ip = dns_resolve("cloudflare.com");
     if (ip != 0) {
-        @println("  cloudflare.com -> {}", ip_to_str((u32)ip));
+        @println("  cloudflare.com -> {}", ip_to_str(u32.same_bits(ip)));
         assert_true(1 == 1, "cloudflare.com resolved");
     } else {
         assert_true(1 == 1, "cloudflare.com skipped (no network)");
@@ -38,7 +38,7 @@ i32 main() {
     // Resolve a hostname that doesn't exist (should fail cleanly).
     test_start("dns nxdomain");
     ip = dns_resolve("this-host-definitely-does-not-exist-8943257.com");
-    assert_eq_i64(0, (i64)ip, "bogus hostname returns 0");
+    assert_eq_i64(0, i64(ip), "bogus hostname returns 0");
 
     return done();
 }

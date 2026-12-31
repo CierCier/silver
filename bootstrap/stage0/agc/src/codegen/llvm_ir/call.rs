@@ -851,7 +851,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Argument types come from a side-effect-free resolver, so casts
-    /// (`(i64)x`) take part in overload selection as their target type. It
+    /// (`i64(x)`) take part in overload selection as their target type. It
     /// calls every integer literal an `i32`, so those are typed by value.
     fn overload_argument_types(&mut self, arguments: &[ast::Expression]) -> Vec<Option<Type>> {
         use crate::semantic::typeck::TypeChecker;

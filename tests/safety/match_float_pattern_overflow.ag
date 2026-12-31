@@ -3,6 +3,6 @@
 //
 // `match.pattern`: a literal that rounds to infinity would silently match it.
 i32 main() {
-    f32 value = (f32)1.0;
+    f32 value = 1.0;
     return match value { 400000000000000000000000000000000000000.0: 10, _: 20 };
 }

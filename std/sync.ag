@@ -33,7 +33,7 @@ const i64 FUTEX_WAKE = 1;
 /// EINTR is retried — a signal interruption must not lose the wait.
 void futex_wait(i32* addr, i32 expected) {
     while (true) {
-        i64 r = sys_futex((i64)addr, FUTEX_WAIT, (i64)expected, 0, 0, 0);
+        i64 r = sys_futex(i64(addr), FUTEX_WAIT, i64(expected), 0, 0, 0);
         if (r != -EINTR) {
             return;
         }
@@ -43,7 +43,7 @@ void futex_wait(i32* addr, i32 expected) {
 /// Wake up to `nr_wake` threads blocked in futex_wait on `addr`.
 /// Returns the number of threads actually woken.
 i64 futex_wake(i32* addr, i64 nr_wake) {
-    return sys_futex((i64)addr, FUTEX_WAKE, nr_wake, 0, 0, 0);
+    return sys_futex(i64(addr), FUTEX_WAKE, nr_wake, 0, 0, 0);
 }
 
 // -- RawMutex --------------------------------------------------------------
@@ -211,7 +211,7 @@ impl WaitGroup {
 
     /// Add `delta` units of outstanding work.  Typically 1.
     void add(&self, i64 delta) {
-        __atomic_fetch_add_i32(&self.count, (i32)delta, ATOMIC_SEQ_CST);
+        __atomic_fetch_add_i32(&self.count, i32.low_bits(delta), ATOMIC_SEQ_CST);
     }
 
     /// Mark one unit of work complete.  When the count reaches zero, wake

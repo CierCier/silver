@@ -12,5 +12,5 @@ i64 both<T{Named, Other}>(&T x) { return x.name(); }
 
 i32 main() {
     S s = { .n = 1 };
-    return (i32)both(&s);
+    return i32.low_bits(both(&s));
 }

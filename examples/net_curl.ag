@@ -21,7 +21,7 @@ i32 main() {
     @println("Sending GET request to https://httpbin.org/get ...\n");
     CURLcode res = curl_easy_perform(curl);
     if (res != CURLcode.CURLE_OK) {
-        @eprintln("curl_easy_perform() failed: {}", (str)curl_easy_strerror(res));
+        @eprintln("curl_easy_perform() failed: {}", str(curl_easy_strerror(res)));
         curl_easy_cleanup(curl);
         return 1;
     }

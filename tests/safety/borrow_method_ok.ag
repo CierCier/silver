@@ -19,5 +19,5 @@ impl Bag {
 i32 main() {
     Bag b = { .items = Vec<i64>.new() };
     b.items.push(1);
-    return (i32)b.good() - 2;
+    return i32.low_bits(b.good()) - 2;
 }

@@ -12,5 +12,5 @@ i32 main() {
     Vec<[i64, i64]> rows = Vec<[i64, i64]>.new();
     rows.push([1, 2]);
     i64 n = first_len(rows);
-    return (i32)n;
+    return i32.low_bits(n);
 }

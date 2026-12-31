@@ -96,7 +96,7 @@ private void thread_wait_done_futex(TaskRecord* rec) {
         if (__atomic_load_i64(&rec.done, ATOMIC_ACQUIRE) == 1) {
             return;
         }
-        i64 r = sys_futex((i64)&rec.done, FUTEX_OP_WAIT, 0, 0, 0, 0);
+        i64 r = sys_futex(i64(&rec.done), FUTEX_OP_WAIT, 0, 0, 0, 0);
         if (r == FUTEX_EAGAIN || r == FUTEX_EINTR) {
             continue;
         }
@@ -106,7 +106,7 @@ private void thread_wait_done_futex(TaskRecord* rec) {
 /// Wake one thread blocked in thread_wait_done_futex on this record.
 /// Called by the child after its release-store of `done = 1`.
 void thread_wake_done_futex(TaskRecord* rec) {
-    sys_futex((i64)&rec.done, FUTEX_OP_WAKE, 1, 0, 0, 0);
+    sys_futex(i64(&rec.done), FUTEX_OP_WAKE, 1, 0, 0, 0);
 }
 /// Wait until the kernel clears rec.ctid to 0 upon thread exit via CLONE_CHILD_CLEARTID.
 private void thread_wait_ctid(TaskRecord* rec) {
@@ -115,7 +115,7 @@ private void thread_wait_ctid(TaskRecord* rec) {
         if (c == 0) {
             return;
         }
-        i64 r = sys_futex((i64)&rec.ctid, FUTEX_OP_WAIT, (i64)c, 0, 0, 0);
+        i64 r = sys_futex(i64(&rec.ctid), FUTEX_OP_WAIT, i64(c), 0, 0, 0);
         if (r == FUTEX_EAGAIN || r == FUTEX_EINTR) {
             continue;
         }
@@ -156,7 +156,7 @@ private void thread_await_exit(TaskRecord* rec) {
 
 /// Returns the handle `launch` gives out for the task in `rec`.
 i64 task_handle(TaskRecord* rec) {
-    i64 slot = ((i64)rec - (i64)&g_threads[0]) / @size(TaskRecord);
+    i64 slot = (i64(rec) - i64(&g_threads[0])) / @size(TaskRecord);
     i64 generation = __atomic_load_i64(&rec.generation, ATOMIC_ACQUIRE);
     return (generation << TASK_HANDLE_SLOT_BITS) | (slot + 1);
 }
@@ -182,7 +182,7 @@ private void task_retire_generation(TaskRecord* rec) {
 
 /// Prints `message` to stderr and exits with 134 like `abort()`.
 private void task_abort(str message) {
-    sys_write(2, (i64)message, strlen(message));
+    sys_write(2, i64(Ptr<u8>(message)), strlen(message));
     sys_kill(sys_getpid(), 6);  // SIGABRT
     sys_exit_group(134);
 }
@@ -223,7 +223,7 @@ u8* __silver_wait_done(i64 handle) {
         thread_lock_release();
         task_abort("wait: task was already waited\n");
     }
-    u8* pack = (u8*)r.pack;
+    u8* pack = Ptr<u8>(r.pack);
     i64 tid = r.tid;
     r.tid = 0;
     r.fn = 0;
@@ -272,7 +272,7 @@ void __silver_thread_registry_join_all() {
             thread_join(&g_threads[i]);
         }
         // Free any pack a detached (never-waited) `launch` left behind.
-        u8* pack = (u8*)g_threads[i].pack;
+        u8* pack = Ptr<u8>(g_threads[i].pack);
         if (pack != null) {
             mem_free_raw_impl(pack);
             g_threads[i].pack = 0;

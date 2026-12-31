@@ -45,13 +45,13 @@ void test_start(str name) {
     g_case_start = now();
     g_case_open = true;
     if (g_case_count < TEST_MAX_CASES) {
-        u8* src = (u8*)name;
+        u8* src = Ptr<u8>(name);
         i64 i = 0;
-        while (i < 63 && src[i] != (u8)0) {
+        while (i < 63 && src[i] != 0) {
             g_case_times[g_case_count].name[i] = src[i];
             i = i + 1;
         }
-        g_case_times[g_case_count].name[i] = (u8)0;
+        g_case_times[g_case_count].name[i] = 0;
         g_case_times[g_case_count].elapsed_us = -1;
         g_case_count = g_case_count + 1;
     }
@@ -80,34 +80,34 @@ str assert_values(str msg, i64 expected, i64 actual) {
     u8* out = &g_assert_scratch[0];
     i64 n = 0;
     if (msg != null) {
-        u8* m = (u8*)msg;
+        u8* m = Ptr<u8>(msg);
         i64 i = 0;
-        while (m[i] != (u8)0 && n < 200) { out[n] = m[i]; n = n + 1; i = i + 1; }
+        while (m[i] != 0 && n < 200) { out[n] = m[i]; n = n + 1; i = i + 1; }
     }
     str suffix = " (expected ";
-    u8* s = (u8*)suffix;
+    u8* s = Ptr<u8>(suffix);
     i64 i = 0;
-    while (s[i] != (u8)0 && n < 240) { out[n] = s[i]; n = n + 1; i = i + 1; }
+    while (s[i] != 0 && n < 240) { out[n] = s[i]; n = n + 1; i = i + 1; }
     u8 digits[24];
     i64 nd = 0;
     i64 v = expected;
-    if (v < 0) { out[n] = (u8)'-'; n = n + 1; v = 0 - v; }
-    if (v == 0) { digits[0] = (u8)'0'; nd = 1; }
-    while (v > 0 && nd < 23) { digits[nd] = (u8)((u8)'0' + (u8)(v % 10)); nd = nd + 1; v = v / 10; }
+    if (v < 0) { out[n] = u8('-'); n = n + 1; v = 0 - v; }
+    if (v == 0) { digits[0] = u8('0'); nd = 1; }
+    while (v > 0 && nd < 23) { digits[nd] = u8('0') + u8.low_bits(v % 10); nd = nd + 1; v = v / 10; }
     while (nd > 0 && n < 240) { nd = nd - 1; out[n] = digits[nd]; n = n + 1; }
     str mid = ", got ";
-    s = (u8*)mid;
+    s = Ptr<u8>(mid);
     i = 0;
-    while (s[i] != (u8)0 && n < 240) { out[n] = s[i]; n = n + 1; i = i + 1; }
+    while (s[i] != 0 && n < 240) { out[n] = s[i]; n = n + 1; i = i + 1; }
     nd = 0;
     v = actual;
-    if (v < 0) { out[n] = (u8)'-'; n = n + 1; v = 0 - v; }
-    if (v == 0) { digits[0] = (u8)'0'; nd = 1; }
-    while (v > 0 && nd < 23) { digits[nd] = (u8)((u8)'0' + (u8)(v % 10)); nd = nd + 1; v = v / 10; }
+    if (v < 0) { out[n] = u8('-'); n = n + 1; v = 0 - v; }
+    if (v == 0) { digits[0] = u8('0'); nd = 1; }
+    while (v > 0 && nd < 23) { digits[nd] = u8('0') + u8.low_bits(v % 10); nd = nd + 1; v = v / 10; }
     while (nd > 0 && n < 240) { nd = nd - 1; out[n] = digits[nd]; n = n + 1; }
-    if (n < 240) { out[n] = (u8)')'; n = n + 1; }
-    out[n] = (u8)0;
-    return (str)&g_assert_scratch[0];
+    if (n < 240) { out[n] = u8(')'); n = n + 1; }
+    out[n] = 0;
+    return str(&g_assert_scratch[0]);
 }
 
 /// Simple pass/fail check (no value comparison). Fail-fast via @assert.
@@ -148,12 +148,12 @@ void assert_ne_i64(i64 unexpected, i64 actual, str msg) {
 
 /// Check i32 equality. Fail-fast via @assert.
 void assert_eq_i32(i32 expected, i32 actual, str msg) {
-    assert_eq_i64((i64)expected, (i64)actual, msg);
+    assert_eq_i64(i64(expected), i64(actual), msg);
 }
 
 /// Check i32 inequality. Fail-fast via @assert.
 void assert_ne_i32(i32 unexpected, i32 actual, str msg) {
-    assert_ne_i64((i64)unexpected, (i64)actual, msg);
+    assert_ne_i64(i64(unexpected), i64(actual), msg);
 }
 
 /// Check u64 equality. Fail-fast via @assert.
@@ -221,7 +221,7 @@ i32 done() {
     @println("\n=== Timings (microseconds) ===");
     i = 0;
     while (i < g_case_count) {
-        @println("  {}: {} us", (str)&g_case_times[i].name[0], g_case_times[i].elapsed_us);
+        @println("  {}: {} us", str(&g_case_times[i].name[0]), g_case_times[i].elapsed_us);
         i = i + 1;
     }
     @println("  TOTAL: {} us", total_us);

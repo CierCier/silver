@@ -22,7 +22,7 @@ struct Natural { u8 a; i64 b; }
 #[align(32)]
 struct Cell<T> { T held; }
 impl<T> Cell<T> {
-    i64 address(&self) { return (i64)self; }
+    i64 address(&self) { return i64(Ptr<Cell<T>>(self)); }
     T into_held(self) { return self.held; }
 }
 
@@ -72,9 +72,9 @@ i64 deep_sum(Line first, u8 between, Aligned second, i64 depth) {
     u8 shift = between;
     Line copy = first;
     Aligned other = second;
-    check(at((i64)&first, 64) && at((i64)&copy, 64), "line parameter and copy");
-    check(at((i64)&second, 16) && at((i64)&other, 16), "aligned parameter and copy");
-    if (depth == 0) { return copy.value + (i64)other.b + (i64)shift; }
+    check(at(i64(&first), 64) && at(i64(&copy), 64), "line parameter and copy");
+    check(at(i64(&second), 16) && at(i64(&other), 16), "aligned parameter and copy");
+    if (depth == 0) { return copy.value + i64(other.b) + i64(shift); }
     return deep_sum(copy, shift, other, depth - 1);
 }
 
@@ -88,28 +88,28 @@ void locals() {
     Aligned three[3] = { { .a = 1, .b = 2 }, { .a = 3, .b = 4 }, { .a = 5, .b = 6 } };
     Cell<u8> cell = { .held = 3 };
     static Line kept = { .value = 4 };
-    check(at((i64)&one, 16) && at((i64)&two, 64) && at((i64)&three[0], 16), "locals");
-    check(at((i64)&cell, 32) && at((i64)&kept, 64), "generic and static locals");
-    check((i64)&three[2] - (i64)&three[0] == 32, "array stride");
+    check(at(i64(&one), 16) && at(i64(&two), 64) && at(i64(&three[0]), 16), "locals");
+    check(at(i64(&cell), 32) && at(i64(&kept), 64), "generic and static locals");
+    check(i64(&three[2]) - i64(&three[0]) == 32, "array stride");
     check(@size(three) == 48 && @align(three) == 16, "array value");
     check(three[1].a == 3 && three[2].b == 6 && two.value == 9, "local values");
     check(before + between == 3 && cell.held == 3 && kept.value == 4, "other values");
-    check(cell.address() == (i64)&cell && cell.into_held() == 3, "generic methods");
+    check(cell.address() == i64(&cell) && cell.into_held() == 3, "generic methods");
     check(deep_sum(two, 1, three[2], 5) == 16, "calls");
 }
 
 void globals() {
-    check(at((i64)&g_aligned, 16) && at((i64)&g_lines[0], 64) && at((i64)&g_outer, 64), "globals");
-    check((i64)&g_lines[1] - (i64)&g_lines[0] == 64, "global stride");
+    check(at(i64(&g_aligned), 16) && at(i64(&g_lines[0]), 64) && at(i64(&g_outer), 64), "globals");
+    check(i64(&g_lines[1]) - i64(&g_lines[0]) == 64, "global stride");
     check(g_aligned.b == 2 && g_byte == 7 && g_lines[2].value == 3, "global values");
     check(g_outer.inner.b == 3 && g_outer.end == 4 && g_outer.line.value == 5, "nested values");
 }
 
 void nested() {
     Outer outer = { .tag = 1, .inner = { .a = 2, .b = 3 }, .end = 4, .line = { .value = 5 } };
-    i64 base = (i64)&outer;
-    check((i64)&outer.inner - base == 16 && (i64)&outer.end - base == 32, "field offsets");
-    check((i64)&outer.line - base == 64 && at(base, 64), "aligned field offset");
+    i64 base = i64(&outer);
+    check(i64(&outer.inner) - base == 16 && i64(&outer.end) - base == 32, "field offsets");
+    check(i64(&outer.line) - base == 64 && at(base, 64), "aligned field offset");
     Outer copy = outer;
     outer.inner = { .a = 7, .b = 8 };
     check(copy.inner.b == 3 && copy.line.value == 5 && outer.inner.b == 8, "copies");
@@ -122,7 +122,7 @@ void nested() {
 
 void heap() {
     Box<Line> boxed = Box<Line>.new(line_of(3));
-    check(at((i64)boxed.get(), 64), "box");
+    check(at(i64(boxed.get()), 64), "box");
     for (i64 round = 0; round < 4; round += 1) {
         Vec<Line> lines = Vec<Line>.new();
         Deque<Line> ring = Deque<Line>.new();
@@ -130,25 +130,25 @@ void heap() {
             lines.push(line_of(i));
             ring.push_back(line_of(i));
         }
-        check(at((i64)lines.get_ptr(0), 64), "vector");
-        check((i64)lines.get_ptr(1) - (i64)lines.get_ptr(0) == 64, "vector stride");
+        check(at(i64(lines.get_ptr(0)), 64), "vector");
+        check(i64(lines.get_ptr(1)) - i64(lines.get_ptr(0)) == 64, "vector stride");
         check(lines.get_ptr(39).value == 39, "vector value");
-        check(at((i64)ring.data, 64), "deque");
+        check(at(i64(ring.data), 64), "deque");
         lines.sort_by_key((&line) => -line.value);
         check(lines.get_ptr(0).value == 39, "sorted value");
         lines.shrink_to_fit();
-        check(at((i64)lines.get_ptr(0), 64), "shrunk vector");
+        check(at(i64(lines.get_ptr(0)), 64), "shrunk vector");
     }
     Arena arena = Arena.new(1024);
     u8* byte = arena_alloc<u8>(&arena);
     Line* line = arena_alloc<Line>(&arena);
     Line* more = arena_alloc_n<Line>(&arena, 2);
-    check(byte != null && line != null && at((i64)line, 64) && at((i64)more, 64), "arena");
+    check(byte != null && line != null && at(i64(line), 64) && at(i64(more), 64), "arena");
 }
 
 Line add(Line a, u8 b, Line c) {
-    check(at((i64)&a, 64) && at((i64)&c, 64), "task parameters");
-    return line_of(a.value + (i64)b + c.value);
+    check(at(i64(&a), 64) && at(i64(&c), 64), "task parameters");
+    return line_of(a.value + i64(b) + c.value);
 }
 
 void tasks() {

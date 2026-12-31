@@ -13,5 +13,5 @@ impl Named for S { i64 id(&self) { return self.n; } }
 impl Probe for S { i64 tag(&self) { return 0; } }
 i32 main() {
     S s = { .n = 1 };
-    return (i32)s.bad(s);
+    return i32.low_bits(s.bad(s));
 }

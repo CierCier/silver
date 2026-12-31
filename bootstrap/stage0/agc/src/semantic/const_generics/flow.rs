@@ -454,6 +454,21 @@ impl Engine {
                 return Ok(Some(*target_type.clone()));
             }
             E::Call { function, arguments } => {
+                // `T(value)` in an instance is a cast to what `T` stands for.
+                if let E::Identifier(id) = function.kind.as_mut()
+                    && !env.locals.contains_key(&id.name)
+                    && let Some(bound) = env.types.get(&id.name)
+                {
+                    match bound.kind.as_ref() {
+                        K::Primitive(_) => id.name = Resolved::from_ast(bound).to_string(),
+                        // Only a value of the same type converts to any other.
+                        _ if arguments.len() == 1 => {
+                            *x = arguments.remove(0);
+                            return self.expression(x, env);
+                        }
+                        _ => {}
+                    }
+                }
                 if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))
                     || matches!(function.kind.as_ref(), E::Identifier(id) if env.constants.contains(&id.name))
                 {

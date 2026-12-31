@@ -46,5 +46,5 @@ i32 main() {
         + through(&pair).len() + table().len() + by_reference(&v).len()
         + stored_tail(&v).len() + stored_reference(&v).len() + reassigned(TABLE[:]).len();
     v.drop();
-    return (i32)n - 11;
+    return i32.low_bits(n) - 11;
 }

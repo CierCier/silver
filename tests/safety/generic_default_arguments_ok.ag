@@ -16,15 +16,15 @@ T same<T>(T x) { return x; }
 
 i32 main() {
     if (direct(7).value != 7 || nested(7).value != 7 || declared(7).value != 7) { return 1; }
-    let through = same(nested((i64)7));
+    let through = same(nested(i64(7)));
     Box<i64, i32> full = through;
     if (full.value != 7 || written_out(full.value).value != 7) { return 2; }
-    let deep = twice((i32)3);
+    let deep = twice(i32(3));
     if (deep.value.value != 3 || deep.tag() != 4) { return 3; }
     Pair<i32> pair = { .first = direct(1), .second = { .value = direct(2) } };
     if (pair.first.tag() != 4 || pair.second.tag() != 8 || pair.second.value.value != 2) { return 4; }
     Box<i32, u8> other = { .value = 9 };
     if (other.tag() != 1) { return 5; }
-    i32 found = match yes((i32)5) { Yes(v) : v, No : 0 };
+    i32 found = match yes(i32(5)) { Yes(v) : v, No : 0 };
     return found == 5 ? 0 : 6;
 }

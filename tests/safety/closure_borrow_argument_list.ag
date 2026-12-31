@@ -8,5 +8,5 @@ i64 run<F{i64(i64)}>(F f, i64 n, &mut i64 m) { *m += n; return f(n); }
 
 i32 main() {
     i64 x = 1;
-    return (i32)run((i64 v) => v + x, id(0), &mut x);
+    return i32.low_bits(run((i64 v) => v + x, id(0), &mut x));
 }

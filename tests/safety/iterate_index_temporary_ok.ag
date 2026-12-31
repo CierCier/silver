@@ -10,5 +10,5 @@ i32 main() {
     rows.push([1, 2]);
     i64 len = rows[0].len();
     rows.drop();
-    return (i32)(len - 2);
+    return i32.low_bits(len - 2);
 }

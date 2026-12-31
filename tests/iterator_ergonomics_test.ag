@@ -222,12 +222,12 @@ void test_tier5_line_slice_bytes() {
         i64 sum = 0;
         i64 count = 0;
         for c in line.iter() {
-            sum += (i64)c;
+            sum += i64(c);
             count += 1;
         }
         i64 direct = 0;
         for c in line {
-            direct += (i64)c;
+            direct += i64(c);
         }
         assert_eq_i64(sum, direct, "for c in line matches line.iter()");
         assert_eq_i64(width, count, "one item per byte");
@@ -246,14 +246,14 @@ void test_tier5_line_slice_bytes() {
 void test_tier5_u8_slice_in_range_loop() {
     test_start("tier5: for b in slice.iter() inside for i in range");
     Vec<u8> bytes = Vec<u8>.new();
-    bytes.push((u8)1);
-    bytes.push((u8)2);
-    bytes.push((u8)250);
+    bytes.push(u8(1));
+    bytes.push(u8(2));
+    bytes.push(u8(250));
     i64 total = 0;
     for _round in 0..3 {
         Slice<u8> view = bytes.as_slice();
         for b in view.iter() {
-            total += (i64)b;
+            total += i64(b);
         }
     }
     assert_eq_i64(759, total, "3 rounds of 1 + 2 + 250");
@@ -277,21 +277,21 @@ void test_wide_integer_range() {
     // A C-style counter with no annotation takes the checker's type too.
     i64 counted = 0;
     for (let c = 4294967296; c < 4294967298; c += 1) {
-        counted = (i64)c;
+        counted = c;
     }
     assert_eq_i64(4294967297, counted, "an inferred for counter keeps 64 bits");
     u8 start = 200;
     u8 end = 100;
     i64 unsigned_count = 0;
     for n in start..end {
-        unsigned_count += (i64)n;
+        unsigned_count += i64(n);
     }
     assert_eq_i64(0, unsigned_count, "200u8..100u8 is empty");
     u8 low = 1;
     u8 high = 4;
     i64 unsigned_sum = 0;
     for n in low..high {
-        unsigned_sum += (i64)n;
+        unsigned_sum += i64(n);
     }
     assert_eq_i64(6, unsigned_sum, "1u8..4u8 sums to 6");
 }
@@ -302,9 +302,9 @@ void test_wide_integer_range() {
 void test_element_width_across_iterators() {
     test_start("element width: u8, i32 and i64 iterators that share a layout");
     Vec<u8> bytes = Vec<u8>.new();
-    bytes.push((u8)1);
-    bytes.push((u8)2);
-    bytes.push((u8)3);
+    bytes.push(u8(1));
+    bytes.push(u8(2));
+    bytes.push(u8(3));
     Vec<i32> words = Vec<i32>.new();
     words.push(10);
     words.push(20);
@@ -312,9 +312,9 @@ void test_element_width_across_iterators() {
     quads.push(100);
     quads.push(200);
     i64 byte_sum = 0;
-    for b in bytes.iter() { byte_sum += (i64)b; }
+    for b in bytes.iter() { byte_sum += i64(b); }
     i64 word_sum = 0;
-    for w in words.iter() { word_sum += (i64)w; }
+    for w in words.iter() { word_sum += i64(w); }
     i64 quad_sum = 0;
     for q in quads.iter() { quad_sum += q; }
     assert_eq_i64(6, byte_sum, "u8 iterator yields 1 + 2 + 3");
@@ -331,13 +331,13 @@ void test_tier5_for_in_inside_if_inside_for_in() {
     outer.push(1);
     outer.push(2);
     Vec<u8> inner = Vec<u8>.new();
-    inner.push((u8)7);
-    inner.push((u8)8);
+    inner.push(u8(7));
+    inner.push(u8(8));
     i64 total = 0;
     for x in outer.iter() {
         if (x == 2) {
             for b in inner.as_slice().iter() {
-                total += (i64)b;
+                total += i64(b);
             }
         }
     }
@@ -348,7 +348,7 @@ void test_tier5_for_in_inside_if_inside_for_in() {
 
 // Tier 6: `for x in <collection iterator>` over std iterators implementing IntoIterator.
 i64 token_len(Slice<u8> token) {
-    return (i64)token.len;
+    return token.len;
 }
 
 void test_tier6_std_iterators_for_in() {
@@ -370,7 +370,7 @@ void test_tier6_std_iterators_for_in() {
     i64 part_bytes = 0;
     for part in spaced.split_slices(" ") {
         part_count += 1;
-        part_bytes += (i64)part.len;
+        part_bytes += part.len;
     }
     assert_eq_i64(4, part_count, "split_slices(' ') yields 4 slices including the empty one");
     assert_eq_i64(11, part_bytes, "split_slices(' ') slices total 11 bytes");
@@ -379,7 +379,7 @@ void test_tier6_std_iterators_for_in() {
     String raw = String.from_str("hi!");
     i64 raw_sum = 0;
     for b in raw.bytes() {
-        raw_sum += (i64)b;
+        raw_sum += i64(b);
     }
     assert_eq_i64(104 + 105 + 33, raw_sum, "String.bytes() yields h, i, !");
     raw.drop();
@@ -387,14 +387,14 @@ void test_tier6_std_iterators_for_in() {
     String owned = String.from_str("AB");
     i64 owned_sum = 0;
     for b in owned.into_iter() {
-        owned_sum += (i64)b;
+        owned_sum += i64(b);
     }
     assert_eq_i64(65 + 66, owned_sum, "String.into_iter() yields A, B");
 
     Bytes bb = Bytes.from_str("xyz");
     i64 bytes_sum = 0;
     for b in bb.iter() {
-        bytes_sum += (i64)b;
+        bytes_sum += i64(b);
     }
     assert_eq_i64(120 + 121 + 122, bytes_sum, "Bytes.iter() yields x, y, z");
     bb.drop();

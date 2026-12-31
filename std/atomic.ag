@@ -325,13 +325,13 @@ i8 bool_to_i8(bool b) {
 /// Atomics print as their loaded value (`42`, `true`).
 impl Display for AtomicI8 {
     void fmt(*self, BufWriter* out) {
-        out.write_i64((i64)self.get());
+        out.write_i64(i64(self.get()));
     }
 }
 
 impl Display for AtomicI32 {
     void fmt(*self, BufWriter* out) {
-        out.write_i64((i64)self.get());
+        out.write_i64(i64(self.get()));
     }
 }
 

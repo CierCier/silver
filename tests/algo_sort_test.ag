@@ -66,7 +66,7 @@ i32 main() {
         v.push(42);
         sort(&v);
         assert_eq_i64(1, v.len(), "single elem len 1 after sort");
-        assert_eq_i64(42, (i64)v[0], "single elem value preserved");
+        assert_eq_i64(42, v[0], "single elem value preserved");
         v.drop();
     }
 
@@ -80,9 +80,9 @@ i32 main() {
         v.push(4);
         v.push(5);
         sort(&v);
-        assert_eq_i64(1, (i64)v[0], "sorted[0] = 1");
-        assert_eq_i64(2, (i64)v[1], "sorted[1] = 2");
-        assert_eq_i64(5, (i64)v[4], "sorted[4] = 5");
+        assert_eq_i64(1, v[0], "sorted[0] = 1");
+        assert_eq_i64(2, v[1], "sorted[1] = 2");
+        assert_eq_i64(5, v[4], "sorted[4] = 5");
         v.drop();
     }
 
@@ -96,9 +96,9 @@ i32 main() {
         v.push(2);
         v.push(1);
         sort(&v);
-        assert_eq_i64(1, (i64)v[0], "reversed[0] = 1");
-        assert_eq_i64(2, (i64)v[1], "reversed[1] = 2");
-        assert_eq_i64(5, (i64)v[4], "reversed[4] = 5");
+        assert_eq_i64(1, v[0], "reversed[0] = 1");
+        assert_eq_i64(2, v[1], "reversed[1] = 2");
+        assert_eq_i64(5, v[4], "reversed[4] = 5");
         v.drop();
     }
 
@@ -112,11 +112,11 @@ i32 main() {
         v.push(1);
         v.push(3);
         sort(&v);
-        assert_eq_i64(1, (i64)v[0], "dupes[0] = 1");
-        assert_eq_i64(1, (i64)v[1], "dupes[1] = 1");
-        assert_eq_i64(2, (i64)v[2], "dupes[2] = 2");
-        assert_eq_i64(3, (i64)v[3], "dupes[3] = 3");
-        assert_eq_i64(3, (i64)v[4], "dupes[4] = 3");
+        assert_eq_i64(1, v[0], "dupes[0] = 1");
+        assert_eq_i64(1, v[1], "dupes[1] = 1");
+        assert_eq_i64(2, v[2], "dupes[2] = 2");
+        assert_eq_i64(3, v[3], "dupes[3] = 3");
+        assert_eq_i64(3, v[4], "dupes[4] = 3");
         v.drop();
     }
 
@@ -161,9 +161,9 @@ i32 main() {
         v.push(2);
         v.push(3);
         reverse(&v);
-        assert_eq_i64(3, (i64)v[0], "reverse[0] = 3");
-        assert_eq_i64(2, (i64)v[1], "reverse[1] = 2");
-        assert_eq_i64(1, (i64)v[2], "reverse[2] = 1");
+        assert_eq_i64(3, v[0], "reverse[0] = 3");
+        assert_eq_i64(2, v[1], "reverse[1] = 2");
+        assert_eq_i64(1, v[2], "reverse[2] = 1");
         v.drop();
     }
 
@@ -218,7 +218,7 @@ i32 main() {
 
         f64 floats[8];
         for (i64 i = 0; i < 8; i = i + 1) {
-            floats[i] = (f64)(i + 1);
+            floats[i] = f64(i + 1);
         }
         f64 s = sum_f64(floats, 8);
         assert_true(s > 35.9 && s < 36.1, "sum_f64 = 36.0");
@@ -234,11 +234,11 @@ i32 main() {
         v.push(50);
         v.push(30);
         sort_by(&v, &cmp_desc_i64);
-        assert_eq_i64(50, (i64)v[0], "sort_by desc[0] = 50");
-        assert_eq_i64(40, (i64)v[1], "sort_by desc[1] = 40");
-        assert_eq_i64(30, (i64)v[2], "sort_by desc[2] = 30");
-        assert_eq_i64(20, (i64)v[3], "sort_by desc[3] = 20");
-        assert_eq_i64(10, (i64)v[4], "sort_by desc[4] = 10");
+        assert_eq_i64(50, v[0], "sort_by desc[0] = 50");
+        assert_eq_i64(40, v[1], "sort_by desc[1] = 40");
+        assert_eq_i64(30, v[2], "sort_by desc[2] = 30");
+        assert_eq_i64(20, v[3], "sort_by desc[3] = 20");
+        assert_eq_i64(10, v[4], "sort_by desc[4] = 10");
         v.drop();
 
         Item items[3];

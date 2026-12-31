@@ -16,5 +16,5 @@ i32 main() {
     h.items.push(1);
     Slice<i64> s = h.items.as_slice();
     eat(h.items);
-    return (i32)s[0];
+    return i32.low_bits(s[0]);
 }

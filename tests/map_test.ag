@@ -33,7 +33,7 @@ i32 main() {
 
     // Get ptr
     i64* ptr = m.get_ptr(1);
-    if ((i64)(ptr) != 0) {
+    if (i64(ptr) != 0) {
         assert_eq_i64(*ptr, 100, "*get_ptr(1) == 100");
     }
 
@@ -44,13 +44,13 @@ i32 main() {
     HashMap<i32, i64> m2 = HashMap<i32, i64>.new();
     i32 i = 0;
     while (i < 16) {
-        m2.insert(i, (i64)(i * 10));
+        m2.insert(i, i64(i * 10));
         i = i + 1;
     }
     assert_eq_i64(m2.len(), 16, "len=16 after 16 inserts");
     i = 0;
     while (i < 16) {
-        assert_eq_i64(m2.get(i), (i64)(i * 10), "value intact after resize");
+        assert_eq_i64(m2.get(i), i64(i * 10), "value intact after resize");
         i = i + 1;
     }
     m2.drop();
@@ -60,9 +60,9 @@ i32 main() {
     STDOUT.write_str("\n--- remove ---\n");
     {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
-        m.insert(1, (i64)100);
-        m.insert(2, (i64)200);
-        m.insert(3, (i64)300);
+        m.insert(1, i64(100));
+        m.insert(2, i64(200));
+        m.insert(3, i64(300));
         assert_eq_i64(m.len(), 3, "len=3 before remove");
 
         Optional<[i32, i64]> removed = m.remove(2);
@@ -74,7 +74,7 @@ i32 main() {
         assert_true(m.contains_key(3), "key 3 still present");
 
         // Re-insert: the slot was a tombstone, must still be hash-findable.
-        m.insert(2, (i64)222);
+        m.insert(2, i64(222));
         assert_eq_i64(m.get(2), 222, "re-inserted value 222");
         assert_eq_i64(m.len(), 3, "len=3 after re-insert");
 
@@ -90,23 +90,23 @@ i32 main() {
     STDOUT.write_str("\n--- get_mut ---\n");
     {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
-        m.insert(10, (i64)100);
-        m.insert(20, (i64)200);
+        m.insert(10, i64(100));
+        m.insert(20, i64(200));
         assert_true(m.contains_key(10), "get_mut key is present before pointer lookup");
         assert_eq_i64(m.get(10), 100, "get_mut value is readable before pointer lookup");
 
         i64* p = m.get_mut(10);
-        assert_true((i64)p != 0, "get_mut(10) returns non-null");
-        *p = (i64)999;
+        assert_true(i64(p) != 0, "get_mut(10) returns non-null");
+        *p = 999;
         assert_eq_i64(m.get(10), 999, "mutated value via get_mut");
 
         i64* p2 = m.get_mut(20);
-        assert_true((i64)p2 != 0, "get_mut(20) returns non-null");
-        *p2 = *p2 + (i64)1;
+        assert_true(i64(p2) != 0, "get_mut(20) returns non-null");
+        *p2 = *p2 + 1;
         assert_eq_i64(m.get(20), 201, "incremented via get_mut");
 
         i64* p3 = m.get_mut(999);
-        assert_true((i64)p3 == 0, "get_mut(missing) returns null");
+        assert_true(i64(p3) == 0, "get_mut(missing) returns null");
 
         m.drop();
     }
@@ -120,14 +120,14 @@ i32 main() {
 
         i32 i = 0;
         while (i < 100) {
-            m.insert(i, (i64)i * (i64)10);
+            m.insert(i, i64(i) * 10);
             i = i + 1;
         }
         assert_eq_i64(m.len(), 100, "len=100 after 100 inserts");
 
         i = 0;
         while (i < 100) {
-            assert_eq_i64(m.get(i), (i64)i * (i64)10, "value intact after reserve growth");
+            assert_eq_i64(m.get(i), i64(i) * 10, "value intact after reserve growth");
             i = i + 1;
         }
 
@@ -138,7 +138,7 @@ i32 main() {
         assert_eq_i64(m.len(), 0, "shrink_to_fit on empty is harmless");
 
         // Insert one entry, then shrink_to_fit.
-        m.insert(7, (i64)70);
+        m.insert(7, i64(70));
         m.shrink_to_fit();
         assert_eq_i64(m.get(7), 70, "value intact after shrink_to_fit");
         assert_eq_i64(m.len(), 1, "len still 1 after shrink_to_fit");
@@ -150,9 +150,9 @@ i32 main() {
     STDOUT.write_str("\n--- drain ---\n");
     {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
-        m.insert(1, (i64)10);
-        m.insert(2, (i64)20);
-        m.insert(3, (i64)30);
+        m.insert(1, i64(10));
+        m.insert(2, i64(20));
+        m.insert(3, i64(30));
 
         HashMapDrain<i32, i64> dr = m.drain();
         i64 sum = 0;
@@ -169,7 +169,7 @@ i32 main() {
         assert_eq_i64(m.len(), 0, "map empty after drain");
 
         // Map is reusable.
-        m.insert(99, (i64)999);
+        m.insert(99, i64(999));
         assert_eq_i64(m.get(99), 999, "map usable after drain");
         m.drop();
     }
@@ -178,9 +178,9 @@ i32 main() {
     STDOUT.write_str("\n--- keys / values ---\n");
     {
         HashMap<i32, i64> m = HashMap<i32, i64>.new();
-        m.insert(1, (i64)10);
-        m.insert(2, (i64)20);
-        m.insert(3, (i64)30);
+        m.insert(1, i64(10));
+        m.insert(2, i64(20));
+        m.insert(3, i64(30));
 
         HashMapKeysIter<i32, i64> kit = m.keys();
         i64 kcount = 0;

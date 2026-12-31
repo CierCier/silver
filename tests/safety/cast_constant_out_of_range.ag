@@ -5,5 +5,5 @@
 // a u8, but the sum would wrap to 44 (#214).
 i32 main() {
     u8 byte = 200 + 100;
-    return (i32)byte;
+    return i32(byte);
 }

@@ -14,5 +14,5 @@ i32 main() {
     seen = 5;
     i64 total = it.sum();
     v.drop();
-    return (i32)(total + seen);
+    return i32.low_bits(total + seen);
 }

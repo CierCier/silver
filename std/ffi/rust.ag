@@ -26,7 +26,7 @@ str rust_ffi_status_name(i32 status) {
 bool rust_ffi_exists(str path) {
     RustFfiSlice p = rust_ffi_text(path);
     i32 exists = 0;
-    i32 status = silver_fs_exists((const RustFfiSlice*)&p, &exists,
+    i32 status = silver_fs_exists(Ptr<const RustFfiSlice>(&p), &exists,
         null);
     if (status != SILVER_FFI_OK) {
         return false;
@@ -38,10 +38,10 @@ bool rust_ffi_exists(str path) {
 Result<String, Error> rust_ffi_read_to_string(str path) {
     RustFfiSlice p = rust_ffi_text(path);
     RustFfiBuffer out = rust_ffi_buffer_new();
-    i32 status = silver_fs_read_file((const RustFfiSlice*)&p, &out,
+    i32 status = silver_fs_read_file(Ptr<const RustFfiSlice>(&p), &out,
         null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     String contents = String.with_capacity(out.len + 1);
     contents.push_bytes(out.data, out.len);
@@ -52,10 +52,10 @@ Result<String, Error> rust_ffi_read_to_string(str path) {
 Result<bool, Error> rust_ffi_write_string(str path, str contents) {
     RustFfiSlice p = rust_ffi_text(path);
     RustFfiSlice c = rust_ffi_text(contents);
-    i32 status = silver_fs_write_file((const RustFfiSlice*)&p,
-        (const RustFfiSlice*)&c, null);
+    i32 status = silver_fs_write_file(Ptr<const RustFfiSlice>(&p),
+        Ptr<const RustFfiSlice>(&c), null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     return Ok(true);
 }
@@ -63,10 +63,10 @@ Result<bool, Error> rust_ffi_write_string(str path, str contents) {
 /// Remove the file at `path`.
 Result<bool, Error> rust_ffi_remove_file(str path) {
     RustFfiSlice p = rust_ffi_text(path);
-    i32 status = silver_fs_remove_file((const RustFfiSlice*)&p,
+    i32 status = silver_fs_remove_file(Ptr<const RustFfiSlice>(&p),
         null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     return Ok(true);
 }
@@ -74,10 +74,10 @@ Result<bool, Error> rust_ffi_remove_file(str path) {
 /// Create `path` and every missing parent directory (idempotent).
 Result<bool, Error> rust_ffi_create_dir(str path) {
     RustFfiSlice p = rust_ffi_text(path);
-    i32 status = silver_fs_create_dir((const RustFfiSlice*)&p,
+    i32 status = silver_fs_create_dir(Ptr<const RustFfiSlice>(&p),
         null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     return Ok(true);
 }
@@ -85,10 +85,10 @@ Result<bool, Error> rust_ffi_create_dir(str path) {
 /// Remove the empty directory at `path`.
 Result<bool, Error> rust_ffi_remove_dir(str path) {
     RustFfiSlice p = rust_ffi_text(path);
-    i32 status = silver_fs_remove_dir((const RustFfiSlice*)&p,
+    i32 status = silver_fs_remove_dir(Ptr<const RustFfiSlice>(&p),
         null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     return Ok(true);
 }
@@ -97,10 +97,10 @@ Result<bool, Error> rust_ffi_remove_dir(str path) {
 Result<String, Error> rust_ffi_env_get(str key) {
     RustFfiSlice k = rust_ffi_text(key);
     RustFfiBuffer out = rust_ffi_buffer_new();
-    i32 status = silver_env_get((const RustFfiSlice*)&k, &out,
+    i32 status = silver_env_get(Ptr<const RustFfiSlice>(&k), &out,
         null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     String value = String.with_capacity(out.len + 1);
     value.push_bytes(out.data, out.len);
@@ -112,7 +112,7 @@ Result<String, Error> rust_ffi_current_dir() {
     RustFfiBuffer out = rust_ffi_buffer_new();
     i32 status = silver_env_current_dir(&out, null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     String value = String.with_capacity(out.len + 1);
     value.push_bytes(out.data, out.len);
@@ -124,10 +124,10 @@ Result<String, Error> rust_ffi_path_join(str base, str child) {
     RustFfiSlice b = rust_ffi_text(base);
     RustFfiSlice c = rust_ffi_text(child);
     RustFfiBuffer out = rust_ffi_buffer_new();
-    i32 status = silver_path_join((const RustFfiSlice*)&b,
-        (const RustFfiSlice*)&c, &out, null);
+    i32 status = silver_path_join(Ptr<const RustFfiSlice>(&b),
+        Ptr<const RustFfiSlice>(&c), &out, null);
     if (status != SILVER_FFI_OK) {
-        return Err((i64)status, rust_ffi_status_name(status));
+        return Err(i64(status), rust_ffi_status_name(status));
     }
     String value = String.with_capacity(out.len + 1);
     value.push_bytes(out.data, out.len);
@@ -139,11 +139,11 @@ impl RustFfiProcess {
     Result<RustFfiProcess, Error> spawn(str program) {
         RustFfiSlice p = rust_ffi_text(program);
         RustFfiProcess process = rust_ffi_process_new();
-        i32 status = silver_process_spawn((const RustFfiSlice*)&p,
-            null, (i64)0, &process.handle,
+        i32 status = silver_process_spawn(Ptr<const RustFfiSlice>(&p),
+            null, i64(0), &process.handle,
             null);
         if (status != SILVER_FFI_OK) {
-            return Err((i64)status, rust_ffi_status_name(status));
+            return Err(i64(status), rust_ffi_status_name(status));
         }
         return Ok(move process);
     }
@@ -154,7 +154,7 @@ impl RustFfiProcess {
         i64 count = args.len();
         RustFfiSlice* slices = null;
         if (count > 0) {
-            slices = (RustFfiSlice*)malloc(@size(RustFfiSlice) * count);
+            slices = Ptr<RustFfiSlice>(malloc(@size(RustFfiSlice) * count));
             i64 i = 0;
             while (i < count) {
                 slices[i] = rust_ffi_text(args.get(i));
@@ -162,14 +162,14 @@ impl RustFfiProcess {
             }
         }
         RustFfiProcess process = rust_ffi_process_new();
-        i32 status = silver_process_spawn((const RustFfiSlice*)&p,
-            (const RustFfiSlice*)slices, count, &process.handle,
+        i32 status = silver_process_spawn(Ptr<const RustFfiSlice>(&p),
+            Ptr<const RustFfiSlice>(slices), count, &process.handle,
             null);
         if (slices != null) {
             free(slices);
         }
         if (status != SILVER_FFI_OK) {
-            return Err((i64)status, rust_ffi_status_name(status));
+            return Err(i64(status), rust_ffi_status_name(status));
         }
         return Ok(move process);
     }
@@ -179,14 +179,14 @@ impl RustFfiProcess {
     /// call errors with INVALID_HANDLE.
     Result<i32, Error> join(*self) {
         if (self.handle == null) {
-            return Err((i64)SILVER_FFI_ERR_INVALID_HANDLE,
+            return Err(i64(SILVER_FFI_ERR_INVALID_HANDLE),
                 rust_ffi_status_name(SILVER_FFI_ERR_INVALID_HANDLE));
         }
         i32 exit_code = -1;
         i32 status = silver_process_wait(self.handle, &exit_code,
             null);
         if (status != SILVER_FFI_OK) {
-            return Err((i64)status, rust_ffi_status_name(status));
+            return Err(i64(status), rust_ffi_status_name(status));
         }
         return Ok(exit_code);
     }
