@@ -1042,4 +1042,33 @@ mod tests {
         assert_eq!(found, [vec!["leaf", "other"], vec!["base"], vec!["x", "y", "z"], vec!["app"]]);
         assert!(layers(&[]).is_empty());
     }
+
+    #[test]
+    fn a_module_that_another_compiler_cached_meanwhile_is_not_imported_into_itself() {
+        let dir = std::env::temp_dir().join(format!("agc-own-artifact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("own.ag");
+        std::fs::write(
+            &path,
+            "import user;\ni64 one() { return 1; }\ni64 two() { return one() + both(); }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("user.ag"), "import own;\ni64 both() { return one(); }\n").unwrap();
+        let store = std::sync::Arc::new(CacheStore::with_dir(dir.join("cache")).unwrap());
+        let mut loader = ModuleLoader::new();
+        loader.cache_store = Some(store.clone());
+        let key = loader.compute_cache_key(&path, &[]).unwrap();
+        let node = ModuleNode {
+            module_path: "own".to_string(),
+            source_path: path,
+            dependencies: vec!["user".to_string()],
+            codegen_elements: CodegenElements::default(),
+        };
+        let progress = BuildProgress::new(&DependencyGraph::default(), &[], 1, false, false, false);
+        for state in ["not cached", "cached"] {
+            let compiled = compile_module(&loader, &store, &progress, &node, &key);
+            assert!(compiled.is_ok(), "{state}: {:?}", compiled.err());
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
