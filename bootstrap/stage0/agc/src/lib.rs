@@ -30,4 +30,5 @@ pub mod target;
 pub mod template_facts;
 pub mod traits;
 pub mod types;
+pub(crate) mod unit;
 pub mod vfs;

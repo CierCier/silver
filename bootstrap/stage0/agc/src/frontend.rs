@@ -369,7 +369,7 @@ impl Frontend {
         semantic::kernels::lower(&mut self.program, &self.sources)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
 
-        let layout = loader.target.layout;
+        let layout = loader.build.target.layout;
         let const_generics = semantic::const_generics::lower(
             &mut self.program,
             &self.imported_modules,
@@ -406,7 +406,7 @@ impl Frontend {
         checker.const_obligations = const_generics.obligations;
         checker.const_conditions = const_generics.conditions;
         checker.const_safe_type_args = const_generics.safe_type_args;
-        checker.target = loader.target.clone();
+        checker.target = loader.build.target.clone();
         let checked = self.check_types(&mut checker, options);
         if !name_errors.is_empty() {
             let overlaps = |error: &Diagnostic| {
@@ -539,8 +539,9 @@ impl Frontend {
     /// symbol registration or checking sees them.
     fn configure(&mut self, loader: &ModuleLoader) -> Phase<cfg::CfgSet> {
         profiler::begin_phase("cfg");
-        let mut cfg_set = cfg::CfgSet::parse(&loader.cfg_flags);
-        cfg::add_derived_cfgs(&mut cfg_set, loader.opt_level.as_deref(), &loader.target);
+        let build = &loader.build;
+        let mut cfg_set = cfg::CfgSet::parse(&build.cfg_flags);
+        cfg::add_derived_cfgs(&mut cfg_set, build.opt_level.as_deref(), &build.target);
         let mut errors = cfg::expand_cfg_blocks(&mut self.program, &cfg_set);
         errors.extend(cfg::gate_items(&mut self.program, &cfg_set));
         ensure_none(
@@ -798,7 +799,7 @@ pub(crate) fn artifact_compatibility_error(
     module: &ModuleArtifact,
     loader: &ModuleLoader,
 ) -> Option<String> {
-    let expected_target = loader.target.triple();
+    let expected_target = loader.build.target.triple();
 
     if module.target_triple != "unknown" && module.target_triple != expected_target {
         return Some(format!(

@@ -200,6 +200,52 @@ pub fn compiler_identity() -> Option<&'static str> {
         .as_deref()
 }
 
+/// The build settings that decide what a unit compiles to. The object key of
+/// every unit and the whole-build manifest key hash all of them through
+/// [`CacheFingerprint::add_to`], so no key can leave one out.
+#[derive(Debug, Clone, Default)]
+pub struct CacheFingerprint {
+    pub target: crate::target::TargetSpec,
+    pub opt_level: Option<String>,
+    pub debug_info: bool,
+    pub leak_check: bool,
+    pub sanitize: crate::codegen::llvm_ir::SanitizeConfig,
+    /// The `--cfg` flags, with the sanitizer keys.
+    pub cfg_flags: Vec<String>,
+    /// What the build emits, as `--emit` spells it.
+    pub emit: &'static str,
+    pub tree_shake: bool,
+    pub test_harness: bool,
+}
+
+impl CacheFingerprint {
+    pub fn add_to(&self, key: &mut CacheKeyBuilder) {
+        // Naming every field makes a new one fail to compile until it is
+        // hashed here.
+        let Self {
+            target,
+            opt_level,
+            debug_info,
+            leak_check,
+            sanitize,
+            cfg_flags,
+            emit,
+            tree_shake,
+            test_harness,
+        } = self;
+        key.add_field("target", target.triple());
+        key.add_field("opt_level", opt_level.as_deref().unwrap_or("0"));
+        key.add_flags(cfg_flags);
+        key.add_field("emit", emit);
+        key.add_bool("tree_shake", *tree_shake);
+        key.add_bool("test_harness", *test_harness);
+        key.add_bool("debug_info", *debug_info);
+        key.add_bool("leak_check", *leak_check);
+        key.add_bool("sanitize_address", sanitize.address);
+        key.add_bool("sanitize_leak", sanitize.leak);
+    }
+}
+
 impl CacheKeyBuilder {
     pub fn new(module_name: impl Into<String>) -> Self {
         let mut builder = Self { module_name: module_name.into(), hasher: Sha256::new() };

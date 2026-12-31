@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
-use crate::target::TargetSpec;
 use crate::vfs::{DiskFs, Vfs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +26,7 @@ struct PackageImport {
     owner_root: PathBuf,
 }
 
-use crate::cache_store::{CacheKey, CacheKeyBuilder, CacheStore, CachedModule};
+use crate::cache_store::{CacheFingerprint, CacheKey, CacheKeyBuilder, CacheStore, CachedModule};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
@@ -42,16 +41,8 @@ pub struct ModuleLoader {
     pub cache_store: Option<Arc<CacheStore>>,
     pub computed_keys: Mutex<HashMap<PathBuf, CacheKey>>,
     pub no_cache: bool,
-    pub target: TargetSpec,
-    pub opt_level: Option<String>,
-    pub debug_info: bool,
-    pub leak_check: bool,
-    pub sanitize_address: bool,
-    pub sanitize_leak: bool,
-    pub cfg_flags: Vec<String>,
-    pub emit_mode: String,
-    pub tree_shake: bool,
-    pub test_harness: bool,
+    /// The settings the units of the build compile with.
+    pub build: CacheFingerprint,
 }
 
 impl Default for ModuleLoader {
@@ -71,16 +62,7 @@ impl ModuleLoader {
             cache_store: None,
             computed_keys: Mutex::new(HashMap::default()),
             no_cache: false,
-            target: TargetSpec::host(),
-            opt_level: None,
-            debug_info: false,
-            leak_check: false,
-            sanitize_address: false,
-            sanitize_leak: false,
-            cfg_flags: Vec::new(),
-            emit_mode: "default".to_string(),
-            tree_shake: false,
-            test_harness: false,
+            build: CacheFingerprint { emit: "default", ..CacheFingerprint::default() },
         }
     }
 
@@ -106,22 +88,7 @@ impl ModuleLoader {
         // Without a binary identity, objects from another compiler build at the
         // same commit would look current, so such a compiler does not cache.
         builder.add_field("compiler_version", crate::cache_store::compiler_identity()?);
-        builder.add_field("target", self.target.triple());
-        builder.add_field("opt_level", self.opt_level.as_deref().unwrap_or("0"));
-        builder.add_flags(&self.cfg_flags);
-        builder.add_str("emit_mode");
-        builder.add_str(&self.emit_mode);
-        builder.add_bool("tree_shake", self.tree_shake);
-        builder.add_bool("test_harness", self.test_harness);
-        let modes = [
-            (self.debug_info, "debug_info"),
-            (self.leak_check, "leak_check"),
-            (self.sanitize_address, "sanitize_address"),
-            (self.sanitize_leak, "sanitize_leak"),
-        ];
-        for (_, mode) in modes.iter().filter(|(on, _)| *on) {
-            builder.add_str(mode);
-        }
+        self.build.add_to(&mut builder);
         if !deps.is_empty() {
             builder.add_dependencies(deps);
         }
@@ -431,6 +398,49 @@ fn resolve_source_in_root(
 
 pub fn import_path_to_string(path: &[ast::Identifier]) -> String {
     path.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>().join(".")
+}
+
+/// Where imports look after the importing file's directory and the working
+/// directory, in order. `agc` and the language server both build their
+/// loaders from one, so an editor resolves each import to the file the
+/// compiler reads.
+pub struct ImportRoots<'a> {
+    /// Searched as they are, first.
+    pub dirs: &'a [PathBuf],
+    /// Each package root, then its `src` and `lib/silver` when they exist.
+    pub package_roots: &'a [PathBuf],
+    /// The `-I` directories, or an editor's workspace folders.
+    pub include_dirs: &'a [PathBuf],
+    /// The names a package's dependencies are imported by.
+    pub package_imports: &'a [crate::package::DependencyImport],
+    /// `--sysroot`, before the rest of the sysroot cascade.
+    pub sysroot: Option<&'a Path>,
+}
+
+impl ModuleLoader {
+    /// Adds `roots` to the search path.
+    pub fn add_import_roots(&mut self, roots: &ImportRoots) {
+        for dir in roots.dirs {
+            self.add_search_dir(dir);
+        }
+        for root in roots.package_roots {
+            self.add_search_dir(root);
+            for dir in [root.join("src"), root.join("lib").join("silver")] {
+                if dir.is_dir() {
+                    self.add_search_dir(dir);
+                }
+            }
+        }
+        for dir in roots.include_dirs {
+            self.add_search_dir(dir);
+        }
+        for import in roots.package_imports {
+            self.add_package_import(&import.name, &import.source, &import.owner_root);
+        }
+        for dir in module_loader_default_dirs(roots.sysroot) {
+            self.add_search_dir(dir);
+        }
+    }
 }
 
 fn add_dir_unique(dirs: &mut Vec<PathBuf>, path: PathBuf) {

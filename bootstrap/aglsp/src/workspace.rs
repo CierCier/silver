@@ -6,7 +6,8 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use agc::frontend::Tooling;
-use agc::module_loader::{ModuleLoader, module_loader_default_dirs};
+use agc::module_loader::{ImportRoots, ModuleLoader, module_loader_default_dirs};
+use agc::package::DependencyImport;
 use agc::parser::ast::Identifier;
 use agc::vfs::{DiskFs, OverlayFs, Vfs};
 use lsp_types::Url;
@@ -298,21 +299,18 @@ impl Snapshot {
         let mut loader = ModuleLoader::new();
         loader.vfs = vfs;
         loader.no_cache = true;
-        for packages in self.packages_above(path) {
-            for root in &packages.roots {
-                loader.add_search_dir(root);
-                loader.add_search_dir(root.join("src"));
-            }
-            for import in &packages.imports {
-                loader.add_package_import(&import.name, &import.source, &import.owner_root);
-            }
-        }
-        for root in self.roots.iter() {
-            loader.add_search_dir(root);
-        }
-        for directory in module_loader_default_dirs(None) {
-            loader.add_search_dir(directory);
-        }
+        let packages = self.packages_above(path);
+        let package_roots: Vec<PathBuf> =
+            packages.iter().flat_map(|packages| packages.roots.iter().cloned()).collect();
+        let package_imports: Vec<DependencyImport> =
+            packages.iter().flat_map(|packages| packages.imports.iter().cloned()).collect();
+        loader.add_import_roots(&ImportRoots {
+            dirs: &[],
+            package_roots: &package_roots,
+            include_dirs: &self.roots,
+            package_imports: &package_imports,
+            sysroot: None,
+        });
         loader
     }
 

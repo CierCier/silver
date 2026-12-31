@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use super::cli::{Cli, EmitKind};
-use crate::cache_store::{CacheKey, CacheKeyBuilder, compiler_identity};
+use crate::cache_store::{CacheFingerprint, CacheKey, CacheKeyBuilder, compiler_identity};
 use crate::codegen::llvm_ir::SanitizeConfig;
 use crate::module_loader::ModuleLoader;
 use crate::package::{self, MANIFEST_FILE, PackageGraph, TargetKind, TargetSelection};
@@ -190,28 +190,170 @@ impl CompilePlan {
         line
     }
 
+    /// The settings every unit of the build compiles with.
+    pub(crate) fn fingerprint(&self) -> CacheFingerprint {
+        CacheFingerprint {
+            target: self.target.clone(),
+            opt_level: self.cli.opt_level.clone(),
+            debug_info: self.debug_info,
+            leak_check: self.cli.leak_check,
+            sanitize: self.sanitize,
+            cfg_flags: self.cfg_flags.clone(),
+            emit: self.emit.name(),
+            tree_shake: self.tree_shake,
+            test_harness: self.cli.test_harness,
+        }
+    }
+
     /// Key of the whole-build manifest: everything outside the recorded input
-    /// facts that changes what the frontend and codegen produce. `None` when
-    /// the build has no cache or the compiler binary has no identity.
+    /// facts that changes what the frontend, codegen and linker produce.
+    /// `None` when the build has no cache or the compiler binary has no
+    /// identity.
     pub(super) fn manifest_key(&self, loader: &ModuleLoader) -> Option<CacheKey> {
         loader.cache_store.as_ref()?;
-        // Output paths, UI and cache options do not change the objects. A new
-        // option counts until it is cleared here.
-        let mut plan = self.clone();
-        plan.output = PathBuf::new();
-        plan.progress = false;
-        let cli = &mut plan.cli;
-        (cli.output, cli.cache_dir, cli.cache_prune) = (None, None, None);
-        (cli.jobs, cli.run_args, cli.run_mode) = (0, Vec::new(), false);
-        (cli.progress, cli.no_progress, cli.verbose, cli.dry_run, cli.profile) =
-            (false, false, false, false, false);
-        (cli.show_graph, cli.no_cache, cli.clean, cli.cache_info) = (false, false, false, false);
         let mut key = CacheKeyBuilder::new("build-manifest");
         key.add_field("compiler_version", compiler_identity()?);
+        loader.build.add_to(&mut key);
+        self.add_root_fields(&mut key);
         // Import resolution searches the working directory and the search
         // dirs, which also reflect SILVER_SYSROOT, XDG_DATA_HOME and HOME.
-        key.add_str(&format!("{plan:?} {:?} {:?}", loader.cwd, loader.search_dirs));
+        add_paths(&mut key, "cwd", loader.cwd.as_slice());
+        add_paths(&mut key, "search_dirs", &loader.search_dirs);
         Some(key.finish())
+    }
+
+    /// Hashes what the plan adds to its [`CacheFingerprint`]: the inputs, the
+    /// package and the link. Each field is named, so a new option fails to
+    /// compile until it is hashed here or said not to change the output.
+    fn add_root_fields(&self, key: &mut CacheKeyBuilder) {
+        let Self {
+            cli,
+            emit: _,
+            inputs,
+            output: _,
+            package_root,
+            package_roots,
+            package_imports,
+            package_target,
+            target: _,
+            debug_info: _,
+            sanitize: _,
+            cfg_flags: _,
+            progress: _,
+            warning_config,
+            tree_shake: _,
+        } = self;
+        add_paths(key, "inputs", inputs);
+        add_paths(key, "package_root", std::slice::from_ref(package_root));
+        add_paths(key, "package_roots", package_roots);
+        for import in package_imports {
+            let package::DependencyImport { name, owner_root, source } = import;
+            key.add_field("package_import", name);
+            add_paths(key, "package_import_paths", &[owner_root.clone(), source.clone()]);
+        }
+        if let Some((kind, name)) = package_target {
+            key.add_field("package_target", &format!("{kind:?}:{name}"));
+        }
+        let WarningConfig {
+            unused_variables,
+            unused_parameters,
+            unreachable_code,
+            unsafe_operations,
+            warnings_as_errors,
+        } = *warning_config;
+        for (name, value) in [
+            ("unused_variables", unused_variables),
+            ("unused_parameters", unused_parameters),
+            ("unreachable_code", unreachable_code),
+            ("unsafe_operations", unsafe_operations),
+            ("warnings_as_errors", warnings_as_errors),
+        ] {
+            key.add_bool(name, value);
+        }
+        let Cli {
+            // Taken into the plan, or the fingerprint.
+            inputs: _,
+            manifest: _,
+            compile_only: _,
+            emit_asm: _,
+            emit_llvm: _,
+            emit: _,
+            check_only: _,
+            opt_level: _,
+            debug_info: _,
+            no_debug_info: _,
+            target: _,
+            leak_check: _,
+            sanitize_flags: _,
+            no_sanitize_flags: _,
+            sanitize_ops: _,
+            cfg_flags: _,
+            tree_shake: _,
+            no_tree_shake: _,
+            test_harness: _,
+            warnings: _,
+            // What decides where imports and libraries are found.
+            include_dirs,
+            root,
+            bin,
+            lib,
+            sysroot,
+            lib_dirs,
+            libs,
+            defines,
+            no_std,
+            static_runtime,
+            static_link,
+            shared,
+            // Output paths, the UI and the cache do not change the objects.
+            output: _,
+            init: _,
+            init_name: _,
+            verbose: _,
+            dry_run: _,
+            profile: _,
+            cache_dir: _,
+            no_cache: _,
+            clean: _,
+            cache_info: _,
+            cache_prune: _,
+            jobs: _,
+            run_mode: _,
+            run_args: _,
+            show_graph: _,
+            progress: _,
+            no_progress: _,
+            test_mode: _,
+            nocapture: _,
+        } = cli;
+        add_paths(key, "include_dirs", include_dirs);
+        add_paths(key, "root", root.as_slice());
+        add_paths(key, "sysroot", sysroot.as_slice());
+        add_paths(key, "lib_dirs", lib_dirs);
+        for (name, values) in [("bin", bin.as_slice()), ("lib", lib.as_slice())] {
+            for value in values {
+                key.add_field(name, value);
+            }
+        }
+        key.add_flags(libs);
+        key.add_flags(defines);
+        for (name, value) in [
+            ("no_std", *no_std),
+            ("static_runtime", *static_runtime),
+            ("static_link", *static_link),
+            ("shared", *shared),
+        ] {
+            key.add_bool(name, value);
+        }
+    }
+}
+
+/// Hashes `paths` under `name`, with their count so that adjacent lists
+/// cannot trade entries.
+fn add_paths(key: &mut CacheKeyBuilder, name: &str, paths: &[PathBuf]) {
+    key.add_field(name, &paths.len().to_string());
+    for path in paths {
+        key.add_str(&path.to_string_lossy());
     }
 }
 
@@ -404,6 +546,30 @@ mod tests {
         resolve_sanitizers(manifest, &cli, &target, builds)
             .ok()
             .map(|config| (config.address, config.leak))
+    }
+
+    #[test]
+    fn the_manifest_key_follows_what_changes_the_build() {
+        let dir = std::env::temp_dir().join(format!("agc-manifest-key-{}", std::process::id()));
+        let store =
+            std::sync::Arc::new(crate::cache_store::CacheStore::with_dir(dir.clone()).unwrap());
+        let key = |args: &str| {
+            let argv = format!("agc {args} main.ag");
+            let plan = CompilePlan::new(Cli::parse_args(argv.split_whitespace().map(Into::into)))
+                .expect("the plan resolves");
+            let mut loader = ModuleLoader::new();
+            loader.cache_store = Some(store.clone());
+            loader.build = plan.fingerprint();
+            plan.manifest_key(&loader).expect("the build has a cache").hash_hex
+        };
+        let base = key("");
+        for same in ["-o other", "--no-progress", "--jobs 3"] {
+            assert_eq!(key(same), base, "{same}");
+        }
+        for changed in ["-O2", "-l m", "-L /opt", "--cfg feature", "--static", "-c", "--shared"] {
+            assert_ne!(key(changed), base, "{changed}");
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

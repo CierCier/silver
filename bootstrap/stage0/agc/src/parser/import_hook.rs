@@ -374,12 +374,9 @@ impl<'a> FileImportResolverHook<'a> {
 
     /// The loader's cfg flags and those derived from its build settings.
     fn cfg_set(&self) -> crate::cfg::CfgSet {
-        let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
-        crate::cfg::add_derived_cfgs(
-            &mut cfg_set,
-            self.loader.opt_level.as_deref(),
-            &self.loader.target,
-        );
+        let build = &self.loader.build;
+        let mut cfg_set = crate::cfg::CfgSet::parse(&build.cfg_flags);
+        crate::cfg::add_derived_cfgs(&mut cfg_set, build.opt_level.as_deref(), &build.target);
         cfg_set
     }
 

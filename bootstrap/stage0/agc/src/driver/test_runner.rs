@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
 use super::cli::Cli;
-use super::{TempDir, canonical, target};
+use super::{DriverError, TempDir, canonical, target};
 use crate::package::{MANIFEST_FILE, PackageGraph};
 use crate::target::TargetSpec;
 
@@ -21,15 +21,16 @@ struct TestTarget {
     sanitize: Option<String>,
 }
 
-/// Runs the tests `cli` selects and exits with their status.
-pub(super) fn run(cli: &Cli) -> ! {
+/// Runs the tests `cli` selects. Returns the exit status: 0 when every test
+/// passed, 1 when one failed or there were none.
+pub(super) fn run(cli: &Cli) -> Result<i32, DriverError> {
     let targets = discover(cli);
     if targets.is_empty() {
         eprintln!("agc: {}: no tests found", "error".red().bold());
-        std::process::exit(1);
+        return Ok(1);
     }
     let compiler = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agc"));
-    let temp_dir = TempDir::new("agc-tests");
+    let temp_dir = TempDir::new("agc-tests")?;
     let count = targets.len();
     println!("\nrunning {count} test{}", if count == 1 { "" } else { "s" });
 
@@ -75,7 +76,7 @@ pub(super) fn run(cli: &Cli) -> ! {
             "\ntest result: {}. {passed} passed; 0 failed; finished in {seconds:.2}s\n",
             "ok".green()
         );
-        std::process::exit(0);
+        return Ok(0);
     }
     println!("\nfailures:\n");
     for (name, output) in &failures {
@@ -91,7 +92,7 @@ pub(super) fn run(cli: &Cli) -> ! {
         "FAILED".red().bold(),
         failures.len()
     );
-    std::process::exit(1)
+    Ok(1)
 }
 
 fn is_source(path: &Path) -> bool {
