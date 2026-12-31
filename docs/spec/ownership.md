@@ -313,6 +313,35 @@ i32 main() {
 }
 ```
 
+**`borrow.reborrow`** Using a `&mut` is a use of what it refers to. Storing or passing
+one, as in `y = x` or `f(x)`, borrows `*x` again. While the new borrow is in use, `x` cannot
+be used, and afterwards it can. Pointing `x` at something else does not affect the views
+that were taken through it before.
+
+```silver error="cannot borrow 'x' as mutable because it is already borrowed as shared"
+import std.mem.vec;
+Vec<i64> v;
+v.push(1);
+&mut Vec<i64> x = &mut v;
+&i64 first = x.get_ref(0);
+x.push(2);
+@println("{}", *first);
+```
+
+```silver prints="3"
+void bump(&mut i64 n) { *n += 1; }
+i32 main() {
+    i64 n = 1;
+    &mut i64 x = &mut n;
+    bump(x);
+    bump(x);
+    @println("{}", *x);
+    return 0;
+}
+```
+
+Tests: `borrow_local_reference*`
+
 **`borrow.place`** Borrows of different fields of one variable do not conflict.
 
 **`borrow.shared-read`** Nothing can be written through a `&T`, or through a view made

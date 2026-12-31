@@ -5,6 +5,11 @@ use std::collections::BTreeSet;
 /// Names the storage a view points into, or one of the markers below.
 pub(super) type SlotId = u32;
 
+/// Set in the slot that stands for what a local `&mut` refers to, and in those
+/// of its fields. A view taken through the reference also views that slot, so
+/// that a use of the reference finds it. It is no storage: the reference's own
+/// roots say where the value lives.
+pub(super) const REFERENT: SlotId = 0x8000_0000;
 /// The first `const` global; the i-th is `CONST_GLOBAL + i`. Every id from
 /// here on is a marker that stands for no local.
 pub(super) const CONST_GLOBAL: SlotId = 0xF000_0000;
@@ -20,11 +25,16 @@ pub(super) const READONLY: SlotId = 0xFFFF_FFFE;
 /// A write to a slot, in the order the walker met them.
 pub(super) type ConflictId = usize;
 
+/// Whether `slot` is not storage of the body.
 pub(super) fn is_marker(slot: SlotId) -> bool {
-    slot >= CONST_GLOBAL
+    slot >= REFERENT
 }
 
-/// Indexes the walker's loans. A marker has none.
+pub(super) fn is_referent(slot: SlotId) -> bool {
+    (REFERENT..CONST_GLOBAL).contains(&slot)
+}
+
+/// Indexes the walker's loans. Of the markers, only a referent has one.
 pub(super) type LoanId = u32;
 
 /// Storage a value may view, and the borrow that gave it.
@@ -41,6 +51,10 @@ impl Root {
 
     pub(super) fn is_marker(self) -> bool {
         is_marker(self.slot)
+    }
+
+    pub(super) fn is_borrow(self) -> bool {
+        self.slot < CONST_GLOBAL
     }
 }
 

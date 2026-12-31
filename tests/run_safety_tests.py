@@ -37,6 +37,10 @@ The program must compile, then exit 0 when run. Use it when a check's
 borderline is a value the program computes, such as the overload a literal
 picks and the value it receives.
 
+    // stdout: 1 2
+
+On a run-pass case, the `stdout:` lines are all that the program prints, in order.
+
 Optional on any kind:
 
     // flags: -O2
@@ -72,6 +76,7 @@ class Case:
     flags: List[str]
     warnings: List[str] = dataclasses.field(default_factory=list)
     no_warnings: List[str] = dataclasses.field(default_factory=list)
+    stdout: List[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -90,6 +95,7 @@ def parse_case(path: Path) -> Case:
     flags: List[str] = []
     warnings: List[str] = []
     no_warnings: List[str] = []
+    stdout: List[str] = []
     for raw in path.read_text(errors="replace").splitlines():
         line = raw.strip()
         if not line:
@@ -106,6 +112,8 @@ def parse_case(path: Path) -> Case:
             errors.append(value)
         elif key == "stderr":
             stderr.append(value)
+        elif key == "stdout":
+            stdout.append(value)
         elif key == "exit":
             exit_code = int(value)
         elif key == "flags":
@@ -120,7 +128,9 @@ def parse_case(path: Path) -> Case:
         raise ValueError(f"{path.name}: compile-fail case needs at least one '// error:' line")
     if (warnings or no_warnings) and kind != "compile-pass":
         raise ValueError(f"{path.name}: 'warning:' and 'no-warning:' lines need '// safety: compile-pass'")
-    return Case(path, kind, errors, stderr, exit_code, flags, warnings, no_warnings)
+    if stdout and kind != "run-pass":
+        raise ValueError(f"{path.name}: 'stdout:' lines need '// safety: run-pass'")
+    return Case(path, kind, errors, stderr, exit_code, flags, warnings, no_warnings, stdout)
 
 
 def decode(value) -> str:
@@ -174,6 +184,8 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
     if case.kind == "run-pass":
         if code != 0:
             return Result(name, "FAIL", f"exit {code}, expected 0", run_out)
+        if case.stdout and decode(rp.stdout).splitlines() != case.stdout:
+            return Result(name, "FAIL", f"stdout is not {case.stdout}", run_out)
         return Result(name, "PASS")
     if code == 0:
         return Result(name, "FAIL", "exited 0, expected a trap", run_out)
