@@ -179,6 +179,69 @@ impl<'a> FileImportResolverHook<'a> {
 
         self.lower_program_recursive(program, base_dir)?;
 
+        // What an automatic import brings in can need others: `std.result` casts.
+        loop {
+            let seen = self.seen_modules.len();
+            self.import_used_modules(program, base_dir, used_types)?;
+            if self.seen_modules.len() == seen {
+                break;
+            }
+        }
+        self.close_transitive_deps(program, base_dir)?;
+        // Record the importer's active cfg flags on each artifact so imported
+        // generic templates are configured as they are parsed, and bring the
+        // module's macros into the importing program before expansion.
+        let mut imported_macros = Vec::new();
+        for (module_path, artifact) in &mut self.module_imports {
+            artifact.set_active_cfg(self.cfg.clone(), self.sources).map_err(|errors| {
+                let import = self.import_spans.get(module_path).copied();
+                errors
+                    .into_iter()
+                    .map(|error| in_module(error, module_path, import))
+                    .collect::<Vec<_>>()
+            })?;
+            imported_macros.extend_from_slice(artifact.macro_items());
+        }
+        program.items.splice(0..0, imported_macros);
+        apply_all_pending_selections(
+            std::mem::take(&mut self.pending_selections),
+            self.module_imports.as_mut_slice(),
+            program,
+            &mut self.diagnostics,
+        );
+        validate_import_conflicts(
+            self.module_imports.iter().map(|(module_path, module)| (module_path.as_str(), module)),
+        )
+        .map_err(|error| vec![Diagnostic::unlocated(error)])?;
+        let direct_deps: HashSet<String> =
+            self.module_imports.iter().map(|(module_path, _)| module_path.clone()).collect();
+        let transitive: Vec<String> = self
+            .seen_modules
+            .iter()
+            .filter(|p| !direct_deps.contains(p.as_str()))
+            .cloned()
+            .collect();
+
+        let mut source_files: Vec<PathBuf> = self.seen_files.into_iter().collect();
+        source_files.sort();
+        Ok(ImportLoweringResult {
+            module_dependencies: direct_deps.into_iter().collect(),
+            transitive_module_deps: transitive,
+            module_artifacts: self.module_imports.into_iter().map(|(_, m)| m).collect(),
+            source_files,
+            diagnostics: self.diagnostics,
+        })
+    }
+
+    /// Imports the std modules that the ranges, casts and constructors in `program`
+    /// need. `used_types` has the entries of `CONSTRUCTOR_MODULES` that the source
+    /// itself uses.
+    fn import_used_modules(
+        &mut self,
+        program: &mut ast::Program,
+        base_dir: Option<&Path>,
+        used_types: [bool; CONSTRUCTOR_MODULES.len()],
+    ) -> Result<(), Vec<Diagnostic>> {
         // Before the casts below, so that they see what `std.range` uses.
         let defines_range = RANGE_TYPES
             .iter()
@@ -255,50 +318,7 @@ impl<'a> FileImportResolverHook<'a> {
                 program.items.splice(0..0, lowered.items);
             }
         }
-        self.close_transitive_deps(program, base_dir)?;
-        // Record the importer's active cfg flags on each artifact so imported
-        // generic templates are configured as they are parsed, and bring the
-        // module's macros into the importing program before expansion.
-        let mut imported_macros = Vec::new();
-        for (module_path, artifact) in &mut self.module_imports {
-            artifact.set_active_cfg(self.cfg.clone(), self.sources).map_err(|errors| {
-                let import = self.import_spans.get(module_path).copied();
-                errors
-                    .into_iter()
-                    .map(|error| in_module(error, module_path, import))
-                    .collect::<Vec<_>>()
-            })?;
-            imported_macros.extend_from_slice(artifact.macro_items());
-        }
-        program.items.splice(0..0, imported_macros);
-        apply_all_pending_selections(
-            std::mem::take(&mut self.pending_selections),
-            self.module_imports.as_mut_slice(),
-            program,
-            &mut self.diagnostics,
-        );
-        validate_import_conflicts(
-            self.module_imports.iter().map(|(module_path, module)| (module_path.as_str(), module)),
-        )
-        .map_err(|error| vec![Diagnostic::unlocated(error)])?;
-        let direct_deps: HashSet<String> =
-            self.module_imports.iter().map(|(module_path, _)| module_path.clone()).collect();
-        let transitive: Vec<String> = self
-            .seen_modules
-            .iter()
-            .filter(|p| !direct_deps.contains(p.as_str()))
-            .cloned()
-            .collect();
-
-        let mut source_files: Vec<PathBuf> = self.seen_files.into_iter().collect();
-        source_files.sort();
-        Ok(ImportLoweringResult {
-            module_dependencies: direct_deps.into_iter().collect(),
-            transitive_module_deps: transitive,
-            module_artifacts: self.module_imports.into_iter().map(|(_, m)| m).collect(),
-            source_files,
-            diagnostics: self.diagnostics,
-        })
+        Ok(())
     }
 
     /// Whether a precompiled module that was imported exports a type `name`.

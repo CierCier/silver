@@ -677,6 +677,26 @@ fn a_dependency_module_can_assert_in_debug_and_release() {
 }
 
 #[test]
+fn a_dependency_module_can_use_a_result_without_importing_it() {
+    // `std.result`, which the use imports, needs modules of its own.
+    let project = Project::new("result-module");
+    project.write(
+        "helper.ag",
+        "enum Fault { Odd; }\n\
+         Result<i64, Fault> half(i64 n) { if (n % 2 == 1) { return Err(Fault.Odd); } return Ok(n / 2); }\n",
+    );
+    project.write(
+        "main.ag",
+        "import helper;\ni32 main() { return half(8).unwrap() == 4 && half(3).is_err() ? 0 : 1; }\n",
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"][..]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
 fn a_module_publishes_the_gated_impls_its_own_build_kept() {
     // The flags of the module's build decide, not those of its importer.
     let p = Project::new("cfg-copied-default");
