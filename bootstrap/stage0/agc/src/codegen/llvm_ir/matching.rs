@@ -7,6 +7,7 @@ use inkwell::types::{BasicType, StructType};
 use inkwell::values::{BasicValue, BasicValueEnum, IntValue, PointerValue};
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate};
 
+use crate::codegen::llvm_ir::expr::ScrutineePlace;
 use crate::codegen::llvm_ir::{LlvmIrGenerator, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::parser::ast;
@@ -18,7 +19,7 @@ struct Scrutinee<'a, 'ctx> {
     comparison: &'a ast::MethodSlot,
     value: BasicValueEnum<'ctx>,
     /// Its own storage, when it is a place.
-    address: Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+    address: Option<ScrutineePlace<'ctx>>,
     temporary: Option<PointerValue<'ctx>>,
     /// Enum arms read one scratch copy, spilled in the first enum arm's test
     /// block, which dominates every later test.
@@ -40,9 +41,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         label: &str,
         mut emit_body: impl FnMut(&mut Self, &ast::MatchArm, BasicBlock<'ctx>) -> CodegenResult<()>,
     ) -> CodegenResult<(BasicBlock<'ctx>, BasicBlock<'ctx>)> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for match expression"))?;
+        let function = self.active_function("match expression")?;
         let (value, address, temporary) = self.emit_match_scrutinee(expression, arms)?;
         let mut scrutinee = Scrutinee {
             expression,
@@ -300,7 +299,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .build_float_compare(FloatPredicate::OEQ, value, expected, &name)?
             }
             (BasicValueEnum::PointerValue(_), ast::Literal::String(literal)) => {
-                let expected = self.intern_string_literal(literal)?.as_basic_value_enum();
+                let expected = self.intern_const_string_global(literal).as_basic_value_enum();
                 let equal = &ast::BinaryOperator::Equal;
                 self.emit_strcmp_comparison(scrutinee.value, equal, expected, &span)?
                     .into_int_value()

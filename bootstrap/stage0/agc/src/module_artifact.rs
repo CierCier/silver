@@ -1160,12 +1160,13 @@ fn collect_implicit_type_params(ty: &ast::Type, params: &mut Vec<String>) {
         ast::TypeKind::Named(named) => {
             if let Some(generics) = &named.generics {
                 for g in generics {
-                    if let ast::TypeKind::Named(g_named) = g.kind.as_ref() {
-                        if g_named.generics.is_none() && g_named.path.len() == 1 {
-                            let name = g_named.path[0].name.clone();
-                            if !params.contains(&name) {
-                                params.push(name);
-                            }
+                    if let ast::TypeKind::Named(g_named) = g.kind.as_ref()
+                        && g_named.generics.is_none()
+                        && g_named.path.len() == 1
+                    {
+                        let name = g_named.path[0].name.clone();
+                        if !params.contains(&name) {
+                            params.push(name);
                         }
                     }
                 }

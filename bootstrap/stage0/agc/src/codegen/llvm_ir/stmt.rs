@@ -4,16 +4,23 @@ use inkwell::targets::TargetData;
 use inkwell::types::{AnyType, BasicTypeEnum};
 use inkwell::values::{BasicValueEnum, FunctionValue};
 
-use crate::codegen::llvm_ir::FnSourceInfo;
-use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::entry::synthetic;
 use crate::codegen::llvm_ir::function_abi::PassMode;
 use crate::codegen::llvm_ir::generate::passed_type;
 use crate::codegen::llvm_ir::operators::range_is_unsigned;
+use crate::codegen::llvm_ir::{FnSourceInfo, FunctionBody, LlvmIrGenerator};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::types::Type;
+
+/// How a `let` binds its locals.
+#[derive(Clone, Copy)]
+struct LetQualifiers {
+    is_mutable: bool,
+    is_volatile: bool,
+    is_initialized: bool,
+}
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// How a backtrace reads an argument of type `ty`, as `BtArg::size` says. An
@@ -39,21 +46,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
     pub(crate) fn emit_function_body(
         &mut self,
         function: FunctionValue<'ctx>,
-        parameters: &[ast::Parameter],
-        return_type: Option<&ast::Type>,
-        body: &ast::Block,
-        fn_name: &str,
-        fn_span: &Span,
+        source: FunctionBody,
         skip_first_param_drop: bool,
         is_drop_method: bool,
     ) -> CodegenResult<()> {
+        let FunctionBody { symbol: fn_name, parameters, return_type, block: body, span: fn_span } =
+            source;
         if function.count_basic_blocks() > 0 {
             return Ok(());
         }
@@ -293,9 +294,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         else_branch: Option<&ast::Block>,
         _span: &Span,
     ) -> CodegenResult<()> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for if statement"))?;
+        let function = self.active_function("if statement")?;
 
         let then_bb = self.context.append_basic_block(function, "if.then");
         let else_bb = self.context.append_basic_block(function, "if.else");
@@ -356,9 +355,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         condition: &ast::Expression,
         body: &ast::Block,
     ) -> CodegenResult<()> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for while statement"))?;
+        let function = self.active_function("while statement")?;
 
         let cond_bb = self.context.append_basic_block(function, "while.cond");
         let body_bb = self.context.append_basic_block(function, "while.body");
@@ -391,9 +388,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         body: &ast::Block,
         span: &Span,
     ) -> CodegenResult<()> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for for statement"))?;
+        let function = self.active_function("for statement")?;
 
         self.push_scope();
 
@@ -450,9 +445,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         methods: &ast::MethodSlot,
         span: &Span,
     ) -> CodegenResult<()> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for for-in statement"))?;
+        let function = self.active_function("for-in statement")?;
 
         match iterable.kind.as_ref() {
             ast::ExpressionKind::Binary { left, operator, right } if operator.is_range() => {
@@ -565,7 +558,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.emit_recorded_method_call(methods, iterable, &into_iter_ident, &[], false, span)?
                 } else {
                     self.emit_consuming_into_iter(
-                        function,
                         iterable,
                         iterable_ast_ty,
                         mode,
@@ -698,7 +690,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// zeroed, since the iterator now owns the container's buffers.
     fn emit_consuming_into_iter(
         &mut self,
-        function: FunctionValue<'ctx>,
         iterable: &ast::Expression,
         iterable_ast_ty: ast::Type,
         mode: ast::IterAccessMode,
@@ -706,13 +697,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         methods: &ast::MethodSlot,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        let function = self.active_function("for-in statement")?;
         let iterable_name = "__forin_iterable";
         let by_value = matches!(mode, ast::IterAccessMode::ByValue);
         let iterable_val = self.emit_expression_value(iterable)?;
-        if by_value {
-            if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
-                self.clear_binding_flags(&ident.name)?;
-            }
+        if by_value && let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
+            self.clear_binding_flags(&ident.name)?;
         }
         let iterable_llvm_ty = iterable_val.get_type();
         let iterable_is_indirect = matches!(
@@ -738,13 +728,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Consuming containers become empty after transferring their
         // storage. A pointer receiver copies a borrow, and a value that owns
         // nothing, such as a `Range`, is itself copied: both remain usable.
-        if by_value && !iterable_is_indirect && owns {
-            if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
-                if let Some(orig_ptr) = self.lookup_variable(&ident.name).map(|v| v.ptr) {
-                    let zero = iterable_llvm_ty.const_zero();
-                    self.store_value(orig_ptr, zero)?;
-                }
-            }
+        if by_value
+            && !iterable_is_indirect
+            && owns
+            && let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref()
+            && let Some(orig_ptr) = self.lookup_variable(&ident.name).map(|v| v.ptr)
+        {
+            let zero = iterable_llvm_ty.const_zero();
+            self.store_value(orig_ptr, zero)?;
         }
         Ok(iterator_val)
     }
@@ -802,9 +793,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let storage_ty = self.lower_basic_type(annotation)?;
                     (storage_ty, storage_ty.const_zero(), annotation.clone())
                 };
-                let function = self
-                    .current_fn
-                    .ok_or_else(|| CodegenError::new("no active function for let statement"))?;
+                let function = self.active_function("let statement")?;
 
                 if let_stmt.is_static {
                     let fn_name = function.get_name().to_string_lossy().into_owned();
@@ -854,9 +843,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     inferred_ty,
                     storage_ty,
                     init_value,
-                    let_stmt.is_mutable,
-                    let_stmt.is_volatile,
-                    let_stmt.initializer.is_some(),
+                    LetQualifiers {
+                        is_mutable: let_stmt.is_mutable,
+                        is_volatile: let_stmt.is_volatile,
+                        is_initialized: let_stmt.initializer.is_some(),
+                    },
                 )?;
                 Ok(())
             }
@@ -867,9 +858,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         *span,
                     ));
                 };
-                let function = self
-                    .current_fn
-                    .ok_or_else(|| CodegenError::new("no active function for let statement"))?;
+                let function = self.active_function("let statement")?;
 
                 let tuple_val = self.emit_expression_value(init_expr)?;
                 self.transfer_owner_value(init_expr)?;
@@ -882,8 +871,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .type_annotation
                         .as_ref()
                         .or(recorded_tuple.as_ref()),
-                    let_stmt.is_mutable,
-                    let_stmt.is_volatile,
+                    LetQualifiers {
+                        is_mutable: let_stmt.is_mutable,
+                        is_volatile: let_stmt.is_volatile,
+                        is_initialized: true,
+                    },
                     span,
                 )?;
                 Ok(())
@@ -895,7 +887,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn bind_local_variable(
         &mut self,
         function: inkwell::values::FunctionValue<'ctx>,
@@ -903,20 +894,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         inferred_ty: ast::Type,
         storage_ty: inkwell::types::BasicTypeEnum<'ctx>,
         init_value: BasicValueEnum<'ctx>,
-        is_mutable: bool,
-        is_volatile: bool,
-        has_initializer: bool,
+        qualifiers: LetQualifiers,
     ) -> CodegenResult<()> {
+        let LetQualifiers { is_mutable, is_volatile, is_initialized } = qualifiers;
         let alloca = self.create_entry_alloca(function, &identifier.name, storage_ty)?;
         let zero_fill_bytes =
-            if !has_initializer && matches!(inferred_ty.kind.as_ref(), ast::TypeKind::Array(_)) {
+            if !is_initialized && matches!(inferred_ty.kind.as_ref(), ast::TypeKind::Array(_)) {
                 let target_data =
                     TargetData::create(self.module.get_data_layout().as_str().to_str().unwrap());
                 Some(target_data.get_store_size(&storage_ty.as_any_type_enum()))
             } else {
                 None
             };
-        let (init_value, promoted_slot) = if has_initializer {
+        let (init_value, promoted_slot) = if is_initialized {
             let clean = self.sanitize_escaping_value(init_value, &inferred_ty, identifier.span)?;
             if let ast::TypeKind::Reference(reference) = inferred_ty.kind.as_ref()
                 && reference.is_mutable
@@ -965,12 +955,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
 
-        if self.register_owner_state(identifier, &ty_for_drop, alloca, has_initializer)? {
+        if self.register_owner_state(identifier, &ty_for_drop, alloca, is_initialized)? {
             return Ok(());
         }
         self.register_drop_flag(&identifier.name, &ty_for_drop, alloca)?;
         if let Some(var) = self.lookup_variable(name) {
-            if has_initializer {
+            if is_initialized {
                 for (_, flag) in var.field_flags {
                     self.builder
                         .build_store(flag, self.context.bool_type().const_int(1, false))?;
@@ -989,8 +979,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         sub_patterns: &[ast::Pattern],
         tuple_val: BasicValueEnum<'ctx>,
         annotation: Option<&ast::Type>,
-        is_mutable: bool,
-        is_volatile: bool,
+        qualifiers: LetQualifiers,
         span: &Span,
     ) -> CodegenResult<()> {
         let elem_annotations = match annotation.and_then(|a| match a.kind.as_ref() {
@@ -1048,9 +1037,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         elem_ast_type,
                         elem_val.get_type(),
                         elem_val,
-                        is_mutable,
-                        is_volatile,
-                        true,
+                        qualifiers,
                     )?;
                 }
                 ast::PatternKind::Wildcard => {
@@ -1069,9 +1056,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             elem_ast_type,
                             elem_val.get_type(),
                             elem_val,
-                            is_mutable,
-                            is_volatile,
-                            true,
+                            qualifiers,
                         )?;
                     }
                 }
@@ -1081,8 +1066,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         nested,
                         elem_val,
                         elem_annotation,
-                        is_mutable,
-                        is_volatile,
+                        qualifiers,
                         &sub_pat.span,
                     )?;
                 }

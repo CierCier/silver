@@ -636,10 +636,10 @@ fn expand_macro_invocation(
 
         // 3. Infer from call arguments for any remaining unmapped parameters:
         for name in &generic_names {
-            if !type_subst.contains_key(name) {
-                if let Some(inferred) = infer_generic_param_type(name, def, args) {
-                    type_subst.insert(name.clone(), inferred);
-                }
+            if !type_subst.contains_key(name)
+                && let Some(inferred) = infer_generic_param_type(name, def, args)
+            {
+                type_subst.insert(name.clone(), inferred);
             }
         }
     }

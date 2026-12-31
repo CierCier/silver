@@ -9,12 +9,12 @@ use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, IntValue, PointerValue};
 
 use crate::codegen::llvm_ir::call::is_address_type;
-use crate::codegen::llvm_ir::{CalledMethod, FunctionSig, LlvmIrGenerator, VarInfo};
+use crate::codegen::llvm_ir::{CalledMethod, FunctionSig, LlvmIrGenerator, Receiver, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::const_fold::is_comparison;
 use crate::lexer::Span;
-use crate::semantic::typeck::TypeChecker;
 use crate::parser::ast;
+use crate::semantic::typeck::TypeChecker;
 use crate::semantic::typeck::{operator_method_name, unary_operator_method_name};
 
 /// Unwraps a builder call, naming the operation that failed.
@@ -47,6 +47,15 @@ fn unsupported_cast<'ctx>(
 pub(super) const DIVISION_FAILED: &str = "__silver_division_failed";
 /// The std function that reports an out-of-range shift count and stops.
 pub(super) const SHIFT_FAILED: &str = "__silver_shift_failed";
+
+/// The `object[index]` that a compound assignment updates.
+struct IndexTarget<'a> {
+    object: &'a ast::Expression,
+    index: &'a ast::Expression,
+    object_ty: &'a ast::Type,
+    /// What type checking recorded for the index.
+    methods: &'a ast::MethodSlot,
+}
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// A two-field aggregate such as a slice's `{ data, len }`.
@@ -104,19 +113,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     fn emit_index_compound_assignment(
         &mut self,
-        object: &ast::Expression,
-        index: &ast::Expression,
-        object_ty: &ast::Type,
+        target: IndexTarget,
         operator: &ast::BinaryOperator,
         right: &ast::Expression,
         whole_expr: &ast::Expression,
-        methods: &ast::MethodSlot,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let IndexTarget { object, index, object_ty, methods } = target;
         self.push_scope();
         let result = (|| {
-            let function = self
-                .current_fn
-                .ok_or_else(|| CodegenError::new("no active function for compound assignment"))?;
+            let function = self.active_function("compound assignment")?;
             let (object_ptr, temporary) = if let Ok((ptr, _)) = self.resolve_lvalue_ptr(object) {
                 (ptr, false)
             } else {
@@ -646,7 +651,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 {
                     return self.emit_index_compound_assignment(
-                        object, index, &object_ty, &bin_op, right, whole_expr, &left.methods,
+                        IndexTarget { object, index, object_ty: &object_ty, methods: &left.methods },
+                        &bin_op,
+                        right,
+                        whole_expr,
                     );
                 }
                 let target_place = self.resolve_lvalue_place(left)?;
@@ -1002,12 +1010,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let result = self
             .emit_method_call_with_values(
                 CalledMethod::Checked(&whole_expr.methods),
-                left,
+                Receiver { expression: left, prepared: Some((place, current)) },
                 &method,
                 std::slice::from_ref(right),
                 false,
                 &whole_expr.span,
-                Some((place, current)),
             )?
             .ok_or_else(|| CodegenError::with_span("operator returned void", whole_expr.span))?;
         let updated = self.convert_operator_result(result, whole_expr, left, &method, right, &target_ty)?;
@@ -1141,9 +1148,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
         };
 
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for strcmp"))?;
+        let function = self.active_function("strcmp")?;
         let i1_ty = self.context.bool_type();
         let i32_ty = self.context.i32_type();
         let i64_ty = self.context.i64_type();
@@ -1235,9 +1240,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         is_and: bool,
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for logical expression"))?;
+        let function = self.active_function("logical expression")?;
 
         let lhs_value = self.emit_expression_value(left)?;
         let lhs_bool = self.emit_as_bool(&lhs_value, &left.span)?;
@@ -1786,10 +1789,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     };
                     return Ok(result.as_basic_value_enum());
                 }
-                return Err(CodegenError::with_span(
+                Err(CodegenError::with_span(
                     "comparison requires matching numeric types",
                     whole_expr.span,
-                ));
+                ))
             }
             _ => Err(CodegenError::with_span(
                 "comparison requires matching numeric types",
@@ -2179,9 +2182,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.coerce_to_aggregate(value, struct_ty, span)
             }
             (BasicValueEnum::ArrayValue(arr_val), BasicTypeEnum::ArrayType(target_arr_ty)) => {
-                let function = self
-                    .current_fn
-                    .ok_or_else(|| CodegenError::new("no active function for array cast"))?;
+                let function = self.active_function("array cast")?;
                 let target_alloca = self.create_entry_alloca(
                     function,
                     "cast.arr.dst",
@@ -2244,14 +2245,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         // 1. Check if source_expr is a string literal -> compile-time constant length!
         if let Some(expr) = source_expr {
-            if let ast::ExpressionKind::Literal(ast::Literal::String(s)) = expr.kind.as_ref() {
-                if let BasicValueEnum::PointerValue(ptr_val) = value {
-                    let const_len = i64_ty.const_int(s.len() as u64, false);
-                    let names = ["lit2slice.ptr", "lit2slice.len"];
-                    return self
-                        .build_pair(target_struct_ty, ptr_val, const_len, names)
-                        .map(Some);
-                }
+            if let ast::ExpressionKind::Literal(ast::Literal::String(s)) = expr.kind.as_ref()
+                && let BasicValueEnum::PointerValue(ptr_val) = value
+            {
+                let const_len = i64_ty.const_int(s.len() as u64, false);
+                let names = ["lit2slice.ptr", "lit2slice.len"];
+                return self
+                    .build_pair(target_struct_ty, ptr_val, const_len, names)
+                    .map(Some);
             }
 
             let src_ast_ty = self.resolve_argument_type(expr);
@@ -2698,9 +2699,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         drop_fn: &str,
         target_ptr: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for pre-drop"))?;
+        let function = self.active_function("pre-drop")?;
         let flag_val =
             self.builder
                 .build_load(self.context.bool_type(), flag_ptr, "predrop.flag")?;
@@ -2857,10 +2856,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Identifier(_) => {
                 // Wholesale variable overwrite: own drop plus the live
                 // field cascade, in scope-exit order.
-                if let Some(drop_fn) = self.get_drop_function_name(target_ty)? {
-                    if let Some(flag_ptr) = self.assignment_guard_flag(left) {
-                        self.emit_guarded_drop(flag_ptr, &drop_fn, target_ptr)?;
-                    }
+                if let Some(drop_fn) = self.get_drop_function_name(target_ty)?
+                    && let Some(flag_ptr) = self.assignment_guard_flag(left)
+                {
+                    self.emit_guarded_drop(flag_ptr, &drop_fn, target_ptr)?;
                 }
                 if let ast::ExpressionKind::Identifier(ident) = left.kind.as_ref()
                     && let Some(var) = self.lookup_variable(&ident.name)

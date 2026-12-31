@@ -19,7 +19,7 @@ use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, Point
 
 use crate::codegen::abi;
 use crate::codegen::llvm_ir::generate;
-use crate::codegen::llvm_ir::{CalledMethod, CodegenInput, FunctionSig, LlvmIrGenerator};
+use crate::codegen::llvm_ir::{CalledMethod, CodegenInput, FunctionSig, LlvmIrGenerator, Receiver};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::debug_info::DebugContext;
 use crate::lexer::Span;
@@ -487,13 +487,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .insert(export.name.clone(), export.type_params.clone());
                     }
                 } else if export.is_enum() {
-                    if let Some(backing) = &export.enum_backing_type {
-                        if let Ok(ty) = ast_type_from_canonical_key(backing) {
-                            if let ast::TypeKind::Primitive(primitive) = *ty.kind {
-                                self.enum_backing_types
-                                    .insert(export.name.clone(), primitive);
-                            }
-                        }
+                    if let Some(backing) = &export.enum_backing_type
+                        && let Ok(ty) = ast_type_from_canonical_key(backing)
+                        && let ast::TypeKind::Primitive(primitive) = *ty.kind
+                    {
+                        self.enum_backing_types
+                            .insert(export.name.clone(), primitive);
                     }
                     // Discriminants cross the boundary so imported enums
                     // match on the same values; payload layouts are set in
@@ -642,7 +641,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             return_type: return_ast.clone(),
                             is_variadic: export.is_variadic,
                             is_slice_variadic: false,
-                            linkage: export.abi.clone(),
+                            linkage: export.abi,
                         };
                         self.register_function_signature(&llvm_name, signature.clone());
                         // The pass-1 scan for `impl Drop` sees only the items of
@@ -666,7 +665,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 &signature.params,
                                 signature.return_type.as_ref(),
                                 signature.is_variadic,
-                                signature.linkage.clone(),
+                                signature.linkage,
                             )?;
                             let function = self.module.add_function(&llvm_name, fn_ty, None);
                             self.apply_abi_attributes(function, &signature)?;
@@ -722,10 +721,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     crate::module_artifact::ExportKind::Trait => {}
                     crate::module_artifact::ExportKind::Constant
                     | crate::module_artifact::ExportKind::Global => {
-                        if let Some(const_val_str) = &export.const_value {
-                            if let Ok(val) = const_val_str.parse::<i128>() {
-                                self.global_const_values.insert(export.name.clone(), val);
-                            }
+                        if let Some(const_val_str) = &export.const_value
+                            && let Ok(val) = const_val_str.parse::<i128>()
+                        {
+                            self.global_const_values.insert(export.name.clone(), val);
                         }
                         let link_name = export
                             .link_name
@@ -1302,9 +1301,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let target_data =
             TargetData::create(self.module.get_data_layout().as_str().to_str().unwrap());
         let size = target_data.get_abi_size(&llvm_ty);
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for hash alloca"))?;
+        let function = self.active_function("hash alloca")?;
         let alloca = self.create_entry_alloca(function, "hash_val", llvm_ty)?;
         self.builder.build_store(alloca, val)?;
         let ptr = self
@@ -1496,9 +1493,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let count_val = self.emit_expression_value(count_expr)?.into_int_value();
         let i64_type = self.context.i64_type();
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for @drop_in_place"))?;
+        let function = self.active_function("@drop_in_place")?;
 
         let entry_bb = self.builder.get_insert_block().unwrap();
         let loop_bb = self.context.append_basic_block(function, "dip.body");
@@ -1606,7 +1601,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )
         };
         let callee = CalledMethod::Named(Some("Display"));
-        self.emit_method_call_with_values(callee, val_expr, &fmt_method, &[writer_arg], true, span, None)?;
+        self.emit_method_call_with_values(
+            callee,
+            Receiver::unevaluated(val_expr),
+            &fmt_method,
+            &[writer_arg],
+            true,
+            span,
+        )?;
         Ok(())
     }
 

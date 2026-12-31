@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::rc::Rc;
 
 use rustc_hash::FxHashSet as HashSet;
 
@@ -9,10 +10,11 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::types::StructType;
-use inkwell::values::{FunctionValue, GlobalValue, PointerValue};
+use inkwell::values::{BasicValueEnum, FunctionValue, GlobalValue, PointerValue};
 
 use crate::codegen::abi::AbiHandler;
 use crate::debug_info::DebugContext;
+use crate::lexer::Span;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
 use crate::semantic::methods::{ImplTemplate, LateMethods};
@@ -77,6 +79,30 @@ pub(crate) enum CalledMethod<'a> {
     /// By name, in a call that code generation makes up or that is built in for
     /// type checking. It is a method of the trait, if one is given.
     Named(Option<&'a str>),
+}
+
+/// The receiver of a method call.
+pub(crate) struct Receiver<'a, 'ctx> {
+    pub(crate) expression: &'a ast::Expression,
+    /// Its place and value, when the caller has evaluated it already.
+    pub(crate) prepared: Option<(reference::ResolvedPlace<'ctx>, BasicValueEnum<'ctx>)>,
+}
+
+impl<'a> Receiver<'a, '_> {
+    /// A receiver that the call evaluates.
+    pub(crate) fn unevaluated(expression: &'a ast::Expression) -> Self {
+        Self { expression, prepared: None }
+    }
+}
+
+/// A function, method or cast whose body is emitted under a symbol.
+#[derive(Clone, Copy)]
+pub(crate) struct FunctionBody<'a> {
+    pub(crate) symbol: &'a str,
+    pub(crate) parameters: &'a [ast::Parameter],
+    pub(crate) return_type: Option<&'a ast::Type>,
+    pub(crate) block: &'a ast::Block,
+    pub(crate) span: &'a Span,
 }
 
 impl PartialEq for FunctionSig {
@@ -191,7 +217,7 @@ impl SanitizeConfig {
 /// A method with type parameters for one set of type arguments.
 #[derive(Clone)]
 pub(crate) struct GenericMethod {
-    template: std::sync::Arc<ImplTemplate>,
+    template: Rc<ImplTemplate>,
     /// The method among those of `template`.
     index: usize,
     base: String,
@@ -329,7 +355,7 @@ pub struct LlvmIrGenerator<'ctx> {
     /// Shared so per-call scans (every drop-glue lookup walks them) copy
     /// pointers, not impl bodies.
     /// By the name of the type.
-    pub(crate) generic_impl_templates: HashMap<String, Vec<std::sync::Arc<ImplTemplate>>>,
+    pub(crate) generic_impl_templates: HashMap<String, Vec<Rc<ImplTemplate>>>,
     pub(crate) methods: &'ctx LateMethods,
     pub(crate) imported_templates: &'ctx ImportedTemplates,
     /// Generic free-function templates (functions with `generics`), keyed by

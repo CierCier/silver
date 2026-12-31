@@ -133,9 +133,7 @@ pub fn handle_codegen<'ctx>(
         "file" => {
             let path = crate::lexer::source_file(expr.span.file)
                 .map_or_else(|| "<unknown>".to_string(), |file| file.path);
-            generator
-                .intern_string_literal(&path)
-                .map(|ptr| ptr.as_basic_value_enum())
+            Ok(generator.intern_const_string_global(&path).as_basic_value_enum())
         }
         "line" => u32_constant(generator, expr.span.start_line as usize),
         "column" => u32_constant(generator, expr.span.start_col as usize),
@@ -303,8 +301,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     elem_types,
                 });
         }
-        self.intern_string_literal(&symbol)
-            .map(|ptr| ptr.as_basic_value_enum())
+        Ok(self.intern_const_string_global(&symbol).as_basic_value_enum())
     }
 }
 

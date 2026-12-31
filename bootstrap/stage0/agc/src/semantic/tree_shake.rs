@@ -91,21 +91,20 @@ pub fn eliminate_dead_ast_items(
                 }
                 ItemKind::Impl(imp) => {
                     let owner = base_type_name(&imp.self_type);
-                    let owner_live = owner.as_ref().map_or(false, |o| collector.names.contains(o))
+                    let owner_live = owner.as_ref().is_some_and(|o| collector.names.contains(o))
                         || root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
 
                     if owner_live {
                         let is_generic = is_generic_impl(imp);
                         let of_trait = imp.trait_ref.is_some();
                         for (method_idx, member) in imp.items.iter().enumerate() {
-                            if let ImplItemKind::Function(f) = member {
-                                if (is_generic
+                            if let ImplItemKind::Function(f) = member
+                                && (is_generic
                                     || is_kept_method(of_trait, f, root_file_id)
                                     || collector.names.contains(&f.name.name))
-                                    && walked_impl_methods.insert((item_idx, method_idx))
-                                {
-                                    collector.method(f);
-                                }
+                                && walked_impl_methods.insert((item_idx, method_idx))
+                            {
+                                collector.method(f);
                             }
                             // A cast is kept with its owner: nothing names it.
                             if let ImplItemKind::Cast(cast) = member
@@ -150,7 +149,7 @@ pub fn eliminate_dead_ast_items(
             }
             ItemKind::Impl(imp) => {
                 let owner = base_type_name(&imp.self_type);
-                let owner_live = owner.as_ref().map_or(false, |o| collector.names.contains(o))
+                let owner_live = owner.as_ref().is_some_and(|o| collector.names.contains(o))
                     || root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id));
 
                 if !owner_live && !root_file_id.is_some_and(|id| crate::lexer::belongs_to(item.span.file, id)) {

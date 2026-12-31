@@ -1,8 +1,9 @@
 use std::ffi::CString;
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionSig};
+use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionBody, FunctionSig};
 use inkwell::OptimizationLevel;
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::context::AsContextRef;
@@ -26,7 +27,6 @@ use crate::codegen::dwarf_bt::BtFnDebug;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult};
-use crate::lexer::Span;
 use crate::parser::ast;
 use crate::semantic::methods::ImplTemplate;
 use crate::semantic::monomorph::{impl_type_params, signature};
@@ -458,7 +458,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // unit's .agm export table, so the marker gets a
                     // unit-unique local name. Nothing references it.
                     global.set_linkage(inkwell::module::Linkage::Internal);
-                    let _ = global.set_name(&format!("__silver_unit{}", name));
+                    global.set_name(&format!("__silver_unit{}", name));
                 }
             }
             for func in self.module.get_functions() {
@@ -773,7 +773,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !impl_type_params(impl_item).is_empty()
             && let Some(named) = Self::extract_named_type_owned(&impl_item.self_type) {
             let of_type = self.generic_impl_templates.entry(Self::named_type_name(&named)).or_default();
-            of_type.push(std::sync::Arc::new(ImplTemplate::new(impl_item)));
+            of_type.push(Rc::new(ImplTemplate::new(impl_item)));
         }
     }
 
@@ -963,11 +963,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.emit_function_body(
             function,
-            &func.parameters,
-            func.return_type.as_ref(),
-            &func.body,
-            llvm_name,
-            &func.name.span,
+            FunctionBody {
+                symbol: llvm_name,
+                parameters: &func.parameters,
+                return_type: func.return_type.as_ref(),
+                block: &func.body,
+                span: &func.name.span,
+            },
             false,
             false,
         )
@@ -996,7 +998,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })
             .unwrap_or_default();
         if !enum_params.is_empty() {
-            self.struct_generics.insert(enum_name.clone(), enum_params);
+            self.struct_generics.insert(enum_name, enum_params);
         }
         let mut variants = HashMap::default();
         let mut next_value = 0i128;
@@ -1447,13 +1449,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &Self::method_signature(item, &func),
                     );
                     self.emit_method(
-                        &mangled_name,
-                        &func.parameters,
-                        func.return_type.as_ref(),
-                        &func.body,
+                        FunctionBody {
+                            symbol: &mangled_name,
+                            parameters: &func.parameters,
+                            return_type: func.return_type.as_ref(),
+                            block: &func.body,
+                            span: &func.name.span,
+                        },
                         &Self::method_effective_visibility(visibility, &func.visibility),
                         &func.attributes,
-                        &func.name.span,
                         false,
                         is_drop,
                     )?;
@@ -1464,13 +1468,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // param's destructor so it does not free the caller's
                     // resources (see emit_function_body).
                     self.emit_method(
-                        &mangled_name,
-                        &cast.parameters,
-                        Some(&cast.target_type),
-                        &cast.body,
+                        FunctionBody {
+                            symbol: &mangled_name,
+                            parameters: &cast.parameters,
+                            return_type: Some(&cast.target_type),
+                            block: &cast.body,
+                            span: &cast.span,
+                        },
                         visibility,
                         &[],
-                        &cast.span,
                         true,
                         false,
                     )?;
@@ -1484,35 +1490,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Declares a method if needed and emits its body, keeping the debug scope
     /// of whatever was being emitted around it.
-    #[expect(clippy::too_many_arguments, reason = "the parts of one method")]
     fn emit_method(
         &mut self,
-        symbol: &str,
-        parameters: &[ast::Parameter],
-        return_type: Option<&ast::Type>,
-        body: &ast::Block,
+        source: FunctionBody,
         visibility: &ast::Visibility,
         attributes: &[ast::Attribute],
-        span: &Span,
         borrows_self: bool,
         is_drop_method: bool,
     ) -> CodegenResult<()> {
-        let function = match self.module.get_function(symbol) {
+        let function = match self.module.get_function(source.symbol) {
             Some(function) => function,
             None => {
-                let types: Vec<_> = parameters
+                let types: Vec<_> = source
+                    .parameters
                     .iter()
                     .map(|param| param.param_type.clone())
                     .collect();
-                let fn_ty = self.lower_function_type(&types, return_type, false, None)?;
-                self.module.add_function(symbol, fn_ty, None)
+                let fn_ty = self.lower_function_type(&types, source.return_type, false, None)?;
+                self.module.add_function(source.symbol, fn_ty, None)
             }
         };
         self.apply_function_linkage(function, visibility, attributes);
         Self::apply_target_feature_attributes(function, attributes);
         Self::apply_inline_always_attribute(function, attributes, self.context);
         if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
-            self.no_sanitize_fns.insert(symbol.to_string());
+            self.no_sanitize_fns.insert(source.symbol.to_string());
         }
 
         let saved_debug = self.debug.as_mut().map(|d| {
@@ -1521,16 +1523,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 std::mem::take(&mut d.current_lexical_blocks),
             )
         });
-        self.emit_function_body(
-            function,
-            parameters,
-            return_type,
-            body,
-            symbol,
-            span,
-            borrows_self,
-            is_drop_method,
-        )?;
+        self.emit_function_body(function, source, borrows_self, is_drop_method)?;
         if let Some((saved_subprogram, saved_blocks)) = saved_debug {
             let debug = self.debug.as_mut().expect("saved debug state");
             debug.current_subprogram = saved_subprogram;
@@ -1557,7 +1550,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return_type: item.signature.return_type.clone(),
             is_variadic: item.signature.is_variadic,
             is_slice_variadic: false,
-            linkage: Some(item.linkage.clone()),
+            linkage: Some(item.linkage),
         };
         // Aliases may expose the same C symbol using semantic references or
         // raw pointers. Preserve the original symbol's source signature.
@@ -1578,7 +1571,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 &signature.params,
                 signature.return_type.as_ref(),
                 signature.is_variadic,
-                signature.linkage.clone(),
+                signature.linkage,
             )?;
             let function = self.module.add_function(llvm_name, fn_ty, None);
             self.apply_abi_attributes(function, &signature)?;

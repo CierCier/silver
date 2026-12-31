@@ -349,11 +349,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let y = param(f, 1);
         let ty = x.get_type();
         let one = ty.const_float(1.0);
-        let (ax, ay, sign) = if sig == MathSig::F32Binary {
-            (ir.fabs(x)?, ir.fabs(y)?, ir.copysign(one, x)?)
-        } else {
-            (ir.fabs(x)?, ir.fabs(y)?, ir.copysign(one, x)?)
-        };
+        let (ax, ay, sign) = (ir.fabs(x)?, ir.fabs(y)?, ir.copysign(one, x)?);
         let finite = ir.fcmp(OLT, ax, ty.const_float(f64::INFINITY))?;
         let nonzero = ir.fcmp(OGT, ay, ty.const_zero())?;
         ir.br_cond(ir.and(finite, nonzero)?, scale, invalid)?;
@@ -701,7 +697,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         ir.pos(bb_chk);
         let ax = ir.fabs(x)?;
-        let small_lim = ir.lit(w, w.pick(0.34657359_f32 as f64, 0.34657359027997264));
+        let small_lim = ir.lit(w, w.pick(0.3465736_f32 as f64, 0.34657359027997264));
         ir.br_cond(
             ir.fcmp(FloatPredicate::OLE, ax, small_lim)?,
             bb_small,
@@ -1112,7 +1108,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let is_sub = ir.fcmp(FloatPredicate::OLT, ax, ir.f32_bits(0x00800000))?;
         let ax_n = ir.sel_f(is_sub, ir.fmul(ax, ir.f32_bits(0x4b800000))?, ax)?;
         let sub_q = ir.sel_i(is_sub, ir.i32(-8), ir.i32(0))?;
-        let ix = ir.to_bits(ax_n)?;
+        let ix = ir.float_to_bits(ax_n)?;
         let e = ir.sub(ir.lshr(ix, ir.i32(23))?, ir.i32(127))?;
         // Shift into non-negative range before unsigned div by 3: e + 150 >= 0.
         let e_pos = ir.add(e, ir.i32(150))?;
@@ -1121,9 +1117,9 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let m = ir.ldexp(ax_n, neg_3q0)?;
 
         // Initial ~5-bit guess for m in [1, 8): bit-hack `im / 3 + 0x2a517d47`.
-        let im = ir.to_bits(m)?;
+        let im = ir.float_to_bits(m)?;
         let iy = ir.add(ir.udiv(im, ir.i32(3))?, ir.i32(0x2a517d47u32 as i32))?;
-        let mut y = ir.from_bits(iy)?;
+        let mut y = ir.bits_to_float(iy)?;
 
         // 2 Halley iterations (5 -> 15 -> 45 bits), then one FMA-compensated
         // Newton residual step `y - (y^3 - m) / (3 * y^2)` for <= 1 ULP.
@@ -1165,7 +1161,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let is_sub = ir.fcmp(FloatPredicate::OLT, ax, ir.f64_bits(0x0010000000000000))?;
         let ax_n = ir.sel_f(is_sub, ir.fmul(ax, ir.f64_bits(0x4350000000000000))?, ax)?;
         let sub_q = ir.sel_i(is_sub, ir.i32(-18), ir.i32(0))?;
-        let ix = ir.to_bits(ax_n)?;
+        let ix = ir.float_to_bits(ax_n)?;
         let e64 = ir.sub(ir.lshr(ix, ir.i64(52))?, ir.i64(1023))?;
         let e = ir.trunc_i32(e64)?;
         // Shift into non-negative range before unsigned div by 3: e + 1080 >= 0.
@@ -1174,9 +1170,9 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let m = ir.ldexp(ax_n, ir.mul(q0, ir.i32(-3))?)?;
 
         // Initial ~5-bit guess from top 32 bits of `m`.
-        let m_hi = ir.trunc_i32(ir.lshr(ir.to_bits(m)?, ir.i64(32))?)?;
+        let m_hi = ir.trunc_i32(ir.lshr(ir.float_to_bits(m)?, ir.i64(32))?)?;
         let y_hi = ir.add(ir.udiv(m_hi, ir.i32(3))?, ir.i32(0x2a9f7893u32 as i32))?;
-        let mut y = ir.from_bits(ir.shl(ir.zext_i64(y_hi)?, ir.i64(32))?)?;
+        let mut y = ir.bits_to_float(ir.shl(ir.zext_i64(y_hi)?, ir.i64(32))?)?;
 
         // 3 Halley iterations (5 -> 15 -> 45 -> 135 bits), then one FMA-compensated
         // Newton residual step `y - (y^3 - m) / (3 * y^2)` for <= 1 ULP.
@@ -1230,7 +1226,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         // Scale both operands by `2^-e_a` (with subnormals clamped to the smallest
         // normal exponent) so `a_s * a_s` neither overflows nor underflows.
         let is_sub = ir.fcmp(FloatPredicate::OLT, a, ir.bits(w, MIN_NORMAL))?;
-        let shifted = ir.lshr(ir.to_bits(a)?, ir.int(w, w.pick(23, 52)))?;
+        let shifted = ir.lshr(ir.float_to_bits(a)?, ir.int(w, w.pick(23, 52)))?;
         let raw = ir.sub(shifted, ir.int(w, w.pick(127, 1023)))?;
         let raw_exp = match w {
             Width::F32 => raw,
@@ -1293,7 +1289,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let is_nan = ir.is_nan(x)?;
         let ax = ir.fabs(x)?;
 
-        let tan_3pi8 = ir.lit(w, w.pick(2.41421356_f32 as f64, 2.414213562373095));
+        let tan_3pi8 = ir.lit(w, w.pick(2.4142137_f32 as f64, 2.414213562373095));
         let tan_pi8 = ir.lit(w, w.pick(0.41421356_f32 as f64, 0.41421356237309505));
         let r2 = ir.fcmp(FloatPredicate::OGT, ax, tan_3pi8)?;
         let r1 = ir.fcmp(FloatPredicate::OGT, ax, tan_pi8)?;
@@ -1373,7 +1369,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let pi2 = ir.bits(w, FRAC_PI_2);
         let pi4 = ir.bits(w, FRAC_PI_4);
         let pi34 = ir.bits(w, (0x4016cbe4, 0x4002d97c7f3321d2));
-        let x_sign = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.int(w, 0))?;
+        let x_sign = ir.icmp(IntPredicate::SLT, ir.float_to_bits(x)?, ir.int(w, 0))?;
         let r_y_zero = ir.sel_f(x_sign, ir.copysign(pi, y)?, y)?;
         let r_x_zero = ir.copysign(pi2, y)?;
         let r_both_inf = ir.copysign(ir.sel_f(x_sign, pi34, pi4)?, y)?;
@@ -1512,7 +1508,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         // Slow path: exact 256-bit Payne-Hanek for ax in (8192.0, FLT_MAX].
         ir.pos(bb_ph);
-        let bits = ir.to_bits(ax)?;
+        let bits = ir.float_to_bits(ax)?;
         let e = ir.sub(ir.lshr(bits, ir.i32(23))?, ir.i32(127))?;
         let m32 = ir.or(ir.and(bits, ir.i32(0x7fffff))?, ir.i32(0x800000))?;
         let j = ir.add(e, ir.i32(39))?;
@@ -1608,7 +1604,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
             ir.ret(val1)?;
         } else {
             // Preserve sinf(-0.0) == -0.0 and odd symmetry sinf(-x) == -sinf(x).
-            let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i32(0))?;
+            let x_neg = ir.icmp(IntPredicate::SLT, ir.float_to_bits(x)?, ir.i32(0))?;
             let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f32(0.0))?;
             let val2 = ir.sel_f(x_neg, ir.fneg(val1)?, val1)?;
             ir.ret(ir.sel_f(is_zero, x, val2)?)?;
@@ -1648,7 +1644,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let tan_r = ir.fma(ir.fmul(r, r2)?, tp, r)?;
         let is_odd_q = ir.icmp(IntPredicate::NE, ir.and(q, ir.i32(1))?, ir.i32(0))?;
         let val0 = ir.sel_f(is_odd_q, ir.fdiv(ir.f32(-1.0), tan_r)?, tan_r)?;
-        let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i32(0))?;
+        let x_neg = ir.icmp(IntPredicate::SLT, ir.float_to_bits(x)?, ir.i32(0))?;
         let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f32(0.0))?;
         let val1 = ir.sel_f(x_neg, ir.fneg(val0)?, val0)?;
         ir.ret(ir.sel_f(is_zero, x, val1)?)?;
@@ -1757,7 +1753,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         table.set_constant(true);
         table.set_initializer(&i64_ty.const_array(&init_vals));
 
-        let bits = ir.to_bits(ax)?;
+        let bits = ir.float_to_bits(ax)?;
         let e = ir.sub(ir.lshr(bits, ir.i64(52))?, ir.i64(1023))?;
         let m = ir.or(
             ir.and(bits, ir.i64(0x000fffffffffffff))?,
@@ -1918,7 +1914,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
             ir.ret(val1)?;
         } else {
             // Preserve sin(-0.0) == -0.0 and odd symmetry sin(-x) == -sin(x).
-            let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i64(0))?;
+            let x_neg = ir.icmp(IntPredicate::SLT, ir.float_to_bits(x)?, ir.i64(0))?;
             let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f64(0.0))?;
             let val2 = ir.sel_f(x_neg, ir.fneg(val1)?, val1)?;
             ir.ret(ir.sel_f(is_zero, x, val2)?)?;
@@ -1964,7 +1960,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let nq = ir.fneg(quo)?;
         let rem = ir.fadd(ir.fma(nq, den_hi, num_hi)?, ir.fma(nq, den_lo, num_lo)?)?;
         let val0 = ir.fadd(quo, ir.fdiv(rem, den_hi)?)?;
-        let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i64(0))?;
+        let x_neg = ir.icmp(IntPredicate::SLT, ir.float_to_bits(x)?, ir.i64(0))?;
         let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f64(0.0))?;
         let val1 = ir.sel_f(x_neg, ir.fneg(val0)?, val0)?;
         ir.ret(ir.sel_f(is_zero, x, val1)?)?;
@@ -2147,14 +2143,14 @@ fn emit_log_decomp<'nv>(
     let scale = ir.bits(w, (0x4b800000, 0x4350000000000000));
     let x_n = ir.sel_f(is_sub, ir.fmul(x, scale)?, x)?;
     let e_bias = ir.sel_i(is_sub, int(-24, -54), int(0, 0))?;
-    let ix = ir.to_bits(x_n)?;
+    let ix = ir.float_to_bits(x_n)?;
     // Offsetting by the bits of `2 - sqrt(2)` moves the exponent step to sqrt(1/2).
     let adj = ir.add(ix, int(0x004afb0d, 0x00095f619980c433))?;
     let shifted = ir.lshr(adj, int(23, 52))?;
     let e = ir.add(ir.sub(shifted, int(127, 1023))?, e_bias)?;
     let mantissa = ir.and(adj, int(0x007fffff, 0x000fffffffffffff))?;
     let m_bits = ir.add(mantissa, int(0x3f3504f3, 0x3fe6a09e667f3bcd))?;
-    let m = ir.from_bits(m_bits)?;
+    let m = ir.bits_to_float(m_bits)?;
     let f = ir.fsub(m, ir.lit(w, 1.0))?;
     let (mh, ml) = emit_ln1p_hilo(ir, f)?;
     Ok((ir.sitofp(w, e)?, mh, ml))
@@ -2518,7 +2514,7 @@ impl<'nv, 'm> Ir<'nv, 'm> {
         Ok(())
     }
 
-    fn to_bits(&self, v: FloatValue<'nv>) -> CodegenResult<IntValue<'nv>> {
+    fn float_to_bits(&self, v: FloatValue<'nv>) -> CodegenResult<IntValue<'nv>> {
         let ty = match v.get_type() == self.ctx.f32_type() {
             true => self.ctx.i32_type(),
             false => self.ctx.i64_type(),
@@ -2530,7 +2526,7 @@ impl<'nv, 'm> Ir<'nv, 'm> {
             .into_int_value())
     }
 
-    fn from_bits(&self, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+    fn bits_to_float(&self, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
         let ty = match v.get_type() == self.ctx.i32_type() {
             true => self.ctx.f32_type(),
             false => self.ctx.f64_type(),

@@ -8,3 +8,6 @@ description = "Stable C ABI bridge for Rust-backed Silver tooling"
 [lib]
 name = "silver_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
+
+[lints]
+workspace = true

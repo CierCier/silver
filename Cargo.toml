@@ -12,5 +12,13 @@ inherits = "release"
 debug = true
 
 [workspace.lints.clippy]
+arc_with_non_send_sync = "deny"
+dbg_macro = "deny"
 disallowed_types = "deny"
+implicit_clone = "deny"
+inefficient_to_string = "deny"
 large_enum_variant = "deny"
+rc_mutex = "deny"
+result_large_err = "deny"
+todo = "deny"
+unimplemented = "deny"

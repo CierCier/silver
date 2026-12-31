@@ -332,6 +332,18 @@ fn place_from_expr(expr: &ast::Expression) -> Option<Place> {
 /// Moved-ness lattice per live variable: tracks status, move site and reason.
 type State = FxHashMap<String, VarState>;
 
+/// The parts of a loop that run more than once.
+struct LoopParts<'a> {
+    /// Runs at the head of every pass.
+    condition: Option<&'a ast::Expression>,
+    /// What a `for x in` loop binds, with its type.
+    item: Option<(&'a ast::Identifier, Option<&'a ast::Type>)>,
+    body: &'a ast::Block,
+    /// Runs on the paths that reach the next pass: the end of the body and
+    /// each `continue`.
+    step: Option<&'a ast::Expression>,
+}
+
 /// The states that leave an enclosing loop through `break`, and that return
 /// to its head through `continue`. `depth` is the scope depth outside the
 /// loop body, so an exit runs the defers of the deeper scopes.
@@ -810,20 +822,20 @@ fn type_parameters(generics: Option<&ast::Generics>) -> Vec<String> {
 }
 
 pub(super) fn is_noreturn_call(expr: &ast::Expression) -> bool {
-    if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref() {
-        if let ast::ExpressionKind::Identifier(id) = function.kind.as_ref() {
-            return matches!(
-                id.name.as_str(),
-                "abort"
-                    | "silver_rt_abort"
-                    | "exit"
-                    | "sys_exit"
-                    | "sys_exit_group"
-                    | "__optional_abort"
-                    | "__result_abort"
-                    | "__silver_assert_failed"
-            );
-        }
+    if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref()
+        && let ast::ExpressionKind::Identifier(id) = function.kind.as_ref()
+    {
+        return matches!(
+            id.name.as_str(),
+            "abort"
+                | "silver_rt_abort"
+                | "exit"
+                | "sys_exit"
+                | "sys_exit_group"
+                | "__optional_abort"
+                | "__result_abort"
+                | "__silver_assert_failed"
+        );
     }
     false
 }
@@ -2512,18 +2524,18 @@ impl MoveChecker {
             let old_type = var_types.get(name).cloned();
             if self.facts.is_tracked(ty) {
                 let var = VarState::default();
-                state.insert(name.to_string(), var);
+                state.insert(name.clone(), var);
             } else {
                 // An untracked binding shadows any outer state of the same
                 // name, such as a moved-from scrutinee; the scope restores it.
                 state.remove(name);
                 if self.lends_owned_value(name, ty) {
-                    state.insert(name.to_string(), VarState::default());
+                    state.insert(name.clone(), VarState::default());
                 }
             }
-            var_types.insert(name.to_string(), ty.clone());
+            var_types.insert(name.clone(), ty.clone());
             scopes.last_mut().expect("scope stack is non-empty").push((
-                name.to_string(),
+                name.clone(),
                 old_state,
                 old_type,
                 old_owner,
@@ -2533,7 +2545,7 @@ impl MoveChecker {
         } else {
             // An untyped local shadows the outer name until its scope ends.
             scopes.last_mut().expect("scope stack is non-empty").push((
-                name.to_string(),
+                name.clone(),
                 state.remove(name),
                 var_types.remove(name),
                 self.owner_bindings.get(name).cloned(),
@@ -2697,7 +2709,6 @@ impl MoveChecker {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn pop_scope(
         &mut self,
         state: &mut State,
@@ -3085,21 +3096,16 @@ impl MoveChecker {
     }
 
     /// Checks a loop until its head state stops changing, then leaves `state`
-    /// as the state after the loop. `condition` runs at the head of every
-    /// pass; `step` runs on the paths that reach the next pass: the end of
-    /// the body and each `continue`. The loop exits when the condition fails
+    /// as the state after the loop, which exits when the condition fails
     /// (never for a literal `true`) and at each `break`.
-    #[allow(clippy::too_many_arguments)]
     fn check_loop(
         &mut self,
-        condition: Option<&ast::Expression>,
-        item: Option<(&ast::Identifier, Option<&ast::Type>)>,
-        body: &ast::Block,
-        step: Option<&ast::Expression>,
+        parts: LoopParts,
         state: &mut State,
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
+        let LoopParts { condition, item, body, step } = parts;
         let endless = condition.is_some_and(|condition| {
             matches!(
                 condition.kind.as_ref(),
@@ -3210,7 +3216,6 @@ impl MoveChecker {
     // Expressions (per-path control flow)
     // ------------------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
     fn check_expr(
         &mut self,
         expr: &ast::Expression,
@@ -3575,7 +3580,8 @@ impl MoveChecker {
                 }
             }
             ast::ExpressionKind::While { condition, body } => {
-                self.check_loop(Some(condition), None, body, None, state, scopes, var_types);
+                let parts = LoopParts { condition: Some(condition), item: None, body, step: None };
+                self.check_loop(parts, state, scopes, var_types);
             }
             ast::ExpressionKind::ForIn { binding, iterable, body, item_type, .. } => {
                 self.check_expr(iterable, state, scopes, var_types);
@@ -3585,7 +3591,8 @@ impl MoveChecker {
                 let range = matches!(iterable.kind.as_ref(), ast::ExpressionKind::Binary { operator, .. } if operator.is_range());
                 let ty = item_type.as_deref().cloned().or_else(|| iterable.ty.get().filter(|_| range));
                 let item = Some((binding, ty.as_ref()));
-                self.check_loop(None, item, body, None, state, scopes, var_types);
+                let parts = LoopParts { condition: None, item, body, step: None };
+                self.check_loop(parts, state, scopes, var_types);
             }
             ast::ExpressionKind::For {
                 init,
@@ -3598,15 +3605,13 @@ impl MoveChecker {
                 scopes.push(Vec::new());
                 // The header is a `let`, and codegen emits it as one.
                 self.check_let(init, state, scopes, var_types);
-                self.check_loop(
-                    Some(condition),
-                    None,
+                let parts = LoopParts {
+                    condition: Some(condition),
+                    item: None,
                     body,
-                    Some(increment),
-                    state,
-                    scopes,
-                    var_types,
-                );
+                    step: Some(increment),
+                };
+                self.check_loop(parts, state, scopes, var_types);
                 self.pop_scope(state, scopes, var_types);
             }
             ast::ExpressionKind::Match { expression, arms } => {

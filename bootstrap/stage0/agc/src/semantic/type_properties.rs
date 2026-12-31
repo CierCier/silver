@@ -32,14 +32,6 @@ impl TypePropertiesContext {
         }
     }
 
-    pub fn with_drop_bases(bases: impl IntoIterator<Item = String>) -> Self {
-        Self {
-            drop_bases: bases.into_iter().collect(),
-            struct_fields: HashMap::default(),
-            type_parameters: HashMap::default(),
-        }
-    }
-
     pub fn insert_struct(&mut self, name: impl Into<String>, fields: Vec<ast::Type>) {
         self.insert_generic_struct(name, Vec::new(), fields);
     }
@@ -128,11 +120,6 @@ impl TypePropertiesContext {
                 })
                 .collect(),
         )
-    }
-
-    pub fn with_struct(mut self, name: impl Into<String>, fields: Vec<ast::Type>) -> Self {
-        self.insert_struct(name, fields);
-        self
     }
 }
 
@@ -235,12 +222,6 @@ pub fn properties_for_with(ty: &ast::Type, ctx: &TypePropertiesContext) -> TypeP
         is_copy: is_copy_with(ty, ctx),
         needs_drop: needs_drop_with(ty, ctx),
     }
-}
-
-// Keep alias names matching spec alternative.
-#[allow(dead_code)]
-pub fn properties_for_ctx(ty: &ast::Type, ctx: &TypePropertiesContext) -> TypeProperties {
-    properties_for_with(ty, ctx)
 }
 
 fn is_copy_inner(

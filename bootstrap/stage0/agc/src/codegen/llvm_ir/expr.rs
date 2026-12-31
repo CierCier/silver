@@ -11,14 +11,25 @@ use inkwell::values::{
     PointerValue,
 };
 
-use crate::codegen::llvm_ir::{CalledMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::entry::synthetic;
+use crate::codegen::llvm_ir::{CalledMethod, LlvmIrGenerator, Receiver};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::types::Type;
+
+/// The elements that a slice expression takes its view of.
+struct Sequence<'a, 'ctx> {
+    base_ptr: PointerValue<'ctx>,
+    elem_ty: BasicTypeEnum<'ctx>,
+    elem_ast_ty: &'a ast::Type,
+    len_val: IntValue<'ctx>,
+}
+
+/// The address, type and owner state of a match scrutinee read from a place.
+pub(crate) type ScrutineePlace<'ctx> = (PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>);
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Evaluates a match scrutinee once. When an arm moves payloads out of a
@@ -27,14 +38,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// instead of evaluating the place, and any index call in it, again.
     /// Non-place owning scrutinees are spilled into a temporary whose root
     /// owner node is returned so non-moving paths still drop them cleanly.
-    #[allow(clippy::type_complexity)]
     pub(crate) fn emit_match_scrutinee(
         &mut self,
         expression: &ast::Expression,
         arms: &[ast::MatchArm],
     ) -> CodegenResult<(
         BasicValueEnum<'ctx>,
-        Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+        Option<ScrutineePlace<'ctx>>,
         Option<PointerValue<'ctx>>,
     )> {
         let moves = arms.iter().any(|arm| {
@@ -117,7 +127,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expression: &ast::Expression,
         comparison: &ast::MethodSlot,
         scrutinee: BasicValueEnum<'ctx>,
-        scrutinee_addr: &Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+        scrutinee_addr: &Option<ScrutineePlace<'ctx>>,
         text: &str,
         span: Span,
     ) -> CodegenResult<IntValue<'ctx>> {
@@ -143,12 +153,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         match self.emit_method_call_with_values(
             CalledMethod::Checked(comparison),
-            expression,
+            Receiver { expression, prepared: Some((place, scrutinee)) },
             &method,
             std::slice::from_ref(&literal),
             false,
             &span,
-            Some((place, scrutinee)),
         )? {
             Some(BasicValueEnum::IntValue(cond)) => Ok(cond),
             _ => Err(CodegenError::with_span(
@@ -162,7 +171,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         expression: &ast::Expression,
         arm_moves_payloads: bool,
-        scrutinee_addr: &Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+        scrutinee_addr: &Option<ScrutineePlace<'ctx>>,
         scrutinee_temp: Option<PointerValue<'ctx>>,
     ) -> CodegenResult<()> {
         if !arm_moves_payloads {
@@ -309,13 +318,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         builder.build_store(flag, bool_type.const_zero())?;
         Ok(flag)
-    }
-
-    pub(crate) fn intern_string_literal(
-        &mut self,
-        value: &str,
-    ) -> CodegenResult<PointerValue<'ctx>> {
-        Ok(self.intern_const_string_global(value))
     }
 
     pub(crate) fn const_cast_value_to_basic_type(
@@ -1395,9 +1397,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .i32_type()
                 .const_int((*value) as u64, false)
                 .as_basic_value_enum()),
-            ast::ExpressionKind::Literal(ast::Literal::String(value)) => self
-                .intern_string_literal(value)
-                .map(|ptr| ptr.as_basic_value_enum()),
+            ast::ExpressionKind::Literal(ast::Literal::String(value)) => {
+                Ok(self.intern_const_string_global(value).as_basic_value_enum())
+            }
             ast::ExpressionKind::Literal(ast::Literal::Null) => {
                 if let Some(ty) = self.recorded_expr_type(expr).or_else(|| expr.ty.get())
                     && let ast::TypeKind::Function(function) = ty.kind.as_ref()
@@ -1920,10 +1922,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let elem_ty = self.lower_basic_type(&element_type)?;
                         let len_val = i64_ty.const_int(len as u64, false);
                         return self.emit_slice_construct(
-                            base_ptr,
-                            elem_ty,
-                            &element_type,
-                            len_val,
+                            Sequence { base_ptr, elem_ty, elem_ast_ty: &element_type, len_val },
                             start.as_deref(),
                             end.as_deref(),
                             expr.span,
@@ -1945,10 +1944,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             span: expr.span,
                         };
                         return self.emit_slice_construct(
-                            base_ptr,
-                            elem_ty,
-                            &elem_ast_ty,
-                            len_val,
+                            Sequence { base_ptr, elem_ty, elem_ast_ty: &elem_ast_ty, len_val },
                             start.as_deref(),
                             end.as_deref(),
                             expr.span,
@@ -1968,10 +1964,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .into_int_value();
                         let elem_ty = self.lower_basic_type(&slice.element_type)?;
                         return self.emit_slice_construct(
-                            base_ptr,
-                            elem_ty,
-                            &slice.element_type,
-                            len_val,
+                            Sequence {
+                                base_ptr,
+                                elem_ty,
+                                elem_ast_ty: &slice.element_type,
+                                len_val,
+                            },
                             start.as_deref(),
                             end.as_deref(),
                             expr.span,
@@ -2087,7 +2085,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ));
                 };
                 // Try payload enum layout first
-                if let Some(struct_ty) = self.enum_payload_layouts.get(enum_name).cloned() {
+                if let Some(struct_ty) = self.enum_payload_layouts.get(enum_name).copied() {
                     let ptr = self.emit_tagged_enum(struct_ty, enum_name, &variant.name)?;
                     // Store payload values into data field
                     if !fields.is_empty() {
@@ -2272,16 +2270,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(select(above, len, low, last)?)
     }
 
+    /// Makes the `Slice` view `sequence[start:end]`.
     fn emit_slice_construct(
         &mut self,
-        base_ptr: PointerValue<'ctx>,
-        elem_ty: BasicTypeEnum<'ctx>,
-        elem_ast_ty: &ast::Type,
-        len_val: IntValue<'ctx>,
+        sequence: Sequence<'_, 'ctx>,
         start: Option<&ast::Expression>,
         end: Option<&ast::Expression>,
         span: Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let Sequence { base_ptr, elem_ty, elem_ast_ty, len_val } = sequence;
         let i64_ty = self.context.i64_type();
         let i64_zero = i64_ty.const_zero();
 
@@ -2686,9 +2683,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
 
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for struct literal"))?;
+        let function = self.active_function("struct literal")?;
         let temp =
             self.create_entry_alloca(function, "struct.lit.tmp", struct_ty.as_basic_type_enum())?;
         for (index, (field_name, _field_ty)) in declared_fields.iter().enumerate() {
@@ -2885,9 +2880,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let struct_ty = self.ensure_named_struct_type(named)?;
                 let declared_fields = self.declared_struct_fields(&struct_name, *span)?;
 
-                let function = self.current_fn.ok_or_else(|| {
-                    CodegenError::new("no active function for struct initializer")
-                })?;
+                let function = self.active_function("struct initializer")?;
                 let temp = self.create_entry_alloca(
                     function,
                     "init.struct.tmp",
@@ -3003,9 +2996,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Array(array) => {
                 let element_llvm_ty = self.lower_basic_type(&array.element_type)?;
                 let array_llvm_ty = element_llvm_ty.array_type(array.size as u32);
-                let function = self
-                    .current_fn
-                    .ok_or_else(|| CodegenError::new("no active function for array initializer"))?;
+                let function = self.active_function("array initializer")?;
                 let temp = self.create_entry_alloca(
                     function,
                     "init.arr.tmp",
@@ -3417,9 +3408,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         result: Option<&ast::Type>,
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for if expression"))?;
+        let function = self.active_function("if expression")?;
 
         let then_bb = self.context.append_basic_block(function, "if.expr.then");
         let else_bb = self.context.append_basic_block(function, "if.expr.else");
@@ -3632,7 +3621,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if value.is_struct_value() && matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)) {
             value = self.reference_data(value, object.span)?.into();
         }
-        let function = self.current_fn.ok_or_else(|| CodegenError::new("no active function for pointer index"))?;
+        let function = self.active_function("pointer index")?;
         let ptr = self.create_entry_alloca(function, "ptr.idx.base", value.get_type())?;
         self.store_value(ptr, value)?;
         Ok(Some(super::reference::ResolvedPlace { ptr, ty, state: None, raw: true }))
@@ -3709,9 +3698,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                         object.span,
                                     )
                                 })?;
-                            let function_ctx = self.current_fn.ok_or_else(|| {
-                                CodegenError::new("no active function for rvalue field access")
-                            })?;
+                            let function_ctx = self.active_function("rvalue field access")?;
                             let temp = self.create_entry_alloca(
                                 function_ctx,
                                 "field.rvalue.tmp",
@@ -3805,7 +3792,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     } else {
                         let inner_slice_ty = ast::Type {
                             kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                                element_type: elem_ty.clone(),
+                                element_type: elem_ty,
                             }))),
                             span: object.span,
                         };

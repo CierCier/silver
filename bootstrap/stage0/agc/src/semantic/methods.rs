@@ -2,7 +2,7 @@
 //! declaration a call means, and its instance for the call's type arguments.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -254,7 +254,7 @@ fn cast_text(cast: &ast::ImplCast) -> String {
 #[derive(Default)]
 pub(crate) struct MethodTemplates {
     /// The methods with type parameters that a program can call, by declaration.
-    methods: HashMap<String, (Arc<ImplTemplate>, usize)>,
+    methods: HashMap<String, (Rc<ImplTemplate>, usize)>,
     /// The casts as they are written, by place.
     casts: Vec<(Span, String)>,
 }
@@ -275,7 +275,7 @@ impl MethodTemplates {
                 }
             }
             if impl_item.items.iter().any(has_params) {
-                templates.add(&Arc::new(ImplTemplate::new(impl_item)));
+                templates.add(&Rc::new(ImplTemplate::new(impl_item)));
             }
         }
         templates
@@ -287,7 +287,7 @@ impl MethodTemplates {
         declared.map_or_else(|| cast_text(instance), |(_, text)| text.clone())
     }
 
-    fn add(&mut self, template: &Arc<ImplTemplate>) {
+    fn add(&mut self, template: &Rc<ImplTemplate>) {
         for (index, method) in template.methods.iter().enumerate() {
             if !method_type_params(&template.impl_item, method).is_empty() {
                 let declaration = method_declaration(&template.impl_item, method);
@@ -298,7 +298,10 @@ impl MethodTemplates {
 
     /// The template of `method`, the method's place in it, and what the type
     /// arguments bind.
-    pub(crate) fn find(&self, method: &ast::DeclaredMethod) -> Option<(&Arc<ImplTemplate>, usize, HashMap<String, Type>)> {
+    pub(crate) fn find(
+        &self,
+        method: &ast::DeclaredMethod,
+    ) -> Option<(&Rc<ImplTemplate>, usize, HashMap<String, Type>)> {
         let (template, index) = self.methods.get(&method.declaration)?;
         let params = method_type_params(&template.impl_item, &template.methods[*index]);
         (params.len() == method.type_arguments.len())
@@ -333,7 +336,11 @@ impl LateMethods {
     }
 
     /// Points the calls in an instance's body at the methods for its types.
-    pub(crate) fn settle(&self, body: &mut ast::Block, mapping: &HashMap<String, Type>) -> Result<(), Diagnostic> {
+    pub(crate) fn settle(
+        &self,
+        body: &mut ast::Block,
+        mapping: &HashMap<String, Type>,
+    ) -> Result<(), Box<Diagnostic>> {
         settle_late_calls(body, mapping, &self.templates, &mut self.checker.borrow_mut())
     }
 }

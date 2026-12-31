@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use inkwell::AddressSpace;
 use inkwell::attributes::{Attribute, AttributeLoc};
@@ -32,17 +32,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
                 ast::TypeKind::Reference(r) => {
-                    if let ast::TypeKind::Named(named) = r.inner.kind.as_ref() {
-                        if named.path.last().map(|id| id.name.as_str()) == Some("String") {
-                            return true;
-                        }
+                    if let ast::TypeKind::Named(named) = r.inner.kind.as_ref()
+                        && named.path.last().map(|id| id.name.as_str()) == Some("String")
+                    {
+                        return true;
                     }
                 }
                 ast::TypeKind::Pointer(p) => {
-                    if let ast::TypeKind::Named(named) = p.inner.kind.as_ref() {
-                        if named.path.last().map(|id| id.name.as_str()) == Some("String") {
-                            return true;
-                        }
+                    if let ast::TypeKind::Named(named) = p.inner.kind.as_ref()
+                        && named.path.last().map(|id| id.name.as_str()) == Some("String")
+                    {
+                        return true;
                     }
                 }
                 _ => {}

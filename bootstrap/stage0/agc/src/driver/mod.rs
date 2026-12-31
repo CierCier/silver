@@ -255,10 +255,10 @@ fn write_root_objects(path: &Path, objects: &[Vec<u8>]) -> Option<Vec<PathBuf>> 
 }
 
 fn module_artifact_content_hash(module: &ModuleArtifact) -> String {
-    if let Some(path) = &module.artifact_path {
-        if let Ok(bytes) = std::fs::read(path) {
-            return crate::cache_store::Sha256::digest_hex(&bytes);
-        }
+    if let Some(path) = &module.artifact_path
+        && let Ok(bytes) = std::fs::read(path)
+    {
+        return crate::cache_store::Sha256::digest_hex(&bytes);
     }
     if let Ok(bytes) = module.to_bytes() {
         return crate::cache_store::Sha256::digest_hex(&bytes);
@@ -904,4 +904,3 @@ fn apply_llvm_target_metadata(ir: String, target: Option<&str>) -> String {
         format!("target triple = \"{escaped_target}\"\n{ir}")
     }
 }
-

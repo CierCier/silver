@@ -2145,7 +2145,7 @@ fn emit_kernel_items(
     let call = fn_call(&body_name, g_args.clone(), loop_body_args, base);
     let advance = method_call(id_expr("__agk_k", base), "advance", vec![], base);
     let loop_kind = ExpressionKind::For {
-        init,
+        init: Box::new(init),
         condition: Box::new(condition),
         increment: Box::new(increment),
         body: block(vec![expr_stmt(call, base), expr_stmt(advance, base)], base),

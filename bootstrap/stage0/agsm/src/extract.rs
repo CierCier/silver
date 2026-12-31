@@ -172,7 +172,7 @@ pub fn build_artifact(
     let mut has_static_library = false;
     if !stubs.is_empty() || !config.defines.is_empty() {
         let stub_c_path = base_dir.join(format!(".agsm-{}-stubs.c", std::process::id()));
-        let mut c_source = includes.clone();
+        let mut c_source = includes;
         for stub in &stubs {
             let list = |items: Vec<String>| items.join(", ");
             let params = list(stub.params.iter().map(|(ty, name)| format!("{ty} {name}")).collect());

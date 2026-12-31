@@ -733,7 +733,7 @@ fn unify_type(
         if let Some(existing) = impl_subst.get(&name) {
             return existing == &expected;
         }
-        impl_subst.insert(name, expected.clone());
+        impl_subst.insert(name, expected);
         return true;
     }
 
@@ -894,7 +894,7 @@ pub fn validate_traits_with_imports(
 // STD-001 (plan S2-2a): missing-method/assoc-type errors are discovered by
 // iterating FxHashMap (`methods.values()` etc.), whose order is arbitrary.
 // Sort by (file, start, end, message) so the output is deterministic.
-fn sort_trait_errors(errors: &mut Vec<TraitError>) {
+fn sort_trait_errors(errors: &mut [TraitError]) {
     errors.sort_by(|a, b| {
         (a.span.file, a.span.start, a.span.end, &a.message).cmp(&(
             b.span.file,
@@ -987,7 +987,7 @@ mod tests {
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
             let program = parse_tokens(tokens).expect("probe should parse");
-            super::validate_traits_with_imports(&program, &Default::default(), &[module.clone()])
+            super::validate_traits_with_imports(&program, &Default::default(), std::slice::from_ref(&module))
                 .into_iter()
                 .map(|error| error.message)
                 .collect::<Vec<_>>()

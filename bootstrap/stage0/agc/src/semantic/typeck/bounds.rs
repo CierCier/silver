@@ -210,7 +210,6 @@ impl TypeChecker {
                         .unwrap_or(Type::Unit);
                     let mut method_sig = split_receiver(params, ret);
                     method_sig.type_params = Self::type_param_names(func.generics.as_ref())
-                        .into_iter()
                         .collect();
                     sig.methods.entry(func.name.name.clone()).or_default().push(method_sig);
                 }
@@ -507,7 +506,7 @@ impl TypeChecker {
 
     /// Resolves `Trait.method(x, rest...)` when `x` has bounded type-parameter
     /// type `arg0_ty` (`param` is the parameter name).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "the parts of one qualified call")]
     pub(super) fn resolve_trait_qualified_bound_method(
         &mut self,
         receiver_arg: &ast::Expression,
@@ -682,7 +681,7 @@ impl TypeChecker {
     /// Types a method call on a bounded type parameter from the one bound
     /// that declares the method, and returns which one it is. Reports an error
     /// when no bound (or more than one) provides it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "the parts of one method call")]
     pub(super) fn resolve_bound_method(
         &mut self,
         receiver_ty: &Type,

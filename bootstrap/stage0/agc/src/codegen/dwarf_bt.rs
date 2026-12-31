@@ -456,13 +456,12 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
 
         // Function size comes from the function aux record's TotalSize field.
         let mut size = 0u64;
-        if aux_count > 0 {
-            if let Some(aux) = data.get(sym_table_off + (i + 1) * 18..sym_table_off + (i + 2) * 18)
-            {
-                let mut ar = Reader::new(aux);
-                ar.u32(); // tag index
-                size = ar.u32().unwrap_or(0) as u64; // total size
-            }
+        if aux_count > 0
+            && let Some(aux) = data.get(sym_table_off + (i + 1) * 18..sym_table_off + (i + 2) * 18)
+        {
+            let mut ar = Reader::new(aux);
+            ar.u32(); // tag index
+            size = ar.u32().unwrap_or(0) as u64; // total size
         }
 
         symbols.push(ElfSym {
@@ -583,14 +582,6 @@ impl<'a> ObjectFile<'a> {
 
 fn basename(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
-}
-
-/// Returns the set of defined function symbol names with code in the object.
-pub fn parse_defined_function_symbols(obj: &[u8]) -> HashSet<String> {
-    let Some(elf) = object_parse(obj) else {
-        return HashSet::default();
-    };
-    elf.functions().map(|s| s.name.clone()).collect()
 }
 
 /// Parse all line tables; returns per-function line entries.
@@ -818,10 +809,8 @@ fn aarch64_fp_above_sp(code: &[u8]) -> Option<i64> {
     const MAX_BEFORE_FP: usize = 16;
     // Body instructions checked for a late SP write such as `and sp, x9, #m`.
     const BODY_WINDOW: usize = 4;
-    let words: Vec<u32> = code
-        .chunks_exact(4)
-        .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-        .collect();
+    let (words, _) = code.as_chunks::<4>();
+    let words: Vec<u32> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
     let add_imm =
         |word: u32| i64::from((word >> 10) & 0xfff) << if word & (1 << 22) != 0 { 12 } else { 0 };
     let fp_setup = words
@@ -861,11 +850,7 @@ fn push_entry(
     let fname = basename(fname);
     for (f, start, size) in funcs {
         if address >= *start && address < start + size {
-            per_fn.entry(f.clone()).or_default().push((
-                address - start,
-                line as u64,
-                fname.clone(),
-            ));
+            per_fn.entry(f.clone()).or_default().push((address - start, line as u64, fname));
             break;
         }
     }

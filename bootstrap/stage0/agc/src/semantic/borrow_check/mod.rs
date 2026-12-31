@@ -977,8 +977,8 @@ impl<'a> Walker<'a> {
         let mut held = Roots::new();
         self.read_roots(state, slot, &mut held);
         // Leaving a scope has no place of its own to report.
-        let borrowed = held.iter().map(|root| self.loans[root.loan as usize].span);
-        let span = borrowed.filter(|span| *span != Span::default()).last().unwrap_or_default();
+        let mut borrowed = held.iter().map(|root| self.loans[root.loan as usize].span);
+        let span = borrowed.rfind(|span| *span != Span::default()).unwrap_or_default();
         let any = Path { parameter: 0, steps: Vec::new(), deep: true };
         let flow = Flow { target: any.clone(), source: any, is_address: false, is_called: false };
         self.run_flows(state, &[flow], &[held], &[(*ty).clone()], span);
@@ -1048,14 +1048,19 @@ impl<'a> Walker<'a> {
     /// Reports a `&mut self` call that writes where it may not: a `const`,
     /// the pointee of a shared reference, or elements a view lends from
     /// either.
-    fn check_mutable_receiver(&mut self, state: &mut State, receiver: &'a ast::Expression, method: &str) {
+    fn check_mutable_receiver(
+        &mut self,
+        state: &mut State,
+        receiver: &'a ast::Expression,
+        method: &str,
+    ) {
         // `a[:].reverse()` runs on `a`.
         let owner = match receiver.kind.as_ref() {
             ast::ExpressionKind::Slice { object, start: None, end: None, .. } => object,
             _ => receiver,
         };
         let ty = self.ty(receiver);
-        if is_place(owner) && owns_storage(&*self.ty(owner)) {
+        if is_place(owner) && owns_storage(&self.ty(owner)) {
             let place = self.place(state, owner);
             if place.readonly {
                 self.report(receiver.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());

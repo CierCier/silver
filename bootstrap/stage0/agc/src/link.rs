@@ -57,10 +57,10 @@ const MINGW_UNSUPPORTED_ERR: &str = "MinGW targets are not yet supported: the Wi
 /// Locates the COFF linker (lld-link, or the MSVC link.exe as a drop-in).
 /// Honors `SILVER_LINKER` as an explicit override.
 fn find_lld_link() -> Result<Command, String> {
-    if let Ok(override_path) = std::env::var("SILVER_LINKER") {
-        if !override_path.trim().is_empty() {
-            return Ok(Command::new(override_path.trim()));
-        }
+    if let Ok(override_path) = std::env::var("SILVER_LINKER")
+        && !override_path.trim().is_empty()
+    {
+        return Ok(Command::new(override_path.trim()));
     }
     if command_exists("lld-link") {
         return Ok(Command::new("lld-link"));
@@ -285,7 +285,7 @@ static CC_LIB_DIRS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
     // not report. Honor them so external shared libraries (e.g. raylib) are
     // found by the primary lld path without an explicit `-L`.
     if let Ok(nix_ldflags) = std::env::var("NIX_LDFLAGS") {
-        let mut tokens = nix_ldflags.split_whitespace().peekable();
+        let mut tokens = nix_ldflags.split_whitespace();
         while let Some(token) = tokens.next() {
             if let Some(dir) = token.strip_prefix("-L") {
                 let dir = if dir.is_empty() {

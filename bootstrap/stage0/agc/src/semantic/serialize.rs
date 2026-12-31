@@ -42,7 +42,7 @@ fn type_to_source(ty: &ast::Type) -> String {
             if let Some(generics) = &named.generics {
                 let args = generics
                     .iter()
-                    .map(|arg| type_to_source(arg))
+                    .map(type_to_source)
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("{base}<{args}>")
@@ -157,7 +157,7 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
         // `JsonDecode` lets containers (Vec<T>, Optional<T>) decode this
         // struct as an element type; `JsonDispose` lets a partial container
         // decode release it when the decode fails after it was stored.
-        let generators: [(&str, fn(&ast::StructItem) -> String); 4] = [
+        let generators: [(&str, ImplSource); 4] = [
             ("ToJson", to_json_source),
             ("FromJson", from_json_source),
             ("JsonDecode", json_decode_source),
@@ -176,6 +176,9 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
 
     program.items.extend(synthesized_items);
 }
+
+/// Writes the source of one trait's impl for a struct.
+type ImplSource = fn(&ast::StructItem) -> String;
 
 /// The structs named by `@json` and `@from_json`.
 #[derive(Default)]

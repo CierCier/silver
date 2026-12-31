@@ -36,12 +36,6 @@ pub enum Projection {
 }
 
 impl Place {
-    /// Sentinel empty place.
-    pub const EMPTY: Place = Place {
-        local: String::new(),
-        projections: Vec::new(),
-    };
-
     /// Bare local `x` (no projections).
     pub fn new(local: impl Into<LocalId>) -> Self {
         Self {

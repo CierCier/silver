@@ -1,7 +1,7 @@
 //! What type checking decided about the bodies that a module publishes as
 //! source. An importer parses them again but does not check them.
 
-use rustc_hash::{FxHashMap as HashMap};
+use rustc_hash::FxHashMap as HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::messages as msg;
