@@ -96,7 +96,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let llvm_name = if let Some(generics) = explicit_generics {
             if !generics.is_empty() {
                 let type_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
-                let mangled = crate::semantic::monomorph::mangle_name(&fn_name, &type_args);
+                let mangled = crate::mangling::type_instance(&fn_name, &type_args);
                 self.imported_function_links.get(&mangled).cloned().unwrap_or(mangled)
             } else {
                 self.imported_function_links

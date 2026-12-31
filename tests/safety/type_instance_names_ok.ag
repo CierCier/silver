@@ -1,0 +1,92 @@
+// safety: run-pass
+// stdout: 50 51
+// stdout: 52 53
+// stdout: 3 4 5 6
+// stdout: 7 8
+// stdout: 9 10
+// stdout: 16 12
+// stdout: 50
+// stdout: 14
+//
+// Two types never share the name of an instance, also where they differ only in
+// punctuation or a program uses that name itself.
+import std.io;
+import std.iter;
+import std.mem.vec;
+import std.optional;
+
+struct Box2<T> { T v; }
+struct Pair2<A, B> { A a; B b; }
+enum Either<L, R> { Left(L); Right(R); }
+
+struct a { i32 n; }
+struct a_b { i64 n; }
+struct b_c { i64 n; }
+struct c { i32 n; }
+// The readable part of the name of `Optional<i32>`.
+struct Optional__i32 { i64 x; i64 y; }
+
+struct Number { i64 n; }
+impl Number {
+    cast Box2<[i64, [i64, i64]]>(Number self) { return { .v = [1, [2, self.n]] }; }
+    cast Box2<[i64, i64, i64]>(Number self) { return { .v = [1, 2, self.n + 1] }; }
+}
+
+T same<T>(T value) { return value; }
+i64 second_at<A, B>(&Pair2<A, B> pair) { return i64(&pair.b) - i64(&pair.a); }
+
+i32 main() {
+    Optional<[i64, [str, i64]]> text = Some([7, ["motor", 50]]);
+    Optional<[i64, str, i64]> flat_text = Some([7, "motor", 51]);
+    @println("{} {}", text.unwrap()[1][1], flat_text.unwrap()[2]);
+
+    [i64, [i64, i64]] ints = same<[i64, [i64, i64]]>([7, [8, 52]]);
+    [i64, i64, i64] flat_ints = same<[i64, i64, i64]>([7, 8, 53]);
+    @println("{} {}", ints[1][1], flat_ints[2]);
+
+    Optional<Optional<[i64, [i64, i64]]>> deep = Some(Some([1, [2, 3]]));
+    Optional<Optional<[i64, i64, i64]>> flat_deep = Some(Some([1, 2, 4]));
+    Vec<[i64, [i32, i64]]> rows = Vec.new();
+    rows.push([1, [2, 5]]);
+    Vec<[i64, i32, i64]> flat_rows = Vec.new();
+    flat_rows.push([1, 2, 6]);
+    @println(
+        "{} {} {} {}", deep.unwrap().unwrap()[1][1], flat_deep.unwrap().unwrap()[2],
+        rows.get(0)[1][1], flat_rows.get(0)[2]
+    );
+
+    Number number = { .n = 7 };
+    Box2<[i64, [i64, i64]]> boxed = number;
+    Box2<[i64, i64, i64]> flat_boxed = number;
+    @println("{} {}", boxed.v[1][1], flat_boxed.v[2]);
+
+    Either<[i64, [i64, i32]], i32> left = Either.Left([1, [2, 9]]);
+    Either<[i64, i64, i32], i32> flat_left = Either.Left([1, 2, 10]);
+    i32 found = 0;
+    i32 flat_found = 0;
+    match left {
+        Either.Left(row): { found = row[1][1]; }
+        Either.Right(n): { found = n; }
+    }
+    match flat_left {
+        Either.Left(row): { flat_found = row[2]; }
+        Either.Right(n): { flat_found = n; }
+    }
+    @println("{} {}", found, flat_found);
+
+    // `a_b, c` and `a, b_c` read the same when joined.
+    Pair2<a_b, c> wide_first = { .a = { .n = 1 }, .b = { .n = 2 } };
+    Pair2<a, b_c> wide_second = { .a = { .n = 3 }, .b = { .n = 4 } };
+    Optional<i32> three = Some(3);
+    Optional__i32 own = { .x = 1, .y = 1 };
+    if (second_at(&wide_first) != 8 || second_at(&wide_second) != 8) { return 1; }
+    if (wide_first.b.n != 2 || wide_second.b.n != 4) { return 2; }
+    @println("{} {}", @size(Optional__i32), i64(three.unwrap()) + own.x + 8);
+
+    Vec<str> names = @vec("motor", "belt");
+    Vec<i64> prices = @vec(50, 14);
+    for row in names.iter().zip(prices.iter()).enumerate().map((row) => [row[0], row[1][0], row[1][1]]) {
+        @println("{}", row[2]);
+    }
+    return 0;
+}

@@ -141,7 +141,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::TypeKind::Named(named) => {
                 // Check payload enum layout first: prefer the monomorphized
-                // concrete instantiation (e.g. `Optional__i32` for
+                // concrete instantiation (e.g. `Optional__i32_{hash}` for
                 // `Optional<i32>`) so the payload sizes come from the concrete
                 // type args, then fall back to the bare name for non-generic
                 // enums (`Optional`, `OptInt`).
