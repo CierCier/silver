@@ -3187,6 +3187,34 @@ class NativeLsp(unittest.TestCase):
                              if item["severity"] == 1]
         self.assertTrue(any("missing" in item["message"] for item in unresolved_errors), unresolved_errors)
 
+        nested = ("import integer_overloads.raw;\n"
+                  "struct Holder { i32 n; }\n"
+                  "i32 demo(Holder value, u16 x) { value.missing(open_at(x)); return want(); }\n")
+        nested_uri = self.open(nested, "nested-callable-overlap.ag")
+        nested_params = {"textDocument": {"uri": nested_uri},
+                         "position": position(nested, nested.index("want()") + len("want"))}
+        nested_items = self.session.result("textDocument/completion", nested_params)["items"]
+        self.assertFalse(any(item["label"] == "wanted" for item in nested_items), nested_items)
+        nested_actions = self.session.query(
+            "codeAction", nested_uri, range=location(nested, "want"), context={"diagnostics": []})
+        self.assertFalse(any(action["title"] == "Import wanted from integer_overloads.provider"
+                             for action in nested_actions), nested_actions)
+
+        macro_text = 'void demo(str prnit) { @prnit("{}", prnit); }\n'
+        macro_uri = self.open(macro_text, "macro-typo-arg-shadow.ag")
+        macro_report = self.session.published(macro_uri, 1)
+        macro_diags = [d for d in macro_report["diagnostics"] if d.get("severity") == 1]
+        macro_actions = self.session.query(
+            "codeAction",
+            macro_uri,
+            range=location(macro_text, "prnit", macro_text.index("@prnit")),
+            context={"diagnostics": macro_diags},
+        )
+        macro_fix = next((a for a in macro_actions if a["title"] == "Change to 'print'"), None)
+        self.assertIsNotNone(macro_fix, macro_actions)
+        fixed_macro = apply_edits(macro_text, macro_fix["edit"]["changes"][macro_uri])
+        self.assertEqual(fixed_macro, 'void demo(str prnit) { @print("{}", prnit); }\n')
+
     def test_import_quickfix_preserves_multiple_choices_and_finds_types_in_unsaved_modules(self):
         self.open('i32 choose() { return 1; }', "first.ag")
         self.open('i32 choose() { return 2; }', "second.ag")

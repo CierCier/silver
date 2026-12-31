@@ -73,6 +73,41 @@ fn check_uses(files: impl FnOnce(&mut dyn FnMut(&str, &str)), patterns: &[&str],
     assert_eq!(found, expected, "remove stale exceptions and keep new uses out");
 }
 
+fn fs_import_violations(src: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut current: Option<String> = None;
+    for line in production(src) {
+        let trimmed = line.trim();
+        let starts_use = trimmed.starts_with("use ")
+            || trimmed.starts_with("pub use ")
+            || trimmed.starts_with("pub(crate) use ")
+            || trimmed.starts_with("pub(super) use ");
+        if let Some(stmt) = current.as_mut() {
+            stmt.push(' ');
+            stmt.push_str(trimmed);
+        } else if starts_use {
+            current = Some(trimmed.to_string());
+        } else {
+            continue;
+        }
+        if current.as_ref().is_some_and(|stmt| stmt.contains(';')) {
+            let stmt = current.take().unwrap();
+            let compact: String = stmt.split_whitespace().collect();
+            let has_std_fs = compact.contains("std::fs")
+                || (compact.contains("std::{") && {
+                    let after_brace = compact.split_once("std::{").map_or("", |(_, rest)| rest);
+                    after_brace.split([',', '{', '}', ';']).any(|seg| {
+                        seg == "fs" || seg.starts_with("fs::") || seg.starts_with("fsas")
+                    })
+                });
+            if has_std_fs {
+                violations.push(stmt);
+            }
+        }
+    }
+    violations
+}
+
 #[test]
 fn frontend_reads_go_through_build_record() {
     check_uses(
@@ -88,6 +123,29 @@ fn frontend_reads_go_through_build_record() {
             "parser/import_hook.rs mark_file_seen std::fs::canonicalize",
         ],
     );
+    let mut bad_imports = Vec::new();
+    frontend(&mut |path, src| {
+        for stmt in fs_import_violations(src) {
+            bad_imports.push(format!("{path}: {stmt}"));
+        }
+    });
+    assert!(
+        bad_imports.is_empty(),
+        "frontend modules must not import std::fs:\n{}",
+        bad_imports.join("\n")
+    );
+}
+
+#[test]
+fn fs_guard_detects_multiline_and_single_line_imports() {
+    let single = "use std::fs;\nfn f() {}\n";
+    let multiline = "use std::{\n    fs,\n    path::Path,\n};\nfn f() {}\n";
+    let nested = "use std::{\n    path::Path,\n    fs::read_to_string,\n};\nfn f() {}\n";
+    let clean = "use std::{\n    path::Path,\n    collections::VecDeque,\n};\nfn f() {}\n";
+    assert_eq!(fs_import_violations(single).len(), 1);
+    assert_eq!(fs_import_violations(multiline).len(), 1);
+    assert_eq!(fs_import_violations(nested).len(), 1);
+    assert!(fs_import_violations(clean).is_empty());
 }
 
 #[test]

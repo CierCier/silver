@@ -2354,7 +2354,7 @@ impl TypeChecker {
                             crate::diagnostics::find_best_match(&name.name, known_macros);
                         self.unknown_name(
                             msg::unknown_builtin_macro(&name.name, suggestion.as_deref()),
-                            expr.span,
+                            name.span,
                             &name.name,
                             suggestion,
                         );

@@ -216,14 +216,38 @@ impl<'a> Search<'a> {
                 if old.location.path != new.location.path {
                     return false;
                 }
-                let (mut start, mut end) = old.location.span;
+                let (mut start, mut end) = match &old.code {
+                    Some(DiagnosticCode::UnknownName { name, .. })
+                        if old.location.path == file.path =>
+                    {
+                        let span = old.location.span;
+                        file.index
+                            .calls
+                            .iter()
+                            .find(|call| call.span == span && file.text.slice(call.callee) == name)
+                            .map(|call| call.callee)
+                            .or_else(|| {
+                                file.index
+                                    .names
+                                    .iter()
+                                    .find(|entry| {
+                                        span.0 <= entry.span.0
+                                            && entry.span.1 <= span.1
+                                            && file.text.slice(entry.span) == name
+                                    })
+                                    .map(|entry| entry.span)
+                            })
+                            .unwrap_or(span)
+                    }
+                    _ => old.location.span,
+                };
                 if old.location.path == file.path && start >= at {
                     start += edit.new_text.len();
                     end += edit.new_text.len();
                 }
                 let (lo, hi) = new.location.span;
                 match (&old.code, &new.code) {
-                    // Resolving a name may reveal a problem at that use.
+                    // Resolving a name may reveal a problem at that identifier.
                     // A different suggestion does not change the problem.
                     (Some(DiagnosticCode::UnknownName { .. }), _) => lo < end && start < hi,
                     _ => (start, end) == (lo, hi) && old.code == new.code,
