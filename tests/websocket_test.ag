@@ -67,6 +67,14 @@ i32 main() {
     assert_true(msg3.kind == WS_MSG_PONG && msg3.payload.len == 2, "ping answered with pong");
     msg3.payload.drop();
 
+    // A control frame carries at most 125 bytes. A longer one is not sent, and
+    // the connection stays usable.
+    u8 long_ping[126];
+    assert_true(ws.send_ping(&long_ping[0], 126).get_error().code == WS_ERR_LIMIT, "long ping refused");
+    String reason = String.new();
+    while (reason.len < 124) { reason.push((u8)'r'); }
+    assert_true(ws.close(1000, reason.to_str()).get_error().code == WS_ERR_LIMIT, "long close reason refused");
+
     // Close handshake: send close, expect the echo.
     Result<i64, Error> s4 = ws.close(1000, "done");
     assert_true(s4.success(), "close send ok");
@@ -101,6 +109,8 @@ i32 main() {
     // --- Rejected upgrade ------------------------------------------------
     Result<WebSocket, Error> c3 = WebSocket.connect("ws://127.0.0.1:18446/reject", 5);
     assert_true(c3.failed(), "rejected upgrade surfaces an error");
+    Result<WebSocket, Error> c5 = WebSocket.connect("ws://127.0.0.1:18446/badaccept", 5);
+    assert_true(c5.failed(), "an accept key in the wrong case is refused");
 
     return done();
 }
