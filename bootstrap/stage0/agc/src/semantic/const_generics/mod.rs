@@ -1069,20 +1069,16 @@ pub fn lower(
     layout: crate::target::DataLayout,
     sources: &Arc<SourceMap>,
     source: u32,
-    cfg: &crate::cfg::CfgSet,
 ) -> Result<Lowered> {
     let mut engine = Engine::new(layout, sources.clone());
     let mut imported = vec![];
     for module in imports {
         engine.register_exports(module);
-        for (i, src) in module.const_templates.iter().enumerate() {
-            let path = format!("{}#const{i}", module.source_path);
-            let file = sources.register(&path, src);
-            let mut p = crate::parser::parse_published(src, file, &module.type_names)
-                .map_err(|_| error(program.span, msg::IMPORT))?;
+        for (src, p) in module.const_templates.iter().zip(module.const_template_programs()) {
             // A template travels as source text, so it takes this build's
-            // cfg folding and kernel lowering, which the rest of the program already had.
-            crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg, sources);
+            // kernel lowering, which the rest of the program already had. The
+            // import configured it.
+            let mut p = p.clone();
             crate::semantic::kernels::lower(&mut p, sources)?;
             for item in p.items {
                 if let ItemKind::TypeAlias(a) = item.kind {

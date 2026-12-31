@@ -150,8 +150,9 @@ flowchart TD
 - Resolves module import directives (`import std.io;`) recursively:
   - **Source File Imports**: The target `.ag` file is parsed, its imports recursively lowered, and its AST items are **fully inlined** into the importing program's item list.
   - **Precompiled modules** use the [AGM format](agm-format.md). A module's macro definitions are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
+- Configuration (`cfg::configure_file`) runs once for each file, right after the file is parsed and before its imports are found: the unit's own file in `frontend.rs`, each imported file in import lowering, each template of a precompiled module when the import parses it, and each file the build graph reads to find dependencies. It expands top-level `if (@cfg(...))` blocks, drops the items and impl methods that `#[cfg]` rejects and removes the attribute from the rest, and folds `@cfg` with `@assert`, `@dbg`, `@file`, `@line` and `@column`. No later pass evaluates a cfg; in a debug build `cfg::assert_configured` checks after macro expansion that none is left.
 
-After imports, configuration and macro expansion, [const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
+After imports and macro expansion, [const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
 binds each dependent declaration to a concrete set of types and values.
 It normalizes fixed arrays to `Type::Array` and queues concrete declarations
 for ordinary symbol registration, type checking, bound validation and

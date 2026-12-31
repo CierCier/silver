@@ -86,6 +86,8 @@ pub struct ExpandedTemplates {
     macros: Vec<ast::Item>,
     items: Vec<ast::Item>,
     calls: ChosenCalls,
+    /// `const_templates`, parsed and configured.
+    consts: Vec<ast::Program>,
 }
 
 /// What the published templates take from declarations outside their own text:
@@ -580,6 +582,11 @@ impl ModuleArtifact {
         &self.expanded().calls
     }
 
+    /// The const-generic templates, one program for each of `const_templates`.
+    pub fn const_template_programs(&self) -> &[ast::Program] {
+        &self.expanded().consts
+    }
+
     fn expanded(&self) -> &ExpandedTemplates {
         self.expanded_templates
             .as_ref()
@@ -587,8 +594,9 @@ impl ModuleArtifact {
     }
 
     /// Sets the flags of the current build and expands the templates by them,
-    /// so that copies of the artifact hold the same expansions. Reports a
-    /// template that does not parse or uses a macro wrongly.
+    /// so that copies of the artifact hold the same expansions. Each template
+    /// is configured with the flags as it is parsed. Reports a template that
+    /// does not parse, has a malformed cfg or uses a macro wrongly.
     pub fn set_active_cfg(
         &mut self,
         active_cfg: crate::cfg::CfgSet,
@@ -601,18 +609,35 @@ impl ModuleArtifact {
 
     /// Parses the templates into `sources`, the importing unit's.
     fn expand_templates(&self, sources: &SourceMap) -> Result<ExpandedTemplates, Vec<Diagnostic>> {
+        let parse = |text: &str, file: u32, type_names: &[String]| -> Result<_, Vec<Diagnostic>> {
+            let mut program = parser::parse_published(text, file, type_names)?;
+            let errors = crate::cfg::configure_file(&mut program, &self.active_cfg, sources);
+            if !errors.is_empty() {
+                let errors = errors.into_iter().map(|e| Diagnostic::error(e.span, e.message));
+                return Err(errors.collect());
+            }
+            Ok(program)
+        };
         let mut files = Vec::new();
         let mut programs = Vec::new();
         for template in &self.generic_templates {
             let file_id = sources.register_fragment(&self.source_path, template);
             files.push(file_id);
-            programs.push(parser::parse_published(template, file_id, &self.type_names)?);
+            programs.push(parse(template, file_id, &self.type_names)?);
         }
         let mut foreign = Vec::new();
         for declared in &self.trait_defaults.foreign {
             let file_id = sources.register_fragment(&declared.source_path, &declared.text);
             files.push(file_id);
-            foreign.push(parser::parse_published(&declared.text, file_id, &declared.type_names)?);
+            foreign.push(parse(&declared.text, file_id, &declared.type_names)?);
+        }
+        let mut consts = Vec::new();
+        for (index, template) in self.const_templates.iter().enumerate() {
+            let file_id = sources.register(&format!("{}#const{index}", self.source_path), template);
+            let program = parse(template, file_id, &self.type_names).map_err(|_| {
+                vec![Diagnostic::unlocated(msg::const_generics::IMPORT.to_string())]
+            })?;
+            consts.push(program);
         }
         // Each was parsed without the module's other declarations, so it took
         // their names for type parameters.
@@ -640,7 +665,6 @@ impl ModuleArtifact {
             let errors = crate::semantic::macro_expand::expand_imported_macros(
                 &macros,
                 &mut program,
-                &self.active_cfg,
                 sources,
             );
             if !errors.is_empty() {
@@ -656,6 +680,7 @@ impl ModuleArtifact {
             macros,
             items: items.into_iter().map(|(_, item)| item).collect(),
             calls,
+            consts,
         })
     }
 

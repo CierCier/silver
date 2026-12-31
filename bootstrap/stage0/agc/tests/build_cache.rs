@@ -686,6 +686,31 @@ fn added_and_removed_import_files_invalidate() {
 }
 
 #[test]
+fn a_cfg_rejected_import_is_never_read() {
+    // Each file is configured right after it is parsed, so neither the build
+    // graph nor import lowering reads a file that only a rejected import
+    // names.
+    let project = Project::new("cfg-import");
+    project.write("broken.ag", "i32 broken( {\n");
+    project.write("broken_branch.ag", "i32 broken_branch( {\n");
+    project.write(
+        "main.ag",
+        "#[cfg(never_set)]\nimport broken;\n\
+         if (@cfg(never_set)) {\n    import broken_branch;\n}\n\
+         i32 main() {\n    return 3;\n}\n",
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"][..]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert!(!text(&build.stderr).contains("broken"), "{}", text(&build.stderr));
+        assert_exit(&program, 3, &format!("{cache:?}"));
+    }
+    let (build, _) =
+        project.link(&["--no-progress", "--no-cache", "--cfg", "never_set"], "program");
+    assert!(!build.status.success(), "the enabled imports name files that do not parse");
+}
+
+#[test]
 fn imported_macros_expand_from_the_module_artifact() {
     // A cached build sees `helper` only through its artifact, so the macros
     // must travel with it, fold `@cfg` before expanding in imported templates,

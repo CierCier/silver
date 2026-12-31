@@ -344,8 +344,9 @@ impl Facts {
 
 impl Frontend {
     fn run(&mut self, input: &Path, loader: &ModuleLoader, options: &FrontendOptions) -> Phase {
-        self.lower_imports(input, loader, options)?;
-        let cfg_set = self.configure(loader)?;
+        let cfg_set = cfg::CfgSet::of_build(&loader.build);
+        self.configure(&cfg_set)?;
+        self.lower_imports(input, loader, &cfg_set, options)?;
         let mut declaration_errors =
             semantic::methods::hidden_params(&self.program, &self.imported_modules);
         if options.tooling.is_none() && !declaration_errors.is_empty() {
@@ -359,6 +360,7 @@ impl Frontend {
         self.link_libs = collect_program_link_libraries(&self.program)
             .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         self.expand_macros()?;
+        cfg::assert_configured(&self.program.items);
         self.select_tests(options);
         if options.entry_import {
             declaration_errors.extend(typeck::check_main(&self.program, &self.imported_modules));
@@ -376,7 +378,6 @@ impl Frontend {
             layout,
             &self.sources,
             self.file,
-            &cfg_set,
         )
         .map_err(|error| vec![Diagnostic::error(error.span, error.message)])?;
         // A module carries its public templates; one that needs a private
@@ -487,6 +488,7 @@ impl Frontend {
         &mut self,
         input: &Path,
         loader: &ModuleLoader,
+        cfg_set: &cfg::CfgSet,
         options: &FrontendOptions,
     ) -> Phase {
         let has_tests = options.tooling.is_some()
@@ -514,7 +516,7 @@ impl Frontend {
             );
         }
         profiler::begin_phase("import lowering");
-        let lowering = parser::FileImportResolverHook::new(loader, &self.sources)
+        let lowering = parser::FileImportResolverHook::new(loader, &self.sources, cfg_set)
             .with_entry_import(options.entry_import)
             .with_recovery(options.tooling.is_some())
             .lower_program_imports(&mut self.program, input.parent(), Some(input))?;
@@ -534,22 +536,15 @@ impl Frontend {
         }
     }
 
-    /// Expands top-level `if (@cfg(...))` blocks, drops items a `#[cfg(...)]`
-    /// rejects, then folds `@cfg(...)` and prunes dead branches, before any
-    /// symbol registration or checking sees them.
-    fn configure(&mut self, loader: &ModuleLoader) -> Phase<cfg::CfgSet> {
+    /// Configures the unit's own file before its imports are found; import
+    /// lowering configures each file it reads (see `cfg::configure_file`).
+    fn configure(&mut self, cfg_set: &cfg::CfgSet) -> Phase {
         profiler::begin_phase("cfg");
-        let build = &loader.build;
-        let mut cfg_set = cfg::CfgSet::parse(&build.cfg_flags);
-        cfg::add_derived_cfgs(&mut cfg_set, build.opt_level.as_deref(), &build.target);
-        let mut errors = cfg::expand_cfg_blocks(&mut self.program, &cfg_set);
-        errors.extend(cfg::gate_items(&mut self.program, &cfg_set));
+        let errors = cfg::configure_file(&mut self.program, cfg_set, &self.sources);
+        profiler::end_phase("cfg");
         ensure_none(
             errors.into_iter().map(|error| Diagnostic::error(error.span, error.message)).collect(),
-        )?;
-        semantic::cfg_hook::fold_and_prune(&mut self.program, &cfg_set, &self.sources);
-        profiler::end_phase("cfg");
-        Ok(cfg_set)
+        )
     }
 
     fn expand_macros(&mut self) -> Phase {

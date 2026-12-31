@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::cache_store::{CacheKey, CacheStore, CachedModule};
+use crate::cfg::CfgSet;
 use crate::codegen::llvm_ir::CodegenOptions;
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::frontend::{self, FrontendOptions};
@@ -221,8 +222,9 @@ impl DependencyGraph {
     pub fn build(loader: &ModuleLoader, root_inputs: &[PathBuf]) -> Result<Self, String> {
         let mut graph = Self::default();
         let mut visited = HashSet::default();
+        let cfg = CfgSet::of_build(&loader.build);
         for input in root_inputs {
-            graph.discover_module(loader, input, None, &mut visited, true)?;
+            graph.discover_module(loader, &cfg, input, None, &mut visited, true)?;
         }
         Ok(graph)
     }
@@ -230,6 +232,7 @@ impl DependencyGraph {
     fn discover_module(
         &mut self,
         loader: &ModuleLoader,
+        cfg: &CfgSet,
         source_path: &Path,
         module_path: Option<String>,
         visited: &mut HashSet<PathBuf>,
@@ -248,10 +251,13 @@ impl DependencyGraph {
         };
         let sources = SourceMap::new();
         let file_id = sources.register(&source_path.display().to_string(), &src);
-        let ast = crate::parser::parse_source(&src, file_id).map_err(|errors| {
+        let mut ast = crate::parser::parse_source(&src, file_id).map_err(|errors| {
             errors.iter().for_each(|error| eprintln!("{}", error.render(&sources)));
             format!("syntax error in {}", source_path.display())
         })?;
+        // The imports are those the configured file keeps. A malformed cfg is
+        // reported when the file is compiled.
+        crate::cfg::configure_file(&mut ast, cfg, &sources);
 
         let module_path = module_path.unwrap_or_else(|| {
             source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string()
@@ -275,6 +281,7 @@ impl DependencyGraph {
                 ResolvedSourceImportKind::File => {
                     if let Ok(Some(dep)) = self.discover_module(
                         loader,
+                        cfg,
                         &resolved.source_path,
                         Some(dep_path),
                         visited,
