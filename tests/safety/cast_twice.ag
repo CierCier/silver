@@ -1,8 +1,11 @@
 // safety: compile-fail
-// error: cast_twice.ag:8:5: `i64` has another cast to `Port`: `Port(value)` would not say which one to run
-// error: cast_twice.ag:9:5: `i64` has another cast to `Port`: `Port(value)` would not say which one to run
-// error: cast_twice.ag:14:15: a cast converts from or to its impl's type and takes one operand by value: write `cast Target(Port self)`, or `cast Port(Source value)`
-// error: cast_twice.ag:19:5: a cast converts from or to its impl's type and takes one operand by value
+// error: cast_twice.ag:11:5: `i64` has another cast to `Port`: `Port(value)` would not say which one to run
+// error: cast_twice.ag:12:5: `i64` has another cast to `Port`: `Port(value)` would not say which one to run
+// error: cast_twice.ag:17:13: a cast converts from or to its impl's type and takes one operand by value: write `cast Target(Port self)`, or `cast Port(Source value)`
+// error: cast_twice.ag:18:13: a cast converts from or to its impl's type and takes one operand by value
+// error: cast_twice.ag:21:19: `Pair<T>` has another cast to `bool`
+// error: cast_twice.ag:22:19: `Pair<U>` has another cast to `bool`
+// error: cast_twice.ag:26:5: a cast converts from or to its impl's type and takes one operand by value
 struct Port { i64 number; }
 impl Port {
     cast Port(i64 number) { return { .number = number }; }
@@ -11,8 +14,12 @@ impl Port {
 
 // Neither type is a `Port`, a pointer has no casts of its own, and nothing says
 // what `T` is.
-impl Port {   cast i64(bool flag) { return flag ? 1 : 0; } }
+impl Port { cast i64(bool flag) { return flag ? 1 : 0; } }
 impl Port { cast Port(i64* place) { return { .number = *place }; } }
+
+struct Pair<T> { T a; T b; }
+impl<T> Pair<T> { cast bool(Pair<T> self) { return true; } }
+impl<U> Pair<U> { cast Result<bool, i64>(Pair<U> self) { return Ok(false); } }
 
 struct Cell<T> { i64 size; }
 impl<T> Cell<T> {

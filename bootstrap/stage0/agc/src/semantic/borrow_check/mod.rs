@@ -1687,14 +1687,19 @@ impl<'a> Walker<'a> {
             return self.inspect(state, operand, out);
         }
         if let Some(operand) = expr.user_cast_operand() {
-            // The `cast` block borrows its operand, which the result can view.
+            // The `cast` block borrows its operand, which the result can view: a
+            // place, a temporary, or what a `&mut` refers to.
+            let carries = self.carries(expr);
             let mut roots = Roots::new();
-            if is_place(operand) && !matches!(*self.ty(operand), Type::Reference { .. }) {
+            if self.is_mutable_reference(operand) {
+                let access = if carries { Access::Share } else { Access::Read };
+                self.eval_reference(state, operand, access, &mut roots);
+            } else if owns_storage(&self.ty(operand)) && (carries || is_place(operand)) {
                 self.borrow(state, expr, operand, false, false, &mut roots);
             } else {
-                self.inspect(state, operand, &mut roots);
+                self.eval(state, operand, &mut roots);
             }
-            if !self.carries(expr) {
+            if !carries {
                 roots.clear();
             }
             return self.record_call(expr, roots, out);

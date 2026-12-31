@@ -470,11 +470,13 @@ impl Engine {
                             return Ok(from);
                         }
                         // The type checker knows the operand, and picks the cast.
-                        *function.kind = E::TypeName(bound);
+                        *function.kind = E::TypeName(bound.clone());
                         *x.ty.numeric_cast.borrow_mut() =
                             Some(Box::new(ast::NumericCast::Identity));
-                        // One that can fail gives a `Result`.
-                        return Ok(None);
+                        let total = from.is_some_and(|from| {
+                            self.fallible_casts.get(&resolve::owner(&from)) == Some(&false)
+                        });
+                        return Ok(total.then_some(bound));
                     }
                 }
                 if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))

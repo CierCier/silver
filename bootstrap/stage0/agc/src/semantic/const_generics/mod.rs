@@ -13,6 +13,7 @@ pub(crate) use comptime::fold_comptime;
 
 use super::kernels::KERNEL_BODY_PREFIXES;
 use super::typeck::TypeError;
+use super::typeck::user_cast::cast_target;
 use crate::diagnostics::messages::{self, const_generics as msg};
 use crate::diagnostics::{INSTANCE_MARK, name_instance, readable};
 use crate::lexer::Span;
@@ -272,6 +273,9 @@ struct Engine {
     /// Declared return types of the overloads of each function, and of each
     /// method as `Owner::name`. `None` stands for `void`.
     returns: Map<String, Vec<Option<Type>>>,
+    /// Whether each type that casts are known from has one that can fail, and so
+    /// gives a `Result` instead of what it names.
+    fallible_casts: Map<String, bool>,
     /// Source types of the instances that imported interfaces name.
     instances: Map<String, Type>,
     /// Type aliases, so a ternary compares an alias with its target.
@@ -341,6 +345,7 @@ impl Engine {
             pure: Map::default(),
             function_types: Map::default(),
             returns: Map::default(),
+            fallible_casts: Map::default(),
             instances: Map::default(),
             aliases: Map::default(),
             conditioned: false,
@@ -460,6 +465,14 @@ impl Engine {
     }
     fn register_shapes(&mut self, items: &[Item]) {
         for item in items {
+            if let ItemKind::Impl(d) = &item.kind {
+                for member in &d.items {
+                    let ImplItemKind::Cast(cast) = member else { continue };
+                    let operand = cast.parameters.first().map(|operand| &operand.param_type);
+                    let operand = operand.filter(|ty| !ty.kind.is_self_named());
+                    self.register_cast(operand.unwrap_or(&d.self_type), &cast.target_type);
+                }
+            }
             match &item.kind {
                 ItemKind::Struct(d) => {
                     self.shapes.insert(d.name.name.clone(), params(&d.generics));
@@ -529,6 +542,12 @@ impl Engine {
                 _ => {}
             }
         }
+    }
+
+    fn register_cast(&mut self, operand: &Type, result: &Type) {
+        let result = Resolved::from_ast(result);
+        let fails = *cast_target(&result) != result;
+        *self.fallible_casts.entry(resolve::owner(operand)).or_default() |= fails;
     }
 
     /// Records what ordinary function `name` returns, or `None` when that
@@ -613,6 +632,12 @@ impl Engine {
                     K::Function(f) => Some(*f.return_type),
                     _ => None,
                 });
+                if let Some((owner, method)) = export.name.split_once("::")
+                    && crate::mangling::is_cast_method(method)
+                    && let (Some(operand), Some(result)) = (parse(owner), &declared)
+                {
+                    self.register_cast(&operand, result);
+                }
                 self.declare_return(export.name.clone(), &None, &declared);
             }
             ExportKind::Struct => {

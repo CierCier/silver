@@ -1,26 +1,58 @@
 // safety: compile-fail
-// error: cast_borrows_operand.ag:24:16: this view of 'cells' is used after 'cells' was moved, dropped or went out of scope
-// A `cast` block borrows its operand, so what it returns can view it.
+// error: cast_borrows_operand.ag:37:12: this view of 'own' is used after 'own' was moved, dropped or went out of scope
+// error: cast_borrows_operand.ag:42:5: cannot borrow 'cells' as mutable because it is already borrowed as shared
+// error: cast_borrows_operand.ag:47:5: cannot borrow 'holder.cells' as mutable because it is already borrowed as shared
+// error: cast_borrows_operand.ag:51:12: returned reference does not outlive the function
+// error: cast_borrows_operand.ag:56:12: this view of a temporary is used after the block holding the temporary ended
+// A `cast` block borrows its operand, so what it returns can view it: a local, what
+// a `&mut` refers to, or a temporary, which lives until its block ends.
+import std.mem.vec;
 import std.slice;
-struct Cells { i64* data; i64 len; }
-impl Drop for Cells { void drop(*self) { } }
+struct Cells { Vec<i64> items; }
+struct Window { Slice<i64> view; }
 impl Cells {
-    cast i64(Cells self) { return self.len; }
-    cast Slice<i64>(Cells self) { return Slice<i64>.from_raw(self.data, self.len); }
+    cast i64(Cells self) { return self.items.len; }
+    cast Slice<i64>(Cells self) { return Slice<i64>.from_raw(self.items.data, self.items.len); }
+    cast Window(Cells self) { return { .view = Slice<i64>.from_raw(self.items.data, self.items.len) }; }
+    void clear(&mut self) { self.items = Vec<i64>.new(); }
 }
-i64 sum(Slice<i64> items) { i64 all = 0; for item in items { all += item; } return all; }
-
-i64 fine(Cells cells) {
-    Slice<i64> before = Slice<i64>(cells);
-    i64 len = i64(cells);
-    return sum(before) + len + cells.len;
-}
+struct Holder { &mut Cells cells; }
+Cells make() { Vec<i64> items = Vec<i64>.new(); items.push(3); return { .items = move items }; }
 void take(Cells _cells) { }
 
-i64 late(Cells cells) {
-    Slice<i64> view = Slice<i64>(cells);
-    i64 len = i64(cells);
-    take(move cells);
-    return sum(view) + len;
+i64 fine(Cells own, &Cells shared) {
+    Slice<i64> before = Slice<i64>(own);
+    i64 len = i64(own);
+    &mut Cells view = &mut own;
+    i64 first = Window(view).view[0] + Window(shared).view[0];
+    view.clear();
+    Slice<i64> made = Slice<i64>(make());
+    return len + first + made[0];
+}
+Window passed(&Cells shared) { return Window(shared); }
+
+i64 moved(Cells own) {
+    Slice<i64> view = Slice<i64>(own);
+    take(move own);
+    return view[0];
+}
+i64 through_local(Cells own) {
+    &mut Cells cells = &mut own;
+    Window window = Window(cells);
+    cells.clear();
+    return window.view[0];
+}
+i64 through_field(Holder holder) {
+    Window window = Window(holder.cells);
+    holder.cells.clear();
+    return window.view[0];
+}
+Slice<i64> returned() {
+    return Slice<i64>(make());
+}
+i64 outlived() {
+    Slice<i64> view = {};
+    { view = Slice<i64>(make()); }
+    return view[0];
 }
 i32 main() { return 0; }

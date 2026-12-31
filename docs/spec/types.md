@@ -416,10 +416,11 @@ i32 main() {
 
 The operand's type has to be the one that the block takes. A number written as a
 literal takes that type if only one kind of number has a cast to the target
-(`conv.literal`). The operand of a cast to `Self` is a number, a `str` or a type with
-a name, and its type names every type parameter of the `impl`.
+(`conv.literal`). The operand of a cast to `Self` is a number, a `bool`, a `char`, a `str` or
+a type with a name, and its type names every type parameter of the `impl`.
 
-Two blocks of a type cannot convert to the same target, also if one of them can fail.
+Two blocks cannot convert the same type to the same target, also if one of them can
+fail or if they name their type parameters differently.
 
 Tests: `numeric_cast_user_ok`, `cast_fallible_ok`, `cast_not_implicit`, `cast_twice`
 

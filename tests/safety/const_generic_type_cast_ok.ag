@@ -13,6 +13,18 @@ i64 opened<T, const i64 N>(Box<T> box) {
     let value = T(box);
     return width(&value) + N;
 }
+struct Wide<T> { T value; }
+impl<T> Wide<T> { cast Result<T, i64>(Wide<T> self) { return Ok(self.value); } }
+i64 sized<U, const i64 M>(U _value, i64[M] _items) { return @size(U) + M; }
+i64 passed<T, const i64 N>(Box<T> box, i64[N] items) {
+    let value = T(box);
+    return sized(value, items);
+}
+i64 failing<T, const i64 N>(Wide<T> wide, i64[N] items) {
+    let result = T(wide);
+    T value = result.unwrap();
+    return sized(value, items);
+}
 T kept<T, const i64 N>(T[N] items) {
     let first = T(items[0]);
     let again = T(((first)));
@@ -30,6 +42,11 @@ i32 main() {
     if (opened<Color, 0>(color) != @size(Color)) { return 4; }
     Box<i64*> address = { .pad = 0, .value = null };
     if (opened<i64*, 2>(address) != 10) { return 5; }
+
+    i64 items[3] = { 1, 2, 3 };
+    if (passed(pair, items) != 19) { return 9; }
+    Wide<Pair> wide = { .value = { .a = 1, .b = 2 } };
+    if (failing(wide, items) != 19) { return 10; }
 
     Step[1] steps = { { .n = 3 } };
     if (kept<Step, 1>(steps).n != 3) { return 6; }

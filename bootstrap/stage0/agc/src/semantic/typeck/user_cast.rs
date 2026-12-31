@@ -14,6 +14,23 @@ pub(super) struct UserCast {
     pub(super) bounds: Vec<TypeBoundPredicate>,
 }
 
+/// The operand type and the target of a cast that gives a `result`, with the type
+/// parameters numbered: two impls can name theirs differently.
+fn conversion(operand: &Type, result: &Type, is_param: impl Fn(&String) -> bool) -> (Type, Type) {
+    let mut names: Vec<String> = Vec::new();
+    let mut number = |ty: &Type| {
+        ty.rewrite(&mut |part| {
+            let name = part.bare_name().map(str::to_string).filter(&is_param)?;
+            let index = names.iter().position(|known| *known == name).unwrap_or_else(|| {
+                names.push(name);
+                names.len() - 1
+            });
+            Some(Type::Named { path: vec![format!("#{index}")], generics: Vec::new() })
+        })
+    };
+    (number(operand), number(cast_target(result)))
+}
+
 /// The type that `T(value)` names to run a cast that gives a `result`: a cast
 /// that can fail gives a `Result<T, E>`.
 pub(crate) fn cast_target(result: &Type) -> &Type {
@@ -77,7 +94,10 @@ impl TypeChecker {
         } else if self
             .casts
             .iter()
-            .filter(|known| known.from == operand && cast_target(&known.to) == cast_target(&result))
+            .filter(|known| {
+                conversion(&known.from, &known.to, |name| known.type_params.contains(name))
+                    == conversion(&operand, &result, |name| impl_type_params.contains(name))
+            })
             .count()
             > 1
         {
