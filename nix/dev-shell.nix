@@ -30,5 +30,10 @@ pkgs.mkShell {
   # binaries that another shell linked with those flags.
   KACHE_KEY_ENV_VARS = "NIX_CFLAGS_LINK";
 
-  SILVER_SYSROOT = builtins.toString ../.;
+  # The checkout itself: a path in the store would hold a copy, if any, and
+  # without a sysroot the tools find a Silver installed on the machine.
+  shellHook = ''
+    root=$(git rev-parse --show-toplevel 2>/dev/null) && export SILVER_SYSROOT="$root"
+    unset root
+  '';
 }
