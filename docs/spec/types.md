@@ -320,7 +320,8 @@ Tests: `cast_float_saturating_ok`, `cast_unchecked_*`
 
 **`conv.call`** In `T(value)`, first determine the operand's type without using
 the result context. An integer literal written directly in the call, including
-a negative literal, takes the requested numeric type under `conv.literal`.
+a negative literal, takes the requested numeric type under `conv.literal`. So does
+a character literal whose code fits an integer type: `u8('-')`.
 A float literal can take a float type. A literal outside the range of
 its contextual type is a compile-time error. Otherwise the source and destination types determine
 the result, even for a variable whose value is known.
@@ -333,6 +334,20 @@ the result, even for a variable whose value is known.
 | Float to integer | `Result<T, CastError>`, truncated toward zero. NaN, infinity and a truncated value outside the range fail |
 | Integer to `char` or a unit enum | `Result<T, CastError>`, requiring a Unicode scalar value or a declared tag |
 | Unit enum to integer | The tag as `T` if all tags fit, otherwise `Result<T, CastError>` |
+| Raw pointer or function to `i64` or `u64` | The address as `T`, also where a pointer has 32 bits |
+| `u8*` or `i8*` to `str` | The same address as `str` |
+| Raw pointer, function, `i64` or `u64` to a function type, which needs an alias (`type.alias`) | The same address as `T`. Unsafe, see `safe.ops` |
+
+```silver prints="6"
+type Twice = i64(i64);
+i64 twice(i64 x) { return x * 2; }
+i32 main() {
+    i64 address = i64(twice);
+    Twice again = Twice(address);
+    @println("{}", again(3));
+    return 0;
+}
+```
 
 A failed range or domain check gives `Err(CastError.OutOfRange)`. The
 legacy casts in `conv.cast` keep their existing behavior.
@@ -346,7 +361,8 @@ i64 count = 300;
 Tests: `numeric_cast_ok`, `numeric_cast_widths_ok`, `numeric_cast_float_ok`,
 `numeric_cast_literal`, `numeric_cast_negative`, `numeric_cast_float_literal`,
 `numeric_cast_arity`, `numeric_cast_const_ok`, `numeric_cast_checked`, `numeric_cast_ignored`,
-`numeric_cast_bool`, `numeric_cast_payload`
+`numeric_cast_bool`, `numeric_cast_payload`, `numeric_cast_address_ok`,
+`numeric_cast_address_width`
 
 **`conv.bits`** For integer types, `T.low_bits(x)` keeps the low bits of a
 wider integer. `T.same_bits(x)` reads an equal-width integer as `T`. Both
@@ -373,8 +389,8 @@ Tests: `numeric_cast_generic_*`, `numeric_cast_import_ok`, `numeric_cast_ok`
 
 **`conv.user`** A `cast Target(Self self)` block in an `impl` defines a
 conversion. It also applies on its own, but only one step: the compiler never
-chains two conversions. An existing cast to a numeric type can also be
-called as `i64(port)` when the block returns `i64`.
+chains two conversions. It can also be
+called with the name of its target, as in `i64(port)` and `Label(port)`.
 
 Tests: `numeric_cast_user_ok`
 

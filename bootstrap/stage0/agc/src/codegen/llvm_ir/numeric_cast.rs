@@ -72,7 +72,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Cast::UnsignedTag => {
                 return self.cast_unsigned_value_to_ast_type(source, &ty, &expr.span);
             }
-            Cast::Direct => {
+            Cast::Direct | Cast::Address => {
                 if let BasicValueEnum::IntValue(iv) = source
                     && iv.get_type().get_bit_width() == 128
                     && matches!(

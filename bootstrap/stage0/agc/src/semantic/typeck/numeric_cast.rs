@@ -16,10 +16,12 @@ impl TypeChecker {
                 } else if self.current_type_params.contains(&id.name)
                     || self.enum_defs.contains_key(&id.name)
                     || id.name == "String"
+                    || self.is_cast_target(&id.name)
                 {
                     Type::Named { path: vec![id.name.clone()], generics: vec![] }
                 } else {
-                    return None;
+                    let aliased = Type::from_ast(self.type_aliases.get(&id.name)?);
+                    Self::expand_imported_type_aliases(aliased, &self.type_aliases)
                 }
             }
             E::TypeName(ty)
@@ -56,8 +58,17 @@ impl TypeChecker {
         let wide = Type::Primitive(P::U128);
         let expected = if context { Some(&to) } else { Self::needs_u128(arg).then_some(&wide) };
         let from = self.check_expr(arg, expected);
+        let character = match arg.kind.as_ref() {
+            E::Literal(ast::Literal::Char(value)) => Some(i128::from(u32::from(*value))),
+            _ => None,
+        };
         let kind = if generic && (integer || float) && bits.is_none() {
             Ok(Cast::GenericLiteral)
+        } else if let (Some(value), Type::Primitive(p), None) = (character, &to, bits)
+            && Self::integer_layout(p).is_some()
+            && Self::integer_value_fits(value, p)
+        {
+            Ok(Cast::Direct)
         } else {
             self.classify_numeric_cast(&from, &to, bits)
         };
@@ -72,6 +83,7 @@ impl TypeChecker {
             kind,
             Cast::GenericLiteral
                 | Cast::Direct
+                | Cast::Address
                 | Cast::Identity
                 | Cast::UnsignedTag
                 | Cast::User
@@ -89,6 +101,11 @@ impl TypeChecker {
         } else {
             to
         })
+    }
+
+    /// Whether a `cast` block converts something to the struct `name`.
+    fn is_cast_target(&self, name: &str) -> bool {
+        self.casts.iter().any(|cast| cast.to.bare_name() == Some(name))
     }
 
     /// Instances inherit recorded expression types without a second body
@@ -148,6 +165,22 @@ impl TypeChecker {
         }
         if self.has_user_cast(from, to) {
             return Ok(Cast::User);
+        }
+        // An address fills 64 bits whatever the target, so that a program does
+        // not depend on the width of its pointers. A `str` parses instead.
+        let address = match (from, to) {
+            (
+                Type::Pointer { .. } | Type::Function { .. },
+                Type::Primitive(P::I64 | P::U64) | Type::Function { .. },
+            )
+            | (Type::Primitive(P::I64 | P::U64), Type::Function { .. }) => true,
+            (Type::Pointer { inner, .. }, Type::Primitive(P::Str)) => Self::is_byte_element(inner),
+            // Only an alias names a pointer type here; `Ptr<T>(p)` is parsed.
+            (_, Type::Pointer { .. }) => self.is_castable(from, to),
+            _ => false,
+        };
+        if address {
+            return Ok(Cast::Address);
         }
         if *to == Type::Primitive(P::Str) {
             return Err(msg::STR_NUMBER.into());

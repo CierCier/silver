@@ -688,7 +688,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// and call/method-call return types; avoids `resolve_lvalue_ptr`, which
     /// emits IR for field/index/deref addresses.
     pub(crate) fn resolve_argument_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
-        if let Some(shaped) = self.resolve_argument_type_shape(expr) {
+        // The callee of `T(value)` names the type, also where `T` is a function type.
+        if expr.ty.numeric_cast.borrow().is_none()
+            && let Some(shaped) = self.resolve_argument_type_shape(expr)
+        {
             return Some(shaped);
         }
         self.recorded_expr_type(expr)
@@ -1886,7 +1889,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn resolve_receiver_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
-        if let Some(shaped) = self.resolve_receiver_type_shape(expr) {
+        if expr.ty.numeric_cast.borrow().is_none()
+            && let Some(shaped) = self.resolve_receiver_type_shape(expr)
+        {
             return Some(shaped);
         }
         self.recorded_expr_type(expr)

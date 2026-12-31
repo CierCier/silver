@@ -1,0 +1,34 @@
+// safety: run-pass
+import std.string;
+type Unary = i64(i64);
+type Bytes8 = u8*;
+i64 twice(i64 x) { return x * 2; }
+struct Inner { i64 id; }
+struct Plain { i64 n; }
+impl Plain { cast Inner(Plain self) { return { .id = self.n }; } }
+i32 main() {
+    i64 n = 5;
+    Ptr<i64> p = &n;
+    i64 address = i64(p);
+    Ptr<i64> back = Ptr<i64>(address);
+    if (*back != 5 || u64(p) != u64.same_bits(address)) { return 1; }
+    u8 dash = u8('-');
+    if (dash != 45 || i32('é') != 233 || u32('€') != 8364) { return 2; }
+    // Only the literal itself is known to fit.
+    if (u8(-'a').is_ok()) { return 7; }
+    String s = String.from_str("text");
+    str view = str(Ptr<u8>(s.to_str()));
+    if (view[0] != u8('t')) { return 3; }
+    Unary f = twice;
+    i64 code = i64(f);
+    Unary again = Unary(code);
+    Ptr<void> erased = Ptr<void>(f);
+    Unary third = Unary(erased);
+    if (again(4) != 8 || third(3) != 6) { return 4; }
+    Bytes8 raw = Bytes8(p);
+    if (raw[0] != 5) { return 5; }
+    Plain plain = { .n = 9 };
+    Inner inner = Inner(plain);
+    if (inner.id != 9) { return 6; }
+    return 0;
+}

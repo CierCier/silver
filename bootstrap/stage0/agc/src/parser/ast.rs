@@ -817,13 +817,22 @@ impl CheckedMathOp {
 pub(crate) enum NumericCast {
     GenericLiteral,
     Direct,
+    /// Between a pointer or function and its address, or from a byte pointer to
+    /// `str`.
+    Address,
     Identity,
     UnsignedTag,
     Format,
     Parse(String),
     User,
-    Integer { signed: bool, target_signed: bool },
-    Float { signed: bool, precision: u32 },
+    Integer {
+        signed: bool,
+        target_signed: bool,
+    },
+    Float {
+        signed: bool,
+        precision: u32,
+    },
     Scalar,
     Tags(Vec<i128>),
 }
