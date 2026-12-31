@@ -785,9 +785,8 @@ impl TypeChecker {
                 if self.is_inapplicable(impl_item, &self_ty) {
                     continue;
                 }
-                let mut type_params: HashSet<String> =
+                let type_params: HashSet<String> =
                     Self::type_param_names(impl_item.generics.as_ref()).collect();
-                type_params.extend(impl_item.implicit_type_params.iter().cloned());
                 self.current_impl_generics = impl_item.generics.clone();
                 self.check_super_traits(impl_item, &self_ty, &type_params);
                 for impl_member in &impl_item.items {
@@ -985,7 +984,6 @@ impl TypeChecker {
                 }),
                 self_type: owner_ty.to_ast(),
                 items: Vec::new(),
-                implicit_type_params: Vec::new(),
             }),
             source_method: Rc::new(ast::ImplFunction {
                 name: synthetic_identifier(method_name.to_string()),
@@ -1391,8 +1389,7 @@ impl TypeChecker {
     }
 
     fn impl_type_parameters(impl_item: &ast::ImplItem) -> Vec<String> {
-        let explicit: Vec<_> = Self::type_param_names(impl_item.generics.as_ref()).collect();
-        if explicit.is_empty() { impl_item.implicit_type_params.clone() } else { explicit }
+        Self::type_param_names(impl_item.generics.as_ref()).collect()
     }
 
     /// True if `ty` owns resources (base implements Drop). TODO(Phase 5): centralize via `type_properties::{is_copy,needs_drop}`.
@@ -7733,24 +7730,6 @@ mod tests {
             errors[0].message
         );
         assert!(errors[0].message.len() < 600, "{}", errors[0].message);
-    }
-
-    /// The type an impl is for is no type parameter of it, also when another
-    /// file declares that type.
-    #[test]
-    fn an_impls_own_type_is_not_a_type_parameter() {
-        let program = parsed(
-            "impl Elsewhere<T> { i64 one() { return 1; } }\nimpl Other { i64 one() { return 1; } }\n",
-        );
-        let params: Vec<_> = program
-            .items
-            .iter()
-            .filter_map(|item| match &item.kind {
-                ast::ItemKind::Impl(item) => Some(item.implicit_type_params.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(params, [vec!["T".to_string()], vec![]]);
     }
 
     /// A bound call whose argument type grows each round (`W<V>` passed on

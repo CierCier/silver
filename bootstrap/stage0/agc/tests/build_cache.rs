@@ -1315,8 +1315,8 @@ impl Step {
 }
 i64 two<T>(T _value) { return 2; }
 struct Wrap<T> { T value; i64 n; }
-impl Wrap<T> { i64 count(&self) { return self.n; } }
-impl Wrap<T> {
+impl<T> Wrap<T> { i64 count(&self) { return self.n; } }
+impl<T> Wrap<T> {
     cast Wrap<T>(Wrap<T> self) { return { .value = self.value, .n = self.n + 1 }; }
     cast i64(Wrap<T> self) { T value = self.value; return self.count() * two(value); }
     cast T(Wrap<T> self) { return self.value; }

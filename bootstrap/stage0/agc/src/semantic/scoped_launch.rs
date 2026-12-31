@@ -583,7 +583,7 @@ mod tests {
 
     /// A stand-in for std's Vec: the checks key on the `push` method.
     const POOL: &str = "struct Vec<T> { T* data; }\n\
-                        impl Vec<T> { void push(&mut self, T value) {} }\n\
+                        impl<T> Vec<T> { void push(&mut self, T value) {} }\n\
                         struct Forgetful { i64 count; }\n\
                         impl Forgetful { void push(&mut self, Task<void> task) {} }\n\
                         void read(&i64 value) {}\n\

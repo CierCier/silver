@@ -252,9 +252,9 @@ fn own_param_names(
     names
 }
 
-/// The type parameters an impl declares, explicitly or implicitly.
+/// The type parameters an impl declares.
 fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
-    let mut params: Vec<String> = impl_item.implicit_type_params.clone();
+    let mut params = Vec::new();
     if let Some(generics) = &impl_item.generics {
         for param in &generics.params {
             if let ast::GenericParam::Type(type_param) = param {

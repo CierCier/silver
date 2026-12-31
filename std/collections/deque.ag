@@ -26,7 +26,7 @@ struct Deque<T> {
     i64 head;
 }
 
-impl Deque<T> {
+impl<T> Deque<T> {
     /// Empty deque — no allocation.
     Deque<T> new() {
         Deque<T> d;

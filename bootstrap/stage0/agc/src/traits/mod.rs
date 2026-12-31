@@ -319,9 +319,8 @@ impl TraitRegistry {
                 report(&mut errors, trait_ref.span, format!("conflicting impl for '{}'", impl_key));
             }
 
-            let mut impl_generics: HashSet<String> =
+            let impl_generics: HashSet<String> =
                 TypeChecker::type_param_names(impl_item.generics.as_ref()).collect();
-            impl_generics.extend(impl_item.implicit_type_params.iter().cloned());
             validate_impl_bounds(
                 &self.trait_names,
                 &impl_item.generics,

@@ -623,7 +623,6 @@ impl Engine {
             }
             d.self_type = target;
             d.generics = None;
-            d.implicit_type_params.clear();
             for member in &mut d.items {
                 if let ImplItemKind::Function(f) = member {
                     f.attributes.push(super::super::monomorph::monomorph_instance_attr())
@@ -930,7 +929,6 @@ impl Engine {
                     m.attributes.push(super::super::monomorph::monomorph_instance_attr());
                     d.self_type = receiver.clone();
                     d.generics = None;
-                    d.implicit_type_params.clear();
                     scope.types.insert("Self".into(), receiver.clone());
                     selected = Some((symbol, item, scope, f.return_type));
                 }

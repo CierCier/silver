@@ -23,7 +23,7 @@ impl Measure for Large {}
 
 // The method's instances exist only because of the generic functions.
 struct Holder<T> { T held; }
-impl Holder<T> { i64 bytes(&self) { return size_of(&self.held); } }
+impl<T> Holder<T> { i64 bytes(&self) { return size_of(&self.held); } }
 i64 held<T{Copy}>(&T value) { Holder<T> holder = { .held = *value }; return holder.bytes(); }
 i64 held_below<T{Copy}>(&T value) { return held(value); }
 

@@ -343,8 +343,7 @@ impl Frontend {
     fn run(&mut self, input: &Path, loader: &ModuleLoader, options: &FrontendOptions) -> Phase {
         self.lower_imports(input, loader, options)?;
         let cfg_set = self.configure(loader)?;
-        let mut declaration_errors =
-            semantic::methods::hidden_params(&self.program, &self.imported_modules);
+        let mut declaration_errors = semantic::methods::hidden_params(&self.program);
         if options.tooling.is_none() && !declaration_errors.is_empty() {
             return Err(declaration_errors);
         }

@@ -5016,7 +5016,7 @@ class NativeLsp(unittest.TestCase):
         model = ('trait Eq {}\nimpl Eq for i32 {}\nstruct Text { i64 len; }\nstruct Box<T> { T item; }\n'
                  'impl Text {\n Text make() { Text value; return value; }\n i64 len(&self) { return self.len; }\n'
                  ' i64 count<U{Eq}>(&self, U value) { return 0; }\n}\n'
-                 'impl Box<T> { T get(&self) { return self.item; }\n Box<T> wrap(T item) { Box<T> b; return b; } }\n'
+                 'impl<T> Box<T> { T get(&self) { return self.item; }\n Box<T> wrap(T item) { Box<T> b; return b; } }\n'
                  'struct Holder { Text text; Box<Text> boxed; }\n')
         calls = ('i64 read(Holder* holder, Text value) {\n'
                  ' return value.len() + value.len + holder.text.len() + Text.make().len() + holder.boxed.get().len()'

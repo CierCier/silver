@@ -602,16 +602,6 @@ impl ModuleArtifact {
             files.push(file_id);
             foreign.push(parser::parse_published(&declared.text, file_id, &declared.type_names)?);
         }
-        // Each was parsed without the module's other declarations, so it took
-        // their names for type parameters.
-        let is_type = |name: &String| {
-            self.link_exports().any(|export| export.is_type() && export.name == *name)
-        };
-        for item in programs.iter_mut().flat_map(|program| &mut program.items) {
-            if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
-                impl_item.implicit_type_params.retain(|name| !is_type(name));
-            }
-        }
         self.trait_defaults.copy_into(&mut programs, &foreign).map_err(|template| {
             vec![Diagnostic::unlocated(msg::invalid_copied_default(template))]
         })?;
@@ -1158,8 +1148,6 @@ fn method_exports(
         .flatten()
         .map(type_key)
         .collect();
-    let mut owner_params = Vec::new();
-    collect_implicit_type_params(&impl_item.self_type, &mut owner_params);
     for member in impl_item.items.iter().filter(|member| !has_type_params(member)) {
         let (name, parameters, return_type, is_public) = match member {
             ast::ImplItemKind::Function(func) => (
@@ -1205,7 +1193,6 @@ fn method_exports(
         );
         let target = if is_public { &mut *exports } else { &mut *internal_exports };
         target.push(ModuleExport {
-            type_params: owner_params.clone(),
             link_name: Some(link_name),
             abi: Some(ModuleAbi::Silver),
             is_variadic,
@@ -1240,30 +1227,6 @@ fn is_type_or_named_generic(ty: &ast::Type) -> bool {
         ast::TypeKind::Optional(inner) => is_type_or_named_generic(inner),
         ast::TypeKind::Array(arr) => is_type_or_named_generic(&arr.element_type),
         _ => false,
-    }
-}
-
-fn collect_implicit_type_params(ty: &ast::Type, params: &mut Vec<String>) {
-    match ty.kind.as_ref() {
-        ast::TypeKind::Named(named) => {
-            if let Some(generics) = &named.generics {
-                for g in generics {
-                    if let ast::TypeKind::Named(g_named) = g.kind.as_ref()
-                        && g_named.generics.is_none()
-                        && g_named.path.len() == 1
-                    {
-                        let name = g_named.path[0].name.clone();
-                        if !params.contains(&name) {
-                            params.push(name);
-                        }
-                    }
-                }
-            }
-        }
-        ast::TypeKind::Pointer(ptr) => collect_implicit_type_params(&ptr.inner, params),
-        ast::TypeKind::Optional(inner) => collect_implicit_type_params(inner, params),
-        ast::TypeKind::Array(arr) => collect_implicit_type_params(&arr.element_type, params),
-        _ => {}
     }
 }
 

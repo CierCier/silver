@@ -725,7 +725,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Whether only the instances of an impl have code. Its declaration says so:
     /// a type of the program can have the name of a type parameter.
     pub(crate) fn is_template_impl(impl_item: &ast::ImplItem) -> bool {
-        impl_item.generics.is_some() || !impl_item.implicit_type_params.is_empty()
+        impl_item.generics.is_some()
     }
 
     /// Keeps an impl with type parameters for the methods that are instantiated

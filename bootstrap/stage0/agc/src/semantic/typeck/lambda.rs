@@ -686,7 +686,6 @@ impl TypeChecker {
             trait_ref: None,
             self_type: closure_type.to_ast(),
             items: vec![ast::ImplItemKind::Function(Box::new(method.clone()))],
-            implicit_type_params: Vec::new(),
         };
         let definition = ast::StructItem { name: identifier(&name, span), generics: None, fields };
         self.known_types.insert(name.clone());

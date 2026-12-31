@@ -265,7 +265,6 @@ fn declarations_take_const_parameters() {
     let imp = find(&program, |kind| if let K::Impl(item) = kind { Some(item) } else { None });
     assert_eq!(generic_params(&imp.generics), ["T", "const i64 N"]);
     assert_eq!(render_type(&imp.self_type), "Array<T, N>");
-    assert!(imp.implicit_type_params.is_empty(), "{:?}", imp.implicit_type_params);
 
     let length = function(&program, "length");
     assert_eq!(generic_params(&length.generics), ["T", "const i64 N"]);
@@ -556,7 +555,6 @@ fn a_type_parameter_is_a_type_in_its_own_declaration_only() {
                    impl<n> Box<n> { i64 get(&self) { n*[2] p; return 0; } }";
     program(&format!("{product}\n{generic}"));
     program(&format!("{generic}\n{product}"));
-    program("impl Box<n> { i64 get(&self) { n*[2] p; return 0; } }\nstruct Box<T> { T value; }");
     program(
         "struct Box<T> { T value; }\nimpl<T> Box<T> { i64 f<n>(&self) { n*[2] p; return 0; } }",
     );
@@ -567,12 +565,12 @@ fn a_type_parameter_is_a_type_in_its_own_declaration_only() {
 }
 
 #[test]
-fn valid_implicit_impl_and_generic_headers_still_parse() {
+fn valid_generic_headers_parse() {
     let parsed = program(
         "trait A { i32 a(&self); }\n\
          struct Box<T> { T v; }\n\
-         impl Box<T> { T get(&self) { return self.v; } }\n\
-         impl Box<T> where T{A} { i32 check(&self) { return 0; } }\n\
+         impl<T> Box<T> { T get(&self) { return self.v; } }\n\
+         impl<T> Box<T> where T{A} { i32 check(&self) { return 0; } }\n\
          struct SameLetter<a> { &a v; }\n\
          struct Trailing<T,> { T v; }\n\
          struct TrailingBound<T{A,}> { T v; }\n\
@@ -591,8 +589,6 @@ fn valid_implicit_impl_and_generic_headers_still_parse() {
         })
         .collect();
     assert_eq!(impls.len(), 4);
-    assert_eq!(impls[0].implicit_type_params, ["T"]);
-    assert_eq!(impls[1].implicit_type_params, ["T"]);
     assert!(impls[1].generics.as_ref().and_then(|g| g.where_clause.as_ref()).is_some());
 }
 

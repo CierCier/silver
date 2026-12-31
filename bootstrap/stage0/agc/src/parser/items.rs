@@ -1152,19 +1152,10 @@ impl<'t> Parser<'t> {
             return self.error("unexpected tokens before impl body");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated impl body")?;
-        // Implicit parameters are decided now, from this file's types: a type
-        // declared elsewhere must not steal a parameter's name.
-        let mut implicit_type_params = Vec::new();
-        if generics.as_ref().is_none_or(|g| g.params.is_empty()) {
-            implicit_params(&self_type, &self.names, &mut implicit_type_params);
-        }
-        let params = type_params(generics.as_ref())
-            .into_iter()
-            .chain(implicit_type_params.clone())
-            .collect();
-        let items =
-            self.with_type_params(params, |p| p.members(close, |p| p.impl_member(&self_type)))?;
-        Ok(ast::ImplItem { generics, trait_ref, self_type, items, implicit_type_params })
+        let items = self.with_type_params(type_params(generics.as_ref()), |p| {
+            p.members(close, |p| p.impl_member(&self_type))
+        })?;
+        Ok(ast::ImplItem { generics, trait_ref, self_type, items })
     }
 
     fn impl_member(&mut self, self_type: &ast::Type) -> Result<ast::ImplItemKind, ParseError> {
@@ -1284,39 +1275,6 @@ fn type_params(generics: Option<&ast::Generics>) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// The bare names in an impl's self type that no type in this file declares.
-fn implicit_params(ty: &ast::Type, names: &Names, params: &mut Vec<String>) {
-    let mut add = |name: &str| {
-        if !names.declared.contains(name) && !params.iter().any(|param| param == name) {
-            params.push(name.to_string());
-        }
-    };
-    let inner: Vec<&ast::Type> = match ty.kind.as_ref() {
-        ast::TypeKind::Named(named) => {
-            if let [name] = &named.path[..] {
-                add(&name.name);
-            }
-            named.generics.iter().flatten().collect()
-        }
-        ast::TypeKind::Generic(generic) => {
-            add(&generic.name.name);
-            generic.args.iter().collect()
-        }
-        ast::TypeKind::Reference(reference) => vec![&reference.inner],
-        ast::TypeKind::Pointer(pointer) => vec![&pointer.inner],
-        ast::TypeKind::Slice(slice) => vec![&slice.element_type],
-        ast::TypeKind::Array(array) => vec![&array.element_type],
-        ast::TypeKind::Optional(inner) => vec![inner],
-        ast::TypeKind::Function(function) => {
-            function.parameters.iter().chain([&*function.return_type]).collect()
-        }
-        _ => return,
-    };
-    for ty in inner {
-        implicit_params(ty, names, params);
-    }
 }
 
 /// How a method receives `self`, judged by its first parameter.

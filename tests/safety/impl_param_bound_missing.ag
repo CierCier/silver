@@ -1,15 +1,14 @@
 // safety: compile-fail
 // error: cannot call method `id` on type parameter `T`: `T` has no bounds; add a bound such as `T{Named}`
 //
-// An impl's implicit parameter (`impl Box<T>` without `<T>`) is a declared
-// parameter with no bounds (#192), so a method call on it needs an explicit
-// bound: `impl<T{Named}> Box<T>`.
+// An impl's parameter without bounds (#192) needs one for a method call on it:
+// `impl<T{Named}> Box<T>`.
 trait Named { i64 id(&self); }
 struct Cat { i64 n; }
 impl Named for Cat { i64 id(&self) { return self.n; } }
 struct Box<T> { T value; }
 
-impl Box<T> {
+impl<T> Box<T> {
     i64 get(&self) { return self.value.id(); }
 }
 

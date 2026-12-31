@@ -22,7 +22,7 @@ struct ColoredPoint<T> {
     Color color;
 }
 
-impl Point<T> {
+impl<T> Point<T> {
     Point<T> new(T x, T y) {
         Point<T> p = { .x = x, .y = y };
         return move p;

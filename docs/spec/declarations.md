@@ -237,9 +237,20 @@ struct Pair<T, const i64 T> { T value; }
 i32 main() { return 0; }
 ```
 
+**`generic.impl-params`** An `impl` declares the type parameters of its type in a
+list after `impl`: `impl<T> Box<T>`. A name in the arguments of the impl's type that
+is neither a type nor in the list is an error that shows the list.
+
+```silver error="an impl declares its type parameters after"
+struct Box<T> { T value; }
+impl Box<T> { T get(&self) { return self.value; } }
+i32 main() { return 0; }
+```
+
+Tests: `retired_implicit_impl_parameter`, `impl_param_bound_*`
+
 **`generic.hidden`** A method's type or constant parameter cannot have the name of
-one of its `impl` or trait, also of one that the `impl`'s type introduces without
-a list (`impl Box<T>`). Another type can have the name: inside the generic it
+one of its `impl` or trait. Another type can have the name: inside the generic it
 means the parameter.
 
 ```silver error="hides the one of its impl"

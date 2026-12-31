@@ -796,6 +796,18 @@ impl Display for Vector2 {
 }
 ```
 
+An impl over a generic type declares its type parameters after `impl`. A name in
+the impl's type that is neither a type nor declared there is an error that shows
+the list to write:
+
+```silver
+struct Box<T> { T value; }
+impl<T> Box<T> { T get(&self) { return self.value; } }
+impl Box<i64> { i64 doubled(&self) { return self.value * 2; } }   // a concrete instance
+// impl Box<T> { ... }   error: `T` is not a type; an impl declares its type
+//                       parameters after `impl`: `impl<T> Box<T>`
+```
+
 A bound on an impl's parameters limits where its methods apply. A call to one
 of them on a type that misses the bound is rejected at the call site. The
 built-in bound `Copy` holds for the Copy types of §8.1 and needs no impl:

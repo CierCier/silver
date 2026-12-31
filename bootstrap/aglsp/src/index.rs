@@ -726,7 +726,6 @@ impl Walker<'_> {
         });
         self.enter(end);
         self.generics(implementation.generics.as_ref());
-        self.implicit_parameters(&implementation.self_type, &implementation.implicit_type_params);
         if let Some(trait_ref) = &implementation.trait_ref {
             self.trait_ref(trait_ref);
         }
@@ -776,31 +775,6 @@ impl Walker<'_> {
             }
         }
         self.leave();
-    }
-
-    /// `T` of `impl Vec<T>`, which has no generics list, is declared by its
-    /// first use.
-    fn implicit_parameters(&mut self, ty: &ast::Type, names: &[String]) {
-        let arguments = match ty.kind.as_ref() {
-            TypeKind::Named(named) => named.generics.as_deref().unwrap_or_default(),
-            TypeKind::Generic(generic) => &generic.args,
-            TypeKind::Reference(reference) => {
-                return self.implicit_parameters(&reference.inner, names);
-            }
-            TypeKind::Pointer(pointer) => return self.implicit_parameters(&pointer.inner, names),
-            _ => return,
-        };
-        for argument in arguments {
-            if let TypeKind::Named(named) = argument.kind.as_ref()
-                && let [name] = named.path.as_slice()
-                && names.contains(&name.name)
-                && self.lookup(&name.name).is_none()
-            {
-                self.local(name, DeclKind::TypeParameter, name.span.start, None);
-            } else {
-                self.implicit_parameters(argument, names);
-            }
-        }
     }
 
     fn import(&mut self, import: &ast::ImportItem, span: Bytes) {

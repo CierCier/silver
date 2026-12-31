@@ -1004,6 +1004,14 @@ pub const SELF_GENERIC_PARAM_NOT_ALLOWED: &str =
 pub const TRAIT_SELF_PARAM_IMPLICIT: &str =
     "type parameter 'Self' is implicit in trait declarations; remove it from the parameter list";
 
+/// `impl Box<T>` without `<T>`: an impl declares its type parameters.
+pub fn undeclared_impl_parameter(name: &str, names: &[&str], written: &str) -> String {
+    format!(
+        "`{name}` is not a type; an impl declares its type parameters after `impl`: `impl<{}> {written}`",
+        names.join(", ")
+    )
+}
+
 pub fn duplicate_generic_parameter(name: &str) -> String {
     format!("duplicate generic parameter '{name}'")
 }
