@@ -1,0 +1,6 @@
+// safety: compile-fail
+// syntax-error
+// error: a radix prefix is lowercase: write `0x`, not `0X`
+//
+// Radix prefixes are lowercase (`lex.int`).
+i32 main() { return 0X1F - 31; }

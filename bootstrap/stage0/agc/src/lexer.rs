@@ -697,10 +697,17 @@ impl Lexer {
         // Full u128 range: values above i128::MAX wrap to their bit pattern;
         // the type checker reinterprets the literal against the target type.
         if first_digit == '0' && !self.is_at_end() {
+            if let upper @ ('X' | 'B' | 'O') = self.peek() {
+                self.advance();
+                return Err(LexError::InvalidSyntax {
+                    span: (start_pos, self.position),
+                    message: msg::retired::uppercase_radix(upper),
+                });
+            }
             let prefixed = match self.peek() {
-                'x' | 'X' => Some((16, "hex", 'x')),
-                'b' | 'B' => Some((2, "binary", 'b')),
-                'o' | 'O' => Some((8, "octal", 'o')),
+                'x' => Some((16, "hex", 'x')),
+                'b' => Some((2, "binary", 'b')),
+                'o' => Some((8, "octal", 'o')),
                 _ => None,
             };
             if let Some((radix, name, prefix)) = prefixed {
@@ -1025,5 +1032,18 @@ mod tests {
             }
         }
         assert!(matches!(&lex("_aZ9").unwrap()[0].kind, Token::Identifier(name) if name == "_aZ9"));
+    }
+
+    #[test]
+    fn radix_prefixes_are_lowercase() {
+        for (source, upper) in [("0X1F", 'X'), ("0B101", 'B'), ("0O17", 'O')] {
+            let errors = lex(source).expect_err(source);
+            let expected = msg::retired::uppercase_radix(upper);
+            assert!(
+                matches!(&errors[0].kind, LexError::InvalidSyntax { message, span: (0, 2) } if *message == expected),
+                "{source}: {errors:?}"
+            );
+        }
+        assert!(matches!(lex("0x1F").unwrap()[0].kind, Token::IntLiteral(31)));
     }
 }

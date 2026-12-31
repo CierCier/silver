@@ -14,6 +14,12 @@ pub mod retired {
 
     pub const STATIC_ITEM: &str = "a top-level declaration is hidden from other modules with `private`, not `static`; `static` is for locals that keep their value between calls";
     pub const POINTER_BINDING: &str = "a `for` loop binds its items by name: write `for x in &v` to borrow them, not `for *x in v`";
+    /// `0X1F`: a radix prefix is lowercase.
+    pub fn uppercase_radix(prefix: char) -> String {
+        let lower = prefix.to_ascii_lowercase();
+        format!("a radix prefix is lowercase: write `0{lower}`, not `0{prefix}`")
+    }
+
     pub const SLICE_STEP: &str = "a slice takes a start and an end, `a[start:end]`, and no step: use `.iter().step_by(n)` to skip elements";
     pub const BREAK_VALUE: &str = "a loop yields no value, so `break` takes none: assign the value to a variable declared before the loop, then `break;`";
     pub const INCREMENT: &str = "`++` was removed: write `x += 1`";

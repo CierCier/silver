@@ -147,8 +147,9 @@ str missing = null;
 ```
 
 Underscores may separate digits in integer and floating-point literals. Binary
-(`0b` or `0B`), octal (`0o` or `0O`), and hexadecimal (`0x` or `0X`) prefixes
-select the integer radix.
+(`0b`), octal (`0o`), and hexadecimal (`0x`) prefixes select the integer radix.
+The prefix is lowercase; `0X1F` is an error that names `0x`. Hexadecimal digits
+may be either case.
 
 String escapes include newline, carriage return, tab, NUL, backslash, quotation
 mark, apostrophe, two-digit hexadecimal bytes (`\xNN`), and Unicode scalar
