@@ -1,0 +1,24 @@
+// Functions that give a `str`, for the tests of what their results borrow.
+import std.string;
+
+struct Fault { i64 code; str text; }
+struct Name { String text; str tag; u8* raw; }
+struct Ref { &Name of; }
+str view(&String s) { return s.to_str(); }
+str through(&Name n) { return view(&n.text); }
+str held(&Name n) { return n.tag; }
+str number_trip(&Name n) { i64 a = i64(n.raw); return str(Ptr<u8>(a + 1)); }
+str by_struct(&Name n) { Ref r = { .of = n }; return r.of.text.to_str(); }
+str pick(Ref r) { return r.of.text.to_str(); }
+Ref keep(&Name n) { return { .of = n }; }
+&Name same(&Name n) { return n; }
+Fault fault(&Name n) { Fault f = { .code = 1, .text = str(n.text) }; return f; }
+Result<i64, Fault> failing(&Name n) { return Err({ .code = 1, .text = n.text.to_str() }); }
+void store(&mut Fault f, &Name n) { f.text = n.text.to_str(); }
+Optional<str> maybe(&Name n) { if (n.text.len > 0) { return Some(n.text.to_str()); } return None; }
+str literal(&Name _n) { return "fixed"; }
+str chosen(&Name a, &Name b) { return a.text.len > 0 ? "x" : b.text.to_str(); }
+str loop_view(&Name n) { str found = ""; for (i64 i = 0; i < 2; i += 1) { str next = n.text.to_str(); found = next; } return found; }
+T ident<T>(T value) { return value; }
+impl Fault { Fault of(i64 code, &Name n) { return { .code = code, .text = n.text.to_str() }; } }
+&i64 first(&i64 a, &i64 _b) { return a; }

@@ -1,0 +1,21 @@
+// safety: run-pass
+// A `str` outlives what it was not made of: a literal, or a view that a dead value
+// only held. A result does not borrow an argument that the body never returns.
+import tests.safety.modules.str_views;
+import std.string;
+import std.mem.vec;
+Name make() { return { .text = String.from_str("a long enough text"), .tag = "tag", .raw = null }; }
+str g01() { Name n = make(); return literal(&n); }
+str g02() { Name n = make(); return n.tag; }
+str g03(&Name n) { return through(n); }
+str g04(str t) { return t; }
+Fault g05() { Fault f = { .code = 1, .text = "x" }; return f; }
+str g06(&Fault f) { return f.text; }
+i64 g07() { String s = String.from_str("x"); str t = s.to_str(); i64 n = strlen(t); s.push_str("more"); return n + s.len; }
+str g08() { Name n = make(); return ident(n.tag); }
+String g09() { String s = String.from_str("x"); return String.from_str(s.to_str()); }
+str g10(Fault f) { return f.text; }
+str g11() { Name n = make(); return held(&n); }
+str g12() { Fault f = { .code = 1, .text = "x" }; Result<i64, Fault> r = Err(move f); return r.unwrap_err().text; }
+i64 g13() { i64 x = 1; i64 y = 2; &i64 r = first(&x, &y); y = 5; return *r + y; }
+i32 main() { return g13() == 6 && g01() == "fixed" && g11() == "tag" && g12() == "x" && g08() == "tag" ? 0 : 1; }

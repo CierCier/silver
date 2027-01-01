@@ -125,9 +125,8 @@ closure, so they hold a borrow whenever those do.
 What follows from this, as evidence for `Q9` and not as a decision:
 
 - "Never return a reference" breaks all 24. "Return it if it comes from a parameter"
-  keeps 20, and is what `borrow.result` says already. The 3 with `*self` need a `&self`
-  receiver, or a rule for it: the compiler follows them today, but `borrow.result` names
-  reference parameters only.
+  keeps 20, and is what `borrow.result` says already. The 3 with `*self` are followed
+  through their bodies too.
 - "Never store a reference" touches few structs by name, but also every adapter chain. It
   needs an exception for a struct that is itself second-class, which is how the paper
   treats a closure.

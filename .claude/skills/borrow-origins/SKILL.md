@@ -53,8 +53,10 @@ whether it can hold a borrow (`Index::carries`), not which one.
 9. **Overwriting a whole reference drops its old origins.** Writing through a
    reference (`h.r = v` with `&mut H h`) adds origins and drops none, because the
    write may hit any of several places.
-10. **A call is checked against the signature.** The body has to satisfy the
-    signature, and the caller must not look further (`borrow.result`).
+10. **A call is checked against a summary of the callee's body** (`borrow.result`,
+    `borrow.stored`). The paper checks against the signature. Silver has no lifetimes
+    to write there, so `flows.rs` infers them, and a cached module publishes them. A
+    callee without a body to read returns and stores whatever its types allow.
 
 ## What works
 
@@ -185,34 +187,6 @@ i32 main() {
     return 0;
 }
 ```
-
-## Known gaps
-
-The block below compiles today and should be an error. It breaks `borrow.result`, with
-no unsafe warning. `check_spec.py` fails once it is fixed: turn it into an `error` block
-then.
-
-### The result of a call depends on the callee's body
-
-This is rule 10. `returned_parameters` reads the body and drops the parameters that it
-does not return. `borrow.result` keeps all of them borrowed.
-
-```silver accepted
-&i64 first(&i64 a, &i64 b) { return a; }
-i32 main() {
-    i64 x = 1;
-    i64 y = 4;
-    &i64 r = first(&x, &y);
-    y = 9;
-    return i32.low_bits(*r - 1);
-}
-```
-
-This is not a memory error: `r` does point to `x`. The harm is that an edit to a body
-breaks its callers, and that the answer depends on whether the body is loaded. With
-`first` in an imported module, the same program is rejected with the cache and
-accepted with `--no-cache`. Either the compiler or `borrow.result` has to change, and
-that is the maintainer's choice.
 
 ## What not to copy
 

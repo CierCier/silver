@@ -50,6 +50,39 @@ pub struct Flow {
     pub is_called: bool,
 }
 
+/// What is known of the views that a call passes on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    pub flows: Vec<Flow>,
+    /// What the result can view through the parameters.
+    pub returned: Vec<Returned>,
+}
+
+impl Summary {
+    /// How the result can view something through `parameter`.
+    pub(super) fn returned(&self, parameter: usize) -> impl Iterator<Item = Through> {
+        let found = self.returned.iter().filter(move |returned| returned.parameter == parameter);
+        found.map(|returned| returned.through)
+    }
+}
+
+/// The result of a call can view something through this parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Returned {
+    pub parameter: usize,
+    pub through: Through,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Through {
+    /// What a view that the parameter holds points at.
+    Held,
+    /// What the parameter refers to, or memory that this owns.
+    Own,
+    /// The same, but the result only has a raw pointer to it.
+    Raw,
+}
+
 /// Paths are cut here, which makes them deep, so that a walk over a linked list
 /// ends.
 const MAX_STEPS: usize = 5;
@@ -58,13 +91,13 @@ const MAX_STEPS: usize = 5;
 const MAX_ORIGINS: usize = 48;
 
 /// What a function may do that is known only by its signature: store what any
-/// argument holds in whatever a `writable` one leads to. It is trusted not to
-/// make an argument refer to itself.
-pub(super) fn unknown(writable: &[bool], is_called: bool) -> Vec<Flow> {
+/// argument that `leads` to views holds in whatever a `writable` one leads to. It
+/// is trusted not to make an argument refer to itself.
+pub(super) fn unknown(writable: &[bool], leads: &[bool], is_called: bool) -> Vec<Flow> {
     let path = |parameter, steps| Path { parameter, steps, deep: true };
     let mut flows = Vec::new();
     for target in (0..writable.len()).filter(|target| writable[*target]) {
-        for source in 0..writable.len() {
+        for source in (0..leads.len()).filter(|source| leads[*source]) {
             let steps = if source == target { vec![Step::Deref] } else { Vec::new() };
             let (target, source) = (path(target, Vec::new()), path(source, steps));
             flows.push(Flow { target, source, is_address: false, is_called });
@@ -127,6 +160,11 @@ impl Place {
 struct Origin {
     place: Place,
     is_address: bool,
+    /// It views what the place refers to or owns, not only what it holds.
+    is_own: bool,
+    /// It is a raw pointer. The memory behind one that a value holds counts as
+    /// the value's own, so a view that is made of it is an own one.
+    is_raw: bool,
 }
 
 impl Origin {
@@ -142,10 +180,15 @@ impl Origin {
     /// This value without the address that it may be itself.
     fn contents(self) -> Self {
         if self.is_address {
-            Origin { place: self.place.deep(), is_address: false }
+            Origin { place: self.place.deep(), is_address: false, is_own: false, is_raw: false }
         } else {
             self.deep()
         }
+    }
+
+    /// The view that is made of this value.
+    fn viewed(self) -> Self {
+        Origin { is_own: self.is_own || self.is_raw, ..self }
     }
 
     fn field(self, name: &str) -> Self {
@@ -160,18 +203,19 @@ impl Origin {
 type Origins = Vec<Origin>;
 
 fn add(origins: &mut Origins, origin: Origin) -> bool {
-    if origins
-        .iter()
-        .any(|known| known.is_address == origin.is_address && known.place.covers(&origin.place))
-    {
+    if origins.iter().any(|known| {
+        known.is_address == origin.is_address
+            && (known.is_own || (!origin.is_own && known.is_raw == origin.is_raw))
+            && known.place.covers(&origin.place)
+    }) {
         return false;
     }
     origins.push(origin);
     if origins.len() > MAX_ORIGINS {
         let all = std::mem::take(origins);
-        for Origin { place, is_address } in all {
+        for Origin { place, is_address, is_own, is_raw } in all {
             let coarse = Place { steps: Vec::new(), deep: true, ..place };
-            add(origins, Origin { place: coarse, is_address });
+            add(origins, Origin { place: coarse, is_address, is_own, is_raw });
         }
     }
     true
@@ -198,17 +242,17 @@ fn body_id(body: &ast::Block) -> Body {
 
 /// The summaries found so far.
 #[derive(Default)]
-pub(super) struct Summaries(FxHashMap<Body, Rc<[Flow]>>);
+pub(super) struct Summaries(FxHashMap<Body, Rc<Summary>>);
 
 impl Summaries {
-    /// The flows of `callable`, or None if neither its body nor its module says.
+    /// The summary of `callable`, or None if neither its body nor its module says.
     pub(super) fn of<'a>(
         &mut self,
         index: &Index<'a>,
         callable: Callable<'a>,
-    ) -> Option<Rc<[Flow]>> {
+    ) -> Option<Rc<Summary>> {
         if let Some(published) = callable.published {
-            return Some(published.into());
+            return Some(published.clone());
         }
         let root = body_id(callable.body?);
         if !self.0.contains_key(&root) {
@@ -221,7 +265,7 @@ impl Summaries {
     /// empty and grows until none changes, which also settles recursion.
     fn solve<'a>(&mut self, index: &Index<'a>, root: Callable<'a>) {
         let Some(body) = root.body else { return };
-        let mut open: FxHashMap<Body, Rc<[Flow]>> = FxHashMap::default();
+        let mut open: FxHashMap<Body, Rc<Summary>> = FxHashMap::default();
         let mut callables = FxHashMap::from_iter([(body_id(body), root)]);
         let mut callers: FxHashMap<Body, Vec<Body>> = FxHashMap::default();
         let mut pending = VecDeque::from([body_id(body)]);
@@ -235,11 +279,13 @@ impl Summaries {
                 locals: FxHashMap::default(),
                 hidden: Vec::new(),
                 bounds: callable_bounds(&callable.generics),
-                flows: Vec::new(),
+                parameters: callable.parameters.len(),
+                return_type: callable.return_type.map(Type::from_ast),
+                summary: Summary::default(),
                 changed: true,
             };
             analysis.run(callable);
-            let (callees, flows) = (analysis.callees, analysis.flows);
+            let (callees, summary) = (analysis.callees, analysis.summary);
             for callee in callees {
                 let Some(body) = callee.body.map(body_id) else { continue };
                 let known = callers.entry(body).or_default();
@@ -251,8 +297,8 @@ impl Summaries {
                     pending.push_front(body);
                 }
             }
-            if open.get(&id).is_none_or(|known| known.len() != flows.len() || **known != *flows) {
-                open.insert(id, flows.into());
+            if open.get(&id).is_none_or(|known| **known != summary) {
+                open.insert(id, summary.into());
                 for caller in callers.get(&id).into_iter().flatten() {
                     if !pending.contains(caller) {
                         pending.push_back(*caller);
@@ -266,8 +312,8 @@ impl Summaries {
 
 struct Analysis<'a, 'b> {
     index: &'b Index<'a>,
-    known: &'b FxHashMap<Body, Rc<[Flow]>>,
-    open: &'b FxHashMap<Body, Rc<[Flow]>>,
+    known: &'b FxHashMap<Body, Rc<Summary>>,
+    open: &'b FxHashMap<Body, Rc<Summary>>,
     callees: Vec<Callable<'a>>,
     /// What each variable may hold. One that shadows another shares its entry.
     locals: FxHashMap<String, Origins>,
@@ -275,7 +321,10 @@ struct Analysis<'a, 'b> {
     hidden: Vec<String>,
     /// The type parameters that are functions.
     bounds: Vec<(String, Type)>,
-    flows: Vec<Flow>,
+    /// How many parameters the body has.
+    parameters: usize,
+    return_type: Option<Type>,
+    summary: Summary,
     changed: bool,
 }
 
@@ -291,8 +340,10 @@ impl<'a> Analysis<'a, '_> {
         let Some(body) = callable.body else { return };
         for (position, parameter) in callable.parameters.iter().enumerate() {
             let place = Place { base: Base::Parameter(position), steps: Vec::new(), deep: false };
-            self.locals
-                .insert(parameter.name.name.clone(), vec![Origin { place, is_address: false }]);
+            self.locals.insert(
+                parameter.name.name.clone(),
+                vec![Origin { place, is_address: false, is_own: false, is_raw: false }],
+            );
         }
         while std::mem::take(&mut self.changed) {
             self.block(body);
@@ -313,7 +364,7 @@ impl<'a> Analysis<'a, '_> {
         }
         for (drop, is_part) in self.index.destructors_of(ty) {
             let place = if is_part { place.clone().deep() } else { place.clone() };
-            let value = vec![Origin { place, is_address: true }];
+            let value = vec![Origin { place, is_address: true, is_own: false, is_raw: false }];
             let ty = Type::Reference { is_mutable: true, inner: Box::new(ty.clone()) };
             self.apply(Some(drop), vec![Operand { value, ty, target: None }], false);
         }
@@ -340,7 +391,7 @@ impl<'a> Analysis<'a, '_> {
     /// What `place` holds.
     fn read(&self, place: Place) -> Origins {
         let Base::Local(name) = &place.base else {
-            return vec![Origin { place, is_address: false }];
+            return vec![Origin { place, is_address: false, is_own: false, is_raw: false }];
         };
         let mut values = Origins::new();
         for origin in self.locals.get(name).into_iter().flatten().cloned() {
@@ -416,7 +467,7 @@ impl<'a> Analysis<'a, '_> {
                     && known.parameter == path.parameter
                     && path.steps.starts_with(&known.steps))
         };
-        let is_known = self.flows.iter().any(|known| {
+        let is_known = self.summary.flows.iter().any(|known| {
             known.is_address == flow.is_address
                 && (known.is_called == flow.is_called || !known.is_called)
                 && covers(&known.target, &flow.target)
@@ -425,11 +476,13 @@ impl<'a> Analysis<'a, '_> {
         if is_noop || is_known {
             return;
         }
-        self.flows.push(flow);
+        self.summary.flows.push(flow);
         self.changed = true;
-        if self.flows.len() > MAX_ORIGINS {
+        if self.summary.flows.len() > MAX_ORIGINS {
             let mut coarse: Vec<Flow> = Vec::new();
-            for Flow { target, source, is_address, is_called } in std::mem::take(&mut self.flows) {
+            for Flow { target, source, is_address, is_called } in
+                std::mem::take(&mut self.summary.flows)
+            {
                 let whole = |path: Path| {
                     // What the parameter refers to, not the parameter.
                     let steps = path
@@ -446,8 +499,56 @@ impl<'a> Analysis<'a, '_> {
                     coarse.push(flow);
                 }
             }
-            self.flows = coarse;
+            self.summary.flows = coarse;
         }
+    }
+
+    /// Notes that the body returns `values`.
+    fn returns(&mut self, values: Origins, seen: &mut Vec<String>) {
+        for origin in values {
+            match origin.place.base.clone() {
+                Base::Parameter(parameter) => {
+                    let through = match origin {
+                        Origin { is_address: true, .. } | Origin { is_own: true, .. } => {
+                            Through::Own
+                        }
+                        Origin { is_raw: true, .. } => Through::Raw,
+                        _ => Through::Held,
+                    };
+                    let returned = Returned { parameter, through };
+                    if !self.summary.returned.contains(&returned) {
+                        self.summary.returned.push(returned);
+                        self.changed = true;
+                    }
+                }
+                Base::Local(name) if !seen.contains(&name) => {
+                    seen.push(name);
+                    let held = self.read(origin.place.deep());
+                    self.returns(held, seen);
+                }
+                Base::Local(_) => {}
+            }
+        }
+    }
+
+    /// Whether `target(value)` makes a pointer of a number, which can be any
+    /// address that the body was given.
+    fn is_made_pointer(&self, target: &ast::Expression, value: &ast::Expression) -> bool {
+        matches!(self.ty(target), Type::Pointer { .. } | Type::Unknown)
+            && matches!(self.ty(value), Type::Primitive(ty) if ty != ast::PrimitiveType::Str)
+            && !matches!(value.kind.as_ref(), E::Literal(_))
+    }
+
+    fn any_parameter(&self) -> Origins {
+        let place =
+            |parameter| Place { base: Base::Parameter(parameter), steps: Vec::new(), deep: true };
+        let origin = |parameter| Origin {
+            place: place(parameter),
+            is_address: false,
+            is_own: true,
+            is_raw: false,
+        };
+        (0..self.parameters).map(origin).collect()
     }
 
     /// The places `expr` names.
@@ -505,16 +606,31 @@ impl<'a> Analysis<'a, '_> {
     }
 
     fn address(&mut self, expr: &'a ast::Expression) -> Origins {
-        self.places(expr).into_iter().map(|place| Origin { place, is_address: true }).collect()
+        self.places(expr)
+            .into_iter()
+            .map(|place| Origin { place, is_address: true, is_own: false, is_raw: false })
+            .collect()
     }
 
     // ---- Expressions ------------------------------------------------------
 
     fn eval(&mut self, expr: &'a ast::Expression) -> Origins {
-        let value = self.eval_any(expr);
+        let mut value = self.eval_any(expr);
         let ty = self.ty(expr);
         if value.is_empty() || !self.matters(&ty) {
             return Origins::new();
+        }
+        let is_raw = matches!(ty, Type::Pointer { .. } | Type::Unknown);
+        let is_reference = matches!(ty, Type::Reference { .. });
+        for origin in &mut value {
+            let is_parameter = matches!(origin.place.base, Base::Parameter(_))
+                && origin.place.steps.is_empty()
+                && !origin.place.deep;
+            origin.is_raw |= is_raw;
+            origin.is_own |= is_reference && is_parameter;
+        }
+        if !self.index.may_hold_raw(&ty) {
+            value.retain(|origin| !origin.is_raw || origin.is_own || origin.is_address);
         }
         if !is_place(expr) && !is_address(&ty) && self.index.may_hold_mutable(&ty) {
             let name = format!("#{}", std::ptr::from_ref(expr) as usize);
@@ -566,15 +682,15 @@ impl<'a> Analysis<'a, '_> {
             E::Unary { operand, .. } => self.eval(operand),
             E::Slice { object, start, end } => {
                 self.all([start, end].into_iter().flatten().map(AsRef::as_ref));
-                self.lent(object)
+                self.lent(object).into_iter().map(Origin::viewed).collect()
             }
             E::Move(inner) | E::Comptime(inner) => self.eval(inner),
-            E::Cast { expression, .. } => self.lent(expression),
+            E::Cast { expression, .. } => self.converted(expr, expression),
             E::Wait(task) => self.eval(task).into_iter().map(Origin::deep).collect(),
             E::Launch(call) => self.eval_any(call),
             E::Call { function, arguments } => {
                 match expr.converted().or_else(|| expr.user_cast_operand()) {
-                    Some(operand) => self.lent(operand),
+                    Some(operand) => self.converted(expr, operand),
                     None => self.call(expr, function, arguments),
                 }
             }
@@ -657,7 +773,12 @@ impl<'a> Analysis<'a, '_> {
                 let name = format!("#{}", std::ptr::from_ref(expr) as usize);
                 self.assign(&name, iterable.into_iter().map(Origin::deep).collect());
                 if self.matters(&iterator) {
-                    let value = vec![Origin { place: Place::local(&name), is_address: true }];
+                    let value = vec![Origin {
+                        place: Place::local(&name),
+                        is_address: true,
+                        is_own: false,
+                        is_raw: false,
+                    }];
                     let next = self.index.method(expr.span, &iterator, "next");
                     let ty = Type::Reference { is_mutable: true, inner: Box::new(iterator) };
                     self.apply(next, vec![Operand { value, ty, target: None }], false);
@@ -694,6 +815,17 @@ impl<'a> Analysis<'a, '_> {
                 value
             }
         }
+    }
+
+    fn converted(&mut self, expr: &'a ast::Expression, operand: &'a ast::Expression) -> Origins {
+        let value = self.lent(operand);
+        if self.is_made_pointer(expr, operand) {
+            return self.any_parameter();
+        }
+        if matches!(self.ty(expr), Type::Pointer { .. }) {
+            return value;
+        }
+        value.into_iter().map(Origin::viewed).collect()
     }
 
     /// The value of `expr`, or the view that it converts to.
@@ -755,7 +887,12 @@ impl<'a> Analysis<'a, '_> {
             ast::StatementKind::Expression(expr) => return self.eval(expr),
             ast::StatementKind::Let(binding) => self.let_statement(binding),
             ast::StatementKind::Return(Some(value)) => {
-                self.eval(value);
+                let target = self.return_type.clone();
+                let mut values = self.lent_as(value, target.as_ref());
+                if !target.is_some_and(|ty| self.matters(&ty)) {
+                    values.clear();
+                }
+                self.returns(values, &mut Vec::new());
             }
             ast::StatementKind::Defer(deferred) => {
                 self.statement(deferred);
@@ -830,8 +967,7 @@ impl<'a> Analysis<'a, '_> {
                 .zip(params)
                 .for_each(|(operand, param)| operand.target = Some(param));
         }
-        let mut value = Origins::new();
-        operands.iter().for_each(|operand| union(&mut value, operand.value.clone()));
+        let mut value = self.passed_on(callable, &operands, expr);
         if !is_named {
             // What the function value itself writes to is noted where the
             // function value is made or passed on (`Kept`).
@@ -879,11 +1015,76 @@ impl<'a> Analysis<'a, '_> {
             operands.push(operand);
         }
         operands.extend(self.arguments(callable, usize::from(!is_static), arguments));
-        let mut value = Origins::new();
-        operands.iter().for_each(|operand| union(&mut value, operand.value.clone()));
+        let value = self.passed_on(callable, &operands, expr);
         self.apply(callable, operands, false);
         let is_view = self.returns_address(callable, expr);
         self.result(value, is_view)
+    }
+
+    /// What the `operands` give that the result of `callable` can hold.
+    fn passed_on(
+        &mut self,
+        callable: Option<Callable<'a>>,
+        operands: &[Operand],
+        call: &ast::Expression,
+    ) -> Origins {
+        let ty = self.ty(call);
+        let variant = match call.kind.as_ref() {
+            E::Call { function, .. } => match function.kind.as_ref() {
+                E::Identifier(name) => Some(&name.name),
+                _ => None,
+            },
+            E::MethodCall { method, .. } => Some(&method.name),
+            _ => None,
+        };
+        // A variant holds what it is given.
+        if callable.is_none()
+            && variant.is_some_and(|name| !self.index.payload(&ty, name).is_empty())
+        {
+            let mut value = Origins::new();
+            operands.iter().for_each(|operand| union(&mut value, operand.value.clone()));
+            return value;
+        }
+        let summary = callable.and_then(|callable| self.summary(callable));
+        let mut value = Origins::new();
+        for (position, operand) in operands.iter().enumerate() {
+            let passed = operand.target.as_ref().unwrap_or(&operand.ty);
+            let returned: Vec<Through> = match &summary {
+                Some(summary) => summary.returned(position).collect(),
+                None => self.index.assumed(passed, &ty).into_iter().collect(),
+            };
+            let is_address = is_address(passed) && !lends_slice(&operand.ty);
+            for through in returned {
+                for origin in operand.value.iter().cloned() {
+                    if through == Through::Own {
+                        let is_own = origin.is_own || summary.is_none();
+                        add(&mut value, Origin { is_own, ..origin }.viewed());
+                        continue;
+                    }
+                    // What was passed leads to the views that the result has.
+                    let values =
+                        if is_address { self.read(origin.pointee().deep()) } else { vec![origin] };
+                    for origin in values {
+                        let is_raw = origin.is_raw || through == Through::Raw;
+                        add(&mut value, Origin { is_raw, ..origin.deep() });
+                    }
+                }
+            }
+        }
+        value
+    }
+
+    /// What is known of `callable` so far, or None if nothing says.
+    fn summary(&mut self, callable: Callable<'a>) -> Option<Rc<Summary>> {
+        if let Some(published) = callable.published {
+            return Some(published.clone());
+        }
+        let id = body_id(callable.body?);
+        if let Some(known) = self.known.get(&id) {
+            return Some(known.clone());
+        }
+        self.callees.push(callable);
+        Some(self.open.get(&id).cloned().unwrap_or_default())
     }
 
     /// Whether the result of `call` may be the address of an argument, and not
@@ -905,27 +1106,23 @@ impl<'a> Analysis<'a, '_> {
 
     fn apply(&mut self, callable: Option<Callable<'a>>, operands: Vec<Operand>, is_called: bool) {
         let types: Vec<Type> = operands.iter().map(|operand| operand.ty.clone()).collect();
-        let summary = callable.and_then(|callable| {
-            if let Some(published) = callable.published {
-                return Some(published.into());
-            }
-            let id = body_id(callable.body?);
-            if let Some(known) = self.known.get(&id) {
-                return Some(known.clone());
-            }
-            self.callees.push(callable);
-            Some(self.open.get(&id).cloned().unwrap_or_default())
-        });
-        let flows = summary.unwrap_or_else(|| {
+        let summary = callable.and_then(|callable| self.summary(callable));
+        let summary = summary.unwrap_or_else(|| {
             let writable = |operand: &Operand| {
                 let ty = operand.target.as_ref().unwrap_or(&operand.ty);
                 matches!(ty, Type::Pointer { .. } | Type::Reference { is_mutable: true, .. })
                     || self.index.may_hold_mutable(ty)
             };
-            unknown(&operands.iter().map(writable).collect::<Vec<_>>(), is_called).into()
+            let leads = |operand: &Operand| {
+                self.index.leads_to_views(operand.target.as_ref().unwrap_or(&operand.ty))
+            };
+            let writable: Vec<bool> = operands.iter().map(writable).collect();
+            let leads: Vec<bool> = operands.iter().map(leads).collect();
+            let flows = unknown(&writable, &leads, is_called);
+            Summary { flows, returned: Vec::new() }.into()
         });
         let lambdas = self.lambda_flows(&types);
-        for flow in flows.iter() {
+        for flow in &summary.flows {
             if flow.is_called && lambdas.as_ref().is_some_and(|flows| !writes_argument(flows)) {
                 continue;
             }
@@ -960,7 +1157,12 @@ impl<'a> Analysis<'a, '_> {
                         &mut values,
                         places
                             .into_iter()
-                            .map(|place| Origin { place, is_address: true })
+                            .map(|place| Origin {
+                                place,
+                                is_address: true,
+                                is_own: false,
+                                is_raw: false,
+                            })
                             .collect(),
                     );
                 }
@@ -1008,7 +1210,7 @@ impl<'a> Analysis<'a, '_> {
         for lambda in lambdas {
             let Some(id) = lambda.body.map(body_id) else { continue };
             if let Some(known) = self.known.get(&id).or_else(|| self.open.get(&id)) {
-                flows.extend(known.iter().cloned());
+                flows.extend(known.flows.iter().cloned());
             }
             if !self.known.contains_key(&id) {
                 self.callees.push(lambda);
@@ -1048,6 +1250,11 @@ impl<'a> Analysis<'a, '_> {
 /// parameter being what it captured.
 pub(super) fn writes_argument(flows: &[Flow]) -> bool {
     flows.iter().any(|flow| flow.target.parameter > 0)
+}
+
+/// Whether a method of `Slice` runs on a view of a `ty`, and not on what it holds.
+pub(super) fn lends_slice(ty: &Type) -> bool {
+    matches!(ty.referent(), Type::Array { .. } | Type::Tuple(_))
 }
 
 fn is_address(ty: &Type) -> bool {

@@ -152,11 +152,9 @@ if (v.data == null) { return; }
 `str` owns nothing, so `str(n)` has no place for its digits. `String(n)` does, and is the
 way to turn a number into text.
 
-The borrow checker does not follow a `str` yet
-([#329](https://github.com/CierCier/silver/issues/329)), so a function can return one
-whose text is freed. Once that is fixed, `str(n)` can mean a view of a `String` that
-lives until the end of the enclosing block, and returning it is an error that names
-`String(n)`. Until then `str(n)` is that error.
+The borrow checker follows a `str` (`borrow.live`), so `str(n)` could mean a view of a
+`String` that lives until the end of the enclosing block, and returning it would be an
+error. Until that is decided, `str(n)` is an error that names `String(n)`.
 
 ## How the code moved
 
@@ -180,6 +178,5 @@ check the value instead is a review of its own.
 ## What is left
 
 - A review of which `low_bits` and `same_bits` should check the value instead.
-- `str(n)` as a view of a `String`, after
-  [#329](https://github.com/CierCier/silver/issues/329).
+- Whether `str(n)` becomes a view of a `String`.
 - An error for a local that has the name of a type (rule 1).

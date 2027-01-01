@@ -14,7 +14,7 @@ use crate::semantic::move_check::Facts;
 use crate::semantic::typeck::{CallSiteKey, CallableIdentity, MethodCallKey, ResolvedCallable};
 use crate::types::Type;
 
-use super::flows::{Flow, Summaries};
+use super::flows::{Summaries, Summary, Through};
 
 /// A function, method or trait method a call can reach.
 #[derive(Clone, Copy)]
@@ -26,7 +26,7 @@ pub(super) struct Callable<'a> {
     /// It is called on a receiver, its first parameter.
     pub(super) takes_receiver: bool,
     /// What its module says that a call stores, when that has no body here.
-    pub(super) published: Option<&'a [Flow]>,
+    pub(super) published: Option<&'a Rc<Summary>>,
     /// Its own type parameters, then its impl's.
     pub(super) generics: [Option<&'a ast::Generics>; 2],
 }
@@ -76,7 +76,7 @@ pub(super) struct Imported {
     declared: Vec<Type>,
     parameters: Vec<ast::Parameter>,
     return_type: ast::Type,
-    flows: Option<Vec<Flow>>,
+    summary: Option<Rc<Summary>>,
 }
 
 impl Imported {
@@ -93,14 +93,15 @@ impl Imported {
                 None => (None, export.name.as_str()),
             };
             let link_name = export.link_name.as_ref();
-            let flows = module.view_flows.iter().find(|(symbol, _)| Some(symbol) == link_name);
+            let summary =
+                module.view_summaries.iter().find(|(symbol, _)| Some(symbol) == link_name);
             Some(Imported {
                 owner: owner.as_ref().and_then(owner_name).map(str::to_string),
                 name: name.to_string(),
                 parameters: crate::semantic::typeck::placeholder_parameters(&declared),
                 declared,
                 return_type: return_type.to_ast(),
-                flows: flows.map(|(_, flows)| flows.clone()),
+                summary: summary.map(|(_, summary)| Rc::new(summary.clone())),
             })
         });
         signatures.collect()
@@ -113,7 +114,7 @@ impl Imported {
             return_type: Some(&self.return_type),
             body: None,
             takes_receiver: self.owner.is_some(),
-            published: self.flows.as_deref(),
+            published: self.summary.as_ref(),
             generics: [None, None],
         }
     }
@@ -135,6 +136,8 @@ enum Holds {
     Possible,
     /// `Mutable`, in the same way.
     PossiblyMutable,
+    /// A raw pointer, or a view that is made of one, in the same way.
+    Raw,
 }
 
 impl Holds {
@@ -144,7 +147,7 @@ impl Holds {
 
     /// Whether a type that nothing declares counts.
     fn is_possible(self) -> bool {
-        matches!(self, Holds::Possible | Holds::PossiblyMutable)
+        matches!(self, Holds::Possible | Holds::PossiblyMutable | Holds::Raw)
     }
 }
 
@@ -517,19 +520,39 @@ impl<'a> Index<'a> {
         self.holds(ty, Holds::View, &mut FxHashSet::default())
     }
 
-    /// What a call of `callable` stores of its arguments in others, or None if
-    /// that is not known.
-    pub(super) fn flows(&self, callable: Callable<'a>) -> Option<Rc<[Flow]>> {
+    /// What a call of `callable` stores of its arguments in others and in its
+    /// result, or None if that is not known.
+    pub(super) fn summary(&self, callable: Callable<'a>) -> Option<Rc<Summary>> {
         self.summaries.borrow_mut().of(self, callable)
     }
 
-    /// The flows of `file`'s own functions, each with its module export's name
+    /// What the result, a `result`, of an unknown function can view through its
+    /// parameter of type `ty`. A raw pointer is no view. So an `Error`, which only
+    /// holds a view, has none of it, but a `&i64` or `Slice<i64>` can be one.
+    pub(super) fn assumed(&self, ty: &Type, result: &Type) -> Option<Through> {
+        let is_view = matches!(result, Type::Pointer { .. } | Type::Unknown) || spells_view(result);
+        match ty {
+            Type::Pointer { .. } if !is_view => self.leads_to_views(ty).then_some(Through::Held),
+            _ => Some(Through::Own),
+        }
+    }
+
+    /// Whether what a call is given as a `ty` can lead to a view. A raw pointer to
+    /// plain data cannot: what keeps it does not keep a view.
+    pub(super) fn leads_to_views(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Pointer { inner, .. } => crate::types::is_void(inner) || self.may_carry(inner),
+            _ => true,
+        }
+    }
+
+    /// The summaries of `file`'s own functions, each with its module export's name
     /// and signature.
-    pub(super) fn own_flows(
+    pub(super) fn own_summaries(
         &self,
         items: &'a [ast::Item],
         file: u32,
-    ) -> Vec<(String, String, Vec<Flow>)> {
+    ) -> Vec<(String, String, Summary)> {
         let mut found = Vec::new();
         let mut publish = |name: String, span: Span, is_method: bool| {
             let Some(callable) =
@@ -542,10 +565,10 @@ impl<'a> Index<'a> {
                 matches!(ty, Type::Pointer { .. }) || self.may_carry(&ty)
             };
             if callable.parameters.iter().any(leads)
-                && let Some(flows) = self.flows(*callable)
+                && let Some(summary) = self.summary(*callable)
             {
                 let signature = function_signature(callable.parameters, callable.return_type);
-                found.push((name, signature, flows.to_vec()));
+                found.push((name, signature, summary.as_ref().clone()));
             }
         };
         for item in items.iter().filter(|item| item.span.file == file) {
@@ -576,6 +599,12 @@ impl<'a> Index<'a> {
         self.holds(ty, Holds::Possible, &mut FxHashSet::default())
     }
 
+    /// Whether a value of `ty` can hold a raw pointer, or a view made of one,
+    /// for some type arguments.
+    pub(super) fn may_hold_raw(&self, ty: &Type) -> bool {
+        self.holds(ty, Holds::Raw, &mut FxHashSet::default())
+    }
+
     /// Whether a value of `ty` can hold a `&mut` for some type arguments.
     pub(super) fn may_hold_mutable(&self, ty: &Type) -> bool {
         self.holds(ty, Holds::PossiblyMutable, &mut FxHashSet::default())
@@ -585,9 +614,11 @@ impl<'a> Index<'a> {
     /// returns it can borrow what it was given.
     pub(super) fn may_view(&self, ty: &Type) -> bool {
         match ty {
-            Type::Unknown | Type::Slice { .. } | Type::Reference { .. } | Type::Pointer { .. } => {
-                true
-            }
+            Type::Unknown
+            | Type::Slice { .. }
+            | Type::Reference { .. }
+            | Type::Pointer { .. }
+            | Type::Primitive(ast::PrimitiveType::Str) => true,
             Type::Optional { inner } | Type::Array { element: inner, .. } | Type::Task(inner) => {
                 self.may_view(inner)
             }
@@ -605,7 +636,7 @@ impl<'a> Index<'a> {
     pub(super) fn destructor_stores(&self, ty: &Type) -> bool {
         self.destructors_of(ty)
             .into_iter()
-            .any(|(drop, _)| self.flows(drop).is_none_or(|flows| !flows.is_empty()))
+            .any(|(drop, _)| self.summary(drop).is_none_or(|known| !known.flows.is_empty()))
     }
 
     /// The destructors that destroying a value of `ty` runs, and whether each is
@@ -816,6 +847,10 @@ impl<'a> Index<'a> {
             callable.parameters.first().map(|own| own.param_type.kind.as_ref()),
             Some(ast::TypeKind::Reference(_))
         );
+        let known = self.summary(callable);
+        if known.is_some_and(|known| known.returned(0).all(|through| through == Through::Held)) {
+            return false;
+        }
         callable.return_type.map(Type::from_ast).is_some_and(|ty| {
             self.holds(&ty, Holds::Declared, &mut FxHashSet::default())
                 || (is_borrowed && self.may_view(&ty))
@@ -958,8 +993,12 @@ impl<'a> Index<'a> {
                 !what.is_mutable()
                     || (what.is_possible() && self.holds(element, Holds::Possible, seen))
             }
+            // A `str` points into the text that it was made from.
+            Type::Primitive(ast::PrimitiveType::Str) => {
+                matches!(what, Holds::View | Holds::Declared | Holds::Possible)
+            }
             Type::Reference { is_mutable, inner } => match what {
-                Holds::View | Holds::Declared | Holds::Possible => true,
+                Holds::View | Holds::Declared | Holds::Possible | Holds::Raw => true,
                 Holds::Mutable | Holds::PossiblyMutable => {
                     *is_mutable || self.holds(inner, what, seen)
                 }
@@ -968,7 +1007,8 @@ impl<'a> Index<'a> {
             Type::Array { element: inner, .. } => self.holds(inner, what, seen),
             Type::Optional { inner } => what != Holds::Declared && self.holds(inner, what, seen),
             // A task holds what its launch was given.
-            Type::Task(_) => matches!(what, Holds::View | Holds::Possible | Holds::PossiblyMutable),
+            Type::Task(_) => what == Holds::View || what.is_possible(),
+            Type::Pointer { .. } => what == Holds::Raw,
             Type::Tuple(items) => items.iter().any(|item| self.holds(item, what, seen)),
             Type::Named { path, generics } => {
                 let Some(name) = path.last() else { return false };
@@ -1023,6 +1063,21 @@ impl<'a> Index<'a> {
         let parameters = self.members.get(name).map(|members| members.parameters.as_slice());
         let arguments = parameters.unwrap_or_default().iter().cloned().zip(generics).collect();
         payload.iter().map(|ty| Type::from_ast(ty).substitute(&arguments)).collect()
+    }
+}
+
+/// Whether `ty` is a view, or spells one in a part, as `Optional<&T>` does.
+fn spells_view(ty: &Type) -> bool {
+    match ty {
+        Type::Reference { .. } | Type::Slice { .. } | Type::Primitive(ast::PrimitiveType::Str) => {
+            true
+        }
+        Type::Optional { inner } | Type::Array { element: inner, .. } | Type::Task(inner) => {
+            spells_view(inner)
+        }
+        Type::Tuple(items) => items.iter().any(spells_view),
+        Type::Named { generics, .. } => generics.iter().any(spells_view),
+        _ => false,
     }
 }
 

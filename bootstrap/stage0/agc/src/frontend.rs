@@ -150,7 +150,7 @@ pub struct Frontend {
     pub init_plan: ProgramInitPlan,
     unsafety: Unsafety,
     /// What the functions of a module store of their arguments.
-    view_flows: Vec<(String, String, Vec<semantic::borrow_check::Flow>)>,
+    view_summaries: Vec<(String, String, semantic::borrow_check::Summary)>,
     pub diagnostics: Vec<Diagnostic>,
     pub facts: Facts,
 }
@@ -223,7 +223,7 @@ impl Frontend {
         artifact.template_facts = std::mem::take(&mut self.template_facts);
         artifact.trait_defaults = std::mem::take(&mut self.trait_defaults);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
-        artifact.record_view_flows(std::mem::take(&mut self.view_flows));
+        artifact.record_view_summaries(std::mem::take(&mut self.view_summaries));
         artifact
     }
 }
@@ -272,7 +272,7 @@ pub fn analyze(
         trait_defaults: TraitDefaults::default(),
         init_plan: ProgramInitPlan::default(),
         unsafety: Unsafety::default(),
-        view_flows: Vec::new(),
+        view_summaries: Vec::new(),
         diagnostics: Vec::new(),
         facts: Facts::default(),
     };
@@ -757,7 +757,7 @@ impl Frontend {
             checker.consuming_method_calls(),
             is_module.then_some(self.file),
         );
-        self.view_flows = borrows.flows;
+        self.view_summaries = borrows.summaries;
         ensure_none(
             borrows
                 .errors

@@ -12,7 +12,7 @@ use std::fmt::Display;
 /// Forms Silver no longer accepts. Each message names the replacement (`C4` in
 /// docs/spec/changing-silver.md).
 pub mod retired {
-    pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; a returned reference borrows from every reference argument (`borrow.result`)";
+    pub const LIFETIME: &str = "lifetime names were removed: write `&T`, not `&'a T`, and no `'a` in `<...>` or `where`; the compiler infers what a returned reference borrows (`borrow.result`)";
 
     pub const STATIC_ITEM: &str = "a top-level declaration is hidden from other modules with `private`, not `static`; `static` is for locals that keep their value between calls";
     pub const POINTER_BINDING: &str = "a `for` loop binds its items by name: write `for x in &v` to borrow them, not `for *x in v`";

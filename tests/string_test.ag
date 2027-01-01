@@ -225,7 +225,6 @@ i32 main(){
 
         Optional<str> part3 = sit.next();
         assert_true(part3.is_none(), "split[3] is_none");
-        sp.drop();
     }
 
     test_start("split consecutive delimiters");
@@ -239,7 +238,6 @@ i32 main(){
         Optional<str> p2 = sit2.next();
         assert_eq_str("b", p2.unwrap(), "consecutive[2] = 'b'");
         assert_true(sit2.next().is_none(), "consecutive[3] is_none");
-        sp2.drop();
     }
 
     test_start("split trailing delimiter");
@@ -251,7 +249,6 @@ i32 main(){
         Optional<str> q1 = sit3.next();
         assert_eq_str("", q1.unwrap(), "trailing[1] = ''");
         assert_true(sit3.next().is_none(), "trailing[2] is_none");
-        sp3.drop();
     }
 
     test_start("split empty string");
@@ -262,7 +259,6 @@ i32 main(){
         assert_true(r0.is_some(), "empty split yields one");
         assert_eq_str("", r0.unwrap(), "empty split yields ''");
         assert_true(sit4.next().is_none(), "empty split second is_none");
-        sp4.drop();
     }
 
     test_start("split null delimiter");
@@ -273,7 +269,6 @@ i32 main(){
         assert_true(s0.is_some(), "null delim yields one");
         assert_eq_str("hello", s0.unwrap(), "null delim yields whole string");
         assert_true(sit5.next().is_none(), "null delim second is_none");
-        sp5.drop();
     }
 
     test_start("join");

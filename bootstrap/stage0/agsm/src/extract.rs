@@ -248,7 +248,7 @@ pub fn build_artifact(
         device_bitcode: Vec::new(),
         device_trap_symbols: Vec::new(),
         unsafe_to_call: Vec::new(),
-        view_flows: Vec::new(),
+        view_summaries: Vec::new(),
         active_cfg: Default::default(),
         expanded_templates: Default::default(),
     })
