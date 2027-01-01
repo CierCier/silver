@@ -116,7 +116,7 @@ i32 main() {
 
     if (!@cfg(os.wasi)) {
         i32 values[4] = { 9, -3, 7, 1 };
-        i32(&i32, &i32) compare = compare_reference_values;
+        i32 compare(&i32, &i32) = compare_reference_values;
         qsort(Ptr<void>(&values[0]), 4, @size(i32), compare);
         u8* end = null;
         f64 parsed = strtod("123x", &mut end);

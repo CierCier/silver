@@ -45,7 +45,7 @@ i32 main() {
 
 **`decl.fn`** A function is `ReturnType name(Type param, ...) { ... }`. A path that
 reaches the end of a function that returns a value is an error. Functions cannot
-be declared inside functions.
+be declared inside functions, where a lambda does the same (`decl.callable`).
 
 **`decl.main`** A program starts at `i32 main()`. Its result is the exit status.
 
@@ -76,6 +76,41 @@ i32 low = 1, high = 2;
 ```
 
 Tests: `retired_declarator_list`, `retired_let_list`
+
+**`decl.callable`** `R name(A, B) = value;` declares a variable that can be called with an
+`A` and a `B` and gives an `R`. The value is a function, a function pointer, `null` or a
+lambda, which takes the types of its parameters from the declaration. The variable is a
+function pointer, `R(A, B)`, unless the value is a lambda that captures: then it has the
+lambda's own type, and only a local that is not `static` can hold it.
+
+```silver prints="8 9 6"
+i64 double(i64 x) { return x * 2; }
+&i64 first(&i64 a) { return a; }
+i32 main() {
+    i64 step = 5;
+    i64 add(i64) = (x) [copy step] => x + step;
+    i64 op(i64) = double;
+    &i64 pick(&i64) = first;
+    i64 n = 9;
+    @println("{} {} {}", add(3), *pick(&n), op(3));
+    return 0;
+}
+```
+
+A variable without a value has the type before its name, and so do a field and a
+parameter: `i64(i64) op;`. With a value, that order is an error that shows the
+declaration to write. An alias of a function type goes before the name too, and stays a
+function pointer.
+
+```silver error="the parameter types follow the name"
+i64 double(i64 x) { return x * 2; }
+i32 main() {
+    i64(i64) op = double;
+    return 0;
+}
+```
+
+Tests: `callable_declaration*`, `retired_function_pointer`
 
 **`decl.const`** A `const` variable cannot change after it is initialized, directly
 or through a `&mut` borrow. On a pointer, `const` applies to the value pointed

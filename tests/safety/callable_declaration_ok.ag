@@ -1,0 +1,100 @@
+// safety: run-pass
+// What `R name(A) = value;` declares (`decl.callable`).
+import std.string;
+import std.mem.vec;
+type Op = i64(i64);
+struct Point { i64 x; i64 y; }
+struct Loud { i64* drops; }
+impl Drop for Loud { void drop(*self) { *self.drops += 1; } }
+
+i64 double(i64 n) { return n * 2; }
+&i64 first(&i64 a) { return a; }
+&mut i64 x_of(&mut Point p) { return &mut p.x; }
+Point* same(Point* p) { return p; }
+const i64* read_only(const i64* p) { return p; }
+Optional<Vec<i64>> none(i64 n) { return None; }
+
+i64 g_op(i64) = null;
+private &i64 g_view(&i64) = null;
+const i64* g_const(const i64*) = null;
+
+macro i64 shifted(i64 by, i64 value) {
+    i64 step = by;
+    i64 move_by(i64) = (x) [copy step] => x + step;
+    return move_by(value);
+}
+
+i64 apply<F{i64(i64)}>(F f, i64 n) { return f(n); }
+
+bool pointers() {
+    i64 n = 9;
+    i64 op(i64) = double;
+    if (op(4) != 8) { return false; }
+    op = (x) => x + 1;
+    if (op(4) != 5) { return false; }
+    const i64 fixed(i64) = op;
+    Op alias = fixed;
+    i64(i64) later;
+    later = alias;
+    i64 typed(i64) = (i64 x) => x * 3;
+    i64 block(i64, i64) = (a, b) => { if (a > b) { return a; } return b; };
+    if (later(1) != 2 || typed(2) != 6 || block(3, 7) != 7) { return false; }
+    i64 empty(i64) = null;
+    void() nothing;
+    void quiet() = () => {};
+    nothing = quiet;
+    nothing();
+    Optional<Vec<i64>> maybe(i64) = none;
+    i64 sum = 0;
+    for (i64 next(i64) = double; sum < 3; sum += next(1)) {}
+    g_op = double;
+    g_view = first;
+    return empty == null && maybe(1).is_none() && sum == 4 && g_op(5) == 10 && *g_view(&n) == 9;
+}
+
+bool views() {
+    i64 n = 9;
+    &i64 pick(&i64) = first;
+    Point p = { .x = 1, .y = 2 };
+    &mut i64 field(&mut Point) = x_of;
+    *field(&mut p) = 5;
+    Point* pointer(Point*) = same;
+    const i64* constant(const i64*) = read_only;
+    return *pick(&n) == 9 && p.x == 5 && pointer(&mut p).y == 2 && *constant(&n) == 9;
+}
+
+bool captures() {
+    i64 step = 5;
+    i64 seen = 0;
+    i64 add(i64) = (x) [copy step, &mut seen] => { seen += x; return x + step; };
+    if (add(1) != 6 || add(2) != 7) { return false; }
+    return seen == 3;
+}
+
+bool owned() {
+    i64 drops = 0;
+    {
+        Loud loud = { .drops = Ptr<i64>(&mut drops) };
+        bool alive() = () [move loud] => loud.drops != null;
+        if (!alive() || !alive() || drops != 0) { return false; }
+    }
+    String text = String.from_str("silver");
+    String take() = () [move text] => move text;
+    String received = take();
+    i64 outer = 1;
+    i64 nested(i64) = (x) [copy outer] => {
+        i64 inner(i64) = (y) [copy x, copy outer] => x + y + outer;
+        return inner(10);
+    };
+    i64 passed(i64) = (x) [&outer] => x + outer;
+    return drops == 1 && received.len == 6 && nested(100) == 111 && apply(passed, 2) == 3;
+}
+
+i32 main() {
+    if (!pointers()) { return 1; }
+    if (!views()) { return 2; }
+    if (!captures()) { return 3; }
+    if (!owned()) { return 4; }
+    if (@shifted(2, 3) != 5 || @shifted(10, 3) != 13) { return 5; }
+    return 0;
+}

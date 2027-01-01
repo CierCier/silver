@@ -816,6 +816,13 @@ impl TypeChecker {
 
     fn report_no_method(&mut self, receiver_ty: &Type, name: &str, arg_types: &[Type], span: Span) {
         let owner = self.method_key(receiver_ty);
+        if let Some((Type::Function { params, .. }, _)) =
+            self.callable_signature(receiver_ty.strip_refs()).filter(|_| name == "__call")
+        {
+            let given = argument_description(arg_types);
+            self.error(msg::lambda_call_mismatch(&signature_text("", &params), &given), span);
+            return;
+        }
         let candidates: Vec<String> = self
             .methods
             .get(&(owner.clone(), name.to_string()))

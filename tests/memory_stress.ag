@@ -666,7 +666,7 @@ void stress_conditional_and_borrowed_transfers() {
         leaves.push(OwnedLeaf.new(23, 2));
         leaves.push(OwnedLeaf.new(24, 3));
         assert_eq_i64(leaf_count(leaves), 2, "slice parameter viewed the vec");
-        i64(Slice<OwnedLeaf>) count = leaf_count;
+        i64 count(Slice<OwnedLeaf>) = leaf_count;
         assert_eq_i64(count(leaves), 2, "a local callable's slice parameter viewed the vec");
         assert_eq_i64(leaves.len(), 2, "vec still owns its leaves after the call");
     }
@@ -1633,10 +1633,10 @@ void stress_match_move_ownership() {
         OwnedLeaf base = OwnedLeaf.new(131, 2);
         base.successor();
         assert_eq_i32(leaf_drop_count, 2, "discarded call and method results drop at their statements");
-        i32(OwnedLeaf) indirect = leaf_id_of;
+        i32 indirect(OwnedLeaf) = leaf_id_of;
         indirect(OwnedLeaf.new(139, 1));
         assert_eq_i32(leaf_drop_count, 3, "a discarded indirect call result of a plain type drops nothing more");
-        OwnedLeaf(i32) leaf_factory = make_factory_leaf;
+        OwnedLeaf leaf_factory(i32) = make_factory_leaf;
         i32 factory_id = 153;
         leaf_factory(factory_id);
         assert_eq_i32(leaf_drop_count, 4, "a discarded indirect call result drops its owned value");

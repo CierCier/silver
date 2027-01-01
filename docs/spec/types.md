@@ -114,7 +114,7 @@ is an error.
 ```silver prints="true true true"
 Ptr<i32> p = null;
 str s = null;
-i32(i32) cb = null;
+i32 cb(i32) = null;
 @println("{} {} {}", p == null, s == null, cb == null);
 ```
 
@@ -129,13 +129,14 @@ let p = null;
 Tests: `ptr_*`, `null_*`
 
 **`type.function`** `R(A, B)` is a pointer to a function that takes an `A` and a
-`B` and returns an `R`.
+`B` and returns an `R`. A variable with a value is declared as `R name(A, B) = value;`
+(`decl.callable`).
 
 ```silver prints="3 seven 2 5"
 [i32, str] pair = [3, "seven"];
 i32 grid[2][4];
 grid[1][3] = 5;
-i32(i32) next = (i32 x) => x + 1;
+i32 next(i32) = (x) => x + 1;
 @println("{} {} {} {}", pair[0], pair[1], next(1), grid[1][3]);
 ```
 

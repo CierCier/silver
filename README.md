@@ -48,7 +48,7 @@ i32 main() {
     Shape box = Shape.Rect(3.0, 4.0);
     @println("{} owns shapes of area {} and {}", owner, area(disc), area(box));
 
-    let double = (i32 value) => value * 2;
+    i32 double(i32) = (value) => value * 2;
     @println("double(21) = {}", double(21));
     return 0;
 }

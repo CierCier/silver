@@ -24,9 +24,13 @@ pub(super) fn retired_tokens(tokens: &[LexToken]) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// The source of `tokens`, with a space after each comma.
+/// The source of `tokens`, with a space after each comma and between words.
 fn spelled(tokens: &[LexToken]) -> String {
+    let is_word = |c: char| c == '_' || c.is_alphanumeric();
     tokens.iter().map(|token| token.text.as_str()).fold(String::new(), |mut text, part| {
+        if text.ends_with(is_word) && part.starts_with(is_word) {
+            text.push(' ');
+        }
         text.push_str(part);
         if part == "," {
             text.push(' ');
@@ -57,6 +61,26 @@ impl Parser<'_> {
     ) -> Result<T, ParseError> {
         let ty = spelled(&self.tokens[type_tokens]);
         Err(ParseError { message: retired::declarator_list(&ty), span: self.here() })
+    }
+
+    /// `R(A) name = value;`, at the `=`, for a `ty` written at `type_tokens`: the
+    /// types of the parameters follow the name.
+    pub(super) fn retired_function_pointer(
+        &self,
+        ty: &ast::Type,
+        type_tokens: std::ops::Range<usize>,
+        name: &ast::Identifier,
+    ) -> Result<(), ParseError> {
+        if !matches!(*ty.kind, ast::TypeKind::Function(_)) {
+            return Ok(());
+        }
+        let end = type_tokens.end;
+        let open =
+            type_tokens.clone().find(|&index| self.close_of(index) == Some(end - 1)).unwrap_or(end);
+        let result = spelled(&self.tokens[type_tokens.start..open]);
+        let parameters = spelled(&self.tokens[open..end]);
+        let message = retired::function_pointer(&result, &parameters, &name.name);
+        Err(ParseError { message, span: name.span })
     }
 
     /// `let a, b = ...`, which destructures as `let [a, b] = ...`.
@@ -98,20 +122,12 @@ impl Parser<'_> {
     /// `(T)value`, at the `(` that `close` ends.
     pub(super) fn retired_cast<T>(&self, close: usize, ty: &ast::Type) -> Result<T, ParseError> {
         use ast::PrimitiveType as P;
-        let spelling = |from: usize, to: usize| {
-            let tokens = self.tokens[from..to].iter().map(|token| token.text.as_str());
-            let text = tokens.collect::<Vec<_>>().join(" ");
-            text.replace("& ", "&")
-                .replace(" *", "*")
-                .replace(" (", "(")
-                .replace("( ", "(")
-                .replace(" )", ")")
-                .replace(" ,", ",")
-        };
         let open = self.pos + 1;
-        let written = spelling(open, close);
+        let written = spelled(&self.tokens[open..close]);
         let form = match ty.kind.as_ref() {
-            ast::TypeKind::Pointer(_) => retired::CastForm::Pointer(spelling(open, close - 1)),
+            ast::TypeKind::Pointer(_) => {
+                retired::CastForm::Pointer(spelled(&self.tokens[open..close - 1]))
+            }
             ast::TypeKind::Reference(_) => retired::CastForm::Reference,
             ast::TypeKind::Function(_) => retired::CastForm::Function,
             ast::TypeKind::Primitive(primitive) => match primitive {

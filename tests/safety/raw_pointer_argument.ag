@@ -44,7 +44,7 @@ i32 main() {
     let _b = reader.read(to_method);
     let _c = Reader.parse(to_static);
     let _d = same(&n, to_generic);
-    i64(&i64) pointer = read;
+    i64 pointer(&i64) = read;
     let _e = pointer(to_pointer);
     let lambda = (&i64 r) => *r;
     let _f = lambda(to_lambda);

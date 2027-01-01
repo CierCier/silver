@@ -1717,6 +1717,11 @@ impl TypeChecker {
             self.reject_wasm_extended_float(&declared, annotation.span);
 
             if let Some(init) = &let_stmt.initializer {
+                if let Some(ty) = self.declared_lambda(let_stmt, init, &declared) {
+                    self.inferred_lets.insert(site_key(span), (ty.clone(), let_stmt.pattern.span));
+                    self.bind_let_pattern(let_stmt, ty);
+                    return;
+                }
                 let init_type = self.check_expr(init, Some(&declared));
                 self.reject_stored_pointer(init, &declared);
                 if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
@@ -5318,6 +5323,11 @@ impl TypeChecker {
     /// scalars and the conversion could change the value, naming the cast
     /// that does it (#214). Empty when the pair is not a lossy scalar conversion.
     fn conversion_note(&self, from: &Type, to: &Type) -> String {
+        if let (Type::Function { .. }, Type::Reference { inner, .. }) = (from, to)
+            && matches!(**inner, Type::Function { .. })
+        {
+            return msg::reference_to_function_note(inner);
+        }
         if let Some(result) = self.user_cast(from, to) {
             let callee = match to {
                 Type::Pointer { inner, is_mutable, .. } => {

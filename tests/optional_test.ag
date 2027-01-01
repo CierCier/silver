@@ -271,7 +271,7 @@ i32 main() {
         assert_eq_i64(take_opt_ref(Some(12)), 12, "free function f(&Optional) with Some(12)");
         assert_eq_i64(take_opt_ref(None), -2, "free function f(&Optional) with None");
 
-        i64(Optional<i64>) cb = take_opt_val;
+        i64 cb(Optional<i64>) = take_opt_val;
         assert_eq_i64(cb(Some(14)), 14, "function pointer cb(Some(14))");
         assert_eq_i64(cb(None), -1, "function pointer cb(None)");
 

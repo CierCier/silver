@@ -66,9 +66,6 @@ impl<'t> Parser<'t> {
         let tokens = self.tokens;
         let kind = |index: usize| tokens.get(index).map(|token| &token.kind);
         let start = self.pos;
-        let ends_declarator = |index: usize| {
-            matches!(kind(index), Some(Token::Assign | Token::Semicolon | Token::Comma))
-        };
         let past_stars = |mut index: usize| {
             while kind(index) == Some(&Token::Star) {
                 index += 1;
@@ -82,12 +79,12 @@ impl<'t> Parser<'t> {
             // `Name ident [`, `Name ident =`, `Name ident *;`
             Some(Token::Identifier(_)) => {
                 kind(start + 2) == Some(&Token::LeftBracket)
-                    || ends_declarator(past_stars(start + 2))
+                    || self.ends_declarator(past_stars(start + 2))
             }
             // `Name* ident =`: a bare product has no effect.
             Some(Token::Star) => {
                 let name = past_stars(start + 1);
-                matches!(kind(name), Some(Token::Identifier(_))) && ends_declarator(name + 1)
+                matches!(kind(name), Some(Token::Identifier(_))) && self.ends_declarator(name + 1)
             }
             // `Name<..> ident` and `Name[N] ident`: an expression never puts an
             // identifier right after `>`. After an index it can, in
@@ -97,13 +94,21 @@ impl<'t> Parser<'t> {
                 self.pos = start;
                 after.is_some_and(|after| {
                     let ends = *opener == Token::Less
-                        || ends_declarator(after + 1)
+                        || self.ends_declarator(after + 1)
                         || kind(after + 1) == Some(&Token::LeftBracket);
                     ends && matches!(kind(after), Some(Token::Identifier(_)))
                 })
             }
             _ => false,
         }
+    }
+
+    /// Whether the declaration of a name can go on with the token at `index`.
+    fn ends_declarator(&self, index: usize) -> bool {
+        matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(Token::Assign | Token::Semicolon | Token::Comma)
+        ) || self.gives_callable(index)
     }
 
     /// Whether `Type name` starts here, after any qualifiers.

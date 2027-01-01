@@ -315,6 +315,8 @@ Arrow lambdas use `(parameters) => expression` or `(parameters) => { statements 
 with the capture rules in [SYNTAX.md](../SYNTAX.md#lambdas).
 The compiler checks lambda bodies with a separate return context and lowers them
 after type checking in `semantic/typeck/lambda.rs`.
+A local declared as `i64 add(i64) = <lambda>;` has a function type whose span holds the
+name. `declared_lambda` replaces it with the lambda's own type if the lambda captures.
 
 It keys lambda replacements and capture bindings by span. Macro expansion
 copies body spans, so it also tags copied nodes with `Span::expansion`: one id per

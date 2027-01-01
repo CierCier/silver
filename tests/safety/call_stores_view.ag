@@ -134,7 +134,7 @@ i64 trait_bound() {
 i64 function_pointer() {
     i64 n = 1;
     i64 by_function_pointer = 2;
-    void(&mut Pair) f = link;
+    void f(&mut Pair) = link;
     Pair p = { .a = &n, .b = &by_function_pointer };
     f(&mut p);
     p.b = &n;

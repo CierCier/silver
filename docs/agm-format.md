@@ -1,6 +1,6 @@
 # AGM module artifact format
 
-The compiler reads and writes **v30**. Rebuild modules and their compiled
+The compiler reads and writes **v31**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 

@@ -618,7 +618,7 @@ mod tests {
         let found = warnings(
             "extern \"C\" i32 abs(i32 value);
              i32 twice(i32 value) { return value * 2; }
-             i32 local() { i32(i32) abs = twice; return abs(1); }
+             i32 local() { i32 abs(i32) = twice; return abs(1); }
              i32 foreign() { return abs(1); }",
         );
         assert_eq!(found, ["unsafe operation: calls C function `abs`"]);

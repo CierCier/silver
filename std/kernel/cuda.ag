@@ -209,7 +209,7 @@ private str cuda_err_name(i32 code) {
 
 private Result<i64, KernelError> cuda_pop_ctx(CudaState* st) {
     void* popped = null;
-    i32(void**) pop_ctx = st.cu_ctx_pop_current;
+    i32 pop_ctx(void**) = st.cu_ctx_pop_current;
     i32 pr = pop_ctx(&popped);
     if (pr != 0) {
         if (cuda_is_fatal_error(pr)) {
@@ -313,7 +313,7 @@ private void cuda_drain_deferred_locked_ctx(CudaState* st) {
     st.deferred_cap = 0;
     cuda_unlock_deferred(st);
     if (ptrs != null) {
-        i32(u64) mem_free = st.cu_mem_free;
+        i32 mem_free(u64) = st.cu_mem_free;
         for (i64 i = 0; i < count; i += 1) {
             if (ptrs[i] != 0) {
                 mem_free(u64.same_bits(ptrs[i]));
@@ -345,9 +345,9 @@ private void cuda_state_release(void* raw) {
     cuda_driver_lock();
     defer cuda_driver_unlock();
     if (st.cu_ctx != null) {
-        i32(void*) push_ctx = st.cu_ctx_push_current;
-        i32(void**) pop_ctx = st.cu_ctx_pop_current;
-        i32(void*) unload = st.cu_module_unload;
+        i32 push_ctx(void*) = st.cu_ctx_push_current;
+        i32 pop_ctx(void**) = st.cu_ctx_pop_current;
+        i32 unload(void*) = st.cu_module_unload;
         bool pushed = push_ctx(st.cu_ctx) == 0;
         if (pushed) {
             cuda_drain_deferred_locked_ctx(st);
@@ -364,7 +364,7 @@ private void cuda_state_release(void* raw) {
             void* popped = null;
             pop_ctx(&popped);
         }
-        i32(i32) rel_ctx = st.cu_primary_ctx_release;
+        i32 rel_ctx(i32) = st.cu_primary_ctx_release;
         rel_ctx(st.cu_dev);
     } else {
         for (i64 i = 0; i < st.mod_count; i += 1) {
@@ -408,14 +408,14 @@ private Result<i64, KernelError> cuda_alloc_buf(void* raw, i64 bytes) {
     }
     cuda_driver_lock();
     defer cuda_driver_unlock();
-    i32(void*) push_ctx = st.cu_ctx_push_current;
+    i32 push_ctx(void*) = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
     cuda_drain_deferred_locked_ctx(st);
     u64 dptr = 0;
-    i32(u64*, u64) mem_alloc = st.cu_mem_alloc;
+    i32 mem_alloc(u64*, u64) = st.cu_mem_alloc;
     i32 ar = mem_alloc(&dptr, u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (ar != 0) {
@@ -430,10 +430,10 @@ private Result<i64, KernelError> cuda_alloc_buf(void* raw, i64 bytes) {
     if (pop_r.is_err()) {
         // Free the allocation we just made before reporting pop failure.
         if (push_ctx(st.cu_ctx) == 0) {
-            i32(u64) mem_free = st.cu_mem_free;
+            i32 mem_free(u64) = st.cu_mem_free;
             mem_free(dptr);
             void* popped = null;
-            i32(void**) pop_ctx = st.cu_ctx_pop_current;
+            i32 pop_ctx(void**) = st.cu_ctx_pop_current;
             pop_ctx(&popped);
         }
         return pop_r;
@@ -460,12 +460,12 @@ private void cuda_free_buf(void* raw, i64 dev_ptr) {
     if (st.cu_ctx != null) {
         cuda_driver_lock();
         defer cuda_driver_unlock();
-        i32(void*) push_ctx = st.cu_ctx_push_current;
-        i32(void**) pop_ctx = st.cu_ctx_pop_current;
+        i32 push_ctx(void*) = st.cu_ctx_push_current;
+        i32 pop_ctx(void**) = st.cu_ctx_pop_current;
         if (push_ctx(st.cu_ctx) == 0) {
             cuda_drain_deferred_locked_ctx(st);
             if (dev_ptr != 0) {
-                i32(u64) mem_free = st.cu_mem_free;
+                i32 mem_free(u64) = st.cu_mem_free;
                 mem_free(u64.same_bits(dev_ptr));
             }
             void* popped = null;
@@ -488,12 +488,12 @@ private Result<i64, KernelError> cuda_memset_zero(void* raw, i64 dev_ptr, i64 by
     }
     cuda_driver_lock();
     defer cuda_driver_unlock();
-    i32(void*) push_ctx = st.cu_ctx_push_current;
+    i32 push_ctx(void*) = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
-    i32(u64, u8, u64) memset_d8 = st.cu_memset_d8;
+    i32 memset_d8(u64, u8, u64) = st.cu_memset_d8;
     i32 mr = memset_d8(u64.same_bits(dev_ptr), u8(0), u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (mr != 0) {
@@ -519,12 +519,12 @@ private Result<i64, KernelError> cuda_upload(void* raw, i64 dev_ptr, const void*
     }
     cuda_driver_lock();
     defer cuda_driver_unlock();
-    i32(void*) push_ctx = st.cu_ctx_push_current;
+    i32 push_ctx(void*) = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
-    i32(u64, const void*, u64) htod = st.cu_memcpy_htod;
+    i32 htod(u64, const void*, u64) = st.cu_memcpy_htod;
     i32 ur = htod(u64.same_bits(dev_ptr), src, u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (ur != 0) {
@@ -550,12 +550,12 @@ private Result<i64, KernelError> cuda_download(void* raw, void* dst, i64 dev_ptr
     }
     cuda_driver_lock();
     defer cuda_driver_unlock();
-    i32(void*) push_ctx = st.cu_ctx_push_current;
+    i32 push_ctx(void*) = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
     }
-    i32(void*, u64, u64) dtoh = st.cu_memcpy_dtoh;
+    i32 dtoh(void*, u64, u64) = st.cu_memcpy_dtoh;
     i32 dr = dtoh(dst, u64.same_bits(dev_ptr), u64.same_bits(bytes));
     Result<i64, KernelError> pop_r = cuda_pop_ctx(st);
     if (dr != 0) {
@@ -605,7 +605,7 @@ private Result<void*, KernelError> cuda_get_or_load_module(
 
     // Load PTX via CUDA JIT under the already-pushed context.
     void* cu_mod = null;
-    i32(void**, const void*) load_data = st.cu_module_load_data;
+    i32 load_data(void**, const void*) = st.cu_module_load_data;
     // A cache miss loads the PTX compiler into the driver's namespace.
     __silver_leak_loader_scope(true);
     i32 lr = load_data(&cu_mod, Ptr<const void>(ptx));
@@ -620,7 +620,7 @@ private Result<void*, KernelError> cuda_get_or_load_module(
     // Store an owned NUL-terminated copy so future cache hits are content-verified.
     i8* copy = Ptr<i8>(silver_rt_alloc_zeroed(len + 1, 1));
     if (copy == null) {
-        i32(void*) unload = st.cu_module_unload;
+        i32 unload(void*) = st.cu_module_unload;
         unload(cu_mod);
         return Result<void*, KernelError>.Err(KernelError.Device("out of host memory caching PTX"));
     }
@@ -663,7 +663,7 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
 
     cuda_driver_lock();
     defer cuda_driver_unlock();
-    i32(void*) push_ctx = st.cu_ctx_push_current;
+    i32 push_ctx(void*) = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
         return Result<i64, KernelError>.Err(KernelError.Device(cuda_err_name(pr)));
@@ -682,7 +682,7 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
     void* cu_mod = mod_res.unwrap();
 
     void* cu_func = null;
-    i32(void**, void*, str) get_fn = st.cu_module_get_function;
+    i32 get_fn(void**, void*, str) = st.cu_module_get_function;
     i32 fr = get_fn(&cu_func, cu_mod, job.entry);
     if (fr != 0 || cu_func == null) {
         let _ = cuda_pop_ctx(st);
@@ -698,7 +698,7 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
     params[0] = job.args;
     params[1] = Ptr<void>(&count_arg);
 
-    i32(void*, u32, u32, u32, u32, u32, u32, u32, void*, void**, void**) launch_fn = st.cu_launch_kernel;
+    i32 launch_fn(void*, u32, u32, u32, u32, u32, u32, u32, void*, void**, void**) = st.cu_launch_kernel;
     i32 lr = launch_fn(
         cu_func,
         u32.low_bits(grid_x),
@@ -763,8 +763,8 @@ impl CudaDevice {
         if (p_init == null || p_cnt == null) {
             return 0;
         }
-        i32(u32) cu_init = CuInitFn(p_init);
-        i32(i32*) cu_cnt = CuDeviceGetCountFn(p_cnt);
+        i32 cu_init(u32) = CuInitFn(p_init);
+        i32 cu_cnt(i32*) = CuDeviceGetCountFn(p_cnt);
         if (cuda_init_driver(cu_init) != 0) {
             return 0;
         }
@@ -826,7 +826,7 @@ impl CudaDevice {
             );
         }
 
-        i32(u32) cu_init = st.cu_init;
+        i32 cu_init(u32) = st.cu_init;
         i32 ir = cuda_init_driver(cu_init);
         if (ir != 0) {
             str msg = cuda_err_name(ir);
@@ -836,7 +836,7 @@ impl CudaDevice {
         }
 
         i32 count = 0;
-        i32(i32*) get_count = st.cu_device_get_count;
+        i32 get_count(i32*) = st.cu_device_get_count;
         i32 cr = get_count(&count);
         if (cr != 0 || count <= i32.low_bits(ordinal)) {
             str msg = cr != 0 ? cuda_err_name(cr) : "CUDA device ordinal out of range";
@@ -845,7 +845,7 @@ impl CudaDevice {
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
 
-        i32(i32*, i32) get_dev = st.cu_device_get;
+        i32 get_dev(i32*, i32) = st.cu_device_get;
         i32 dr = get_dev(&st.cu_dev, i32.low_bits(ordinal));
         if (dr != 0) {
             str msg = cuda_err_name(dr);
@@ -854,7 +854,7 @@ impl CudaDevice {
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
 
-        i32(void**, i32) retain = st.cu_primary_ctx_retain;
+        i32 retain(void**, i32) = st.cu_primary_ctx_retain;
         i32 rr = retain(&st.cu_ctx, st.cu_dev);
         if (rr != 0 || st.cu_ctx == null) {
             str msg = cuda_err_name(rr);
@@ -897,7 +897,7 @@ impl CudaDevice {
         silver_rt_memset(&buf[0], u8(0), 256);
         cuda_driver_lock();
         defer cuda_driver_unlock();
-        i32(u8*, i32, i32) get_name = self.state.cu_device_get_name;
+        i32 get_name(u8*, i32, i32) = self.state.cu_device_get_name;
         if (get_name(&buf[0], i32(256), self.state.cu_dev) == 0) {
             return String.from_str(str(&buf[0]));
         }
@@ -909,7 +909,7 @@ impl CudaDevice {
         u64 bytes = 0;
         cuda_driver_lock();
         defer cuda_driver_unlock();
-        i32(u64*, i32) total_mem = self.state.cu_device_total_mem;
+        i32 total_mem(u64*, i32) = self.state.cu_device_total_mem;
         if (total_mem(&bytes, self.state.cu_dev) == 0) {
             return i64.same_bits(bytes);
         }

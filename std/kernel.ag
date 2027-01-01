@@ -756,7 +756,7 @@ private Result<void*, KernelError> kernel_buf_sync_host_locked(KernelBuf* buf) {
         return Result<void*, KernelError>.Err(KernelError.Device("missing device allocation for dirty buffer"));
     }
     void* host = kernel_buf_ensure_host_locked(buf);
-    Result<i64, KernelError>(void*, void*, i64, i64) download = buf.backend.download;
+    Result<i64, KernelError> download(void*, void*, i64, i64) = buf.backend.download;
     Result<i64, KernelError> r = download(buf.backend.ctx, host, buf.dev_ptr, buf.bytes);
     if (r.is_err()) {
         return Result<void*, KernelError>.Err(r.unwrap_err());
@@ -816,7 +816,7 @@ Result<i64, KernelError> kernel_buf_host_write_prep(KernelBuf* buf, bool full_ov
 
 /// A fresh device allocation of `buf.bytes` on `target`.
 private Result<i64, KernelError> kernel_buf_alloc_device(KernelBuf* buf, KernelBackend* target) {
-    Result<i64, KernelError>(void*, i64) alloc_buf = target.alloc_buf;
+    Result<i64, KernelError> alloc_buf(void*, i64) = target.alloc_buf;
     Result<i64, KernelError> r = alloc_buf(target.ctx, buf.bytes);
     if (r.is_err()) {
         return r;
@@ -837,7 +837,7 @@ private Result<i64, KernelError> kernel_buf_fill_device(
     bool zero
 ) {
     if (zero) {
-        Result<i64, KernelError>(void*, i64, i64) memset_zero = target.memset_zero;
+        Result<i64, KernelError> memset_zero(void*, i64, i64) = target.memset_zero;
         Result<i64, KernelError> zr = memset_zero(target.ctx, dev_ptr, buf.bytes);
         if (zr.is_err()) {
             return zr;
@@ -845,7 +845,7 @@ private Result<i64, KernelError> kernel_buf_fill_device(
         buf.dev_zeros += 1;
     } else {
         void* host = kernel_buf_ensure_host_locked(buf);
-        Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
+        Result<i64, KernelError> upload(void*, i64, const void*, i64) = target.upload;
         Result<i64, KernelError> ur = upload(target.ctx, dev_ptr, host, buf.bytes);
         if (ur.is_err()) {
             return ur;
@@ -904,7 +904,7 @@ private Result<i64, KernelError> kernel_buf_prepare_device_locked(
         };
         Result<i64, KernelError> filled = kernel_buf_fill_device(buf, target, new_ptr, is_zero);
         if (filled.is_err()) {
-            void(void*, i64) free_new = target.free_buf;
+            void free_new(void*, i64) = target.free_buf;
             free_new(target.ctx, new_ptr);
             return filled;
         }
@@ -912,7 +912,7 @@ private Result<i64, KernelError> kernel_buf_prepare_device_locked(
         i64 old_ptr = buf.dev_ptr;
         buf.dev_ptr = new_ptr;
         buf.backend = target;
-        void(void*, i64) free_old = old_backend.free_buf;
+        void free_old(void*, i64) = old_backend.free_buf;
         free_old(old_backend.ctx, old_ptr);
         return Result<i64, KernelError>.Ok(buf.dev_ptr);
     }
@@ -1014,7 +1014,7 @@ void kernel_buf_drop(KernelBuf* buf) {
         return;
     }
     if (buf.dev_ptr != 0 && buf.backend != null) {
-        void(void*, i64) free_buf = buf.backend.free_buf;
+        void free_buf(void*, i64) = buf.backend.free_buf;
         free_buf(buf.backend.ctx, buf.dev_ptr);
     }
     if (buf.host != null) {
@@ -1619,7 +1619,7 @@ if (@cfg(os.wasi)) {
     }
 
     private void kernel_cpu_trampoline(KernelCpuJob job) {
-        void(void*, i64, i64) worker = job.worker;
+        void worker(void*, i64, i64) = job.worker;
         worker(job.ctx, job.start, job.end);
     }
 
@@ -1733,7 +1733,7 @@ impl Device {
         device.backend = backend;
         device.cpu_threads = 0;
         if (backend != null) {
-            void(void*) ret = backend.retain;
+            void ret(void*) = backend.retain;
             ret(backend.ctx);
             device.owns_backend = true;
         } else {
@@ -1864,14 +1864,14 @@ impl Device {
                 bool needs_alloc = b.buf.dev_ptr == 0 || b.buf.backend != self.backend;
                 kernel_buf_unlock(b.buf);
                 if (needs_alloc) {
-                    Result<i64, KernelError>(void*, i64) alloc_buf = self.backend.alloc_buf;
+                    Result<i64, KernelError> alloc_buf(void*, i64) = self.backend.alloc_buf;
                     Result<i64, KernelError> ar = alloc_buf(self.backend.ctx, b.buf.bytes);
                     i64 new_ptr = 0;
                     if (ar.is_ok()) {
                         new_ptr = ar.unwrap();
                     }
                     if (ar.is_err() || new_ptr == 0) {
-                        void(void*, i64) free_staged = self.backend.free_buf;
+                        void free_staged(void*, i64) = self.backend.free_buf;
                         for (i64 j = 0; j < i; j += 1) {
                             i64 p = staged.get(j);
                             if (p != 0) {
@@ -1907,7 +1907,7 @@ impl Device {
             }
         }
         job.launched = false;
-        Result<i64, KernelError>(void*, KernelLaunch*) submit = self.backend.submit;
+        Result<i64, KernelError> submit(void*, KernelLaunch*) = self.backend.submit;
         Result<i64, KernelError> res = submit(self.backend.ctx, job);
         if (res.is_ok()) {
             for (i64 i = 0; i < job.buffer_count; i += 1) {
@@ -1930,7 +1930,7 @@ impl Device {
                     }
                     kernel_buf_unlock(b.buf);
                     if (old_ptr != 0 && old_backend != null) {
-                        void(void*, i64) free_old = old_backend.free_buf;
+                        void free_old(void*, i64) = old_backend.free_buf;
                         free_old(old_backend.ctx, old_ptr);
                     }
                 }
@@ -1939,7 +1939,7 @@ impl Device {
             // Release any staged full-overwrite buffers so every previous
             // allocation and residency state survives a rejected or failed
             // migration untouched.
-            void(void*, i64) free_staged = self.backend.free_buf;
+            void free_staged(void*, i64) = self.backend.free_buf;
             for (i64 i = 0; i < job.buffer_count; i += 1) {
                 KernelBuffer* b = &job.buffers[i];
                 i64 new_ptr = staged.get(i);
@@ -1980,7 +1980,7 @@ impl Device {
 impl Drop for Device {
     void drop(*self) {
         if (self.owns_backend && self.backend != null) {
-            void(void*) rel = self.backend.release;
+            void rel(void*) = self.backend.release;
             rel(self.backend.ctx);
         }
     }

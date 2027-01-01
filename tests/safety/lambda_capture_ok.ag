@@ -87,7 +87,7 @@ i32 main() {
     // A constant needs no capture, so the lambda is still a function pointer.
     const i64 five = 5;
     const u8 wide = 200;
-    i64(i64) scale = (i64 y) => { let inner = () [copy y] => y * five + i64(wide); return inner(); };
+    i64 scale(i64) = (i64 y) => { let inner = () [copy y] => y * five + i64(wide); return inner(); };
     expect(scale(2), 210);
 
     // A lambda drops what it owns, called or not.

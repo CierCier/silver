@@ -7,7 +7,7 @@ struct Io { void* state; Result<i64, Fault>(void*, u8*, i64) write; }
 struct Writer { Io io; String buffer; }
 Result<i64, Fault> refuse(void* _state, u8* _data, i64 len) { return Err({ .code = len, .text = "refused" }); }
 Result<i64, Fault> put(Io* io, u8* data, i64 len) {
-    Result<i64, Fault>(void*, u8*, i64) write = io.write;
+    Result<i64, Fault> write(void*, u8*, i64) = io.write;
     return write(io.state, data, len);
 }
 impl Writer {

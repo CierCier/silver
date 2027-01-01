@@ -996,6 +996,49 @@ impl TypeChecker {
         }
     }
 
+    /// The type of a local that `local` declares with the function type `declared` and a
+    /// lambda, as in `i64 add(i64) = (x) [copy n] => x + n;`. A lambda that captures keeps
+    /// its own type.
+    pub(super) fn declared_lambda(
+        &mut self,
+        local: &ast::LetStatement,
+        value: &ast::Expression,
+        declared: &Type,
+    ) -> Option<Type> {
+        // Only this form writes the name inside its type. An alias for a function pointer
+        // stays one.
+        let name = local.pattern.span;
+        let holds_name = local.type_annotation.as_ref().is_some_and(|ty| {
+            matches!(*ty.kind, ast::TypeKind::Function(_))
+                && ty.span.start <= name.start
+                && name.end <= ty.span.end
+        });
+        let ast::ExpressionKind::Lambda { parameters, .. } = value.kind.as_ref() else {
+            return None;
+        };
+        if !holds_name || local.is_static {
+            return None;
+        }
+        if let Type::Function { params, .. } = declared
+            && params.len() != parameters.len()
+        {
+            self.error(msg::lambda_parameter_count(params.len(), parameters.len()), value.span);
+            return Some(declared.clone());
+        }
+        self.allow_capturing_argument(value.span);
+        let lambda = self.check_expr(value, Some(declared));
+        if !self.lambdas.frames.is_empty() && !self.type_is_copy(&lambda) {
+            self.consume_capture(value);
+        }
+        if let Some((signature, _)) = self.callable_signature(&lambda)
+            && !self.is_assignable(declared, &signature)
+        {
+            self.error(msg::type_mismatch(declared, &signature), value.span);
+            return Some(declared.clone());
+        }
+        Some(if matches!(lambda, Type::Named { .. }) { lambda } else { declared.clone() })
+    }
+
     /// Lets the lambda at `span` capture although its context gives it a
     /// function type: the context is a callable bound (#217).
     pub(super) fn allow_capturing_argument(&mut self, span: Span) {

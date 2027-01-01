@@ -20,7 +20,7 @@ function    = type NAME [ generics ] "(" [ params ] ")" [ where ] block .
 params      = param { "," param } [ "," "..." ] .
 param       = type [ "..." ] NAME | receiver .
 receiver    = "self" | "&" "self" | "&" "mut" "self" | "*" "self" .
-global      = [ "volatile" ] [ "const" ] type NAME { "[" expr "]" } [ "=" expr ] ";" .
+global      = [ "volatile" ] [ "const" ] ( declarator | callable ) ";" .
 alias       = "type" NAME "=" type ";" .
 extern      = "extern" [ STRING ] ( prototype | "{" { prototype } "}" ) .
 prototype   = type NAME [ "(" [ type [ NAME ] { "," ... } ] [ "..." ] ")" ] ";" .
@@ -69,8 +69,9 @@ statement   = declaration ";" | expr ";" | ";" | block
             | "lock" place [ "as" NAME ] block
             | "defer" ( statement | block )
             | "return" [ expr ] ";" | "break" ";" | "continue" ";" .
-declaration = [ "static" ] [ "volatile" ] [ "const" | "shared" ] declarator .
+declaration = [ "static" ] [ "volatile" ] [ "const" | "shared" ] ( declarator | callable ) .
 declarator  = type NAME { "[" expr "]" } [ "=" expr ] .
+callable    = type NAME "(" [ type { "," type } ] ")" "=" expr .
 ```
 
 A statement that starts with `Type name` is a declaration. In `a * b;`, where

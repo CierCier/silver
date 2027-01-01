@@ -157,7 +157,7 @@ Result<i64, Error> http_transport_read(void* ctx, u8* buf, i64 len) {
         // Refill the buffer.
         Result<i64, Error> r;
         if (conn.use_tls) {
-            Result<i64, Error>(void*, u8*, i64) f = g_tls_provider.read;
+            Result<i64, Error> f(void*, u8*, i64) = g_tls_provider.read;
             r = f(&conn.tls_state[0], &conn.read_buf[0], 1024);
         } else {
             r = conn.stream.read(&conn.read_buf[0], 1024);
@@ -188,7 +188,7 @@ Result<i64, Error> http_transport_write(void* ctx, u8* buf, i64 len) {
     HttpConnection* conn = Ptr<HttpConnection>(ctx);
     Result<i64, Error> r;
     if (conn.use_tls) {
-        Result<i64, Error>(void*, u8*, i64) f = g_tls_provider.write;
+        Result<i64, Error> f(void*, u8*, i64) = g_tls_provider.write;
         r = f(&conn.tls_state[0], buf, len);
     } else {
         r = conn.stream.write(buf, len);
@@ -2577,7 +2577,7 @@ impl ServeMux {
             if (!http_route_covers(e, p, len)) { continue; }
             covered = true;
             if (http_any_method(e.method.to_str()) || e.method.equals(m)) {
-                void(ResponseWriter*, HttpRequest*) h = e.handler;
+                void h(ResponseWriter*, HttpRequest*) = e.handler;
                 h(w, r);
                 return true;
             }
@@ -2588,7 +2588,7 @@ impl ServeMux {
             for (i64 i = 0; i < n; i = i + 1) {
                 RouteEntry* e = self.routes.get_ptr(i);
                 if (http_route_covers(e, p, len) && e.method.equals("GET")) {
-                    void(ResponseWriter*, HttpRequest*) h = e.handler;
+                    void h(ResponseWriter*, HttpRequest*) = e.handler;
                     h(w, r);
                     return true;
                 }
