@@ -43,14 +43,16 @@ Result<i64, Error> transport_write(StreamIo* io, u8* buf, i64 len) {
 const i64 TRANSPORT_TLS_STATE_SIZE = 64;
 
 /// The TLS implementation's callback table, installed by
-/// `tls_provider_register`. All fields are null until registration.
+/// `tls_provider_register`. All fields are null until registration. `handshake`
+/// gets the host and the CA file, and `accept` the certificate and key files, as
+/// NUL-terminated text that it must not keep, also not as the message of `*err`.
 struct TlsProvider {
-    bool(void*, i32, str, bool, str, Error*) handshake;
+    bool(void*, i32, u8*, bool, u8*, Error*) handshake;
     Result<i64, Error>(void*, u8*, i64) read;
     Result<i64, Error>(void*, u8*, i64) write;
     void(void*) close;
     bool(void*) is_h2;
-    bool(void*, i32, str, str, Error*) accept;
+    bool(void*, i32, u8*, u8*, Error*) accept;
     str(void*) version;
     i64(void*) pending;
 }
@@ -60,12 +62,12 @@ struct TlsProvider {
 TlsProvider g_tls_provider;
 
 /// Install a TLS transport provider (called by std.net.tls's tls_init).
-void tls_provider_register(bool(void*, i32, str, bool, str, Error*) handshake,
+void tls_provider_register(bool(void*, i32, u8*, bool, u8*, Error*) handshake,
                            Result<i64, Error>(void*, u8*, i64) read,
                            Result<i64, Error>(void*, u8*, i64) write,
                            void(void*) close,
                            bool(void*) is_h2,
-                           bool(void*, i32, str, str, Error*) accept,
+                           bool(void*, i32, u8*, u8*, Error*) accept,
                            str(void*) version,
                            i64(void*) pending) {
     g_tls_provider.handshake = handshake;
@@ -97,12 +99,12 @@ bool transport_tls_is_h2(void* state) {
 /// state in `state`. Returns false and writes `*err` on failure, including
 /// when no provider is registered (code -7). Blocks until done.
 bool transport_tls_handshake(void* state, i32 fd, str host, bool verify, str ca_file, Error* err) {
-    bool(void*, i32, str, bool, str, Error*) f = g_tls_provider.handshake;
+    bool(void*, i32, u8*, bool, u8*, Error*) f = g_tls_provider.handshake;
     if (i64(f) == 0) {
         *err = Error.new(-7, "TLS not initialized: import std.net.tls and call tls_init()");
         return false;
     }
-    return f(state, fd, host, verify, ca_file, err);
+    return f(state, fd, Ptr<u8>(host), verify, Ptr<u8>(ca_file), err);
 }
 
 /// Returns a stream endpoint that reads and writes through the TLS session in
@@ -126,12 +128,12 @@ void transport_tls_close(void* state) {
 /// certificate and key files. Returns false and writes `*err` on failure,
 /// including when no provider is registered (code -7). Blocks until done.
 bool transport_tls_accept(void* state, i32 fd, str cert_file, str key_file, Error* err) {
-    bool(void*, i32, str, str, Error*) f = g_tls_provider.accept;
+    bool(void*, i32, u8*, u8*, Error*) f = g_tls_provider.accept;
     if (i64(f) == 0) {
         *err = Error.new(-7, "TLS not initialized: import std.net.tls and call tls_init()");
         return false;
     }
-    return f(state, fd, cert_file, key_file, err);
+    return f(state, fd, Ptr<u8>(cert_file), Ptr<u8>(key_file), err);
 }
 
 /// Returns the negotiated TLS version name, or "" without a provider.
