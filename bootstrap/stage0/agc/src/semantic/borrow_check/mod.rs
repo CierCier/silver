@@ -436,14 +436,6 @@ fn is_place(expr: &ast::Expression) -> bool {
     )
 }
 
-/// What holds the element `expr`, or `expr` itself. All elements count as one.
-fn holder_of_element(mut expr: &ast::Expression) -> &ast::Expression {
-    while let ast::ExpressionKind::Index { object, .. } = expr.kind.as_ref() {
-        expr = object;
-    }
-    expr
-}
-
 impl<'a> Walker<'a> {
     fn new(index: &'a Index<'a>, returns: Option<&ast::Type>) -> Self {
         Walker {
@@ -996,6 +988,17 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// What holds the element `expr`, or `expr` itself. All elements count as one. A raw
+    /// pointer does not hold what it points to.
+    fn holder_of_element<'e>(&mut self, mut expr: &'e ast::Expression) -> &'e ast::Expression {
+        while let ast::ExpressionKind::Index { object, .. } = expr.kind.as_ref()
+            && !matches!(*self.ty(object), Type::Pointer { .. })
+        {
+            expr = object;
+        }
+        expr
+    }
+
     /// Appends what taking the value of `expr`, a `&mut` that lives in a local,
     /// borrows on top of what the reference views.
     fn reborrow(
@@ -1008,7 +1011,7 @@ impl<'a> Walker<'a> {
         if !self.is_mutable_reference(expr) {
             return;
         }
-        let holder = holder_of_element(expr);
+        let holder = self.holder_of_element(expr);
         let is_element = !std::ptr::eq(holder, expr);
         if let Some(slot) =
             self.named_storage(state, holder).filter(|slot| is_element || is_referent(*slot))
@@ -1646,7 +1649,8 @@ impl<'a> Walker<'a> {
         if access == Access::Borrow && self.is_behind_shared(expr) {
             self.report(expr.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
         }
-        self.access(state, holder_of_element(expr), expr.span, access);
+        let holder = self.holder_of_element(expr);
+        self.access(state, holder, expr.span, access);
         self.subscripts(state, expr);
         let mut roots = Roots::new();
         self.held_roots(state, expr, &mut roots);

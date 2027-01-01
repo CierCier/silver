@@ -9,6 +9,7 @@ i64 get(&i64 n) { return *n; }
 i64 read(&Held x) { &i64 p = x.r; return *p + *x.r + get(x.r); }
 i64 count(&Items x) { return x.v.len(); }
 void grow(&mut Items x) { x.v.push(4); }
+&mut i64 first(Ptr<&mut i64> p) { return p[0]; }
 i32 main() {
     i64 n = 1;
     Held x = { .r = &mut n };
@@ -28,10 +29,23 @@ i32 main() {
     *v[0] += 1;
     total += *v[0] * 100;
 
+    // A lambda keeps a `&mut` that its body lends again.
+    i64 k = 0;
+    &mut i64 r = &mut k;
+    let lend = () [&mut r] => { &mut i64 s = r; *s += 1; };
+    lend();
+    lend();
+    let own = () [move r] => { let s = r; *s += 1; };
+    own();
+    own();
+    Held held = { .r = &mut k };
+    *first(Ptr<&mut i64>(Ptr<void>(&mut held))) += 1;
+    total += k * 10000;
+
     Vec<i64> w;
     Items items = { .v = &mut w };
     grow(&mut items);
     items.v.push(5);
     total += count(&items) * 1000;
-    return total == 2943 ? 0 : 1;
+    return total == 52943 ? 0 : 1;
 }

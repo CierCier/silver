@@ -242,6 +242,14 @@ impl TypeChecker {
             self.demand_capture(expression, Access::Shared);
             return;
         }
+        // Using a `&mut` borrows what it refers to again, and the capture keeps it.
+        let is_reference = |ty: &Type| matches!(ty, Type::Reference { .. });
+        if !matches!(expression.kind.as_ref(), ast::ExpressionKind::Move(_))
+            && self.lambdas.checked_types.get(&key(expression.span)).is_some_and(is_reference)
+        {
+            self.demand_capture(expression, Access::Mutable);
+            return;
+        }
         // A value built from other expressions consumes those instead.
         let parts: Vec<&ast::Expression> = match expression.kind.as_ref() {
             ast::ExpressionKind::Match { arms, .. } => arms.iter().map(|arm| &arm.body).collect(),
