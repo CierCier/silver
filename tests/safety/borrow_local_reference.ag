@@ -100,7 +100,7 @@ void test_in_loop() {
 void test_in_lambda() {
     Vec<i64> v = seven();
     &mut Vec<i64> in_lambda = &mut v;
-    let f = () => in_lambda.len();
+    let f = () [&in_lambda] => in_lambda.len();
     in_lambda.push(2);
     show(f());
 }

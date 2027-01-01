@@ -1250,7 +1250,7 @@ fn a_module_publishes_only_what_its_source_declares() {
         "struct Box<T> { T value; }\n\
          impl<T{Copy}> Box<T> { T get(&self) { return self.value; } }\n\
          i64 apply<F{i64(i64)}>(F f) { return f(4); }\n\
-         i64 own() { Box<i64> b = { .value = 3 }; i64 k = b.get(); return apply((i64 x) => x + k); }\n",
+         i64 own() { Box<i64> b = { .value = 3 }; i64 k = b.get(); return apply((i64 x) [copy k] => x + k); }\n",
     );
     p.write(
         "main.ag",
@@ -2295,7 +2295,7 @@ i32 main() {
     if (fixed.twice() != 8) { return 3; }
     if (counted(1) != 3 || repeat(true, 5).count() != 5) { return 4; }
     i64 base = 2;
-    if (repeat(i64(1), 3).map((i64 x) => x + base).fold(i64(0), (i64 a, i64 x) => a + x) != 9) { return 5; }
+    if (repeat(i64(1), 3).map((i64 x) [copy base] => x + base).fold(i64(0), (i64 a, i64 x) => a + x) != 9) { return 5; }
     return 0;
 }
 "#,

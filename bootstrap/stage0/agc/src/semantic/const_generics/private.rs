@@ -158,7 +158,8 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     fn expression(&mut self, e: &'ast Expression) {
         match e.kind.as_ref() {
             ExpressionKind::Identifier(id) => self.uses(Val, &id.name),
-            ExpressionKind::Lambda { parameters, body } => self.scoped(|s| {
+            ExpressionKind::Lambda { parameters, captures, body } => self.scoped(|s| {
+                captures.iter().for_each(|capture| s.expression(&capture.value));
                 for p in parameters {
                     if let Some(t) = &p.type_annotation {
                         s.ty(t);

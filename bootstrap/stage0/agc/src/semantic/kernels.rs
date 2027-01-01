@@ -2265,6 +2265,7 @@ fn emit_kernel_items(
                 lambda_param("__agk_start", i64_ty()),
                 lambda_param("__agk_end", i64_ty()),
             ],
+            captures: Vec::new(),
             body: Block {
                 statements: [
                     vec![

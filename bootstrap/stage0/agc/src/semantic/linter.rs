@@ -253,7 +253,8 @@ impl<'ast> Visit<'ast> for Linter<'_> {
 
     fn expression(&mut self, expr: &'ast ast::Expression) {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Lambda { parameters, body } => {
+            ast::ExpressionKind::Lambda { parameters, captures, body } => {
+                captures.iter().for_each(|capture| self.expression(&capture.value));
                 self.push_scope();
                 for parameter in parameters {
                     self.add_binding(&parameter.name.name, parameter.name.span, true);

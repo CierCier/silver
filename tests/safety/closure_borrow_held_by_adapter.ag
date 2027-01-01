@@ -10,7 +10,7 @@ i32 main() {
     Vec<i64> v = Vec<i64>.new();
     v.push(1);
     i64 seen = 0;
-    let it = v.iter().map((x) => { seen += 1; return x; });
+    let it = v.iter().map((x) [&mut seen] => { seen += 1; return x; });
     seen = 5;
     i64 total = it.sum();
     v.drop();

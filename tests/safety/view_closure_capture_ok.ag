@@ -11,8 +11,8 @@ i32 main() {
     v.push(7);
     Slice<i64> s = v.as_slice();
     &i64 r = v.get_ref(0);
-    let read_view = () => s[0];
-    let read_ref = () => *r;
+    let read_view = () [&s] => s[0];
+    let read_ref = () [&r] => *r;
     i64 total = read_view() + read_ref();
     v.drop();
     return i32.low_bits(total - 14);

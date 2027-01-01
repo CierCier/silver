@@ -374,7 +374,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 Ok(())
             }
-            ast::ExpressionKind::Index { object, .. } => self.check_assignment_mutability(object),
+            ast::ExpressionKind::Index { object, .. } => match self.resolve_receiver_type(object) {
+                // The element is not part of the place that holds the pointer.
+                Some(ty) if matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_)) => {
+                    check_indirect_write(&ty, object.span)
+                }
+                _ => self.check_assignment_mutability(object),
+            },
             _ => Ok(()),
         }
     }

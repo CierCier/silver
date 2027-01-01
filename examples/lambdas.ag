@@ -19,11 +19,11 @@ i32 main() {
 	@println("double={}, product={}, absolute={}, kind={}", double(6), multiply(3, 6), absolute(- 7), classify(0));
 
 	String text = String.from_str("silver");
-	let length =() => text.len();
+	let length =() [&text] => text.len();
 	@println("captured length={}, original={}", length(), text);
 
 	i32 count = 0;
-	let increment =() => {
+	let increment =() [&mut count] => {
 		count += 1;
 	};
 	increment();
@@ -42,7 +42,7 @@ i32 main() {
 	String argument = String.from_str("owned");
 	@println("consumed length={}", consume(move argument));
 
-	let take =() => move text;
+	let take =() [move text] => move text;
 	String received = take();
 	@println("moved capture={}", received);
 

@@ -326,6 +326,33 @@ pub enum LambdaParameterMode {
     Mutable,
 }
 
+/// An entry of a lambda's capture list, such as `copy step` or `&mut total`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LambdaCapture {
+    pub mode: CaptureMode,
+    /// The captured local, as an expression of the enclosing function.
+    pub value: Expression,
+    pub span: Span,
+}
+
+impl LambdaCapture {
+    /// The local's name. A macro argument can put another expression here.
+    pub fn name(&self) -> Option<&Identifier> {
+        match self.value.kind.as_ref() {
+            ExpressionKind::Identifier(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureMode {
+    Copy,
+    Move,
+    Shared,
+    Mutable,
+}
+
 /// Function signature (for extern functions)
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionSignature {
@@ -974,6 +1001,7 @@ impl PartialEq for MethodSlot {
 pub enum ExpressionKind {
     Lambda {
         parameters: Vec<LambdaParameter>,
+        captures: Vec<LambdaCapture>,
         body: Block,
     },
     Literal(Literal),

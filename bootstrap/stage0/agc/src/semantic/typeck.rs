@@ -1531,6 +1531,7 @@ impl TypeChecker {
             self.bind(&param.name.name, param_type, param.is_mutable, param.span);
         }
         self.check_block(body);
+        self.report_unlisted_captures(body);
         self.pop_scope();
         self.current_return = None;
     }
@@ -1913,6 +1914,7 @@ impl TypeChecker {
             let_stmt.is_static,
             let_stmt.is_volatile,
         );
+        self.note_constant(let_stmt);
     }
 
     fn bind_pattern(
@@ -2028,8 +2030,8 @@ impl TypeChecker {
     fn check_expr_inner(&mut self, expr: &ast::Expression, expected: Option<&Type>) -> Type {
         self.observe_lambda_access(expr);
         let ty = match expr.kind.as_ref() {
-            ast::ExpressionKind::Lambda { parameters, body } => {
-                self.check_lambda(parameters, body, expected, expr.span)
+            ast::ExpressionKind::Lambda { parameters, captures, body } => {
+                self.check_lambda(parameters, captures, body, expected, expr.span)
             }
             ast::ExpressionKind::Literal(literal) => {
                 if let ast::Literal::Char(value) = literal
@@ -6989,6 +6991,7 @@ impl TypeChecker {
         self.static_vars.push(HashSet::default());
         self.borrowed_vars.push(HashSet::default());
         self.volatile_vars.push(HashSet::default());
+        self.lambdas.constants.push(HashMap::default());
     }
 
     fn pop_scope(&mut self) {
@@ -6996,6 +6999,7 @@ impl TypeChecker {
         self.static_vars.pop();
         self.borrowed_vars.pop();
         self.volatile_vars.pop();
+        self.lambdas.constants.pop();
     }
 
     fn bind(&mut self, name: &str, ty: Type, is_mutable: bool, span: Span) {

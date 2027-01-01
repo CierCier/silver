@@ -768,6 +768,26 @@ class NativeLsp(unittest.TestCase):
         expected = [outer, text.index("value + other"), text.index("value;", text.index("return"))]
         self.assertEqual(renamed["changes"][uri], [{"range": {"start": position(text, at), "end": position(text, at + 5)}, "newText": "captured"} for at in expected])
 
+    def test_a_capture_list_names_the_local_around_the_lambda(self):
+        text = ('i32 main() {\n i32 value = 1;\n'
+                ' let add = (i32 x) [copy value] => x + value;\n'
+                ' return add(-1);\n}\n')
+        uri = self.open(text)
+        uses = [text.index("value = 1"), text.index("value] =>"), text.index("value;\n return")]
+        for use in uses:
+            self.assertEqual(self.session.query("definition", uri, position=position(text, use)),
+                             {"uri": uri, "range": location(text, "value", uses[0])})
+        renamed = self.session.query("rename", uri, position=position(text, uses[1]), newName="step")
+        self.assertEqual(renamed["changes"][uri],
+                         [{"range": location(text, "value", use), "newText": "step"} for use in uses])
+        # A list keeps its space, which `v[0]` does not get.
+        loose = 'i32 main() { i32 a = 1; let f = (i32 x) [copy a, &mut b] => x; return v [0]; }\n'
+        uri = self.open(loose, "captures.ag")
+        params = {"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}}
+        formatted = apply_edits(loose, self.session.result("textDocument/formatting", params))
+        self.assertEqual(formatted, 'i32 main() {\n    i32 a = 1;\n'
+                         '    let f = (i32 x) [copy a, &mut b] => x;\n    return v[0];\n}\n')
+
     def test_nested_and_incomplete_lambda_parameters_remain_local(self):
         text = ('i32 outer(i32 value) {\n let first = (i32 value) => {\n'
                 ' let nested = (i32 value) => value;\n return value;\n };\n return value;\n}')
@@ -1816,16 +1836,16 @@ class NativeLsp(unittest.TestCase):
     def test_push_lambda_diagnostics_report_real_errors_and_clear_after_edits(self):
         original = ('i32 main() {\n i32 value = 4;\n'
                     ' let shadow = (i32 value) => value + 1;\n'
-                    ' let captured = (i32 argument) => argument + value;\n'
+                    ' let captured = (i32 argument) [copy value] => argument + value;\n'
                     ' i32(i32) identity = (argument) => argument;\n'
                     ' return shadow(captured(identity(2)));\n}\n')
         uri = self.uri("push-lambdas.ag")
         unknown = original.replace("=> argument;", "=> argument + missing_local;")
-        capture = original.replace("=> argument;", "=> argument + value;")
+        capture = original.replace("(argument) => argument;", "(argument) [copy value] => argument + value;")
         cases = [(original, None, None),
                  (unknown, "unknown identifier 'missing_local'", "missing_local"),
                  (capture, "a capturing lambda cannot be stored in a function pointer; use an inferred binding",
-                  "(argument) => argument + value"),
+                  "(argument) [copy value] => argument + value"),
                  (original, None, None)]
         for version, (text, message, token) in enumerate(cases, 1):
             if version == 1:

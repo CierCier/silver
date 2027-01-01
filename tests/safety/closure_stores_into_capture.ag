@@ -21,7 +21,7 @@ i64 capture_to_capture() {
     i64 a = 1;
     i64 from_capture = 2;
     Holder h = { .r = &a };
-    let set = () => { h.r = &from_capture; };
+    let set = () [&mut h, &from_capture] => { h.r = &from_capture; };
     set();
     from_capture = 3;
     return *h.r;
@@ -31,7 +31,7 @@ i64 argument_to_capture() {
     i64 a = 1;
     i64 from_argument = 2;
     Holder h = { .r = &a };
-    let set = (&i64 x) => { h.r = x; };
+    let set = (&i64 x) [&mut h] => { h.r = x; };
     set(&from_argument);
     from_argument = 3;
     return *h.r;
@@ -42,7 +42,7 @@ void run<F{void()}>(F f) { f(); }
 i64 through_generic() {
     i64 from_generic = 2;
     Vec<&i64> kept;
-    run(() => { kept.push(&from_generic); });
+    run(() [&mut kept, &from_generic] => { kept.push(&from_generic); });
     from_generic = 3;
     return *kept[0];
 }
@@ -51,8 +51,8 @@ i64 through_lambda() {
     i64 a = 1;
     i64 from_nested = 2;
     Holder h = { .r = &a };
-    let set = (&i64 x) => { h.r = x; };
-    let again = () => { set(&from_nested); };
+    let set = (&i64 x) [&mut h] => { h.r = x; };
+    let again = () [&mut set, &from_nested] => { set(&from_nested); };
     again();
     from_nested = 3;
     return *h.r;
@@ -63,7 +63,7 @@ i64 behind_reference() {
     i64 from_deep = 2;
     Holder h = { .r = &a };
     Deep d = { .h = &mut h };
-    let set = () => { d.h.r = &from_deep; };
+    let set = () [&mut d, &from_deep] => { d.h.r = &from_deep; };
     set();
     from_deep = 3;
     return *h.r;
@@ -75,7 +75,7 @@ i64 iterator_items() {
     Vec<&i64> refs;
     refs.push(from_items.get_ref(0));
     Vec<&i64> kept;
-    refs.iter().for_each((&i64 x) => { kept.push(x); });
+    refs.iter().for_each((&i64 x) [&mut kept] => { kept.push(x); });
     from_items.push(2);
     return *kept[0];
 }
@@ -86,7 +86,7 @@ i64 into_one_field() {
     i64 a = 1;
     i64 from_field = 2;
     Pair p = { .r = &a, .other = &a };
-    let set = (&i64 x) => { p.r = x; };
+    let set = (&i64 x) [&mut p] => { p.r = x; };
     set(&from_field);
     p.other = &a;
     from_field = 3;
@@ -102,7 +102,7 @@ i64 into_next_node() {
     Node last = { .r = &a, .next = Vec<&mut Node>.new() };
     Node first = { .r = &a, .next = Vec<&mut Node>.new() };
     first.next.push(&mut last);
-    let set = (&i64 x) => { first.next[0].r = x; };
+    let set = (&i64 x) [&mut first] => { first.next[0].r = x; };
     set(&from_next);
     first.r = &a;
     from_next = 3;
@@ -111,7 +111,7 @@ i64 into_next_node() {
 
 void into_parameter(&mut Holder h) {
     i64 local = 2;
-    let set = () => { h.r = &local; };
+    let set = () [&mut h, &local] => { h.r = &local; };
     set();
 }
 

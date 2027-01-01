@@ -1,0 +1,31 @@
+// safety: compile-fail
+// error: lambda_capture_missing.ag:18:41: `a` is a local of the enclosing function, and the lambda does not capture it; write `[copy a]` after its parameters
+// error: lambda_capture_missing.ag:19:40: `a` is a local of the enclosing function, and the lambda does not capture it; write `[move a]` after its parameters
+// error: lambda_capture_missing.ag:20:65: `s` is a local of the enclosing function, and the lambda does not capture it; write `[&s]` after its parameters
+// error: lambda_capture_missing.ag:21:44: `a` is a local of the enclosing function, and the lambda does not capture it; write `[&mut a]` after its parameters
+// error: lambda_capture_missing.ag:22:70: `s` is a local of the enclosing function, and the lambda does not capture it; write `[move s]` after its parameters
+// error: lambda_capture_missing.ag:23:68: `s` is a local of the enclosing function, and the lambda does not capture it; `s` is used again, so clone it into a local and capture that with `move`
+// error: lambda_capture_missing.ag:24:88: `a` is a local of the enclosing function, and the lambda does not capture it; write `[copy a]` after its parameters
+// error: lambda_capture_missing.ag:25:77: `i` is a local of the enclosing function, and the lambda does not capture it; write `[move i]` after its parameters
+// error: lambda_capture_missing.ag:26:48: `a` is a local of the enclosing function, and the lambda does not capture it; write `[move a]` after its parameters
+// error: lambda_capture_missing.ag:27:66: `a` is a local of the enclosing function, and the lambda does not capture it; write `[copy a]` after its parameters
+// error: lambda_capture_missing.ag:28:58: `a` is a local of the enclosing function, and the lambda does not capture it; write `[move a]` after its parameters
+// error: lambda_capture_missing.ag:29:62: `a` is a local of the enclosing function, and the lambda does not capture it; write `[move a]` after its parameters
+// error: lambda_capture_missing.ag:30:38: `a` is a local of the enclosing function, and the lambda does not capture it; write `[move a]` after its parameters
+// A lambda lists the locals that it uses (`call.capture`). The advice depends on the
+// type, on what the lambda does, and on whether the local is used again.
+import std.string;
+i64 copied() { i64 a = 1; let f = () => a; return f() + a; }
+i64 moved() { i64 a = 1; let f = () => a; return f(); }
+i64 borrowed() { String s = String.from_str("x"); let f = () => s.len; return f() + s.len; }
+i64 changed() { i64 a = 1; let f = () => { a += 1; }; f(); return a; }
+i64 consumed() { String s = String.from_str("x"); let f = () => move s; return f().len; }
+i64 cloned() { String s = String.from_str("x"); let f = () => move s; return f().len + s.len; }
+i64 next_round() { i64 a = 1; i64 t = 0; for i in 0..2 { let f = () [&mut t] => { t += a; }; f(); } return t; }
+i64 each_round() { i64 t = 0; for i in 0..2 { let f = () [&mut t] => { t += i; }; f(); } return t; }
+i64 other_block() { { i64 a = 1; let f = () => a; f(); } { i64 a = 2; return a; } }
+i64 deferred() { i64 a = 1; defer @print("{}", a); let f = () => a; return f(); }
+i64 in_both() { i64 a = 1; let f = () => { let g = () => a; return g(); }; return f(); }
+i64 in_outer() { i64 a = 1; let f = () => { let g = () [copy a] => a; return g(); }; return f(); }
+i64 parameter(i64 a) { let f = () => a; return f(); }
+i32 main() { return 0; }

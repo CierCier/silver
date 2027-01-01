@@ -30,48 +30,48 @@ i64 add_one(i64 x) { return x + 1; }
 void capturing_closures() {
     Vec<i64> v = numbers(6);
     i64 base = 10;
-    assert_eq_i64(81, v.iter().map((x) => x + base).sum(), "map reads a captured local");
+    assert_eq_i64(81, v.iter().map((x) [copy base] => x + base).sum(), "map reads a captured local");
     i64 limit = 3;
-    assert_eq_i64(15, v.iter().filter((x) => x > limit).sum(), "filter captures a bound");
-    assert_eq_i64(3, v.iter().position((x) => x == limit + 1).unwrap(), "position captures");
-    assert_eq_i64(4, v.iter().find((x) => x > limit).unwrap(), "find captures");
-    assert_true(v.iter().any((x) => x == limit), "any captures");
-    assert_true(v.iter().all((x) => x < base), "all captures");
-    assert_eq_i64(6, v.iter().take_while((x) => x <= limit).sum(), "take_while captures");
-    assert_eq_i64(15, v.iter().skip_while((x) => x <= limit).sum(), "skip_while captures");
+    assert_eq_i64(15, v.iter().filter((x) [copy limit] => x > limit).sum(), "filter captures a bound");
+    assert_eq_i64(3, v.iter().position((x) [copy limit] => x == limit + 1).unwrap(), "position captures");
+    assert_eq_i64(4, v.iter().find((x) [copy limit] => x > limit).unwrap(), "find captures");
+    assert_true(v.iter().any((x) [copy limit] => x == limit), "any captures");
+    assert_true(v.iter().all((x) [copy base] => x < base), "all captures");
+    assert_eq_i64(6, v.iter().take_while((x) [copy limit] => x <= limit).sum(), "take_while captures");
+    assert_eq_i64(15, v.iter().skip_while((x) [move limit] => x <= limit).sum(), "skip_while captures");
     assert_eq_i64(31, v.iter().fold(base, (i64 acc, i64 x) => acc + x), "fold captures its seed");
     i64 scale = 2;
-    assert_eq_i64(18, v.iter().filter_map((x) => {
+    assert_eq_i64(18, v.iter().filter_map((x) [copy scale] => {
         if (x % 3 == 0) { return Optional<i64>.some(x * scale); }
         return Optional<i64>.none();
     }).sum(), "filter_map captures");
-    assert_eq_i64(102, v.iter().map((x) => x * scale).map((x) => x + base).sum(), "chained captures");
+    assert_eq_i64(102, v.iter().map((x) [move scale] => x * scale).map((x) [copy base] => x + base).sum(), "chained captures");
 
     // A mutating capture borrows the local mutably until the adapter is done.
     i64 seen = 0;
-    i64 total = v.iter().map((x) => { seen += 1; return x; }).sum();
+    i64 total = v.iter().map((x) [&mut seen] => { seen += 1; return x; }).sum();
     assert_eq_i64(21, total, "mutating map yields the elements");
     assert_eq_i64(6, seen, "mutating map ran once per element");
     i64 visited = 0;
-    v.iter().for_each((x) => { visited += x; });
+    v.iter().for_each((x) [&mut visited] => { visited += x; });
     assert_eq_i64(21, visited, "for_each mutates a captured local");
 
     // Owned captures work too: a String read by reference.
     String tag = String.from_str("abc");
-    assert_eq_i64(39, v.iter().map((x) => x + tag.len()).sum(), "String captured by reference");
+    assert_eq_i64(39, v.iter().map((x) [&tag] => x + tag.len()).sum(), "String captured by reference");
     tag.drop();
 
     // Named functions still pass, and user generics take callable bounds.
     assert_eq_i64(27, v.iter().map(add_one).sum(), "named function for a callable bound");
     assert_eq_i64(5, twice(add_one, 3), "user generic with a named function");
-    assert_eq_i64(23, twice((i64 x) => x + base, 3), "user generic with a capturing lambda");
+    assert_eq_i64(23, twice((i64 x) [copy base] => x + base, 3), "user generic with a capturing lambda");
 
     // Optional, Result and Vec callbacks capture as well.
     Optional<i64> some = Optional<i64>.some(4);
-    assert_eq_i64(14, some.map((x) => x + base).unwrap(), "Optional.map captures");
+    assert_eq_i64(14, some.map((x) [move base] => x + base).unwrap(), "Optional.map captures");
     Vec<i64> weights = numbers(3);
     Vec<i64> order = numbers(3);
-    order.sort_by_key((&i) => -weights.get(i - 1));
+    order.sort_by_key((&i) [&weights] => -weights.get(i - 1));
     assert_eq_i64(3, order.get(0), "sort_by_key reads a captured Vec");
     weights.drop();
     order.drop();

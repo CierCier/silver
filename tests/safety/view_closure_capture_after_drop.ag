@@ -11,7 +11,7 @@ i32 main() {
     Vec<i64> v = Vec<i64>.new();
     v.push(7);
     Slice<i64> s = v.as_slice();
-    let read_view = () => s[0];
+    let read_view = () [&s] => s[0];
     v.drop();
     return i32.low_bits(read_view());
 }

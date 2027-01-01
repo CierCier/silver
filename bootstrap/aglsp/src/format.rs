@@ -143,6 +143,16 @@ fn is_operand_end(token: &Token) -> bool {
     )
 }
 
+/// Whether `tokens` start with the capture list of a lambda, as in `[copy n] =>`.
+fn opens_captures(tokens: &[LexToken]) -> bool {
+    tokens.first().is_some_and(|first| first.kind == Token::LeftBracket)
+        && tokens
+            .iter()
+            .position(|token| token.kind == Token::RightBracket)
+            .and_then(|close| tokens.get(close + 1))
+            .is_some_and(|after| after.kind == Token::FatArrow)
+}
+
 /// `text` in the standard layout. `None` when it does not parse, or when the
 /// layout would change a token.
 pub fn format(text: &str, options: &Options) -> Option<String> {
@@ -172,7 +182,11 @@ pub fn format(text: &str, options: &Options) -> Option<String> {
                 writer.end_line();
             }
         }
-        let spaced = !closes_empty && previous.is_some_and(|previous| wants_space(previous, token));
+        let spaced = !closes_empty
+            && previous.is_some_and(|previous| {
+                wants_space(previous, token)
+                    || previous.kind == Token::RightParen && opens_captures(&tokens[index..])
+            });
         writer.token(&text[token.span.start..token.span.end], spaced);
         match kind {
             Token::LeftBrace => {

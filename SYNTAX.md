@@ -666,7 +666,7 @@ inferred from the argument's signature (#217):
 i64 twice<F{i64(i64)}>(F f, i64 x) { return f(f(x)); }
 
 i64 step = 5;
-twice((i64 x) => x + step, 1);   // 11: the lambda captures `step`
+twice((i64 x) [copy step] => x + step, 1);   // 11: the lambda holds a copy of `step`
 twice(add_one, 1);               // 3: a named function works too
 // error: callable of type `bool(i64)` does not match the callable bound `i64(i64)`
 ```
@@ -1437,21 +1437,40 @@ for [num, repr] in items.iter()
 `for [a, b] in ...` destructures each item like `let [a, b] = item;` at the top
 of the body.
 
-Outer locals are captured automatically. Reads use shared borrows, writes use
-mutable borrows, and consuming a non-Copy value moves it into the lambda when
-the lambda is created. Copy values retain ordinary copy semantics. Captures
-do not clone values or allocate a heap environment. Conflicting outside access
-is rejected while a capture borrow is still needed. This includes what the
-captured value borrows: a lambda that captures a struct with a reference in it
-keeps the reference's target borrowed. A lambda that consumes an
-owned capture can be called once; an uncalled lambda drops its owned captures.
+A lambda lists the outer locals that it uses, and how it holds each one, between
+its parameters and `=>`:
+
+| Capture | Meaning |
+| --- | --- |
+| `copy x` | a copy of the value, which the lambda only reads; the type has to copy |
+| `move x` | the lambda owns the value, and `x` is empty afterwards, also for a number |
+| `&x` | borrows `x` to read it |
+| `&mut x` | borrows `x` to change it |
+
+```silver
+i64 step = 5;
+i64 seen = 0;
+let add = (i64 x) [copy step, &mut seen] => { seen += x; return x + step; };
+```
+
+Using a local that is not in the list is an error that names the capture to
+write. So are a capture that the body does not use, changing what `copy` or `&`
+captured, and using `x` again after `move x`. Globals, functions, types and
+`const` locals with a literal value need no capture. A lambda inside a lambda
+captures from the outer one, which lists the local too.
+
+While the lambda can still be called, `x` cannot be changed or moved after `&x`,
+and not be used at all after `&mut x`. A lambda also keeps what the captured value
+borrows: one that captures a struct with a reference in it keeps the reference's
+target borrowed. Capturing never allocates. A lambda drops what it owns, also if it is
+never called, and one that moves a capture out can be called once.
 
 ```silver
 String text = String.from_str("silver");
-let length = () => text.len();
+let length = () [&text] => text.len();
 @println("length={}, text={}", length(), text);
 
-let take = () => move text;
+let take = () [move text] => move text;
 String received = take();
 ```
 
@@ -1466,8 +1485,8 @@ borrows for as long as the adapter is used:
 ```silver
 i64 limit = 3;
 i64 seen = 0;
-i64 big = v.iter().filter((x) => x > limit).map((x) => { seen += 1; return x; }).sum();
-let it = v.iter().map((x) => x + limit);
+i64 big = v.iter().filter((x) [&limit] => x > limit).map((x) [&mut seen] => { seen += 1; return x; }).sum();
+let it = v.iter().map((x) [&limit] => x + limit);
 limit = 4;          // error: `limit` is borrowed by the lambda inside `it`
 i64 total = it.sum();
 ```

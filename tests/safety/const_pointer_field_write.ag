@@ -1,0 +1,6 @@
+// safety: compile-fail
+// error: const_pointer_field_write.ag:5:27: cannot write through immutable pointer
+// A `const T*` in a field stays read-only when an index reaches through it.
+struct Cell { const i64* at; }
+void write(&mut Cell c) { c.at[0] = 5; }
+i32 main() { return 0; }

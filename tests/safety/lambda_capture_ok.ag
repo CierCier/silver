@@ -1,0 +1,105 @@
+// safety: run-pass
+// What each kind of capture does (`call.capture`).
+import std.string;
+import std.mem.vec;
+struct Point { i64 x; }
+impl Point {
+    i64 next(&self) { let f = () [&self] => self.x + 1; return f(); }
+    i64 copied(&self) { let f = () [copy self] => self.x; return f(); }
+    void up(&mut self) { let f = () [&mut self] => { self.x += 1; }; f(); }
+}
+struct Loud { i64* drops; }
+impl Drop for Loud { void drop(*self) { *self.drops += 1; } }
+i64 twice<F{i64(i64)}>(F f, i64 x) { return f(f(x)); }
+i32 g_failed = 0;
+void expect(i64 found, i64 wanted) {
+    if (found != wanted) { @println("{} is not {}", found, wanted); g_failed += 1; }
+}
+i32 main() {
+    i64 n = 1;
+    let snapshot = () [copy n] => n;
+    n = 5;
+    expect(snapshot() * 10 + n, 15);
+    let same = snapshot;
+    expect(same() + snapshot(), 2);
+
+    // A moved local can get a new value, which the lambda does not see.
+    let count = () [move n] => { n += 1; return n; };
+    count();
+    n = 9;
+    expect(count() * 10 + n, 79);
+
+    i64 seen = 0;
+    let add = (i64 x) [&mut seen] => { seen += x; };
+    add(2);
+    add(3);
+    expect(seen, 5);
+
+    String text = String.from_str("ab");
+    let length = () [&text] => text.len;
+    expect(length() + text.len, 4);
+    let owner = () [move text] => text.len;
+    expect(owner() + owner(), 4);
+
+    i64 x = 3;
+    &i64 shared = &x;
+    let read = () [copy shared] => *shared;
+    expect(read() + *shared, 6);
+    &mut i64 writer = &mut x;
+    let bump = () [&mut writer] => { *writer += 1; };
+    bump();
+    bump();
+    *writer += 1;
+    expect(x, 6);
+
+    // A copied pointer still leads to the same value.
+    i64* pointer = &x;
+    let write = () [copy pointer] => { *pointer = 40; pointer[0] += 1; };
+    write();
+    expect(x, 41);
+
+    // A slice changes elements that are not its own, so it has to be moved for that.
+    i64[2] pair = { 1, 2 };
+    Slice<i64> view = pair;
+    let fill = () [move view] => { view[1] = 8; };
+    fill();
+    expect(pair[1], 8);
+
+    i64 step = 2;
+    let outer = (i64 q) [copy step] => {
+        let inner = (i64 z) [copy step] => z + step;
+        return inner(q) * step;
+    };
+    expect(outer(3), 10);
+    expect(twice((i64 q) [copy step] => q * step, 5), 20);
+    let around = () [&mut seen] => { let again = () [&mut seen] => { seen += 1; }; again(); again(); };
+    around();
+    expect(seen, 7);
+
+    i64[3] numbers = { 1, 2, 3 };
+    let at = (i64 i) [&numbers] => numbers[i];
+    expect(at(1), 2);
+
+    Point point = { .x = 1 };
+    point.up();
+    expect(point.next() * 10 + point.copied(), 32);
+
+    // A constant needs no capture, so the lambda is still a function pointer.
+    const i64 five = 5;
+    const u8 wide = 200;
+    i64(i64) scale = (i64 y) => { let inner = () [copy y] => y * five + i64(wide); return inner(); };
+    expect(scale(2), 210);
+
+    // A lambda drops what it owns, called or not.
+    i64 drops = 0;
+    {
+        Loud a = { .drops = &drops };
+        Loud b = { .drops = &drops };
+        let _unused = () [move a] => a.drops;
+        let taken = () [move b] => move b;
+        Loud back = taken();
+        expect(drops, 0);
+    }
+    expect(drops, 2);
+    return g_failed;
+}

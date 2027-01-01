@@ -670,7 +670,7 @@ impl Engine {
                     *env = join
                 }
             }
-            E::Lambda { parameters, body } => {
+            E::Lambda { parameters, body, .. } => {
                 let mut scope = env.clone();
                 scope.values.retain(|n, _| scope.constants.contains(n));
                 // Inside the body, any outer local of a written name may

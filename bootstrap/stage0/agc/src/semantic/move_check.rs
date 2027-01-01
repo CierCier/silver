@@ -963,6 +963,7 @@ pub fn analyze_program_with_imports(
         cast_operand: None,
         destroys_enum: false,
         unstable_indexes: FxHashSet::default(),
+        captured_moves: CapturedMoves::default(),
         loops: Vec::new(),
         defers: Vec::new(),
         bare_moves: FxHashMap::default(),
@@ -1049,6 +1050,7 @@ struct MoveChecker {
     /// Variables of the function being checked that can change where no
     /// assignment shows it. See `UnstableIndexes`.
     unstable_indexes: FxHashSet<String>,
+    captured_moves: CapturedMoves,
     /// Enclosing loops of the statement being checked, innermost last.
     loops: Vec<LoopFrame>,
     /// Registered `defer` statements with the scope depth that owns them.
@@ -1104,6 +1106,7 @@ impl OwnerLayouts {
             // An instance of a generic body does not say what it implements.
             destroys_enum: true,
             unstable_indexes: FxHashSet::default(),
+            captured_moves: CapturedMoves::default(),
             loops: Vec::new(),
             defers: Vec::new(),
             bare_moves: FxHashMap::default(),
@@ -2202,6 +2205,7 @@ impl MoveChecker {
         self.current_function = Some(id.clone());
         self.current_plan = super::init_plan::FunctionInitPlan::default();
         self.unstable_indexes = UnstableIndexes::find(&self.facts, body);
+        self.captured_moves = CapturedMoves::find(body);
         let mut state = State::default();
         let mut scopes: Vec<Vec<ScopeEntry>> = Vec::new();
         let mut var_types: FxHashMap<String, ast::Type> = FxHashMap::default();
@@ -2557,7 +2561,7 @@ impl MoveChecker {
                 // An untracked binding shadows any outer state of the same
                 // name, such as a moved-from scrutinee; the scope restores it.
                 state.remove(name);
-                if self.lends_owned_value(name, ty) {
+                if self.lends_owned_value(name, ty) || self.captured_moves.names.contains(name) {
                     state.insert(name.clone(), VarState::default());
                 }
             }
@@ -2628,6 +2632,9 @@ impl MoveChecker {
         let whole = var.whole.map(|emptied| (format!("*{name}"), emptied));
         let parts = var.parts.iter().map(|(part, emptied)| (part.to_string(), *emptied));
         for (place, emptied) in whole.into_iter().chain(parts) {
+            if emptied.reason == msg::NOTE_REFERENCE_CAPTURED {
+                continue;
+            }
             let message = if emptied.reason == msg::NOTE_VALUE_DROPPED {
                 msg::reference_left_dropped(&place)
             } else {
@@ -3800,7 +3807,7 @@ impl MoveChecker {
             ast::ExpressionKind::Block(block) => {
                 self.check_block_yielding(block, true, state, scopes, var_types);
             }
-            ast::ExpressionKind::Lambda { parameters, body } => {
+            ast::ExpressionKind::Lambda { parameters, body, .. } => {
                 // A lambda body has its own exits: its `return` does not run
                 // the enclosing defers, and it cannot leave enclosing loops.
                 let defers = std::mem::take(&mut self.defers);
@@ -4003,6 +4010,18 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
+        if self.captured_moves.places.contains(&inner.span)
+            && let ast::ExpressionKind::Identifier(name) = inner.kind.as_ref()
+            && let Some(ty) = var_types.get(&name.name)
+            && matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_))
+        {
+            // The lambda takes the reference, not what it refers to.
+            self.check_expr(inner, state, scopes, var_types);
+            if let Some(var) = state.get_mut(&name.name) {
+                var.mark_moved(inner.span, msg::NOTE_REFERENCE_CAPTURED);
+            }
+            return;
+        }
         self.reject_locked_move(inner, var_types);
         self.reject_borrowed_payload_consume(inner, var_types);
         self.reject_reference_move(inner, true);
@@ -4034,6 +4053,12 @@ impl MoveChecker {
             .filter(|(root, path)| self.is_path_tracked(root, path, var_types))
         else {
             self.check_expr(inner, state, scopes, var_types);
+            if self.captured_moves.places.contains(&inner.span)
+                && let ast::ExpressionKind::Identifier(name) = inner.kind.as_ref()
+                && let Some(var) = state.get_mut(&name.name)
+            {
+                var.mark_moved(inner.span, note);
+            }
             return;
         };
         if path.is_empty() {
@@ -4534,6 +4559,41 @@ impl MoveChecker {
             ast::PatternKind::Tuple(items) => items.iter().any(Self::pattern_has_move),
             _ => false,
         }
+    }
+}
+
+/// The variables that the lambdas of a body capture with `move`. Such a variable is
+/// empty afterwards, also if its type copies.
+#[derive(Default)]
+struct CapturedMoves {
+    names: FxHashSet<String>,
+    /// Where each one is written in a capture list.
+    places: FxHashSet<Span>,
+}
+
+impl CapturedMoves {
+    fn find(body: &ast::Block) -> Self {
+        let mut found = Self::default();
+        found.block(body);
+        found
+    }
+}
+
+impl<'ast> Visit<'ast> for CapturedMoves {
+    fn expression(&mut self, expr: &'ast ast::Expression) {
+        if let ast::ExpressionKind::StructLiteral { path, fields } = expr.kind.as_ref()
+            && path.last().is_some_and(|name| name.name.starts_with(super::LAMBDA_TYPE_PREFIX))
+        {
+            for field in fields {
+                if let ast::ExpressionKind::Move(value) = field.value.kind.as_ref()
+                    && let ast::ExpressionKind::Identifier(name) = value.kind.as_ref()
+                {
+                    self.names.insert(name.name.clone());
+                    self.places.insert(value.span);
+                }
+            }
+        }
+        walk_expression(self, expr);
     }
 }
 
