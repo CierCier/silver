@@ -220,7 +220,7 @@ fn is_copy_inner(
         ast::TypeKind::Primitive(p) => is_copy_primitive(p),
         ast::TypeKind::Value(_) => false,
         ast::TypeKind::Pointer(_) => true,
-        ast::TypeKind::Reference(_) => true,
+        ast::TypeKind::Reference(reference) => !reference.is_mutable,
         ast::TypeKind::Array(a) => is_copy_inner(&a.element_type, context, visited),
         ast::TypeKind::Tuple(ts) => ts.iter().all(|t| is_copy_inner(t, context, visited)),
         ast::TypeKind::Slice(_) => true, // view, no ownership

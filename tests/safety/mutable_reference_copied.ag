@@ -1,0 +1,28 @@
+// safety: compile-fail
+// error: mutable_reference_copied.ag:18:61: 'x' holds a `&mut`, which is not copied, and 'x' is used again; borrow it with `&mut x`, or move it at its last use
+// error: mutable_reference_copied.ag:19:63: 'x' holds a `&mut`, which is not copied; write `move x` to hand it over
+// error: mutable_reference_copied.ag:20:71: 'x' holds a `&mut`, which is not copied; write `move x` to hand it over
+// error: mutable_reference_copied.ag:21:84: 'x' holds a `&mut`, which is not copied, and 'x' is used again; borrow it with `&mut x`, or move it at its last use
+// error: mutable_reference_copied.ag:22:67: 'x' holds a `&mut`, which is not copied, and 'x' is used again; borrow it with `&mut x`, or move it at its last use
+// error: mutable_reference_copied.ag:23:62: 'x' holds a `&mut`, which is not copied, and 'x' is used again; borrow it with `&mut x`, or move it at its last use
+// error: mutable_reference_copied.ag:24:68: 'x' holds a `&mut`, which is not copied, and 'x' is used again; borrow it with `&mut x`, or move it at its last use
+// error: mutable_reference_copied.ag:25:88: 'x' holds a `&mut`, which is not copied, and 'x' is used again; borrow it with `&mut x`, or move it at its last use
+// error: mutable_reference_copied.ag:26:71: 'f' holds a `&mut`, which is not copied, and 'f' is used again; borrow it with `&mut f`, or move it at its last use
+// error: mutable_reference_copied.ag:27:92: use of moved value 'x'
+// A value that holds a `&mut` is not copied (`own.copy`), or two live `&mut` would
+// refer to one place.
+struct Held { &mut i64 r; }
+struct Outer { Held held; i64 n; }
+enum Maybe { Some(&mut i64); None; }
+void take(Held a, Held b) { *a.r = 1; *b.r = 2; }
+i64 local() { i64 n = 1; Held x = { .r = &mut n }; Held y = x; *x.r = 2; *y.r = 3; return n; }
+i64 inferred() { i64 n = 1; Held x = { .r = &mut n }; let y = x; *y.r = 3; return n; }
+i64 argument() { i64 n = 1; i64 m = 1; Held x = { .r = &mut n }; take(x, { .r = &mut m }); return n; }
+i64 nested() { i64 n = 1; Outer x = { .held = { .r = &mut n }, .n = 1 }; Outer y = x; *y.held.r = 1; return *x.held.r; }
+i64 tuple() { i64 n = 1; [&mut i64, i32] x = [&mut n, 1]; let y = x; *y[0] = 2; return *x[0]; }
+i64 array() { i64 n = 1; &mut i64 x[1] = { &mut n }; let y = x; *y[0] = 2; return *x[0]; }
+i64 payload() { i64 n = 1; Maybe x = Maybe.Some(&mut n); Maybe y = x; return match x { Some(r): *r, _: 0 }; }
+i64 generic() { i64 n = 1; Optional<&mut i64> x = Some(&mut n); Optional<&mut i64> y = x; *y.unwrap() = 2; return *x.unwrap(); }
+i64 lambda() { i64 n = 1; let f = () [&mut n] => { n += 1; }; let g = f; f(); g(); return n; }
+i64 after_move() { i64 n = 1; Held x = { .r = &mut n }; Held y = move x; *y.r = 2; return *x.r; }
+i32 main() { return 0; }

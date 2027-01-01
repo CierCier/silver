@@ -436,6 +436,14 @@ fn is_place(expr: &ast::Expression) -> bool {
     )
 }
 
+/// What holds the element `expr`, or `expr` itself. All elements count as one.
+fn holder_of_element(mut expr: &ast::Expression) -> &ast::Expression {
+    while let ast::ExpressionKind::Index { object, .. } = expr.kind.as_ref() {
+        expr = object;
+    }
+    expr
+}
+
 impl<'a> Walker<'a> {
     fn new(index: &'a Index<'a>, returns: Option<&ast::Type>) -> Self {
         Walker {
@@ -969,6 +977,25 @@ impl<'a> Walker<'a> {
         is_place(expr) && matches!(*self.ty(expr), Type::Reference { is_mutable: true, .. })
     }
 
+    /// Whether the way to the place `expr` leads through a `&T`. Behind a raw pointer
+    /// nothing is known.
+    fn is_behind_shared(&mut self, expr: &ast::Expression) -> bool {
+        let (ast::ExpressionKind::FieldAccess { object, .. }
+        | ast::ExpressionKind::Index { object, .. }
+        | ast::ExpressionKind::Unary {
+            operator: ast::UnaryOperator::Dereference,
+            operand: object,
+        }) = expr.kind.as_ref()
+        else {
+            return false;
+        };
+        match *self.ty(object) {
+            Type::Pointer { .. } => false,
+            Type::Reference { is_mutable: false, .. } => true,
+            _ => self.is_behind_shared(object),
+        }
+    }
+
     /// Appends what taking the value of `expr`, a `&mut` that lives in a local,
     /// borrows on top of what the reference views.
     fn reborrow(
@@ -978,8 +1005,13 @@ impl<'a> Walker<'a> {
         is_mutable: bool,
         out: &mut Roots,
     ) {
-        if self.is_mutable_reference(expr)
-            && let Some(slot) = self.named_storage(state, expr).filter(|slot| is_referent(*slot))
+        if !self.is_mutable_reference(expr) {
+            return;
+        }
+        let holder = holder_of_element(expr);
+        let is_element = !std::ptr::eq(holder, expr);
+        if let Some(slot) =
+            self.named_storage(state, holder).filter(|slot| is_element || is_referent(*slot))
         {
             let loan = self.loan(Loan { span: expr.span, is_mutable, is_partial: false });
             add_root(out, Root { slot, loan });
@@ -1261,6 +1293,9 @@ impl<'a> Walker<'a> {
         let mut roots = Roots::new();
         match *ty {
             Type::Pointer { .. } => return,
+            Type::Reference { .. } if self.is_behind_shared(receiver) => {
+                roots.push(Root::marker(READONLY));
+            }
             Type::Reference { is_mutable: false, .. } => roots.push(Root::marker(READONLY)),
             _ => self.value_roots(state, receiver, &mut roots),
         }
@@ -1344,7 +1379,10 @@ impl<'a> Walker<'a> {
             return place;
         }
         place.indirect = true;
-        place.readonly = matches!(*base_ty, Type::Reference { is_mutable: false, .. });
+        place.readonly = match *base_ty {
+            Type::Reference { is_mutable, .. } => !is_mutable || self.is_behind_shared(base),
+            _ => false,
+        };
         let mut roots = Roots::new();
         self.value_roots(state, base, &mut roots);
         // A `&mut` to a place that holds a `&T` can still write that place.
@@ -1605,7 +1643,10 @@ impl<'a> Walker<'a> {
         access: Access,
         out: &mut Roots,
     ) {
-        self.access(state, expr, expr.span, access);
+        if access == Access::Borrow && self.is_behind_shared(expr) {
+            self.report(expr.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
+        }
+        self.access(state, holder_of_element(expr), expr.span, access);
         self.subscripts(state, expr);
         let mut roots = Roots::new();
         self.held_roots(state, expr, &mut roots);

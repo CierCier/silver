@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: lambda_capture_list.ag:22:70: `copy s` needs a type that copies, and `String` does not; write `&s` or `move s`, or clone it into a local and move the clone
+// error: lambda_capture_list.ag:22:70: `copy s` needs a type that copies, and `String` does not; write `&s` or `move s`
 // error: lambda_capture_list.ag:23:58: a lambda only reads what it captures with `copy`; write `&mut n` to change the original, or `move n` for a lambda that changes its own
 // error: lambda_capture_list.ag:24:73: a lambda only reads what it captures with `copy`; write `&mut n` to change the original, or `move n` for a lambda that changes its own
 // error: lambda_capture_list.ag:25:60: a lambda only reads what it captures with `copy`; write `&mut s` to change the original, or `move s` for a lambda that changes its own

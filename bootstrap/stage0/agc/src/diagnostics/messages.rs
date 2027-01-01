@@ -250,7 +250,7 @@ pub fn capture_unused(name: &str) -> String {
 
 pub fn capture_copy_needs_copy(name: &str, ty: &impl std::fmt::Display) -> String {
     format!(
-        "`copy {name}` needs a type that copies, and `{ty}` does not; write `&{name}` or `move {name}`, or clone it into a local and move the clone"
+        "`copy {name}` needs a type that copies, and `{ty}` does not; write `&{name}` or `move {name}`"
     )
 }
 
@@ -788,10 +788,21 @@ pub fn owned_value_needs_clone(name: &str) -> String {
     )
 }
 
-pub fn owned_value_needs_borrow(name: &str, ty: &impl Display) -> String {
+pub fn mutable_reference_needs_move(name: &str) -> String {
+    format!("'{name}' holds a `&mut`, which is not copied; write `move {name}` to hand it over")
+}
+
+pub fn mutable_reference_needs_borrow(name: &str) -> String {
+    format!(
+        "'{name}' holds a `&mut`, which is not copied, and '{name}' is used again; \
+         borrow it with `&mut {name}`, or move it at its last use"
+    )
+}
+
+pub fn owned_value_needs_borrow(name: &str, ty: &str) -> String {
     format!(
         "'{name}' owns its value, which is not copied implicitly, and '{name}' is used again, \
-         but '{ty}' has no `clone`; borrow it with `&{name}`, or move it at its last use"
+         but {ty} has no `clone`; borrow it with `&{name}`, or move it at its last use"
     )
 }
 
