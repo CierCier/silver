@@ -22,7 +22,7 @@ u8 g_req_head[1024];
 u8 g_req_body[64];
 
 struct ServerJob {
-    str wire;
+    String wire;
     i64 body_len;
     i32 status;
 }
@@ -36,7 +36,7 @@ void server_main(i64 unused) {
     if (accept_result.failed()) { g_job.status = 6; return; }
     TcpStream server = TcpStream.from_fd(i32.low_bits(accept_result.value()));
     Result<i64, Error> server_write =
-        server.write(Ptr<u8>(g_job.wire), strlen(g_job.wire));
+        server.write(g_job.wire.data, g_job.wire.len);
     if (server_write.failed()) { g_job.status = 7; return; }
 
     i64 hlen = 0;
@@ -184,7 +184,7 @@ i32 run_verb_case(str verb, str body, str headers) {
     @assert(!(connect_result.failed()), "connect_result.failed()");
     SocketAddr connect_addr = connect_result.unwrap();
 
-    g_job.wire = HTTP_OK_WIRE;
+    g_job.wire = String.from_str(HTTP_OK_WIRE);
     g_job.body_len = 0;
     if (body != null) { g_job.body_len = strlen(body); }
     g_job.status = -1;
@@ -277,13 +277,13 @@ bool capture_head(TcpStream* stream) {
 /// then capture the follow-up request and serve `g_second_wire`. The second
 /// connection reads `g_second_body_len` body bytes (the rewritten request
 /// may drop the body).
-str g_second_wire;
+String g_second_wire;
 i64 g_second_body_len;
 void redirect_server_main(i64 unused) {
     Result<i64, Error> a1 = g_listener.accept();
     if (a1.failed()) { g_job.status = 6; return; }
     TcpStream s1 = TcpStream.from_fd(i32.low_bits(a1.value()));
-    Result<i64, Error> w1 = s1.write(Ptr<u8>(g_job.wire), strlen(g_job.wire));
+    Result<i64, Error> w1 = s1.write(g_job.wire.data, g_job.wire.len);
     if (w1.failed()) { g_job.status = 7; return; }
     if (!capture_head(&s1)) { g_job.status = 10; return; }
     s1.close();
@@ -298,7 +298,7 @@ void redirect_server_main(i64 unused) {
         if (r.is_err() || r.value() == 0) { g_job.status = 10; return; }
         done = done + r.value();
     }
-    Result<i64, Error> w2 = s2.write(Ptr<u8>(g_second_wire), strlen(g_second_wire));
+    Result<i64, Error> w2 = s2.write(g_second_wire.data, g_second_wire.len);
     if (w2.failed()) { g_job.status = 9; return; }
     s2.close();
     g_job.status = 0;
@@ -313,7 +313,7 @@ void redirect_loop_server_main(i64 unused) {
         if (a.failed()) { g_job.status = 6; return; }
         TcpStream s = TcpStream.from_fd(i32.low_bits(a.value()));
         if (!capture_head(&s)) { g_job.status = 10; return; }
-        Result<i64, Error> w = s.write(Ptr<u8>(g_job.wire), strlen(g_job.wire));
+        Result<i64, Error> w = s.write(g_job.wire.data, g_job.wire.len);
         if (w.failed()) { g_job.status = 7; return; }
         s.close();
         i = i + 1;
@@ -335,8 +335,8 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
     @assert(!(connect_result.failed()), "connect_result.failed()");
     SocketAddr connect_addr = connect_result.unwrap();
 
-    g_job.wire = first_wire;
-    g_second_wire = second_wire;
+    g_job.wire = String.from_str(first_wire);
+    g_second_wire = String.from_str(second_wire);
     g_job.body_len = 0;
     if (body != null) { g_job.body_len = strlen(body); }
     g_second_body_len = 0;
@@ -530,7 +530,7 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
             SocketAddr.v4("127.0.0.1", port);
         assert_true(!connect_result.failed(), "v4 addr");
         SocketAddr connect_addr = connect_result.unwrap();
-        g_job.wire = "HTTP/1.1 302 Found\r\nLocation: /start\r\nContent-Length: 0\r\n\r\n";
+        g_job.wire = String.from_str("HTTP/1.1 302 Found\r\nLocation: /start\r\nContent-Length: 0\r\n\r\n");
         g_job.body_len = 0;
         g_second_body_len = 0;
         g_job.status = -1;
@@ -610,5 +610,8 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
     test_start("client.get convenience method");
     assert_eq_i64(0, run_verb_case("GET", null, null), "GET convenience against loopback server");
 
+    // Nothing destroys a global.
+    g_job.wire.drop();
+    g_second_wire.drop();
     return done();
 }

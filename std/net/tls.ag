@@ -424,9 +424,9 @@ impl Drop for TlsStream {
 // std/net/transport.ag). The per-connection state blob is a TlsStream.
 
 /// TLS provider callback: client handshake on `fd` into the stream at `state`.
-bool tls_provider_handshake(void* state, i32 fd, str host, bool verify, str ca_file, Error* err) {
+bool tls_provider_handshake(void* state, i32 fd, u8* host, bool verify, u8* ca_file, Error* err) {
     TlsStream* tls = Ptr<TlsStream>(state);
-    return tls.connect(fd, host, verify, ca_file, err);
+    return tls.connect(fd, str(host), verify, str(ca_file), err);
 }
 
 /// TLS provider callback: reads from the stream at `state`.
@@ -460,9 +460,9 @@ bool tls_provider_is_h2(void* state) {
 }
 
 /// TLS provider callback: server handshake on `fd` into the stream at `state`.
-bool tls_provider_accept(void* state, i32 fd, str cert_file, str key_file, Error* err) {
+bool tls_provider_accept(void* state, i32 fd, u8* cert_file, u8* key_file, Error* err) {
     TlsStream* tls = Ptr<TlsStream>(state);
-    return tls.accept(fd, cert_file, key_file, err);
+    return tls.accept(fd, str(cert_file), str(key_file), err);
 }
 
 /// TLS provider callback: the negotiated protocol version name.

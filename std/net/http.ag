@@ -2491,11 +2491,10 @@ impl Drop for ResponseWriter {
 
 // --- Routing & Multiplexer (Go's http.ServeMux) ---------------------------
 
-/// One route: method (null, "", or "*" for any), path pattern, handler.
-/// `method` and `pattern` are borrowed and must outlive the mux.
+/// One route: method ("" or "*" for any), path pattern, handler.
 struct RouteEntry {
-    str method;
-    str pattern;
+    String method;
+    String pattern;
     void(ResponseWriter*, HttpRequest*) handler;
 }
 
@@ -2507,8 +2506,8 @@ private bool http_any_method(str method) {
 /// Internal: whether `e` covers path `p`: exactly when `len` < 0, else as its
 /// prefix of length `len`.
 private bool http_route_covers(RouteEntry* e, Slice<u8> p, i64 len) {
-    if (len < 0) { return p == e.pattern; }
-    return strlen(e.pattern) == len && p.starts_with(e.pattern);
+    if (len < 0) { return p == e.pattern.to_str(); }
+    return e.pattern.len == len && p.starts_with(e.pattern.to_str());
 }
 
 /// A request router (Go's ServeMux). Exact paths win; otherwise the longest
@@ -2527,13 +2526,14 @@ impl ServeMux {
         return move mux;
     }
 
-    /// Register a route. A null, empty, or "*" method accepts every request method.
+    /// Registers a route, with a copy of `method` and `pattern`. A null, empty, or
+    /// "*" method accepts every request method.
     void handle_func(&mut self, str method, str pattern, void(ResponseWriter*, HttpRequest*) handler) {
-        RouteEntry e;
-        e.method = method;
-        e.pattern = pattern;
-        e.handler = handler;
-        self.routes.push(e);
+        self.routes.push({
+            .method = String.from_str(method),
+            .pattern = String.from_str(pattern),
+            .handler = handler
+        });
     }
 
     /// Registers a GET route.
@@ -2576,7 +2576,7 @@ impl ServeMux {
             RouteEntry* e = self.routes.get_ptr(i);
             if (!http_route_covers(e, p, len)) { continue; }
             covered = true;
-            if (http_any_method(e.method) || strcmp(e.method, m) == 0) {
+            if (http_any_method(e.method.to_str()) || e.method.equals(m)) {
                 void(ResponseWriter*, HttpRequest*) h = e.handler;
                 h(w, r);
                 return true;
@@ -2587,7 +2587,7 @@ impl ServeMux {
         if (strcmp(m, "HEAD") == 0) {
             for (i64 i = 0; i < n; i = i + 1) {
                 RouteEntry* e = self.routes.get_ptr(i);
-                if (http_route_covers(e, p, len) && strcmp(e.method, "GET") == 0) {
+                if (http_route_covers(e, p, len) && e.method.equals("GET")) {
                     void(ResponseWriter*, HttpRequest*) h = e.handler;
                     h(w, r);
                     return true;
@@ -2600,7 +2600,7 @@ impl ServeMux {
         for (i64 i = 0; i < n; i = i + 1) {
             RouteEntry* e = self.routes.get_ptr(i);
             if (http_route_covers(e, p, len)) {
-                str em = e.method;
+                str em = e.method.to_str();
                 if (http_any_method(em)) {
                     em = "GET, POST, PUT, DELETE, HEAD, OPTIONS";
                 }
@@ -2634,8 +2634,8 @@ impl ServeMux {
         i64 best_len = -1;
         for (i64 i = 0; i < n; i = i + 1) {
             RouteEntry* e = self.routes.get_ptr(i);
-            i64 elen = strlen(e.pattern);
-            if (elen > best_len && p.starts_with(e.pattern)) {
+            i64 elen = e.pattern.len;
+            if (elen > best_len && p.starts_with(e.pattern.to_str())) {
                 best_len = elen;
             }
         }

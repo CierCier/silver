@@ -127,7 +127,7 @@ bool connection_waits() {
 i64 g_sessions;
 i64 g_reads;
 
-bool fake_handshake(void* state, i32 fd, str _host, bool _verify, str _ca_file, Error* _err) {
+bool fake_handshake(void* state, i32 fd, u8* _host, bool _verify, u8* _ca_file, Error* _err) {
     *Ptr<i32>(state) = fd;
     g_sessions += 1;
     return true;
@@ -145,7 +145,7 @@ Result<i64, Error> fake_write(void* state, u8* buf, i64 len) {
 
 void fake_close(void* _state) {}
 bool fake_is_h2(void* _state) { return false; }
-bool fake_accept(void* _state, i32 _fd, str _cert, str _key, Error* _err) { return false; }
+bool fake_accept(void* _state, i32 _fd, u8* _cert, u8* _key, Error* _err) { return false; }
 str fake_version(void* _state) { return "none"; }
 i64 fake_pending(void* _state) { return -1; }
 

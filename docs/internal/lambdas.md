@@ -133,9 +133,6 @@ n = 2;          // must be an error, as it is without the lambda
 i64 seen = f();
 ```
 
-- **A `str` that points into a `String`.** The borrow checker does not follow it
-  ([#329](https://github.com/CierCier/silver/issues/329)).
-
 ## What can still go wrong
 
 - **A raw pointer.** Capturing one is as unsafe as storing one. Using it in the body

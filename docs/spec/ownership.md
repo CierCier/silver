@@ -276,10 +276,10 @@ Tests: `view_of_temporary_*`, `view_use_after_drop`
 
 ## References
 
-**`borrow.live`** A reference, and a view such as a slice or an iterator, never
-outlives what it refers to. The compiler rejects returning one to a local, storing
-one in something that lives longer, and using one after its target was moved,
-destroyed or left its scope.
+**`borrow.live`** A reference, and a view such as a slice, a `str` or an iterator, never
+outlives what it refers to. The compiler rejects returning one to a local, storing one
+in something that lives longer, and using one after its target was moved, destroyed or
+left its scope. A string literal is always alive.
 
 ```silver error="reference to a block-local value escapes its scope"
 i32 outer = 0;
@@ -287,6 +287,17 @@ i32 outer = 0;
 { i32 inner = 1; r = &inner; }
 @println("{}", *r);
 ```
+
+```silver error="returned reference does not outlive the function"
+import std.string;
+str name() {
+    String s = String.from_str("text");
+    return s.to_str();
+}
+i32 main() { return 0; }
+```
+
+Tests: `str_borrows*`
 
 **`borrow.exclusive`** While a `&mut` borrow of a place is in use, nothing else can read,
 write or borrow that place. While a `&` borrow is in use, the place can be read
@@ -354,11 +365,58 @@ i32 a = 5;
 *r = 1;
 ```
 
-**`borrow.result`** A reference that a function returns is taken to borrow from any of
-its reference parameters, and from any parameter of a type `T` that can hold a
-reference. The caller keeps all of those borrowed while it uses the result.
+**`borrow.result`** The result of a call borrows what the function's body can return.
+That is each argument that some `return` can pass on: the argument itself, a view into
+it, or a view that it holds. The caller keeps those borrowed while it uses the result,
+and no others, so a change to a body can make a caller an error. This applies to every
+result that can hold a view, such as a `str`, a struct with a reference in it or an
+`Optional<&T>`.
 
-Tests: `borrow_result_*`
+```silver error="cannot assign to 'b' because it is borrowed"
+&i32 larger(&i32 x, &i32 y) {
+    if (*x > *y) { return x; }
+    return y;
+}
+i32 main() {
+    i32 a = 1;
+    i32 b = 2;
+    &i32 r = larger(&a, &b);
+    b = 3;
+    return *r;
+}
+```
+
+```silver prints="1"
+&i64 first(&i64 a, &i64 b) { return a; }
+i32 main() {
+    i64 x = 1;
+    i64 y = 2;
+    &i64 r = first(&x, &y);
+    y = 5;
+    @println("{}", *r);
+    return 0;
+}
+```
+
+Tests: `borrow_result_*`, `str_borrows*`
+
+**`borrow.result-unknown`** If the compiler cannot see the body, as for a function
+pointer, a method of a trait bound or a C function, the result borrows every argument
+that could give it a view.
+
+```silver error="cannot borrow 'b' as mutable because it is already borrowed as shared"
+import std.string;
+str first(&String a, &String b) { return a.to_str(); }
+i32 main() {
+    String a = String.from_str("a");
+    String b = String.from_str("b");
+    str(&String, &String) f = first;
+    str text = f(&a, &b);
+    b.push_str("c");
+    @println("{}", text);
+    return 0;
+}
+```
 
 **`borrow.stored`** A call can store what one argument holds, or the argument itself, in a
 place that a `&mut` or raw pointer argument leads to. That place then holds the borrow, as
@@ -417,10 +475,11 @@ borrows.
 
 Tests: `retired_lifetime`
 
-**`borrow.raw`** Raw pointers do not borrow. The compiler does not check that the
-value they point to is alive (`safe.ops`).
+**`borrow.raw`** Raw pointers do not borrow, and neither does a struct for a raw pointer
+in one of its fields. The compiler does not check that the value they point to is alive
+(`safe.ops`).
 
-Tests: `borrow_*`, `view_*`, `shared_ref_*`
+Tests: `raw_field_views_ok`, `borrow_*`, `view_*`, `shared_ref_*`
 
 ## Initialization
 

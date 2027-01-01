@@ -208,14 +208,35 @@ void keep() {
 }
 ```
 
-Silver has no lifetime names. A returned reference borrows from every
-reference argument, so `same` below needs none, and `&'a i32` is an error that
-says so.
+Silver has no lifetime names. The compiler reads from a function's body which
+arguments its result borrows, so `same` below needs none, and `&'a i32` is an
+error that says so.
 
 ```silver
 &i32 same(&i32 x) { return x; }
 i32 read(&i32 a) { return *same(a); }
 &i32 bad() { i32 a = 7; return same(&a); }  // error: a dies with bad
+```
+
+The caller keeps only those arguments borrowed. A change to the body can
+therefore make a caller an error. If the body is unknown, as for a function
+pointer, a method of a trait bound or a C function, the result borrows every
+argument that could give it a view.
+
+```silver
+&i64 first(&i64 a, &i64 b) { return a; }
+
+&i64 r = first(&x, &y);
+y = 5;                                      // fine: first never returns b
+@println("{}", *r);
+```
+
+A `str` borrows the `String` or the bytes it was made from, in the same way. A
+string literal borrows nothing.
+
+```silver
+str bad() { String s = String.from_str("x"); return s.to_str(); }  // error: s dies with bad
+String good() { return String.from_str("x"); }
 ```
 
 A semantic reference to a raw-pointer variable, such as `&slot` or `&mut slot`,
@@ -1827,8 +1848,9 @@ control cleanup of local owned values.
    only after every required field is initialized, including scalar fields.
 
 3. **Borrows are enforced, raw pointers are not**: A parameter of type
-   `&T` or `&mut T` is a borrow origin.  The escape checker proves that any
-   pointer a function returns derives only from its `&`-marked parameters or
+   `&T` or `&mut T` is a borrow origin, and so is a `str`.  The escape checker
+   proves that any reference or view a function returns derives only from its
+   parameters or
    from independent data (globals, heap values, raw-pointer pointees);
    returning a reference to a local is a compile error, as is storing a
    reference to a local into a global.  Raw pointers (`T*`, `const T*`,

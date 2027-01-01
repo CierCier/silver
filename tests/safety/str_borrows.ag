@@ -1,0 +1,72 @@
+// safety: compile-fail
+// error: str_borrows.ag:40:58: returned reference does not outlive the function
+// error: str_borrows.ag:41:57: returned reference does not outlive the function
+// error: str_borrows.ag:42:43: returned reference does not outlive the function
+// error: str_borrows.ag:43:41: returned reference does not outlive the function
+// error: str_borrows.ag:44:43: returned reference does not outlive the function
+// error: str_borrows.ag:45:38: returned reference does not outlive the function
+// error: str_borrows.ag:46:43: returned reference does not outlive the function
+// error: str_borrows.ag:47:45: returned reference does not outlive the function
+// error: str_borrows.ag:48:57: returned reference does not outlive the function
+// error: str_borrows.ag:49:98: returned reference does not outlive the function
+// error: str_borrows.ag:50:55: returned reference does not outlive the function
+// error: str_borrows.ag:51:47: returned reference does not outlive the function
+// error: str_borrows.ag:52:41: returned reference does not outlive the function
+// error: str_borrows.ag:53:41: returned reference does not outlive the function
+// error: str_borrows.ag:54:74: returned reference does not outlive the function
+// error: str_borrows.ag:55:92: reference to a block-local value escapes its scope
+// error: str_borrows.ag:56:68: cannot borrow 's' as mutable because it is already borrowed as shared
+// error: str_borrows.ag:57:90: this view of 's' is used after 's' was moved, dropped or went out of scope
+// error: str_borrows.ag:58:110: returned reference does not outlive the function
+// error: str_borrows.ag:59:26: returned reference does not outlive the function
+// error: str_borrows.ag:60:55: returned reference does not outlive the function
+// error: str_borrows.ag:61:68: returned reference does not outlive the function
+// error: str_borrows.ag:62:87: cannot assign to 's' because it is borrowed
+// error: str_borrows.ag:62:127: reference to a block-local value escapes its scope
+// error: str_borrows.ag:63:78: returned reference does not outlive the function
+// error: str_borrows.ag:64:41: returned reference does not outlive the function
+// error: str_borrows.ag:65:128: returned reference does not outlive the function
+// error: str_borrows.ag:67:53: a view of 's' is stored where it outlives it
+// error: str_borrows.ag:68:35: a view borrowed from a parameter cannot be kept in a global or static
+// error: str_borrows.ag:69:45: returned reference does not outlive the function
+// error: str_borrows.ag:70:42: returned reference does not outlive the function
+// A `str` that is made of a `String`, or of bytes, borrows them, wherever a call
+// passes it on. A cached module says what the results of its functions borrow.
+import tests.safety.modules.str_views;
+import std.string;
+import std.mem.vec;
+import std.map;
+Name make() { return { .text = String.from_str("a long enough text"), .tag = "tag", .raw = null }; }
+str returned() { String s = String.from_str("x"); return s.to_str(); }
+str by_cast() { String s = String.from_str("x"); return str(s); }
+str passed_on() { Name n = make(); return through(&n); }
+str rebuilt() { Name n = make(); return number_trip(&n); }
+str of_struct() { Name n = make(); return by_struct(&n); }
+str kept() { Name n = make(); return pick(keep(&n)); }
+str same_name() { Name n = make(); return same(&n).text.to_str(); }
+Fault in_struct() { Name n = make(); return fault(&n); }
+Result<i64, Fault> in_error() { Name n = make(); return failing(&n); }
+Fault stored() { Name n = make(); Fault f = { .code = 0, .text = "" }; store(&mut f, &n); return f; }
+Optional<str> in_optional() { Name n = make(); return maybe(&n); }
+str picked(&Name a) { Name n = make(); return chosen(a, &n); }
+str in_loop() { Name n = make(); return loop_view(&n); }
+str generic() { Name n = make(); return ident(n.text.to_str()); }
+str by_lambda() { Name n = make(); let f = () => n.text.to_str(); return f(); }
+str left_block() { str t = ""; { String s = String.from_str("x"); t = s.to_str(); } return t; }
+i64 grown() { String s = String.from_str("x"); str t = s.to_str(); s.push_str("more"); return strlen(t); }
+i64 dropped() { String s = String.from_str("x"); str t = str(s); s.drop(); return strlen(t); }
+Vec<str> in_vec() { Vec<str> v = Vec<str>.new(); String s = String.from_str("x"); v.push(s.to_str()); return v; }
+str temporary() { return String.from_str("x").to_str(); }
+str of_array() { u8 buf[4] = { 65, 66, 0, 0 }; return str(&buf[0]); }
+str by_pointer() { Name n = make(); str(&Name) f = through; return f(&n); }
+i64 assigned() { String s = String.from_str("x"); String* p = &s; str t = s.to_str(); s = String.from_str("y"); return strlen(t) + p.len; }
+str of_error() { Name n = make(); Result<i64, Fault> r = failing(&n); return r.unwrap_err().text; }
+str matched() { Name n = make(); return match maybe(&n) { Some(t) : t, None : "" }; }
+str in_map() { HashMap<i64, str> m = HashMap<i64, str>.new(); String s = String.from_str("x"); m.insert(1, s.to_str()); return m.get(1); }
+str g_text;
+void in_global() { String s = String.from_str("x"); g_text = s.to_str(); }
+void parameter_in_global(str t) { g_text = t; }
+Fault by_static() { Name n = make(); return Fault.of(1, &n); }
+&i64 by_extern() { i64 local = 3; return view_of(&local); }
+extern "C" &i64 view_of(i64* value);
+i32 main() { return 0; }

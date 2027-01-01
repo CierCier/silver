@@ -1,8 +1,9 @@
 // safety: compile-fail
 // error: cannot assign to 'b' because it is borrowed
 //
-// A returned reference borrows from every reference argument (`borrow.result`),
-// so the caller cannot write the second one while it uses the result.
+// A returned reference borrows from every argument that the body can return
+// (`borrow.result`), so the caller cannot write the second one while it uses the
+// result.
 &i32 choose(&i32 x, &i32 y) {
     if (*x > *y) { return x; }
     return y;

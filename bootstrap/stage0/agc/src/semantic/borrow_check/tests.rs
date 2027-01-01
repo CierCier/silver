@@ -353,3 +353,20 @@ fn a_task_keeps_its_arguments_borrowed_until_it_is_waited_for() {
         &[(4, "cannot move out of 'data'")],
     );
 }
+
+#[test]
+fn a_result_can_borrow_from_more_parameters_than_are_kept_apart() {
+    let each = |part: &dyn Fn(usize) -> String, separator: &str| {
+        (0..60).map(part).collect::<Vec<_>>().join(separator)
+    };
+    let parameters = each(&|n| format!("&i64 p{n}"), ", ");
+    let choices = each(&|n| format!("if (which == {n}) {{ found = p{n}; }}"), " ");
+    let arguments = each(&|_| "&x".to_string(), ", ");
+    check(
+        &format!(
+            "&i64 any(i64 which, {parameters}) {{ &i64 found = p0; {choices} return found; }}\n\
+             &i64 bad() {{ i64 x = 1; return any(3, {arguments}); }}"
+        ),
+        &[(2, ESCAPES)],
+    );
+}

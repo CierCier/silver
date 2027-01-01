@@ -1,6 +1,6 @@
 # AGM module artifact format
 
-The compiler reads and writes **v29**. Rebuild modules and their compiled
+The compiler reads and writes **v30**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 
@@ -30,7 +30,7 @@ Rust name, such as `"Function"`.
 | `template_facts` | What type checking decided about the expressions in `generic_templates` |
 | `type_names` | The names that are types everywhere in the module's source |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
-| `view_flows` | Link name and stores of each function whose arguments can lead to a view: what one argument holds that a call may leave in another place |
+| `view_summaries` | Link name and summary of each function whose arguments can lead to a view: what one argument holds that a call may leave in another place, and what the result can view through each parameter |
 | `device_bitcode` | LLVM bitcode bytes (JSON array of numbers) for non-generic `#[kernel]` / `#[device]` helpers so importers can link them on GPU targets |
 | `device_trap_symbols` | Device-side trap helper symbol names referenced by `device_bitcode` |
 

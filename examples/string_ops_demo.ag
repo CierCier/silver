@@ -111,8 +111,8 @@ i32 main() {
         // tracks a cursor and temporarily writes NUL sentinels.
         //
         // Because the iterator borrows the buffer, the original String
-        // MUST outlive the iterator.  Drop the String AFTER you're done
-        // iterating.
+        // MUST outlive the iterator. Declared before it, it is destroyed after
+        // it, and the compiler rejects an earlier drop.
         String csv = String.from_str("Alice,Bob,Carol,Dave");
 
         @println("  csv = \"{}\"", csv.to_str());
@@ -139,7 +139,6 @@ i32 main() {
             if (part.is_none()) { break; }
             @println("    -> \"{}\"", part.unwrap());
         }
-        gaps.drop();
 
         // Trailing delimiter yields trailing empty (Python-compatible)
         String trail = String.from_str("x,");
@@ -150,9 +149,6 @@ i32 main() {
             if (part.is_none()) { break; }
             @println("    -> \"{}\"", part.unwrap());
         }
-        trail.drop();
-
-        csv.drop();
     }
 
     // ── split: building owned substrings ───────────────────────────────
@@ -172,7 +168,6 @@ i32 main() {
             @println("  owned: \"{}\"", owned.to_str());
             owned.drop();
         }
-        line.drop();
     }
 
     // ── join: build a string from many pieces ──────────────────────────
@@ -272,7 +267,6 @@ i32 main() {
             clean.drop();
             cell.drop();
         }
-        row.drop();
     }
 
     // ── Composition: path extension check ──────────────────────────────

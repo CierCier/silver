@@ -1,0 +1,28 @@
+// safety: run-pass
+// A raw pointer does not borrow, in a field or as an argument of a function that
+// only its type describes. So an error from one borrows only the text it can hold.
+import std.string;
+struct Fault { i64 code; str text; }
+struct Io { void* state; Result<i64, Fault>(void*, u8*, i64) write; }
+struct Writer { Io io; String buffer; }
+Result<i64, Fault> refuse(void* _state, u8* _data, i64 len) { return Err({ .code = len, .text = "refused" }); }
+Result<i64, Fault> put(Io* io, u8* data, i64 len) {
+    Result<i64, Fault>(void*, u8*, i64) write = io.write;
+    return write(io.state, data, len);
+}
+impl Writer {
+    Result<i64, Fault> flush(&mut self) {
+        let written = put(&self.io, self.buffer.data, self.buffer.len);
+        self.buffer.clear();
+        return written;
+    }
+}
+Result<i64, Fault> once() {
+    i64 state = 0;
+    Writer writer = { .io = { .state = Ptr<void>(&state), .write = refuse }, .buffer = String.from_str("four") };
+    return writer.flush();
+}
+i32 main() {
+    Fault fault = once().unwrap_err();
+    return fault.code == 4 && fault.text == "refused" ? 0 : 1;
+}
