@@ -370,7 +370,20 @@ i32 main() {
 
 Tests: `borrow_local_reference*`, `mutable_reference_twice`
 
-**`borrow.place`** Borrows of different fields of one variable do not conflict.
+**`borrow.place`** Borrows of different fields of one variable do not conflict. All
+elements of an array or a collection count as one, whatever their indexes. So while an
+element is borrowed, no element can be changed.
+
+```silver error="cannot borrow 'rows' as mutable because it is already borrowed as shared"
+import std.mem.vec;
+Vec<i64> rows[2] = { Vec<i64>.new(), Vec<i64>.new() };
+rows[0].push(1);
+&i64 first = rows[0].get_ref(0);
+rows[0].push(2);
+@println("{}", *first);
+```
+
+Tests: `element_changed_while_borrowed`
 
 **`borrow.shared-read`** Nothing can be written through a `&T`, or through a view made
 from one. That includes what a `&mut` refers to, if the `&mut` is found through the `&T`. A call that moves such a view to another place does not change that.
