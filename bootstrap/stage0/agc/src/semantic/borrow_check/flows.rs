@@ -202,20 +202,29 @@ impl Origin {
 
 type Origins = Vec<Origin>;
 
-fn add(origins: &mut Origins, origin: Origin) -> bool {
-    if origins.iter().any(|known| {
+/// Adds `origin` unless one that is there stands for it.
+fn insert(origins: &mut Origins, origin: Origin) -> bool {
+    let is_covered = origins.iter().any(|known| {
         known.is_address == origin.is_address
             && (known.is_own || (!origin.is_own && known.is_raw == origin.is_raw))
             && known.place.covers(&origin.place)
-    }) {
+    });
+    if !is_covered {
+        origins.push(origin);
+    }
+    !is_covered
+}
+
+/// As `insert`, and past `MAX_ORIGINS` keeps only what each origin is based on. A
+/// function with many parameters can still have more than that.
+fn add(origins: &mut Origins, origin: Origin) -> bool {
+    if !insert(origins, origin) {
         return false;
     }
-    origins.push(origin);
     if origins.len() > MAX_ORIGINS {
-        let all = std::mem::take(origins);
-        for Origin { place, is_address, is_own, is_raw } in all {
-            let coarse = Place { steps: Vec::new(), deep: true, ..place };
-            add(origins, Origin { place: coarse, is_address, is_own, is_raw });
+        for origin in std::mem::take(origins) {
+            let place = Place { steps: Vec::new(), deep: true, ..origin.place };
+            insert(origins, Origin { place, ..origin });
         }
     }
     true
