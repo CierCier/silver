@@ -152,7 +152,7 @@ i32 f_method(i32 i) {
 i32 f_closure(i32 i) {
     Owner closure[2] = { make(1), make(2) };
     eat(move closure[i]);
-    let step = () => { i = 1; };
+    let step = () [&mut i] => { i = 1; };
     step();
     closure[i] = make(3);
     return closure[i].id;

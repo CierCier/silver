@@ -9,7 +9,7 @@ i32 main() {
     Vec<i64> v = Vec<i64>.new();
     v.push(7);
     &i64 r = v.get_ref(0);
-    let read_ref = () => *r;
+    let read_ref = () [&r] => *r;
     v.drop();
     return i32.low_bits(read_ref());
 }

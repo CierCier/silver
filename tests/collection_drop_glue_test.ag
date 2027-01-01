@@ -721,7 +721,7 @@ i32 main() {
         DropSpy value;
         value.val = 42;
         values.push(move value);
-        let _take = () => move values;
+        let _take = () [move values] => move values;
     }
     assert_eq_i64(1, g_drops, "uncalled capture drops the owned Vec once");
 
@@ -732,7 +732,7 @@ i32 main() {
         DropSpy value;
         value.val = 42;
         values.push(move value);
-        let take = () => move values;
+        let take = () [move values] => move values;
         Vec<DropSpy> received = take();
         assert_eq_i64(1, received.len(), "transferred Vec retains its element");
         assert_eq_i64(0, g_drops, "capture transfer preserves the element");
@@ -746,8 +746,8 @@ i32 main() {
         DropSpy value;
         value.val = 42;
         values.push(move value);
-        let outer = () => {
-            let inner = () => values.len();
+        let outer = () [&values] => {
+            let inner = () [&values] => values.len();
             return inner();
         };
         assert_eq_i64(1, outer(), "nested capture sees the Vec");
@@ -780,7 +780,7 @@ i32 main() {
         DropSpy value;
         value.val = 42;
         values.push(move value);
-        let take = () => [values, i32(7)];
+        let take = () [move values] => [values, i32(7)];
         let [received, tag] = take();
         assert_eq_i64(1, received.len(), "lambda tuple retains its element");
         assert_eq_i32(7, tag, "lambda tuple retains its tag");
@@ -797,7 +797,7 @@ i32 main() {
         DropSpy element;
         element.val = 42;
         values.push(move element);
-        let take = () => [owner.val, values];
+        let take = () [&owner, move values] => [owner.val, values];
         let [tag, received] = take();
         assert_eq_i64(7, tag, "tuple copies the field value");
         assert_eq_i64(7, owner.val, "copying the field leaves its Drop owner usable");
@@ -818,7 +818,7 @@ i32 main() {
         second.val = 25;
         right.push(move second);
         bool choose_left = true;
-        let take = () => match choose_left { true: left, false: right, };
+        let take = () [move choose_left, move left, move right] => match choose_left { true: left, false: right, };
         Vec<DropSpy> received = take();
         DropSpy* element = received.get_ptr(0);
         assert_eq_i64(17, element.val, "match preserves the selected capture");
@@ -860,7 +860,7 @@ i32 main() {
         DropSpy value;
         value.val = 42;
         values.push(move value);
-        let take = () => {
+        let take = () [move values] => {
             VecSlot slot = { .values = values };
             return move slot;
         };

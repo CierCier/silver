@@ -708,6 +708,47 @@ fn retired_forms_name_their_replacement() {
 
 /// Supertraits follow `=`; the old `:` spelling names the new one (#179).
 #[test]
+fn a_lambda_lists_its_captures() {
+    use ast::CaptureMode as Mode;
+    let captures = |list: &str| {
+        let parsed = parse(&format!("void f() {{ let g = (i64 x) {list}=> x; }}"))?;
+        let ast::StatementKind::Let(local) = &function(&parsed, "f").body.statements[0].kind else {
+            panic!("{list}: not a declaration");
+        };
+        let value = local.initializer.as_ref().expect("an initializer");
+        let ast::ExpressionKind::Lambda { captures, .. } = value.kind.as_ref() else {
+            panic!("{list}: {value:?}");
+        };
+        let named = |capture: &ast::LambdaCapture| (capture.mode, render_expr(&capture.value));
+        Ok::<_, ParseError>(captures.iter().map(named).collect::<Vec<_>>())
+    };
+    let named = |mode, name: &str| (mode, name.to_string());
+    assert_eq!(captures("").unwrap(), []);
+    assert_eq!(
+        captures("[copy a, move b, &c, &mut self] ").unwrap(),
+        [
+            named(Mode::Copy, "a"),
+            named(Mode::Move, "b"),
+            named(Mode::Shared, "c"),
+            named(Mode::Mutable, "self")
+        ]
+    );
+    // `copy` is a name everywhere else.
+    assert_eq!(captures("[copy copy] ").unwrap(), [named(Mode::Copy, "copy")]);
+    for (list, message) in [
+        ("[] ", msg::CAPTURE_LIST_EMPTY.to_string()),
+        ("[a] ", msg::capture_needs_mode("a")),
+        ("[copy] ", msg::capture_needs_mode("copy")),
+        ("[&a.b] ", msg::CAPTURE_IS_A_NAME.to_string()),
+        ("[3] ", msg::CAPTURE_EXPECTED.to_string()),
+    ] {
+        assert_eq!(captures(list).expect_err(list).message, message, "{list}");
+    }
+    // Without `=>` it is an index.
+    assert_eq!(body(&program("i64 f() { return (b)[c]; }"), "f"), ["b[c]"]);
+}
+
+#[test]
 fn supertraits_use_equals() {
     let error = parse("trait A { i64 a(&self); }\ntrait B: A { }\n").expect_err("the old spelling");
     assert!(error.message.contains("supertraits are written `trait X = A + B`"), "{error}");

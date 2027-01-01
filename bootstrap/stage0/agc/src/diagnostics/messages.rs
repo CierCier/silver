@@ -221,6 +221,69 @@ pub const CAPTURING_LAMBDA_NOT_FUNCTION_POINTER: &str =
 pub const LAMBDA_PARAMETER_NAME_EXPECTED: &str = "expected lambda parameter name";
 pub const LAMBDA_PARAMETER_INVALID_TYPE: &str = "invalid lambda parameter type";
 pub const LAMBDA_BODY_UNTERMINATED: &str = "unterminated lambda body";
+pub const LAMBDA_ARROW_EXPECTED: &str = "expected '=>' after the lambda's parameters";
+pub const CAPTURE_LIST_EMPTY: &str = "a lambda that captures nothing has no capture list";
+pub const CAPTURE_EXPECTED: &str =
+    "expected a capture: `copy name`, `move name`, `&name` or `&mut name`";
+pub const CAPTURE_IS_A_NAME: &str =
+    "a capture is the name of a local; for another value, declare a local with it first";
+
+pub fn capture_needs_mode(name: &str) -> String {
+    format!(
+        "say how the lambda captures `{name}`: `copy {name}`, `move {name}`, `&{name}` or `&mut {name}`"
+    )
+}
+
+pub fn capture_needless(name: &str) -> String {
+    format!(
+        "a lambda uses a global or a constant such as `{name}` without a capture; remove it from the list"
+    )
+}
+
+pub fn capture_repeated(name: &str) -> String {
+    format!("the lambda already has a parameter or a capture `{name}`")
+}
+
+pub fn capture_unused(name: &str) -> String {
+    format!("the lambda captures `{name}` and does not use it; remove it from the list")
+}
+
+pub fn capture_copy_needs_copy(name: &str, ty: &impl std::fmt::Display) -> String {
+    format!(
+        "`copy {name}` needs a type that copies, and `{ty}` does not; write `&{name}` or `move {name}`, or clone it into a local and move the clone"
+    )
+}
+
+pub fn capture_copy_is_read_only(name: &str) -> String {
+    format!(
+        "a lambda only reads what it captures with `copy`; write `&mut {name}` to change the original, or `move {name}` for a lambda that changes its own"
+    )
+}
+
+pub fn capture_borrow_is_read_only(name: &str) -> String {
+    format!("the lambda changes `{name}`, which it captures with `&`; write `&mut {name}`")
+}
+
+pub fn capture_borrow_keeps_value(name: &str) -> String {
+    format!(
+        "the lambda moves `{name}` out, which it only borrows; write `move {name}` in the capture list"
+    )
+}
+
+pub fn capture_with(mode: &str, name: &str) -> String {
+    format!("write `[{mode}{name}]` after its parameters")
+}
+
+pub fn capture_clone(name: &str) -> String {
+    format!("`{name}` is used again, so clone it into a local and capture that with `move`")
+}
+
+pub fn capture_missing(name: &str, advice: &str) -> String {
+    format!(
+        "`{name}` is a local of the enclosing function, and the lambda does not capture it; {advice}"
+    )
+}
+
 pub const LAMBDA_IN_GENERIC_SCOPE: &str =
     "lambdas in generic functions or impls are not supported yet";
 
@@ -735,6 +798,7 @@ pub fn owned_value_needs_borrow(name: &str, ty: &impl Display) -> String {
 pub const NOTE_VALUE_USED_AGAIN: &str = "used again here";
 pub const NOTE_DECLARED_WITHOUT_VALUE: &str = "declared here without a value";
 pub const NOTE_VALUE_EXPLICITLY_MOVED: &str = "value explicitly moved here";
+pub const NOTE_REFERENCE_CAPTURED: &str = "a lambda takes this reference here";
 pub const NOTE_VALUE_MOVED_BY_RETURN: &str = "value moved by return";
 pub const NOTE_VALUE_CONSUMED_BY_METHOD: &str = "value consumed by by-value method call";
 pub const NOTE_VALUE_DROPPED: &str = "value dropped here";

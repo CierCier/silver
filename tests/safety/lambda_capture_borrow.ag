@@ -1,0 +1,21 @@
+// safety: compile-fail
+// error: lambda_capture_borrow.ag:13:49: cannot assign to 'n' because it is borrowed
+// error: lambda_capture_borrow.ag:14:72: cannot use 'n' because it was mutably borrowed
+// error: lambda_capture_borrow.ag:15:82: cannot assign to 'r' because it is borrowed
+// error: lambda_capture_borrow.ag:16:77: cannot assign to 'n' because it is borrowed
+// error: lambda_capture_borrow.ag:17:84: cannot assign to 'n' because it is borrowed
+// error: lambda_capture_borrow.ag:18:64: returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)
+// error: lambda_capture_borrow.ag:19:63: returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)
+// error: lambda_capture_borrow.ag:20:92: returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)
+// A borrowed capture holds the local while the lambda can run, and an owned one ends
+// with the lambda (`call.capture`, `borrow.live`).
+import std.string;
+i64 shared() { i64 n = 1; let f = () [&n] => n; n = 2; return f(); }
+i64 mutable() { i64 n = 1; let f = () [&mut n] => { n += 1; }; i64 k = n; f(); return k; }
+i64 through_reference() { i64 n = 1; &mut i64 r = &mut n; let f = () [&r] => *r; *r = 2; return f(); }
+i64 copied_reference() { i64 n = 1; &i64 r = &n; let f = () [copy r] => *r; n = 2; return f(); }
+i64 moved_reference() { i64 n = 1; &mut i64 r = &mut n; let f = () [move r] => *r; n = 2; return f(); }
+&i64 of_moved() { i64 n = 1; let f = () [move n] => &n; return f(); }
+&i64 of_copy() { i64 n = 1; let f = () [copy n] => &n; return f(); }
+str of_text() { String s = String.from_str("x"); let f = () [move s] => s.to_str(); return f(); }
+i32 main() { return 0; }

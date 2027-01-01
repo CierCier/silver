@@ -293,7 +293,7 @@ impl<'t> Parser<'t> {
         let closed = |p: &Self| span.with_end(p.prev().end);
         match token {
             Token::LeftParen
-                if self.close_of(start).is_some_and(|close| self.is_arrow(close + 1)) =>
+                if self.close_of(start).is_some_and(|close| self.starts_body(close + 1)) =>
             {
                 self.lambda()
             }
@@ -491,7 +491,14 @@ impl<'t> Parser<'t> {
         Ok(ast::MatchArm { pattern, guard, body, span })
     }
 
-    /// `(T x, y, &mut z) => body`.
+    /// Whether `=>`, or a capture list and `=>`, starts at `index`.
+    fn starts_body(&self, index: usize) -> bool {
+        let is_list = self.tokens.get(index).is_some_and(|t| t.kind == Token::LeftBracket);
+        self.is_arrow(index)
+            || is_list && self.close_of(index).is_some_and(|close| self.is_arrow(close + 1))
+    }
+
+    /// `(T x, y, &mut z) [copy a, &b] => body`.
     fn lambda(&mut self) -> Result<Expression, ParseError> {
         let open = self.tokens[self.pos].span;
         let Some(close) = self.close_of(self.pos) else {
@@ -500,8 +507,9 @@ impl<'t> Parser<'t> {
         self.pos += 1;
         let parameters =
             self.within(close, |p| p.list(&Token::RightParen, Self::lambda_parameter))?;
-        // Past `)` and `=>`.
-        self.pos = close + 2;
+        self.pos = close + 1;
+        let captures = if self.at(&Token::LeftBracket) { self.capture_list()? } else { Vec::new() };
+        self.expect(&Token::FatArrow, msg::LAMBDA_ARROW_EXPECTED)?;
         let body = if self.at(&Token::LeftBrace) {
             self.block(msg::LAMBDA_BODY_UNTERMINATED)?
         } else {
@@ -511,7 +519,52 @@ impl<'t> Parser<'t> {
             Block { statements, span }
         };
         let span = open.extend_to(&body.span);
-        Ok(expr(E::Lambda { parameters, body }, span))
+        Ok(expr(E::Lambda { parameters, captures, body }, span))
+    }
+
+    /// `[copy a, move b, &c, &mut d]`.
+    fn capture_list(&mut self) -> Result<Vec<ast::LambdaCapture>, ParseError> {
+        let start = self.tokens[self.pos].span;
+        let Some(close) = self.close_of(self.pos) else {
+            return self.error(msg::CAPTURE_EXPECTED);
+        };
+        self.pos += 1;
+        let captures = self.within(close, |p| p.list(&Token::RightBracket, Self::capture))?;
+        self.pos = close + 1;
+        if captures.is_empty() {
+            return self.error_at(start.extend_to(&self.prev()), msg::CAPTURE_LIST_EMPTY);
+        }
+        Ok(captures)
+    }
+
+    fn capture(&mut self) -> Result<ast::LambdaCapture, ParseError> {
+        use ast::CaptureMode as Mode;
+        let start = self.pos;
+        let is_name = |token: Option<&Token>| matches!(token, Some(Token::Identifier(_)));
+        let mode = if self.eat(&Token::Move) {
+            Mode::Move
+        } else if self.eat(&Token::BitwiseAnd) {
+            if self.eat(&Token::Mut) { Mode::Mutable } else { Mode::Shared }
+        } else if matches!(self.peek(), Some(Token::Identifier(word)) if word == "copy")
+            && is_name(self.nth(1))
+        {
+            self.pos += 1;
+            Mode::Copy
+        } else if let Some(Token::Identifier(name)) = self.peek() {
+            return self.error(msg::capture_needs_mode(name));
+        } else {
+            return self.error(msg::CAPTURE_EXPECTED);
+        };
+        let name = self.ident(msg::CAPTURE_EXPECTED)?;
+        if !self.eof() && !self.at(&Token::Comma) {
+            return self.error(msg::CAPTURE_IS_A_NAME);
+        }
+        let span = name.span;
+        Ok(ast::LambdaCapture {
+            mode,
+            value: expr(E::Identifier(name), span),
+            span: self.span_from(start),
+        })
     }
 
     fn lambda_parameter(&mut self) -> Result<ast::LambdaParameter, ParseError> {

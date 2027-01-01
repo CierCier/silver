@@ -38,7 +38,7 @@ macro nested(v) { i64 r = 0; if (true) { i64 t = 100; r = v + t; } return r; }
 macro array(k) { i64 n = k; i64[2] a = {n, k}; return a[0] * 10 + a[1]; }
 macro raised(k) { i64 k = k + 1; return k; }
 macro indexed(k, i) { i64 s = 0; for j in 0..k { s += j; } return s + i; }
-macro applied(v) { let f = (i64 x) => { i64 t = x; return t + v; }; return f(1); }
+macro applied(v) { let f = (i64 x) [&v] => { i64 t = x; return t + v; }; return f(1); }
 macro total(i64... xs) { i64 s = 0; for x in xs { i64 t = x * 2; s += t; } return s; }
 
 private i64 GROWN = @grow(3);

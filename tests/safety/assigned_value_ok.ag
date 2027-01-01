@@ -16,7 +16,7 @@ i32 main() {
     x = y = 3;
     if ((x = 4) != 4) { return 1; }
     D last = { .id = 10 };
-    each((i64 n) => { last = { .id = n }; });
+    each((i64 n) [&mut last] => { last = { .id = n }; });
     for (D d = { .id = 20 }; d.id < 22; d = { .id = d.id + 1 }) { }
     D p = pick(true);
     if (p.id != 6 || last.id != 7 || x + y != 7) { return 2; }

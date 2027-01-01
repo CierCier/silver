@@ -165,7 +165,7 @@ impl VisitMut for Folder<'_> {
                     f.block(body);
                 });
             }
-            E::Lambda { parameters, body } => self.scoped(|f| {
+            E::Lambda { parameters, body, .. } => self.scoped(|f| {
                 for p in parameters {
                     f.bind(&p.name, p.type_annotation.clone(), None);
                 }

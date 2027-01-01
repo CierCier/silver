@@ -374,7 +374,7 @@ impl<'a> Visit<'a> for Finder<'a> {
                     });
                 }
             }
-            E::Lambda { parameters, body } => self.scoped(|finder| {
+            E::Lambda { parameters, body, .. } => self.scoped(|finder| {
                 parameters.iter().for_each(|parameter| finder.declare(&parameter.name.name, None));
                 finder.block(body);
             }),

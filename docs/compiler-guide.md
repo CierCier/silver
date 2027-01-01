@@ -321,9 +321,13 @@ copies body spans, so it also tags copied nodes with `Span::expansion`: one id p
 expansion of the macro body, and a fresh id for each substituted argument copy,
 preserving any distinct ids already inside the argument.
 
-Lowering generates private functions and ordinary capture structs. Reads borrow
-captured locals, writes borrow them mutably, and consuming non-Copy state moves
-it into the environment. Consuming calls transfer the environment by value.
+Lowering generates private functions and ordinary capture structs, with a field for
+each entry of the capture list. The checker notes what the body does with each capture
+(`Access`) and compares that with the list (`check_captures`). It also decides whether
+a call borrows the environment, borrows it mutably, or takes it. A local that is used
+and not listed is reported at the end of the function, when it is known whether the
+local is used again. `move_check.rs` treats a local captured with `move` as empty, also
+if its type copies (`CapturedMoves`).
 The regular ownership, layout, and cleanup passes handle the generated items;
 capture structs need no custom destructor. Borrowed environments must not escape
 their sources, and aliases retain the underlying capture loans.

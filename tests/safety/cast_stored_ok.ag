@@ -37,10 +37,10 @@ i64 run() {
     [i64, i32] mixed = [i64(own), 2];
     i64 cells[2] = { i64(own), i64(own) };
     String name = String(own);
-    let add = (i64 more) => { i64 inner = i64(own); return inner + more; };
+    let add = (i64 more) [&own] => { i64 inner = i64(own); return inner + more; };
     // A lambda that converts a captured value reads it and can run again.
-    let both = (i64 more) => { [i64, i32] made = [i64(own), 0]; return made[0] + more; };
-    let last = (i64 more) => { if (more > 5) { return more; } return i64(own); };
+    let both = (i64 more) [&own] => { [i64, i32] made = [i64(own), 0]; return made[0] + more; };
+    let last = (i64 more) [&own] => { if (more > 5) { return more; } return i64(own); };
     total += both(0) + both(1) + last(6) + last(0);
     total += pair.first + pair.second + mixed[0] + cells[0] + cells[1] + add(1) + returned(&own);
     total += Box<i32>.of(1, &own).id;

@@ -48,7 +48,7 @@ i32 main() {
     if (by_value(s, x) != 4242 || behind_two(&p, x) != 3232) { return 3; }
     if (recursive(&s, x) != 210 || recursive(&s, y) != 810) { return 4; }
     i64 extra = 7;
-    if (applied(&s, x, (i64 n) => n + extra) != 39 || applied(&s, y, (i64 n) => n * 2) != 76) { return 5; }
+    if (applied(&s, x, (i64 n) [&extra] => n + extra) != 39 || applied(&s, y, (i64 n) => n * 2) != 76) { return 5; }
     if (consumed(x, y) != 42 || consumed(y, x) != 48) { return 6; }
     if (row(x, y) != 328 || row(y, x) != 382) { return 7; }
     return 0;

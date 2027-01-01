@@ -1,0 +1,24 @@
+// safety: compile-fail
+// error: lambda_capture_moved.ag:15:66: use of moved value 'n'
+// error: lambda_capture_moved.ag:16:90: use of moved value 's'
+// error: lambda_capture_moved.ag:17:72: use of possibly moved value 'n'
+// error: lambda_capture_moved.ag:18:87: use of possibly moved value 'n'
+// error: lambda_capture_moved.ag:19:63: use of moved value 'n'
+// error: lambda_capture_moved.ag:20:84: use of moved value 'r'
+// error: lambda_capture_moved.ag:21:102: use of moved value 'r'
+// error: lambda_capture_moved.ag:22:79: use of moved value '*r'
+// error: lambda_capture_moved.ag:23:114: use of moved value 'f'
+// `move` in a capture list leaves the local empty, also if its type copies
+// (`call.capture`).
+import std.string;
+import std.mem.vec;
+i64 number() { i64 n = 1; let f = () [move n] => n; return f() + n; }
+i64 text() { String s = String.from_str("x"); let f = () [move s] => s.len; return f() + s.len; }
+i64 in_loop() { i64 n = 1; i64 t = 0; for i in 0..2 { let f = () [move n] => n; t += f(); } return t; }
+i64 on_one_path(bool b) { i64 n = 1; if (b) { let f = () [move n] => n; f(); } return n; }
+i64 parameter(i64 n) { let f = () [move n] => n; return f() + n; }
+i64 reference() { i64 n = 1; &i64 r = &n; let f = () [move r] => *r; return f() + *r; }
+i64 mutable_reference() { i64 n = 1; &mut i64 r = &mut n; let f = () [move r] => { *r += 1; }; f(); *r = 3; return n; }
+i64 to_owned(&mut Vec<i64> r) { let f = () [move r] => r.push(1); f(); return r.len(); }
+i64 lambda_twice() { String s = String.from_str("x"); let f = () [move s] => s.len; let g = move f; return g() + f(); }
+i32 main() { return 0; }

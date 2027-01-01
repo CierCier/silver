@@ -89,7 +89,9 @@ init        = expr | "." NAME "=" expr | "[" expr "]" "=" expr .
 postfix     = primary { "(" [ expr { "," expr } ] ")" | "[" expr "]" | "[" [ expr ] ":" [ expr ] "]"
             | "." NAME [ "(" ... ")" ] } .
 ptr_cast    = "Ptr" "<" [ "const" | "volatile" ] type ">" "(" expr ")" .
-lambda      = "(" [ lambda_param { "," lambda_param } ] ")" "=>" ( expr | block ) .
+lambda      = "(" [ lambda_param { "," lambda_param } ] ")" [ captures ] "=>" ( expr | block ) .
+captures    = "[" capture { "," capture } "]" .
+capture     = ( "copy" | "move" | "&" [ "mut" ] ) NAME .
 lambda_param = [ "&" [ "mut" ] ] [ type ] NAME .
 macro_call  = "@" NAME [ "<" type { "," type } ">" ] [ "(" [ expr { "," expr } ] ")" ] .
 asm         = "asm" "(" STRING { STRING } [ "," "[" [ expr { "," expr } ] "]" [ "," "[" STRING { "," STRING } "]" ] ] ")" .

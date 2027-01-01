@@ -1,0 +1,38 @@
+// safety: compile-fail
+// error: lambda_capture_list.ag:22:70: `copy s` needs a type that copies, and `String` does not; write `&s` or `move s`, or clone it into a local and move the clone
+// error: lambda_capture_list.ag:23:58: a lambda only reads what it captures with `copy`; write `&mut n` to change the original, or `move n` for a lambda that changes its own
+// error: lambda_capture_list.ag:24:73: a lambda only reads what it captures with `copy`; write `&mut n` to change the original, or `move n` for a lambda that changes its own
+// error: lambda_capture_list.ag:25:60: a lambda only reads what it captures with `copy`; write `&mut s` to change the original, or `move s` for a lambda that changes its own
+// error: lambda_capture_list.ag:26:56: the lambda changes `n`, which it captures with `&`; write `&mut n`
+// error: lambda_capture_list.ag:27:65: the lambda changes `v`, which it captures with `&`; write `&mut v`
+// error: lambda_capture_list.ag:28:79: the lambda moves `s` out, which it only borrows; write `move s` in the capture list
+// error: lambda_capture_list.ag:29:87: the lambda moves `s` out, which it only borrows; write `move s` in the capture list
+// error: lambda_capture_list.ag:30:77: the lambda changes `r`, which it captures with `&`; write `&mut r`
+// error: lambda_capture_list.ag:31:44: the lambda captures `n` and does not use it; remove it from the list
+// error: lambda_capture_list.ag:32:46: the lambda already has a parameter or a capture `n`
+// error: lambda_capture_list.ag:33:50: the lambda already has a parameter or a capture `x`
+// error: lambda_capture_list.ag:34:31: a lambda uses a global or a constant such as `g_n` without a capture; remove it from the list
+// error: lambda_capture_list.ag:35:50: a lambda uses a global or a constant such as `c` without a capture; remove it from the list
+// error: lambda_capture_list.ag:36:59: cannot assign to const variable 'c'
+// error: lambda_capture_list.ag:37:41: a capturing lambda cannot be stored in a function pointer; use an inferred binding
+// What a capture list may say (`call.capture`, `call.capture-read-only`).
+import std.string;
+import std.mem.vec;
+i64 g_n = 1;
+i64 copy_owned() { String s = String.from_str("x"); let f = () [copy s] => s.len; return f(); }
+i64 copy_changed() { i64 n = 1; let f = () [copy n] => { n += 1; }; f(); return n; }
+i64 copy_lent() { i64 n = 1; let f = () [copy n] => { &mut i64 r = &mut n; *r = 2; }; f(); return n; }
+void copied_slice(Slice<i64> s) { let f = () [copy s] => { s[0] = 5; }; f(); }
+i64 borrow_changed() { i64 n = 1; let f = () [&n] => { n += 1; }; f(); return n; }
+i64 borrow_method() { Vec<i64> v; v.push(1); let f = () [&v] => v.push(2); f(); return v.len(); }
+i64 borrow_moved() { String s = String.from_str("x"); let f = () [&s] => move s; return f().len; }
+i64 borrow_mut_moved() { String s = String.from_str("x"); let f = () [&mut s] => move s; return f().len; }
+i64 through_shared() { i64 n = 1; &mut i64 r = &mut n; let f = () [&r] => { *r = 2; }; f(); return n; }
+i64 unused() { i64 n = 1; let f = () [copy n] => 2; return f() + n; }
+i64 twice() { i64 n = 1; let f = () [copy n, &n] => n; return f(); }
+i64 of_parameter() { i64 x = 1; let f = (i64 x) [copy x] => x; return f(x); }
+i64 of_global() { let f = () [&g_n] => g_n; return f(); }
+i64 of_constant() { const i64 c = 5; let f = () [copy c] => c; return f(); }
+i64 constant_changed() { const i64 c = 5; let f = () => { c = 6; return c; }; return f(); }
+i64 to_pointer() { i64 n = 1; i64() f = () [copy n] => n; return f(); }
+i32 main() { return 0; }

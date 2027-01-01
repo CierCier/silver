@@ -298,17 +298,67 @@ Tests: `method_literal_overload*`, `cast_overload_*`
 `self` asks.
 
 **`call.lambda`** `(T a, U b) => e` is a lambda, and its body can be a block with
-`return`. Parameter types can be left out when the context gives them.
+`return`. A capture list can follow the parameters (`call.capture`). Parameter types can be left out when the context gives them.
 
-**`call.capture`** A lambda captures the locals it uses: by shared borrow if it reads
-them, by mutable borrow if it writes them, and by move if it consumes them. The
-borrow lasts as long as the lambda is used. Capturing never copies or allocates.
-A lambda also holds every borrow that a captured value holds, in a field, an element,
-a payload or another lambda.
+**`call.capture`** A lambda lists the locals that it uses between its parameters and
+`=>`, and says how it holds each one. Using a local that is not in the list is an error,
+and so is a capture that is listed twice or not used.
+
+| Capture | The lambda | The local |
+| --- | --- | --- |
+| `copy x` | has a copy of the value. The type has to copy | stays usable |
+| `move x` | owns the value, and drops it | is empty, also if its type copies |
+| `&x` | borrows it to read it | can be read, until the lambda's last use |
+| `&mut x` | borrows it to change it | cannot be used, until the lambda's last use |
+
+In the body, `x` is the value itself. The values are captured when the lambda is made,
+which allocates nothing. Without captures the list is left out.
+
+```silver prints="1 5 7"
+i64 n = 1;
+let before = () [copy n] => n;
+n = 5;
+i64 seen = 3;
+let add = (i64 x) [&mut seen] => { seen += x; };
+add(4);
+@println("{} {} {}", before(), n, seen);
+```
+
+```silver error="the lambda does not capture it"
+i64 step = 5;
+let add = (i64 x) => x + step;
+@println("{} {}", add(1), step);
+```
+
+```silver error="use of moved value 'n'"
+i64 n = 1;
+let read = () [move n] => n;
+@println("{} {}", read(), n);
+```
+
+Tests: `lambda_capture_*`
+
+**`call.capture-read-only`** A lambda cannot change what it holds with `copy` or `&`, or the
+elements of a slice that it holds so. Changing a copy would leave the local as it was,
+which `&mut` or `move` says openly. Writing through a captured raw pointer does not change
+the capture.
+
+```silver error="a lambda only reads what it captures with"
+i64 seen = 0;
+let add = (i64 x) [copy seen] => { seen += x; };
+add(2);
+```
+
+**`call.capture-none`** Globals, functions, types and a `const` local with a literal value
+need no capture, and cannot be listed. A lambda inside a lambda captures from the outer
+one, which has to list the local too.
+
+**`call.capture-borrow`** A lambda holds every borrow that a captured value holds, in a field,
+an element, a payload or another lambda.
 
 ```silver error="cannot assign to 'n' because it is borrowed"
 i32 n = 0;
-let read = () => n;
+let read = () [&n] => n;
 n = 2;
 i32 seen = read();
 ```
@@ -320,7 +370,7 @@ i32 main() {
     Vec<i64> v;
     v.push(1);
     Holder h = { .r = v.get_ref(0) };
-    let read = () => *h.r;
+    let read = () [move h] => *h.r;
     v.push(2);
     return i32.low_bits(read());
 }
@@ -339,7 +389,7 @@ void show<F{void(&i64)}>(F f) {
 }
 i32 main() {
     Vec<&i64> kept;
-    show((&i64 x) => { kept.push(x); });
+    show((&i64 x) [&mut kept] => { kept.push(x); });
     return 0;
 }
 ```
@@ -352,7 +402,7 @@ lambda owns (`borrow.live`).
 ```silver error="returned reference does not outlive the function"
 &i64 leak() {
     i64 n = 1;
-    let read = () => &n;
+    let read = () [move n] => &n;
     return read();
 }
 i32 main() { return i32.low_bits(*leak()); }

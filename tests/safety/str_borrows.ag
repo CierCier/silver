@@ -13,7 +13,7 @@
 // error: str_borrows.ag:51:47: returned reference does not outlive the function
 // error: str_borrows.ag:52:41: returned reference does not outlive the function
 // error: str_borrows.ag:53:41: returned reference does not outlive the function
-// error: str_borrows.ag:54:74: returned reference does not outlive the function
+// error: str_borrows.ag:54:79: returned reference does not outlive the function
 // error: str_borrows.ag:55:92: reference to a block-local value escapes its scope
 // error: str_borrows.ag:56:68: cannot borrow 's' as mutable because it is already borrowed as shared
 // error: str_borrows.ag:57:90: this view of 's' is used after 's' was moved, dropped or went out of scope
@@ -51,7 +51,7 @@ Optional<str> in_optional() { Name n = make(); return maybe(&n); }
 str picked(&Name a) { Name n = make(); return chosen(a, &n); }
 str in_loop() { Name n = make(); return loop_view(&n); }
 str generic() { Name n = make(); return ident(n.text.to_str()); }
-str by_lambda() { Name n = make(); let f = () => n.text.to_str(); return f(); }
+str by_lambda() { Name n = make(); let f = () [&n] => n.text.to_str(); return f(); }
 str left_block() { str t = ""; { String s = String.from_str("x"); t = s.to_str(); } return t; }
 i64 grown() { String s = String.from_str("x"); str t = s.to_str(); s.push_str("more"); return strlen(t); }
 i64 dropped() { String s = String.from_str("x"); str t = str(s); s.drop(); return strlen(t); }

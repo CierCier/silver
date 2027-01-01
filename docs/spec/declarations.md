@@ -334,7 +334,7 @@ lambda that moves a captured value out.
 i64 twice<F{i64(i64)}>(F f, i64 x) { return f(f(x)); }
 i32 main() {
     i64 step = 5;
-    @println("{}", twice((i64 x) => x + step, 1));
+    @println("{}", twice((i64 x) [copy step] => x + step, 1));
     return 0;
 }
 ```

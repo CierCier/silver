@@ -13,7 +13,7 @@ struct Pair { Holder a; Holder b; }
 i64 used_before_change() {
     i64 n = 1;
     Holder h = { .r = &n };
-    let f = () => *h.r;
+    let f = () [&h] => *h.r;
     i64 seen = f();
     n = 2;
     return seen + n;
@@ -23,7 +23,7 @@ i64 sibling_field() {
     i64 n = 1;
     i64 m = 2;
     Pair p = { .a = { .r = &n }, .b = { .r = &m } };
-    let f = () => *p.a.r;
+    let f = () [&p] => *p.a.r;
     i64 seen = f();
     n = 5;
     return seen + *p.b.r;
@@ -34,7 +34,7 @@ i64 replaced_field() {
     i64 m = 2;
     Holder h = { .r = &n };
     h.r = &m;
-    let f = () => *h.r;
+    let f = () [&h] => *h.r;
     n = 5;
     return f() + n;
 }
@@ -44,7 +44,7 @@ i64 adapter() {
     Holder h = { .r = &n };
     Vec<i64> v;
     v.push(4);
-    i64 total = v.iter().map((x) => x + *h.r).filter((x) => x > *h.r).sum();
+    i64 total = v.iter().map((x) [&h] => x + *h.r).filter((x) [&h] => x > *h.r).sum();
     v.push(5);
     n = 2;
     return total + n;
@@ -56,7 +56,7 @@ i64 other_argument() {
     i64 n = 1;
     i64 m = 2;
     Holder h = { .r = &n };
-    i64 seen = generic_call(() => *h.r, &mut m);
+    i64 seen = generic_call(() [&h] => *h.r, &mut m);
     return seen + m;
 }
 

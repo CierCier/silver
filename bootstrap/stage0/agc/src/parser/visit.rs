@@ -158,7 +158,10 @@ macro_rules! visitor {
 
         pub fn $walk_expression<$($lt,)? V: $Visit $(<$lt>)? + ?Sized>(v: &mut V, expression: & $($lt)? $($mut)? Expression) {
             match expression.kind.$as_ref() {
-                ExpressionKind::Lambda { parameters, body } => {
+                ExpressionKind::Lambda { parameters, captures, body } => {
+                    for capture in captures {
+                        v.expression(& $($mut)? capture.value);
+                    }
                     for parameter in parameters {
                         if let Some(ty) = & $($mut)? parameter.type_annotation {
                             v.ty(ty);

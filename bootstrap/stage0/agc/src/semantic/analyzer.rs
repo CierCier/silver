@@ -705,7 +705,8 @@ impl<'ast> Visit<'ast> for Analyzer {
 
     fn expression(&mut self, expr: &'ast ast::Expression) {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Lambda { parameters, body } => {
+            ast::ExpressionKind::Lambda { parameters, captures, body } => {
+                captures.iter().for_each(|capture| self.expression(&capture.value));
                 self.push_var_scope();
                 for parameter in parameters {
                     if let Some(ty) = &parameter.type_annotation {

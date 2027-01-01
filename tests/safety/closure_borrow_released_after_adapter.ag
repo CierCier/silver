@@ -12,10 +12,10 @@ i32 main() {
     Vec<i64> v = Vec<i64>.new();
     v.push(1);
     i64 seen = 0;
-    let it = v.iter().map((x) => { seen += 1; return x; });
+    let it = v.iter().map((x) [&mut seen] => { seen += 1; return x; });
     i64 total = it.sum();
     seen += 10;
-    i64 once = apply((i64 x) => { seen += 1; return x; }, 4);
+    i64 once = apply((i64 x) [&mut seen] => { seen += 1; return x; }, 4);
     seen += 1;
     v.drop();
     return i32.low_bits(total + seen + once);

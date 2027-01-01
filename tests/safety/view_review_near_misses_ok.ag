@@ -62,7 +62,7 @@ i64 repeated_closure() {
     v.push(3);
     i64 k = 10;
     &i64 r = &k;
-    i64 t = v.iter().map((x) => x + *r).sum();
+    i64 t = v.iter().map((x) [&r] => x + *r).sum();
     v.drop();
     return t;
 }

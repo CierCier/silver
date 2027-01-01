@@ -11,7 +11,7 @@ i32 main() {
     Vec<i64> v = Vec<i64>.new();
     v.push(1);
     String name = String.from_str("x");
-    let once = (i64 x) => { String n = move name; return n.len() + x; };
+    let once = (i64 x) [move name] => { String n = move name; return n.len() + x; };
     i64 total = v.iter().map(once).sum();
     v.drop();
     return i32.low_bits(total);

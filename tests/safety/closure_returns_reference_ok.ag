@@ -6,24 +6,24 @@ i64 counter = 40;
 i32 main() {
     i64 n = 3;
     i64 m = 4;
-    let pick = (bool first) => first ? &n : &m;
+    let pick = (bool first) [&n, &m] => first ? &n : &m;
     &i64 chosen = pick(true);
     if (*chosen + *pick(false) != 7) { return 1; }
-    let matched = (bool first) => match first { true: &n, false: &m };
+    let matched = (bool first) [&n, &m] => match first { true: &n, false: &m };
     &i64 other = matched(false);
     if (*other != 4) { return 3; }
 
-    let change = () => &mut n;
+    let change = () [&mut n] => &mut n;
     &mut i64 slot = change();
     *slot = 9;
     if (n != 9) { return 2; }
 
     // An arm that is a raw pointer makes the result one, in either order.
     bool found = false;
-    let find = () => found ? &m : null;
-    let lose = () => found ? null : &m;
-    let search = () => match found { true: &m, false: null };
-    let hunt = () => match found { true: null, false: &m };
+    let find = () [&found, &m] => found ? &m : null;
+    let lose = () [&found, &m] => found ? null : &m;
+    let search = () [&found, &m] => match found { true: &m, false: null };
+    let hunt = () [&found, &m] => match found { true: null, false: &m };
     if (find() != null || lose() == null || search() != null || hunt() == null) { return 4; }
 
     let global = () => &counter;

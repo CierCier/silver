@@ -10,13 +10,13 @@ i64 number(i64 n) { return n; }
 
 i64 run(bool flag) {
     Owner a = { .id = 1 }; Owner b = { .id = 2 };
-    let in_tuple = () => { [i64, i32] pair = [i64(flag ? a : b), 0]; return pair[0]; };
+    let in_tuple = () [&flag, move a, move b] => { [i64, i32] pair = [i64(flag ? a : b), 0]; return pair[0]; };
     Owner c = { .id = 10 }; Owner d = { .id = 20 };
-    let argument = () => { return number(i64(flag ? c : d)); };
+    let argument = () [&flag, move c, move d] => { return number(i64(flag ? c : d)); };
     Owner e = { .id = 100 }; Owner f = { .id = 200 };
-    let written = () => { return i64(flag ? e : f); };
+    let written = () [&flag, move e, move f] => { return i64(flag ? e : f); };
     Owner g = { .id = 1000 }; Owner h = { .id = 2000 };
-    let field = () => { return (flag ? g : h).id; };
+    let field = () [&flag, move g, move h] => { return (flag ? g : h).id; };
     return in_tuple() + argument() + written() + field();
 }
 

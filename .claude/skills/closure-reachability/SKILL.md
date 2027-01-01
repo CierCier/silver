@@ -22,7 +22,7 @@ compiler does was checked at `4fe4933`, and for nested captures with
 | untracked (`⊥`) | no roots, and a type for which `Index::carries` is false |
 | a qualifier followed through what it names | `check_fresh` and `first_dead`: a root that holds views is read through |
 | fresh (`∅`): tracked, reachable from nowhere else | no equivalent |
-| a function's qualifier: all its free variables | `CaptureMode` for each capture. The closure is a generated struct that holds them |
+| a function's qualifier: all its free variables | the capture list (`call.capture`). The closure is a generated struct that holds them |
 | argument separate from the function | the overlap check on held roots in `arguments` |
 | self-reference of an escaping closure | no equivalent |
 | effects `rd`, `wr`, `kill` | `Access` |
@@ -30,9 +30,8 @@ compiler does was checked at `4fe4933`, and for nested captures with
 ## Rules to follow
 
 1. **A closure's borrows are the union of its captures**, and of what the captures borrow
-   in turn. A read captures `&`, a write
-   captures `&mut`, and `move x` takes the value if its type has to be moved. If the type
-   copies, `move x` still captures `&`, so `x` stays borrowed.
+   in turn. The list says which are borrows: `&x` and `&mut x`. `copy x` and `move x` hold
+   the value, with the borrows that are in it.
 2. **The borrow lasts as long as the closure can be called**, not as long as its body runs.
 3. **A call uses the captures and the arguments together.** An argument may overlap a
    capture only if both uses are reads.
@@ -55,7 +54,7 @@ Rule 3, with an overlap and without:
 void apply<F{void(i64)}>(F f, &mut i64 n) { f(1); *n = 5; f(2); }
 i32 main() {
     i64 c = 0;
-    apply((i64 x) => { c += x; }, &mut c);
+    apply((i64 x) [&mut c] => { c += x; }, &mut c);
     return 0;
 }
 ```
@@ -65,7 +64,7 @@ void apply<F{void(i64)}>(F f, &mut i64 n) { f(1); *n = 5; f(2); }
 i32 main() {
     i64 c = 0;
     i64 d = 0;
-    apply((i64 x) => { c += x; }, &mut d);
+    apply((i64 x) [&mut c] => { c += x; }, &mut d);
     return i32.low_bits(c + d - 8);
 }
 ```
@@ -77,7 +76,7 @@ struct Holder { &i64 r; }
 i32 main() {
     i64 n = 1;
     Holder h = { .r = &n };
-    let f = () => *h.r;
+    let f = () [&h] => *h.r;
     n = 2;
     return i32.low_bits(f());
 }
@@ -93,7 +92,7 @@ i32 main() {
     i64 a = 1;
     i64 b = 2;
     Holder h = { .r = &a };
-    let set = (&i64 x) => { h.r = x; };
+    let set = (&i64 x) [&mut h] => { h.r = x; };
     set(&b);
     b = 3;
     return i32.low_bits(*h.r);
@@ -120,8 +119,8 @@ are not run in parallel. Silver does not, because each one holds a `&mut`:
 
 ```silver error="cannot borrow 'c' as mutable more than once at a time"
 i64 c = 0;
-let up = () => { c += 1; };
-let down = () => { c -= 1; };
+let up = () [&mut c] => { c += 1; };
+let down = () [&mut c] => { c -= 1; };
 up();
 down();
 up();
@@ -129,7 +128,7 @@ up();
 
 ```silver error="cannot assign to 'k' because it is borrowed"
 i64 k = 3;
-let f = (i64 x) => x + k;
+let f = (i64 x) [&k] => x + k;
 k = 4;
 @println("{}", f(1));
 ```
@@ -140,7 +139,7 @@ Rule 4, for a result and for a lazy adapter:
 import std.mem.vec;
 Vec<i64> v;
 v.push(3);
-let f = () => v.get_ref(0);
+let f = () [&v] => v.get_ref(0);
 &i64 r = f();
 v.push(9);
 @println("{}", *r);
@@ -153,7 +152,7 @@ import std.slice;
 Vec<i64> v;
 v.push(3);
 i64 k = 1;
-let it = v.iter().map((i64 x) => x + k);
+let it = v.iter().map((i64 x) [&k] => x + k);
 v.push(5);
 i64 total = it.sum();
 ```
@@ -217,7 +216,7 @@ comes back with its borrows, which is right:
 F same<F{i64()}>(F f) { return move f; }
 i32 main() {
     i64 a = 4;
-    let f = same(() => a);
+    let f = same(() [&a] => a);
     a = 5;
     return i32.low_bits(f() - 5);
 }
@@ -238,7 +237,7 @@ If a change lets a function return its own closure, rule 5 comes first: a return
 
 ## Before a pull request
 
-Try each of these closures: one that reads, one that writes, one that moves, one that
+Try each of these closures: one with each kind of capture, and one that
 returns a reference to a capture. Use each in these ways:
 
 - call it twice, with a change to the captured variable in between
@@ -246,7 +245,7 @@ returns a reference to a capture. Use each in these ways:
 - keep it in a lazy adapter, and change the source before the adapter runs
 - pass it to `launch`
 
-Then run `python3 tests/run_safety_tests.py closure_ view_closure callable_`, and
+Then run `python3 tests/run_safety_tests.py closure_ lambda_ view_closure callable_`, and
 `python3 scripts/check_spec.py --notes .claude/skills`.
 
 ## What waits on Q9

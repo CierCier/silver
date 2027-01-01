@@ -11,7 +11,7 @@ i32 main() {
     Slice<i64> s = b[:];
     {
         i64 a[3] = { 1, 2, 3 };
-        let f = () => a[:];
+        let f = () [&a] => a[:];
         s = f();
     }
     return i32.low_bits(s[0]);

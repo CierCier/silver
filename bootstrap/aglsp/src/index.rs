@@ -1140,7 +1140,8 @@ impl Walker<'_> {
                 self.name(variant.span, &variant.name, role);
                 fields.iter().for_each(|field| self.expression(field));
             }
-            ExpressionKind::Lambda { parameters, body } => {
+            ExpressionKind::Lambda { parameters, captures, body } => {
+                captures.iter().for_each(|capture| self.expression(&capture.value));
                 self.enter(span.1);
                 for parameter in parameters {
                     let ty = parameter.type_annotation.as_ref();

@@ -46,7 +46,7 @@ i32 main() {
     if (points.get_ref(0).x + (*points.get_ref(0)).sum() + (*points.get_ref(0)).y != 6) { return 6; }
 
     i64 total = 0;
-    v.iter().for_each((x) => { total += *x; });
+    v.iter().for_each((x) [&mut total] => { total += *x; });
     for x in v.iter() { total += *x; }
     if (total != 8) { return 7; }
 

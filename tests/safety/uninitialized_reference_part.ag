@@ -41,7 +41,7 @@ i32 main() {
     sum += *indexed[1];
     // The lambda may never run.
     &i32 captured;
-    let set = () => { captured = &one; return 0; };
+    let set = () [&mut captured] => { captured = &one; return 0; };
     sum += *captured;
     View empty = {};
     &i32 few[3] = { &one };

@@ -347,7 +347,7 @@ impl VisitMut for MacroContext<'_> {
         }
         let wanted = expected.as_ref().map(|ty| ty.kind.as_ref());
         match expr.kind.as_mut() {
-            ExpressionKind::Lambda { parameters, body } => {
+            ExpressionKind::Lambda { parameters, body, .. } => {
                 let parameters = parameters.iter().map(|p| (&p.name, p.type_annotation.as_ref()));
                 self.scoped(parameters, None, |ctx| ctx.block(body));
             }
@@ -1050,10 +1050,14 @@ impl VisitMut for Substitution<'_> {
             return;
         }
         match expr.kind.as_mut() {
-            ExpressionKind::Lambda { parameters, .. } => {
+            ExpressionKind::Lambda { parameters, captures, body } => {
+                captures.iter_mut().for_each(|capture| self.expression(&mut capture.value));
                 let mut scope = self.clone();
-                parameters.iter_mut().for_each(|parameter| scope.declare(&mut parameter.name));
-                walk_expression_mut(&mut scope, expr);
+                for parameter in parameters {
+                    parameter.type_annotation.iter_mut().for_each(|ty| scope.ty(ty));
+                    scope.declare(&mut parameter.name);
+                }
+                scope.block(body);
             }
             ExpressionKind::For { .. } => walk_expression_mut(&mut self.clone(), expr),
             ExpressionKind::ForIn { binding, iterable, body, .. } => {
