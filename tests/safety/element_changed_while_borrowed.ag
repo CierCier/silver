@@ -1,0 +1,40 @@
+// safety: compile-fail
+// error: element_changed_while_borrowed.ag:25:72: cannot borrow 'v' as mutable because it is already borrowed as shared
+// error: element_changed_while_borrowed.ag:26:59: cannot borrow 'v' as mutable because it is already borrowed as shared
+// error: element_changed_while_borrowed.ag:27:69: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:28:67: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:29:53: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:30:56: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:31:83: cannot borrow 'v' as mutable because it is already borrowed as shared
+// error: element_changed_while_borrowed.ag:32:70: cannot assign to 'c.b' because it is borrowed
+// error: element_changed_while_borrowed.ag:33:65: cannot borrow 'v' as mutable because it is already borrowed as shared
+// error: element_changed_while_borrowed.ag:34:53: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:35:62: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:36:86: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:37:83: cannot borrow 'v' as mutable because it is already borrowed as shared
+// error: element_changed_while_borrowed.ag:38:60: cannot assign to 'v' because it is borrowed
+// error: element_changed_while_borrowed.ag:39:87: cannot assign to 'v' because it is borrowed
+// An element is borrowed with what holds it (`borrow.place`), so nothing changes one
+// while a view of any is in use.
+import std.mem.vec;
+import std.string;
+struct Pair { i64 a; i64[2] b; }
+void up(&mut i64 x) { *x += 1; }
+void fill(&mut Vec<i64> x) { x.push(1); }
+Vec<i64> one() { Vec<i64> v; v.push(1); return v; }
+i64 by_method() { Vec<i64> v[1] = { one() }; &i64 p = v[0].get_ref(0); v[0].push(2); return *p; }
+i64 by_reference() { i64 v[1] = { 1 }; &i64 p = &v[0]; up(&mut v[0]); return *p; }
+i64 by_assignment() { Vec<i64> v; v.push(1); &i64 p = v.get_ref(0); v[0] = 5; return *p; }
+i64 by_compound() { Vec<i64> v; v.push(1); &i64 p = v.get_ref(0); v[0] += 5; return *p; }
+i64 in_array() { i64 v[2] = {1, 2}; &i64 p = &v[0]; v[0] = 5; return *p; }
+i64 other_index() { i64 v[2] = {1, 2}; &i64 p = &v[0]; v[1] = 5; return *p; }
+i64 by_lent_element() { Vec<i64> v[1] = { one() }; &i64 p = v[0].get_ref(0); fill(&mut v[0]); return *p; }
+i64 in_field() { Pair c = { .a = 1, .b = {1, 2} }; &i64 p = &c.b[0]; c.b[0] = 5; return *p; }
+i64 through_mut(&mut Vec<i64>[1] v) { &i64 p = v[0].get_ref(0); v[0].push(2); return *p; }
+i64 under_slice() { i64 v[2] = {1, 2}; [i64] s = v; v[0] = 5; return s[0]; }
+i64 under_mut() { i64 v[2] = {1, 2}; &mut i64 p = &mut v[0]; v[0] = 5; *p = 2; return v[0]; }
+i64 replaced_text() { String v[1] = { String.from_str("x") }; str p = v[0].to_str(); v[0] = String.from_str("y"); return strlen(p); }
+i64 grown_text() { String v[1] = { String.from_str("x") }; str p = v[0].to_str(); v[0].push_str("more"); return strlen(p); }
+i64 in_loop() { Vec<i64> v; v.push(1); for x in v.iter() { v[0] = x + 1; } return v[0]; }
+i64 held_reference() { i64 n = 1; Vec<&mut i64> v; v.push(&mut n); &mut i64 p = v[0]; *v[0] = 5; *p = 3; return n; }
+i32 main() { return 0; }

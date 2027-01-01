@@ -2020,6 +2020,7 @@ reference on. A user-defined cast only reads its operand. Raw
 pointers are not checked.
 
 Borrow origins interact with places: `&x` vs `move x` conflicts; `&x.a` vs `move x.b` is allowed (disjoint fields); `&mut x.a` vs `move x.a` conflicts.
+All elements count as one, so `v[1] = 5` conflicts with a `&v[0]` that is used later.
 
 Using a `&mut` is a use of what it refers to, so `x.push(2)` through `&mut Vec<i64> x`
 conflicts with a view such as `x.get_ref(0)` that is used later. `y = x` and `f(x)` borrow

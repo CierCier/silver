@@ -218,7 +218,7 @@ enum Access {
     /// Takes a mutable borrow of it.
     Borrow,
     Assign,
-    /// Writes an element of it, which frees none of its storage.
+    /// Writes an element of it.
     AssignElement,
     Move,
     Drop,
@@ -988,17 +988,6 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// What holds the element `expr`, or `expr` itself. All elements count as one. A raw
-    /// pointer does not hold what it points to.
-    fn holder_of_element<'e>(&mut self, mut expr: &'e ast::Expression) -> &'e ast::Expression {
-        while let ast::ExpressionKind::Index { object, .. } = expr.kind.as_ref()
-            && !matches!(*self.ty(object), Type::Pointer { .. })
-        {
-            expr = object;
-        }
-        expr
-    }
-
     /// Appends what taking the value of `expr`, a `&mut` that lives in a local,
     /// borrows on top of what the reference views.
     fn reborrow(
@@ -1011,7 +1000,7 @@ impl<'a> Walker<'a> {
         if !self.is_mutable_reference(expr) {
             return;
         }
-        let holder = self.holder_of_element(expr);
+        let holder = self.holder_of_part(expr).unwrap_or(expr);
         let is_element = !std::ptr::eq(holder, expr);
         if let Some(slot) =
             self.named_storage(state, holder).filter(|slot| is_element || is_referent(*slot))
@@ -1019,6 +1008,27 @@ impl<'a> Walker<'a> {
             let loan = self.loan(Loan { span: expr.span, is_mutable, is_partial: false });
             add_root(out, Root { slot, loan });
         }
+    }
+
+    /// What holds the element that `expr` is or is a part of: `a.items` for
+    /// `a.items[0].n`. None for one that only a pointer or a slice leads to.
+    fn holder_of_part<'e>(&mut self, expr: &'e ast::Expression) -> Option<&'e ast::Expression> {
+        let (object, is_element) = match expr.kind.as_ref() {
+            ast::ExpressionKind::Index { object, .. } => (object, true),
+            ast::ExpressionKind::FieldAccess { object, .. } => (object, false),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
+                (operand, false)
+            }
+            _ => return None,
+        };
+        let ty = self.ty(object);
+        if matches!(*ty, Type::Pointer { .. } | Type::Reference { is_mutable: false, .. })
+            || is_element && !owns_storage(ty.strip_refs())
+        {
+            return None;
+        }
+        let outer = self.holder_of_part(object);
+        outer.or(is_element.then_some(object.as_ref()))
     }
 
     /// Records an access at `span` to what `expr` names. The views it does
@@ -1033,6 +1043,11 @@ impl<'a> Walker<'a> {
         } else {
             self.named_storage(state, expr)
         };
+        // An element is not apart from what holds it.
+        let named = named.or_else(|| {
+            let holder = self.holder_of_part(expr).filter(|_| access != Access::Assign)?;
+            self.named_storage(state, holder)
+        });
         let Some(storage) = named else {
             return;
         };
@@ -1077,7 +1092,7 @@ impl<'a> Walker<'a> {
             } else if match access {
                 // The new owner can use the reference that the view came through.
                 Access::Move => self.is_behind_reference(root.slot, storage),
-                Access::Drop | Access::AssignElement => false,
+                Access::Drop => false,
                 _ => true,
             } {
                 let known = self
@@ -1649,8 +1664,7 @@ impl<'a> Walker<'a> {
         if access == Access::Borrow && self.is_behind_shared(expr) {
             self.report(expr.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
         }
-        let holder = self.holder_of_element(expr);
-        self.access(state, holder, expr.span, access);
+        self.access(state, expr, expr.span, access);
         self.subscripts(state, expr);
         let mut roots = Roots::new();
         self.held_roots(state, expr, &mut roots);
@@ -3384,9 +3398,7 @@ impl<'a> Walker<'a> {
                 self.run_destructor(state, slot);
             }
         }
-        if let Some(object) = indexed(target)
-            && owns_storage(self.ty(object).strip_refs())
-        {
+        if let Some(object) = self.holder_of_part(target) {
             self.access(state, object, target.span, Access::AssignElement);
         }
         if let Some(holder) = holder {
@@ -3435,15 +3447,6 @@ fn is_shared_view(ty: &Type) -> bool {
     matches!(ty, Type::Reference { is_mutable: false, .. })
 }
 
-/// What the first index of place `expr` reads: `a.items` in `a.items[0].n`.
-fn indexed(expr: &ast::Expression) -> Option<&ast::Expression> {
-    match expr.kind.as_ref() {
-        ast::ExpressionKind::Index { object, .. } => Some(indexed(object).unwrap_or(object)),
-        ast::ExpressionKind::FieldAccess { object, .. } => indexed(object),
-        _ => None,
-    }
-}
-
 /// `x` or `self.items`, for a message.
 fn place_name(expr: &ast::Expression) -> String {
     match expr.kind.as_ref() {
@@ -3454,6 +3457,8 @@ fn place_name(expr: &ast::Expression) -> String {
             owner => format!("{owner}.{}", field.name),
         },
         ast::ExpressionKind::Unary { operand, .. } => place_name(operand),
+        // All elements count as one.
+        ast::ExpressionKind::Index { object, .. } => place_name(object),
         _ => String::new(),
     }
 }

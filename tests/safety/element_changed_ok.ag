@@ -1,0 +1,31 @@
+// safety: run-pass
+// What changes an element when no view of it is in use, and what only a pointer or a
+// slice leads to.
+import std.mem.vec;
+struct Node { i64 n; Node* next; }
+i32 main() {
+    i64 total = 0;
+    Vec<i64> v;
+    v.push(1);
+    { &i64 p = v.get_ref(0); total += *p; }
+    v[0] = 2;
+    &i64 q = v.get_ref(0);
+    total += *q;
+    v[0] += 1;
+    total += v[0];
+
+    Node a = { .n = 1, .next = null };
+    Node b = { .n = 2, .next = &a };
+    Vec<Node> nodes;
+    nodes.push(b);
+    &Node first = nodes.get_ref(0);
+    nodes[0].next.n = 7;
+    total += first.n * 10 + a.n * 10;
+
+    i64 pair[2] = { 1, 2 };
+    [i64] view = pair;
+    view[0] = 4;
+    view[1] = view[0] + 1;
+    total += (pair[0] + pair[1]) * 100;
+    return total == 996 ? 0 : 1;
+}
