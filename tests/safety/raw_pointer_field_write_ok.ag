@@ -1,0 +1,13 @@
+// safety: run-pass
+// What a raw pointer points to is not part of the struct that holds the pointer, so
+// it can be written through a `&` of that struct.
+struct Cell { i64* at; }
+void by_index(&Cell c, i64 n) { c.at[0] = n; }
+void by_star(&Cell c, i64 n) { *c.at += n; }
+i32 main() {
+    i64 x = 1;
+    Cell c = { .at = &x };
+    by_index(&c, 5);
+    by_star(&c, 2);
+    return i32.low_bits(x - 7);
+}
