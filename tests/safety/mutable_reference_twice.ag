@@ -1,0 +1,28 @@
+// safety: compile-fail
+// error: mutable_reference_twice.ag:18:83: cannot borrow 'x.r' as mutable more than once at a time
+// error: mutable_reference_twice.ag:19:86: cannot borrow 'x' as mutable more than once at a time
+// error: mutable_reference_twice.ag:20:92: cannot borrow 'v' as mutable more than once at a time
+// error: mutable_reference_twice.ag:21:94: cannot use 'v' because it was mutably borrowed
+// error: mutable_reference_twice.ag:22:42: cannot write through a shared reference or a view of one; borrow it with `&mut` instead
+// error: mutable_reference_twice.ag:23:37: cannot write through a shared reference or a view of one; borrow it with `&mut` instead
+// error: mutable_reference_twice.ag:24:29: cannot write through a shared reference or a view of one; borrow it with `&mut` instead
+// error: mutable_reference_twice.ag:25:31: cannot write through a shared reference or a view of one; borrow it with `&mut` instead
+// error: mutable_reference_twice.ag:26:42: cannot write through a shared reference or a view of one; borrow it with `&mut` instead
+// error: mutable_reference_twice.ag:27:40: cannot write through a shared reference or a view of one; borrow it with `&mut` instead
+// Taking a `&mut` out of a field or an element borrows what holds it
+// (`borrow.reborrow`), and a `&` on the way gives no `&mut` (`borrow.shared-read`).
+import std.mem.vec;
+struct Held { &mut i64 r; }
+struct Items { &mut Vec<i64> v; }
+void bump(&mut i64 n) { *n += 1; }
+i64 field() { i64 n = 1; Held x = { .r = &mut n }; &mut i64 p = x.r; &mut i64 q = x.r; *p = 1; *q = 2; *p = 3; return n; }
+i64 array() { i64 n = 1; &mut i64 x[1] = { &mut n }; &mut i64 p = x[0]; &mut i64 q = x[0]; *p = 1; *q = 2; *p = 3; return n; }
+i64 in_vec() { i64 n = 1; Vec<&mut i64> v; v.push(&mut n); &mut i64 p = v[0]; &mut i64 q = v[0]; *q = 2; *p = 3; return n; }
+i64 read_between() { i64 n = 1; Vec<&mut i64> v; v.push(&mut n); &mut i64 p = v[0]; i64 t = *v[0]; *p = 3; return t; }
+i64 shared_local(&Held x) { &mut i64 p = x.r; *p = 1; return 0; }
+i64 shared_argument(&Held x) { bump(x.r); return 0; }
+i64 shared_write(&Held x) { *x.r = 2; return 0; }
+i64 shared_method(&Items x) { x.v.push(1); return 0; }
+&mut i64 shared_result(&Held x) { return x.r; }
+i64 shared_element(&Vec<&mut i64> v) { *v[0] = 1; return 0; }
+i32 main() { return 0; }

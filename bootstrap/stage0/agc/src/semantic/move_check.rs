@@ -786,25 +786,42 @@ impl Facts {
         }
     }
 
-    /// Tracked if Drop-owned (or `Task` handle).
+    /// Whether a value of type `ty` has to be moved (`own.copy`): it owns something, or
+    /// it holds a `&mut`. A `&mut` by itself is borrowed again instead.
     pub(super) fn is_tracked(&self, ty: &ast::Type) -> bool {
+        self.owns(ty)
+            || self.has_part(ty, &|part| self.is_tracked(part) || is_mutable_reference(part))
+    }
+
+    /// Whether `ty` is a `Drop` type or a `Task`, or has one in it.
+    fn owns(&self, ty: &ast::Type) -> bool {
+        let is_task = matches!(ty.kind.as_ref(), ast::TypeKind::Named(named)
+            if named.path.len() == 1 && named.path[0].name == "Task");
+        is_task
+            || self.drop_owners.contains(&Facts::owner_key(ty))
+            || self.has_part(ty, &|part| self.owns(part))
+    }
+
+    /// Whether `matches` holds for an element, a field or a payload of `ty`.
+    fn has_part(&self, ty: &ast::Type, matches: &dyn Fn(&ast::Type) -> bool) -> bool {
         match ty.kind.as_ref() {
-            ast::TypeKind::Array(arr) => self.is_tracked(&arr.element_type),
-            ast::TypeKind::Tuple(types) => types.iter().any(|t| self.is_tracked(t)),
-            ast::TypeKind::Named(named) => {
-                let owner = Facts::owner_key(ty);
-                (named.path.len() == 1 && named.path[0].name == "Task")
-                    || self.drop_owners.contains(&owner)
-                    || self.struct_fields.get(&owner).is_some_and(|info| {
-                        let substitutions = MoveChecker::generic_substitutions(ty, info);
-                        info.fields.iter().any(|(_, fty)| {
-                            self.is_tracked(&MoveChecker::substitute_type(fty, &substitutions))
-                        })
+            ast::TypeKind::Array(array) => matches(&array.element_type),
+            ast::TypeKind::Tuple(types) => types.iter().any(matches),
+            ast::TypeKind::Named(_) => {
+                self.struct_fields.get(&Facts::owner_key(ty)).is_some_and(|info| {
+                    let substitutions = MoveChecker::generic_substitutions(ty, info);
+                    info.fields.iter().any(|(_, field)| {
+                        matches(&MoveChecker::substitute_type(field, &substitutions))
                     })
+                })
             }
-            _ => self.drop_owners.contains(&Facts::owner_key(ty)),
+            _ => false,
         }
     }
+}
+
+fn is_mutable_reference(ty: &ast::Type) -> bool {
+    matches!(ty.kind.as_ref(), ast::TypeKind::Reference(reference) if reference.is_mutable)
 }
 
 /// The positions of the arguments of `imp`'s type that a `Clone` bound covers.
@@ -1738,7 +1755,7 @@ impl MoveChecker {
             true => var_types.get(&root).cloned(),
             false => self.get_field_type(&root, &path, var_types),
         };
-        let message = msg::owned_value_needs_move(&name);
+        let message = self.needs_move(&name, ty.as_ref());
         self.bare_moves.insert(value.span, BareMove { error: self.errors.len(), name, ty });
         self.errors.push(MoveError {
             code: Some(DiagnosticCode::BareMove),
@@ -1747,6 +1764,13 @@ impl MoveChecker {
             note_span: None,
             note_message: None,
         });
+    }
+
+    fn needs_move(&self, name: &str, ty: Option<&ast::Type>) -> String {
+        match ty {
+            Some(ty) if !self.facts.owns(ty) => msg::mutable_reference_needs_move(name),
+            _ => msg::owned_value_needs_move(name),
+        }
     }
 
     /// `reject_bare_move` for a place that is not a local or a field of one: an
@@ -1785,7 +1809,7 @@ impl MoveChecker {
         let global = self.is_global(&place, var_types);
         let message = match global {
             true => msg::global_cannot_be_moved(&name),
-            false => msg::owned_value_needs_move(&name),
+            false => self.needs_move(&name, Some(&ty)),
         };
         self.bare_moves
             .insert(value.span, BareMove { error: self.errors.len(), name, ty: Some(ty) });
@@ -1831,10 +1855,15 @@ impl MoveChecker {
             return;
         }
         let (code, message) = match ty {
-            Some(ty) if !self.facts.has_clone(ty) => (
-                DiagnosticCode::NeedsBorrow,
-                msg::owned_value_needs_borrow(name, &crate::types::Type::from_ast(ty)),
-            ),
+            Some(ty) if !self.facts.owns(ty) => {
+                (DiagnosticCode::NeedsBorrow, msg::mutable_reference_needs_borrow(name))
+            }
+            Some(ty) if !self.facts.has_clone(ty) => {
+                let ty = crate::types::Type::from_ast(ty).to_string();
+                let is_lambda = ty.starts_with(super::LAMBDA_TYPE_PREFIX);
+                let ty = if is_lambda { "a lambda".to_string() } else { format!("'{ty}'") };
+                (DiagnosticCode::NeedsBorrow, msg::owned_value_needs_borrow(name, &ty))
+            }
             _ => (DiagnosticCode::NeedsClone, msg::owned_value_needs_clone(name)),
         };
         error.code = Some(code);
@@ -5098,7 +5127,7 @@ mod tests {
             ),
             (
                 "Pair p = { .left = fresh(), .right = 1 }; keep_pair(p); i64 n = p.right;",
-                vec![msg::owned_value_needs_borrow("p", &"Pair")],
+                vec![msg::owned_value_needs_borrow("p", "'Pair'")],
             ),
         ] {
             let errors = errors_with_items(items, body);

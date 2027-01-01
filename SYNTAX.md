@@ -2024,6 +2024,8 @@ Borrow origins interact with places: `&x` vs `move x` conflicts; `&x.a` vs `move
 Using a `&mut` is a use of what it refers to, so `x.push(2)` through `&mut Vec<i64> x`
 conflicts with a view such as `x.get_ref(0)` that is used later. `y = x` and `f(x)` borrow
 `*x` again: `x` can be used once `y`, or what `f` returned, is no longer in use.
+A struct, tuple or array that holds a `&mut` is not copied: write `move h` to hand it
+over. Nothing can be written through a `&mut` that is reached through a `&`.
 
 Direct assignment to a local owned place drops its initialized old value before
 storing the replacement, then updates the containing value's initialization

@@ -8,13 +8,28 @@ temporary. When the owner goes away, the value is destroyed.
 **`own.copy`** Some types copy. These are the scalar types, `str`, raw pointers,
 shared references, function pointers, and any struct, enum, tuple or array made
 only of types that copy, as long as it does not implement `Drop`. Using such a
-value copies its bytes and leaves the original usable.
+value copies its bytes and leaves the original usable. A `&mut`, and any type that holds
+one, does not copy.
 
 **`own.move`** Every other value has to be moved. `move x` hands the value to a new
 owner and leaves the place `x` empty. Storing or passing a bare `x` is an error,
 whether `x` is a variable, a field, an element or what a raw pointer points to.
 Each result of a `match` or `?:`, and each argument of `launch`, is stored too. A
 value that no place holds, such as the result of a call, needs no `move`.
+
+```silver error="which is not copied, and 'x' is used again"
+struct Held { &mut i64 r; }
+i32 main() {
+    i64 n = 1;
+    Held x = { .r = &mut n };
+    Held y = x;
+    *x.r = 2;
+    *y.r = 3;
+    return 0;
+}
+```
+
+Tests: `mutable_reference_copied`
 
 **`own.move-bare`** Two forms move without the word. `return x` does if `x` is a
 local variable or a part of one, because the function ends there. The receiver of
@@ -327,7 +342,8 @@ i32 main() {
 
 **`borrow.reborrow`** Using a `&mut` is a use of what it refers to. Storing or passing
 one, as in `y = x` or `f(x)`, borrows `*x` again. While the new borrow is in use, `x` cannot
-be used, and afterwards it can. Pointing `x` at something else does not affect the views
+be used, and afterwards it can. Taking a `&mut` out of an element, as in `y = v[0]`,
+borrows all of `v`. Pointing `x` at something else does not affect the views
 that were taken through it before.
 
 ```silver error="cannot borrow 'x' as mutable because it is already borrowed as shared"
@@ -352,12 +368,12 @@ i32 main() {
 }
 ```
 
-Tests: `borrow_local_reference*`
+Tests: `borrow_local_reference*`, `mutable_reference_twice`
 
 **`borrow.place`** Borrows of different fields of one variable do not conflict.
 
 **`borrow.shared-read`** Nothing can be written through a `&T`, or through a view made
-from one. A call that moves such a view to another place does not change that.
+from one. That includes what a `&mut` refers to, if the `&mut` is found through the `&T`. A call that moves such a view to another place does not change that.
 
 ```silver error="cannot write through a shared reference"
 i32 a = 5;
