@@ -15,7 +15,7 @@ i32 main() {
     Ptr<i8> sb = Ptr<i8>(&b);
     Ptr<u8> ub = Ptr<u8>(sb);
     str s = null;
-    i32(i32) cb = null;
+    i32 cb(i32) = null;
     bool ok = n1 == null && n2 == n3 && erased != null && m == p && ub != null && s == null && cb == null;
     return ok ? 0 : 1;
 }

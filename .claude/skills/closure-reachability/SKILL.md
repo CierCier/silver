@@ -209,7 +209,7 @@ other half of the problem.
 [borrow-origins](../borrow-origins/SKILL.md).
 
 **Not reachable yet: rule 5.** A function cannot return a closure that it makes over its own
-variables: "a capturing lambda cannot be stored in a function pointer". One that it was given
+variables: "a function pointer has no room for what a lambda captures". One that it was given
 comes back with its borrows, which is right:
 
 ```silver error="cannot assign to 'a' because it is borrowed"

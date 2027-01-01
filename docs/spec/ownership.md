@@ -439,7 +439,7 @@ str first(&String a, &String b) { return a.to_str(); }
 i32 main() {
     String a = String.from_str("a");
     String b = String.from_str("b");
-    str(&String, &String) f = first;
+    str f(&String, &String) = first;
     str text = f(&a, &b);
     b.push_str("c");
     @println("{}", text);

@@ -663,6 +663,16 @@ fn retired_forms_name_their_replacement() {
             ",",
         ),
         ("void f() { let a, b = g(); }", retired::let_list("a, b"), "a"),
+        (
+            "void f() { static const u8(i64, const u8*) op = g; }",
+            retired::function_pointer("u8", "(i64, const u8*)", "op"),
+            "op",
+        ),
+        (
+            "Result<i64, E>() op = null;",
+            retired::function_pointer("Result<i64, E>", "()", "op"),
+            "op",
+        ),
         ("void f() { while (true) { break 1 + 2; } }", retired::BREAK_VALUE.to_string(), "1"),
         ("void f(i32[2] v) { for *x in v {} }", retired::POINTER_BINDING.to_string(), "*"),
         ("void f(i32[2] v) { for const *x in v {} }", retired::POINTER_BINDING.to_string(), "*"),
@@ -706,7 +716,49 @@ fn retired_forms_name_their_replacement() {
     }
 }
 
-/// Supertraits follow `=`; the old `:` spelling names the new one (#179).
+/// `R name(A) = value;` declares a variable of type `R(A)` (`decl.callable`).
+#[test]
+fn a_callable_declaration_has_the_parameter_types_after_its_name() {
+    let local = |source: &str| {
+        let parsed = parse(&format!("void f() {{ {source} }}"))?;
+        let ast::StatementKind::Let(local) = &function(&parsed, "f").body.statements[0].kind else {
+            panic!("{source}: not a declaration");
+        };
+        Ok::<_, ParseError>((
+            render_type(local.type_annotation.as_ref().expect("a type")),
+            local.is_mutable,
+        ))
+    };
+    for (source, ty, is_mutable) in [
+        ("i64 add(i64) = (x) => x;", "i64(i64)", true),
+        ("void run() = null;", "void()", true),
+        ("&i64 pick(&i64, Name) = first;", "&i64(&i64, Name)", true),
+        ("Name make(Vec<Name*>, i64(i64)) = g;", "Name(Vec<Name*>, i64(i64))", true),
+        ("Name* make(i64) = g;", "Name*(i64)", true),
+        ("Name[2] make(i64) = g;", "array(Name, 2)(i64)", true),
+        ("const i64 fixed(i64) = g;", "i64(i64)", false),
+    ] {
+        assert_eq!(local(source), Ok((ty.to_string(), is_mutable)), "{source}");
+    }
+    for (source, message) in [
+        ("i64 add(i64 x) = (x) => x;", msg::CALLABLE_PARAMETER_NAMED),
+        ("i64 add(i64 x) { return x; } add(1);", msg::LOCAL_FUNCTION),
+        ("void run() { } run();", msg::LOCAL_FUNCTION),
+        ("i64 add(i64);", msg::CALLABLE_NEEDS_VALUE),
+        ("i64 add(i64)[2] = null;", msg::CALLABLE_NEEDS_VALUE),
+        ("i64 add(1) = null;", msg::CALLABLE_PARAMETER_TYPE),
+        ("i64 add(i64 * 2) = null;", msg::CALLABLE_PARAMETER_TYPE),
+    ] {
+        assert_eq!(local(source).expect_err(source).message, message, "{source}");
+    }
+    // A product or a call is still an expression.
+    for source in ["a * b(c);", "a(b);", "a[b] * c(d);"] {
+        let parsed = program(&format!("void f() {{ {source} }}"));
+        let statement = &function(&parsed, "f").body.statements[0].kind;
+        assert!(matches!(statement, ast::StatementKind::Expression(_)), "{source}");
+    }
+}
+
 #[test]
 fn a_lambda_lists_its_captures() {
     use ast::CaptureMode as Mode;
@@ -748,6 +800,7 @@ fn a_lambda_lists_its_captures() {
     assert_eq!(body(&program("i64 f() { return (b)[c]; }"), "f"), ["b[c]"]);
 }
 
+/// Supertraits follow `=`; the old `:` spelling names the new one (#179).
 #[test]
 fn supertraits_use_equals() {
     let error = parse("trait A { i64 a(&self); }\ntrait B: A { }\n").expect_err("the old spelling");

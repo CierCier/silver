@@ -2,28 +2,28 @@
 import std.string;
 
 i32 main() {
-	let double =(i32 value) => value * 2;
-	i32(i32, i32) multiply =(a, b) => a * b;
+	i32 double(i32) = (value) => value * 2;
+	i32 multiply(i32, i32) = (a, b) => a * b;
 
-	let absolute =(i32 value) => {
+	i32 absolute(i32) = (value) => {
 		if (value < 0) {
-			return - value;
+			return -value;
 		}
 		return value;
 	};
 
-	let classify =(i32 value) => match value {
+	str classify(i32) = (value) => match value {
 		0: "zero",
 		_: "nonzero",
 	};
-	@println("double={}, product={}, absolute={}, kind={}", double(6), multiply(3, 6), absolute(- 7), classify(0));
+	@println("double={}, product={}, absolute={}, kind={}", double(6), multiply(3, 6), absolute(-7), classify(0));
 
 	String text = String.from_str("silver");
-	let length =() [&text] => text.len();
+	i64 length() = () [&text] => text.len();
 	@println("captured length={}, original={}", length(), text);
 
 	i32 count = 0;
-	let increment =() [&mut count] => {
+	void increment() = () [&mut count] => {
 		count += 1;
 	};
 	increment();
@@ -31,18 +31,18 @@ i32 main() {
 	count += 1;
 	@println("count={}", count);
 
-	let borrowed_length =(&String value) => value.len();
-	let bump =(&mut i32 value) => {
+	i64 borrowed_length(&String) = (value) => value.len();
+	void bump(&mut i32) = (value) => {
 		*value += 1;
 	};
 	bump(&mut count);
 	@println("borrowed length={}, bumped count={}", borrowed_length(&text), count);
 
-	let consume =(String value) => value.len();
+	i64 consume(String) = (value) => value.len();
 	String argument = String.from_str("owned");
 	@println("consumed length={}", consume(move argument));
 
-	let take =() [move text] => move text;
+	String take() = () [move text] => move text;
 	String received = take();
 	@println("moved capture={}", received);
 

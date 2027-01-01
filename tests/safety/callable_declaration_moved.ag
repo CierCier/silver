@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: callable_declaration_moved.ag:6:97: use of moved value 's'
+// error: callable_declaration_moved.ag:7:109: use of moved value 'op'
+// A declared lambda moves what its list says (`decl.callable`, `call.capture`).
+import std.string;
+i64 emptied() { String s = String.from_str("a"); i64 op() = () [move s] => s.len; return op() + s.len; }
+i64 twice_taken() { String s = String.from_str("a"); String op() = () [move s] => move s; return op().len + op().len; }
+i32 main() { return 0; }

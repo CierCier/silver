@@ -1,0 +1,10 @@
+// safety: compile-fail
+// syntax-error
+// error: the parameter types follow the name: write `i64 op(i64) = ...`, not `i64(i64) op = ...`
+//
+// A variable with a value has its parameter types after its name (`decl.callable`).
+i64 double(i64 x) { return x * 2; }
+i32 main() {
+    i64(i64) op = double;
+    return i32.low_bits(op(0));
+}

@@ -1,0 +1,38 @@
+// safety: compile-fail
+// error: callable_declaration.ag:23:36: type mismatch: expected str(i64), found i64(i64)
+// error: callable_declaration.ag:24:39: type mismatch: expected i64(i32), found i64(i64)
+// error: callable_declaration.ag:25:30: type mismatch: expected i64(i64), found i128
+// error: callable_declaration.ag:26:34: the declaration has 1 parameter type, and the lambda names 2
+// error: callable_declaration.ag:27:51: the declaration has 2 parameter types, and the lambda names 1
+// error: callable_declaration.ag:28:50: type mismatch: expected i64(i64), found i64(str)
+// error: callable_declaration.ag:29:45: return type mismatch: expected str, found i64
+// error: callable_declaration.ag:30:79: the lambda takes `(i64)`, given str
+// error: callable_declaration.ag:31:81: the lambda takes `(i64)`, given ()
+// error: callable_declaration.ag:32:54: `n` is a local of the enclosing function, and the lambda does not capture it; write `[copy n]` after its parameters
+// error: callable_declaration.ag:33:42: a function pointer has no room for what a lambda captures: declare the lambda as a local, as in `i64 add(i64) = (x) [copy n] => x + n;`, or pass it to a parameter with a bound such as `F{i64(i64)}`
+// error: callable_declaration.ag:34:46: a function pointer has no room for what a lambda captures: declare the lambda as a local, as in `i64 add(i64) = (x) [copy n] => x + n;`, or pass it to a parameter with a bound such as `F{i64(i64)}`
+// error: callable_declaration.ag:35:47: a function pointer has no room for what a lambda captures: declare the lambda as a local, as in `i64 add(i64) = (x) [copy n] => x + n;`, or pass it to a parameter with a bound such as `F{i64(i64)}`
+// error: callable_declaration.ag:36:43: cannot assign to const variable 'op'
+// error: callable_declaration.ag:37:35: type mismatch: expected &i64(&i64), found &i64(&i64); the expected type is a reference to the function pointer type `i64(&i64)`: a function pointer that returns a reference is declared as `&T name(A) = ...`
+// What a declaration `R name(A) = value;` does not accept (`decl.callable`).
+type Op = i64(i64);
+struct Ops { i64(i64) op; }
+i64 double(i64 n) { return n * 2; }
+&i64 first(&i64 a) { return a; }
+i64 shortest(&i64 a, &i64 b) { return *a + *b; }
+i64 other_result() { str op(i64) = double; return op(1).len; }
+i64 other_parameter() { i64 op(i32) = double; return op(1); }
+i64 number() { i64 op(i64) = 5; return op(1); }
+i64 more_names() { i64 op(i64) = (a, b) => a; return op(1); }
+i64 fewer_names() { i64 n = 1; i64 op(i64, i64) = (a) [copy n] => a + n; return op(1, 2); }
+i64 typed_otherwise() { i64 n = 1; i64 op(i64) = (str s) [copy n] => n; return op(1); }
+i64 wrong_body() { i64 n = 1; str op(i64) = (x) [copy n] => x + n; return op(1).len; }
+i64 wrong_argument() { i64 n = 1; i64 op(i64) = (x) [copy n] => x + n; return op("a"); }
+i64 missing_argument() { i64 n = 1; i64 op(i64) = (x) [copy n] => x + n; return op(); }
+i64 unlisted() { i64 n = 1; i64 op(i64) = (x) => x + n; return op(n); }
+i64 through_alias() { i64 n = 1; Op op = (x) [copy n] => x + n; return op(1); }
+i64 kept() { i64 n = 1; static i64 op(i64) = (x) [copy n] => x + n; return op(1); }
+i64 in_field() { i64 n = 1; Ops ops = { .op = (x) [copy n] => x + n }; return (ops.op)(1); }
+i64 fixed() { const i64 op(i64) = double; op = null; return op(1); }
+i64 old_order() { &i64(&i64) op = first; return 1; }
+i32 main() { return 0; }

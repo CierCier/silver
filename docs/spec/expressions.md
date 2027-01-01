@@ -298,7 +298,8 @@ Tests: `method_literal_overload*`, `cast_overload_*`
 `self` asks.
 
 **`call.lambda`** `(T a, U b) => e` is a lambda, and its body can be a block with
-`return`. A capture list can follow the parameters (`call.capture`). Parameter types can be left out when the context gives them.
+`return`. A capture list can follow the parameters (`call.capture`). Parameter types can be left out when the context gives them, as the declaration
+`i64 add(i64) = (x) => x + 1;` does (`decl.callable`).
 
 **`call.capture`** A lambda lists the locals that it uses between its parameters and
 `=>`, and says how it holds each one. Using a local that is not in the list is an error,
@@ -319,7 +320,7 @@ i64 n = 1;
 let before = () [copy n] => n;
 n = 5;
 i64 seen = 3;
-let add = (i64 x) [&mut seen] => { seen += x; };
+void add(i64) = (x) [&mut seen] => { seen += x; };
 add(4);
 @println("{} {} {}", before(), n, seen);
 ```
@@ -409,7 +410,16 @@ i32 main() { return i32.low_bits(*leak()); }
 ```
 
 **`call.fn-pointer`** A lambda that captures nothing converts to a function pointer.
-One that captures does not.
+One that captures does not: it keeps its own type.
+
+```silver error="a function pointer has no room for what a lambda captures"
+type Op = i64(i64);
+i32 main() {
+    i64 step = 5;
+    Op add = (x) [copy step] => x + step;
+    return 0;
+}
+```
 
 Tests: `closure_*`, `view_closure_*`
 

@@ -214,7 +214,7 @@ i32 main() {
 
         assert_eq_i64(8, apply_twice(2, double_val), "parameter f shadows global f");
         {
-            i64(i64) f = double_val;
+            i64 f(i64) = double_val;
             assert_eq_i64(6, f(3), "local f shadows global f");
         }
         assert_eq_i64(-1, f(1, 2), "global f is visible again after the local's scope");

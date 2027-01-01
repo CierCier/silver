@@ -81,6 +81,13 @@ pub mod retired {
         )
     }
 
+    /// `R(A) name = value;`, with `parameters` in their parentheses.
+    pub fn function_pointer(result: &str, parameters: &str, name: &str) -> String {
+        format!(
+            "the parameter types follow the name: write `{result} {name}{parameters} = ...`, not `{result}{parameters} {name} = ...`"
+        )
+    }
+
     /// `let a, b = ...`, with `names` as written.
     pub fn let_list(names: &str) -> String {
         format!(
@@ -210,14 +217,36 @@ pub fn lambda_parameter_needs_type(name: &str) -> String {
     format!("cannot infer lambda parameter '{name}'; add a type or provide a function-type context")
 }
 
+pub fn lambda_parameter_count(declared: usize, written: usize) -> String {
+    let plural = if declared == 1 { "" } else { "s" };
+    format!("the declaration has {declared} parameter type{plural}, and the lambda names {written}")
+}
+
+/// A call of a lambda with `parameters` and the types `given` to it.
+pub fn lambda_call_mismatch(parameters: &str, given: &str) -> String {
+    format!("the lambda takes `{parameters}`, given {given}")
+}
+
+/// For a function that returns a reference, where a reference to a function pointer of type
+/// `pointee` is expected. The two types are spelled the same.
+pub fn reference_to_function_note(pointee: &impl Display) -> String {
+    format!(
+        "; the expected type is a reference to the function pointer type `{pointee}`: a function pointer that returns a reference is declared as `&T name(A) = ...`"
+    )
+}
+
 pub fn lambda_reference_pattern_needs_copy(name: &str, ty: &impl std::fmt::Display) -> String {
     format!(
         "`(&{name})` copies the value it reads, but `{ty}` is not Copy; write `({name})` to take the argument"
     )
 }
 
-pub const CAPTURING_LAMBDA_NOT_FUNCTION_POINTER: &str =
-    "a capturing lambda cannot be stored in a function pointer; use an inferred binding";
+pub const CAPTURING_LAMBDA_NOT_FUNCTION_POINTER: &str = "a function pointer has no room for what a lambda captures: declare the lambda as a local, as in `i64 add(i64) = (x) [copy n] => x + n;`, or pass it to a parameter with a bound such as `F{i64(i64)}`";
+pub const CALLABLE_PARAMETER_NAMED: &str = "only the types go here: the lambda names its parameters after the `=`, as in `i64 add(i64) = (x) => x + 1;`";
+pub const CALLABLE_NEEDS_VALUE: &str = "expected `=` and a function or a lambda; without a value, write the type of a function pointer before the name, as in `i64(i64) op;`";
+pub const LOCAL_FUNCTION: &str =
+    "a function inside a function is a lambda: write `i64 add(i64) = (x) => { ... };`";
+pub const CALLABLE_PARAMETER_TYPE: &str = "expected the type of a parameter";
 pub const LAMBDA_PARAMETER_NAME_EXPECTED: &str = "expected lambda parameter name";
 pub const LAMBDA_PARAMETER_INVALID_TYPE: &str = "invalid lambda parameter type";
 pub const LAMBDA_BODY_UNTERMINATED: &str = "unterminated lambda body";

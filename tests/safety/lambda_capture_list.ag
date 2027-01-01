@@ -14,7 +14,7 @@
 // error: lambda_capture_list.ag:34:31: a lambda uses a global or a constant such as `g_n` without a capture; remove it from the list
 // error: lambda_capture_list.ag:35:50: a lambda uses a global or a constant such as `c` without a capture; remove it from the list
 // error: lambda_capture_list.ag:36:59: cannot assign to const variable 'c'
-// error: lambda_capture_list.ag:37:41: a capturing lambda cannot be stored in a function pointer; use an inferred binding
+// error: lambda_capture_list.ag:37:44: a function pointer has no room for what a lambda captures: declare the lambda as a local, as in `i64 add(i64) = (x) [copy n] => x + n;`, or pass it to a parameter with a bound such as `F{i64(i64)}`
 // What a capture list may say (`call.capture`, `call.capture-read-only`).
 import std.string;
 import std.mem.vec;
@@ -34,5 +34,5 @@ i64 of_parameter() { i64 x = 1; let f = (i64 x) [copy x] => x; return f(x); }
 i64 of_global() { let f = () [&g_n] => g_n; return f(); }
 i64 of_constant() { const i64 c = 5; let f = () [copy c] => c; return f(); }
 i64 constant_changed() { const i64 c = 5; let f = () => { c = 6; return c; }; return f(); }
-i64 to_pointer() { i64 n = 1; i64() f = () [copy n] => n; return f(); }
+i64 to_pointer() { i64 n = 1; i64() f; f = () [copy n] => n; return f(); }
 i32 main() { return 0; }

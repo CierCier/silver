@@ -59,7 +59,7 @@ i32 main() {
     sink(in_fn);
     Reader reader = { .n = 1 };
     let _m = reader.take(in_method);
-    void(i64*) fp = sink;
+    void fp(i64*) = sink;
     fp(in_ptr);
     let lam = (i64* p) => *p;
     let _l = lam(in_lambda);

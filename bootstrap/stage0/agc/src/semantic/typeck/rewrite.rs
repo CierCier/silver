@@ -97,9 +97,12 @@ struct InferredLets<'a>(&'a HashMap<CallSiteKey, (Type, Span)>);
 
 impl InferredLets<'_> {
     fn annotate(&self, binding: &mut ast::LetStatement, span: Span) {
-        if binding.type_annotation.is_none()
-            && let Some((ty, _)) = self.0.get(&site_key(span))
-        {
+        // A lambda that captures has its own type, not the function type that declares it.
+        let gives_way = match &binding.type_annotation {
+            Some(ty) => matches!(*ty.kind, ast::TypeKind::Function(_)),
+            None => true,
+        };
+        if gives_way && let Some((ty, _)) = self.0.get(&site_key(span)) {
             binding.type_annotation = Some(ty.to_ast());
         }
     }

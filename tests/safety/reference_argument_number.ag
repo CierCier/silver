@@ -32,7 +32,7 @@ i32 main() {
     let c = float(ratio);
     let d = same(wide, n);
     let e = reader.get(n);
-    i64(&i64) pointer = read;
+    i64 pointer(&i64) = read;
     let f = pointer(n);
     let g = read(items);
     &i64 h = n;

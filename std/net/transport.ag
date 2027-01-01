@@ -22,7 +22,7 @@ struct StreamIo {
 /// end of stream, or the transport error. May block.
 #[inline(always)]
 Result<i64, Error> transport_read(StreamIo* io, u8* buf, i64 len) {
-    Result<i64, Error>(void*, u8*, i64) f = io.read;
+    Result<i64, Error> f(void*, u8*, i64) = io.read;
     return f(io.ctx, buf, len);
 }
 
@@ -30,7 +30,7 @@ Result<i64, Error> transport_read(StreamIo* io, u8* buf, i64 len) {
 /// than requested; returns the count or the transport error. May block.
 #[inline(always)]
 Result<i64, Error> transport_write(StreamIo* io, u8* buf, i64 len) {
-    Result<i64, Error>(void*, u8*, i64) f = io.write;
+    Result<i64, Error> f(void*, u8*, i64) = io.write;
     return f(io.ctx, buf, len);
 }
 
@@ -83,14 +83,14 @@ void tls_provider_register(bool(void*, i32, u8*, bool, u8*, Error*) handshake,
 /// What a read of the TLS session in `state` would find now: 1 for data, 0 for
 /// its end, -1 for nothing yet. The socket must be non-blocking.
 i64 transport_tls_pending(void* state) {
-    i64(void*) f = g_tls_provider.pending;
+    i64 f(void*) = g_tls_provider.pending;
     return i64(f) == 0 ? 0 : f(state);
 }
 
 /// Returns true when the TLS session negotiated HTTP/2 via ALPN. False when
 /// no provider is registered.
 bool transport_tls_is_h2(void* state) {
-    bool(void*) f = g_tls_provider.is_h2;
+    bool f(void*) = g_tls_provider.is_h2;
     if (i64(f) != 0) { return f(state); }
     return false;
 }
@@ -99,7 +99,7 @@ bool transport_tls_is_h2(void* state) {
 /// state in `state`. Returns false and writes `*err` on failure, including
 /// when no provider is registered (code -7). Blocks until done.
 bool transport_tls_handshake(void* state, i32 fd, str host, bool verify, str ca_file, Error* err) {
-    bool(void*, i32, u8*, bool, u8*, Error*) f = g_tls_provider.handshake;
+    bool f(void*, i32, u8*, bool, u8*, Error*) = g_tls_provider.handshake;
     if (i64(f) == 0) {
         *err = Error.new(-7, "TLS not initialized: import std.net.tls and call tls_init()");
         return false;
@@ -120,7 +120,7 @@ StreamIo transport_tls_io(void* state) {
 /// Closes the TLS session in `state` (sends close_notify and frees provider
 /// resources). Does not close the socket. No-op without a provider.
 void transport_tls_close(void* state) {
-    void(void*) f = g_tls_provider.close;
+    void f(void*) = g_tls_provider.close;
     if (i64(f) != 0) { f(state); }
 }
 
@@ -128,7 +128,7 @@ void transport_tls_close(void* state) {
 /// certificate and key files. Returns false and writes `*err` on failure,
 /// including when no provider is registered (code -7). Blocks until done.
 bool transport_tls_accept(void* state, i32 fd, str cert_file, str key_file, Error* err) {
-    bool(void*, i32, u8*, u8*, Error*) f = g_tls_provider.accept;
+    bool f(void*, i32, u8*, u8*, Error*) = g_tls_provider.accept;
     if (i64(f) == 0) {
         *err = Error.new(-7, "TLS not initialized: import std.net.tls and call tls_init()");
         return false;
@@ -138,7 +138,7 @@ bool transport_tls_accept(void* state, i32 fd, str cert_file, str key_file, Erro
 
 /// Returns the negotiated TLS version name, or "" without a provider.
 str transport_tls_version(void* state) {
-    str(void*) f = g_tls_provider.version;
+    str f(void*) = g_tls_provider.version;
     if (i64(f) != 0) { return f(state); }
     return "";
 }

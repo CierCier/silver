@@ -58,7 +58,7 @@ i64 dropped() { String s = String.from_str("x"); str t = str(s); s.drop(); retur
 Vec<str> in_vec() { Vec<str> v = Vec<str>.new(); String s = String.from_str("x"); v.push(s.to_str()); return v; }
 str temporary() { return String.from_str("x").to_str(); }
 str of_array() { u8 buf[4] = { 65, 66, 0, 0 }; return str(&buf[0]); }
-str by_pointer() { Name n = make(); str(&Name) f = through; return f(&n); }
+str by_pointer() { Name n = make(); str f(&Name) = through; return f(&n); }
 i64 assigned() { String s = String.from_str("x"); String* p = &s; str t = s.to_str(); s = String.from_str("y"); return strlen(t) + p.len; }
 str of_error() { Name n = make(); Result<i64, Fault> r = failing(&n); return r.unwrap_err().text; }
 str matched() { Name n = make(); return match maybe(&n) { Some(t) : t, None : "" }; }

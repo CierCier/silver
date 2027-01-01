@@ -128,6 +128,7 @@ fn wants_space(previous: &LexToken, current: &LexToken) -> bool {
         (Token::If | Token::While | Token::For | Token::Match | Token::Return | Token::In, _) => {
             true
         }
+        (Token::Assign, Token::LeftParen | Token::LeftBracket) => true,
         (before, Token::LeftParen | Token::LeftBracket) if is_operand_end(before) => false,
         (before, after) if keeps_spacing(before) || keeps_spacing(after) => as_written,
         (_, Token::LeftParen | Token::LeftBracket) => as_written,

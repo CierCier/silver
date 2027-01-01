@@ -361,6 +361,7 @@ type Handler = void(i32);
 const f64 PI = 3.14;
 str names[2] = { "a", "b" };
 [i32, str] pair = [42, "answer"];
+i64 op(i64) = null;
 
 --------------------------------------------------------------------------------
 
@@ -395,7 +396,15 @@ str names[2] = { "a", "b" };
     (initializer
       (bracketed
         (number_literal)
-        (string_literal)))))
+        (string_literal))))
+  (variable_declaration
+    (primitive_type)
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)))
+    (initializer
+      (identifier))))
 
 ================================================================================
 Conditional items

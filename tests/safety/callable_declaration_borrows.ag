@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: callable_declaration_borrows.ag:10:61: cannot assign to 'n' because it is borrowed
+// error: callable_declaration_borrows.ag:11:91: cannot use 'n' because it was mutably borrowed
+// error: callable_declaration_borrows.ag:12:104: reference to a block-local value escapes its scope
+// error: callable_declaration_borrows.ag:13:81: cannot assign to 'a' because it is borrowed
+// error: callable_declaration_borrows.ag:14:58: returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)
+// What a declared lambda holds stays borrowed, and a function pointer that returns a
+// reference lends its argument (`decl.callable`, `borrow.result`).
+&i64 first(&i64 a) { return a; }
+i64 changed() { i64 n = 1; i64 op(i64) = (x) [&n] => x + n; n = 2; return op(1); }
+i64 read_while_lent() { i64 n = 1; void op(i64) = (x) [&mut n] => { n += x; }; i64 seen = n; op(1); return seen; }
+i64 outlived() { i64 a = 1; &i64 op(&i64) = first; &i64 r = op(&a); { i64 b = 2; r = op(&b); } return *r; }
+i64 written_while_viewed() { i64 a = 1; &i64 op(&i64) = first; &i64 r = op(&a); a = 2; return *r; }
+&i64 leaked() { i64 a = 1; &i64 op(&i64) = first; return op(&a); }
+i32 main() { return 0; }

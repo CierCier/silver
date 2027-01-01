@@ -353,6 +353,53 @@ impl<'t> Parser<'t> {
         Ok(wrap_array_dims(element, bounds))
     }
 
+    /// The type of `R name(A, B) = ...`, at the `(`: a function that returns
+    /// `return_type`, which has `height` levels.
+    pub(super) fn declared_callable(
+        &mut self,
+        return_type: Type,
+        height: usize,
+    ) -> Result<Type, ParseError> {
+        let close = self.bracket(&Token::LeftParen, msg::unterminated_function_parameter_list())?;
+        let parameters = self.nested(|p| {
+            let parameters = p.inside(close, |p| {
+                let parameters = p.list(&Token::RightParen, |p| {
+                    let parameter = p.require_ty(msg::CALLABLE_PARAMETER_TYPE)?;
+                    if matches!(p.peek(), Some(Token::Identifier(_))) {
+                        return p.error(
+                            if p.tokens
+                                .get(close + 1)
+                                .is_some_and(|next| next.kind == Token::LeftBrace)
+                            {
+                                msg::LOCAL_FUNCTION
+                            } else {
+                                msg::CALLABLE_PARAMETER_NAMED
+                            },
+                        );
+                    }
+                    Ok(parameter)
+                })?;
+                if !p.eof() {
+                    return p.error(msg::CALLABLE_PARAMETER_TYPE);
+                }
+                Ok(parameters)
+            })?;
+            p.deepest = p.deepest.max(p.nesting + height);
+            p.wrap(1)?;
+            Ok(parameters)
+        })?;
+        if !self.at(&Token::Assign) {
+            return self.error(if self.at(&Token::LeftBrace) {
+                msg::LOCAL_FUNCTION
+            } else {
+                msg::CALLABLE_NEEDS_VALUE
+            });
+        }
+        let span = return_type.span.extend_to(&self.prev());
+        let function = ast::FunctionType { parameters, return_type: Box::new(return_type) };
+        Ok(ty_of(TypeKind::Function(function), span))
+    }
+
     /// Consecutive `[bound]` suffixes, each with the span of its brackets.
     /// `Err` holds the span of a missing or invalid bound.
     fn array_bounds(&mut self) -> Result<Vec<(ast::Expression, Span)>, Span> {

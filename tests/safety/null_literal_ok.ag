@@ -14,8 +14,8 @@ struct Slot {
 Ptr<i64> g_ptr = null;
 Ptr<const u8> g_cptr = null;
 str g_str = null;
-i32(i32) g_cb = null;
-i32(&i32) g_ref_cb = null;
+i32 g_cb(i32) = null;
+i32 g_ref_cb(&i32) = null;
 Slot g_slot = { .data = null, .label = null, .hook = null };
 
 i32 inc(i32 x) { return x + 1; }
@@ -64,8 +64,8 @@ i32 main() {
     Ptr<i64> p = null;
     Ptr<const u8> cp = null;
     str s = null;
-    i32(i32) cb = null;
-    i32(&i32) ref_cb = null;
+    i32 cb(i32) = null;
+    i32 ref_cb(&i32) = null;
 
     if (p != null || null != p) { return 4; }
     if (cp != null || s != null || null != s) { return 5; }
@@ -97,7 +97,7 @@ i32 main() {
     if (!is_nil<i64>(null) || !same_pair(null, &v)) { return 17; }
 
     // Indirect call through function pointer variable.
-    bool(Ptr<i64>) check_fn = accept_ptr;
+    bool check_fn(Ptr<i64>) = accept_ptr;
     if (!check_fn(null)) { return 18; }
 
     // Static & instance methods.

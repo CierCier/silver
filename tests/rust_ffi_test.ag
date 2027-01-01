@@ -39,16 +39,16 @@ i32 main() {
     test_start("Rust FFI ABI, filesystem, and native layer");
     assert_eq_i32(SILVER_FFI_ABI_VERSION, silver_ffi_abi_version(),
         "ABI version");
-    i32() abi_version = silver_ffi_abi_version;
+    i32 abi_version() = silver_ffi_abi_version;
     assert_eq_i32(SILVER_FFI_ABI_VERSION, abi_version(), "indirect C scalar return");
-    str(i32) status_message = silver_ffi_status_message;
+    str status_message(i32) = silver_ffi_status_message;
     assert_eq_str("operation succeeded", status_message(SILVER_FFI_OK), "indirect C str return");
     if (abi_version() != SILVER_FFI_ABI_VERSION
         || status_message(SILVER_FFI_OK) != "operation succeeded") { return 1; }
 
     RustFfiError error = rust_ffi_error_new();
     RustFfiSlice path = rust_ffi_text("rust_ffi_test.txt");
-    i64(RustFfiSlice) length_fn = slice_length;
+    i64 length_fn(RustFfiSlice) = slice_length;
     assert_eq_i64(path.len, length_fn(path), "Silver aggregate function pointer remains supported");
     if (length_fn(path) != path.len) { return 1; }
     RustFfiSlice text = rust_ffi_text("hello from Rust FFI");
@@ -63,7 +63,7 @@ i32 main() {
         silver_fs_exists(Ptr<const RustFfiSlice>(&path), &exists, &error),
         "exists call");
     assert_eq_i32(1, exists, "file exists");
-    i32(const RustFfiSlice*, i32*, RustFfiError*) exists_fn = silver_fs_exists;
+    i32 exists_fn(const RustFfiSlice*, i32*, RustFfiError*) = silver_fs_exists;
     exists = 0;
     assert_eq_i32(SILVER_FFI_OK, exists_fn(Ptr<const RustFfiSlice>(&path), &exists, &error),
         "indirect C pointer-to-aggregate arguments");
@@ -71,7 +71,7 @@ i32 main() {
     exists = 0;
     if (exists_fn(Ptr<const RustFfiSlice>(&path), &exists, &error) != SILVER_FFI_OK
         || exists != 1) { return 1; }
-    i32(&RustFfiSlice, &mut i32, &mut RustFfiError) exists_ref = rust_ffi_exists_ref;
+    i32 exists_ref(&RustFfiSlice, &mut i32, &mut RustFfiError) = rust_ffi_exists_ref;
     exists = 0;
     assert_eq_i32(SILVER_FFI_OK, exists_ref(&path, &mut exists, &mut error),
         "indirect C reference arguments");
@@ -90,8 +90,7 @@ i32 main() {
         silver_fs_read_file_callback(Ptr<const RustFfiSlice>(&path), collect_bytes,
             Ptr<void>(&g_callback_bytes), &error), "callback read");
     assert_eq_i64(text.len, g_callback_bytes, "callback byte count");
-    i32(const RustFfiSlice*, i32(void*, const RustFfiSlice*), void*, RustFfiError*)
-        read_callback = silver_fs_read_file_callback;
+    i32 read_callback(const RustFfiSlice*, i32(void*, const RustFfiSlice*), void*, RustFfiError*) = silver_fs_read_file_callback;
     g_callback_bytes = 0;
     assert_eq_i32(SILVER_FFI_OK,
         read_callback(Ptr<const RustFfiSlice>(&path), collect_bytes,

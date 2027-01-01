@@ -320,7 +320,7 @@ void test_owners_and_temporaries() {
     // As in a direct call, the callee owns the argument.
     test_start("the callee of an indirect call drops its argument");
     {
-        void(Inner) run = consume;
+        void run(Inner) = consume;
         Inner value = { .id = 1 };
         run(move value);
     }
@@ -334,7 +334,7 @@ void test_owners_and_temporaries() {
     call(consume, 3);
     expect(3, "a generic callable drops its argument once");
     {
-        i64(String) run = length;
+        i64 run(String) = length;
         String text = String.from_str("heap text that is freed once");
         assert_eq_i64(28, run(move text), "an owned string through a function pointer");
     }
@@ -346,7 +346,7 @@ void test_owners_and_temporaries() {
     expect(2, "a temporary converted to a number is dropped once");
     { Plain value = plain(3); consume(Inner(value)); }
     expect(73, "the made value and the local are each dropped once");
-    { void(i64) run = number; Plain value = plain(4); run(i64(value)); }
+    { void run(i64) = number; Plain value = plain(4); run(i64(value)); }
     expect(4, "an indirect call keeps the owner as well");
 
     { Plain value = plain(5); &Plain view = &value; number(i64(*view)); expect(0, "a view keeps its referent"); }
@@ -557,7 +557,7 @@ i32 main() {
         BorrowedVecSlot slot;
         slot.item = Vec<DropSpy>.new();
         slot.item.push(new_drop_spy(19));
-        Vec<DropSpy>(&mut BorrowedVecSlot) take =
+        Vec<DropSpy> take(&mut BorrowedVecSlot) =
             (&mut borrowed) => {
                 Vec<DropSpy> taken = move borrowed.item;
                 borrowed.item = Vec<DropSpy>.new();
@@ -704,9 +704,9 @@ i32 main() {
         left.val = 3;
         DropSpy right;
         right.val = 6;
-        void(&mut DropSpy) bump = (&mut value) => { value.val += 1; };
-        i64(&DropSpy) read = (&value) => value.val;
-        i64(DropSpy, DropSpy) sum = (a, b) => a.val + b.val;
+        void bump(&mut DropSpy) = (&mut value) => { value.val += 1; };
+        i64 read(&DropSpy) = (&value) => value.val;
+        i64 sum(DropSpy, DropSpy) = (a, b) => a.val + b.val;
         bump(&mut left);
         assert_eq_i64(4, read(&left), "borrowed parameter preserves outside ownership");
         assert_eq_i64(10, sum(move left, move right), "context infers both moved parameters");

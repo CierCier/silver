@@ -325,8 +325,11 @@ module.exports = grammar({
       repeat($._modifier),
       field('type', $._type),
       field('name', $.identifier),
-      repeat($.array_dimension),
-      optional(seq('=', field('value', $.initializer))),
+      choice(
+        seq(repeat($.array_dimension), optional(seq('=', field('value', $.initializer)))),
+        // `i64 add(i64) = (x) => x + 1;`
+        seq(field('parameters', $.parameters), '=', field('value', $.initializer)),
+      ),
       ';',
     ),
 

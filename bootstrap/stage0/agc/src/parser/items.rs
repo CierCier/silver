@@ -30,6 +30,9 @@ pub(super) struct Declarator {
 /// itself is still volatile.
 pub(super) fn volatile_binding(ty: &mut ast::Type, is_volatile: bool) -> bool {
     match ty.kind.as_mut() {
+        ast::TypeKind::Function(function) => {
+            volatile_binding(&mut function.return_type, is_volatile)
+        }
         ast::TypeKind::Pointer(pointer) if is_volatile => {
             pointer.is_volatile = true;
             false
@@ -42,8 +45,10 @@ pub(super) fn volatile_binding(ty: &mut ast::Type, is_volatile: bool) -> bool {
 /// for parameters and fields). Returns false when the type is not a pointer and
 /// the binding itself is const.
 pub(super) fn const_pointee(ty: &mut ast::Type) -> bool {
-    let ast::TypeKind::Pointer(pointer) = ty.kind.as_mut() else {
-        return false;
+    let pointer = match ty.kind.as_mut() {
+        ast::TypeKind::Pointer(pointer) => pointer,
+        ast::TypeKind::Function(function) => return const_pointee(&mut function.return_type),
+        _ => return false,
     };
     if !const_pointee(&mut pointer.inner) {
         pointer.is_mutable = false;
@@ -208,6 +213,13 @@ impl<'t> Parser<'t> {
         }
     }
 
+    /// Whether the parentheses at `open` are followed by `=`, as in `T name(A) = f;`.
+    pub(super) fn gives_callable(&self, open: usize) -> bool {
+        let after = self.close_of(open).and_then(|close| self.tokens.get(close + 1));
+        self.tokens.get(open).is_some_and(|token| token.kind == Token::LeftParen)
+            && after.is_some_and(|token| token.kind == Token::Assign)
+    }
+
     /// `Type name(` or `Type name<`, after any qualifiers.
     fn looks_like_function(&mut self) -> bool {
         let start = self.pos;
@@ -220,7 +232,8 @@ impl<'t> Parser<'t> {
                 Some(Token::Less) => self.angle_close(self.pos + 1).is_some_and(|close| {
                     self.tokens.get(close + 1).is_some_and(|t| t.kind == Token::LeftParen)
                 }),
-                next => next == Some(&Token::LeftParen),
+                // `T name(A) = f;` is a variable.
+                next => next == Some(&Token::LeftParen) && !self.gives_callable(self.pos + 1),
             };
         self.pos = start;
         found
@@ -565,7 +578,7 @@ impl<'t> Parser<'t> {
         Ok(tags)
     }
 
-    /// `T a = 1` or `T b[2]`, filling the current bound.
+    /// `T a = 1`, `T b[2]` or `T f(A) = g`, filling the current bound.
     pub(super) fn declarator(
         &mut self,
         allow_initializers: bool,
@@ -579,7 +592,15 @@ impl<'t> Parser<'t> {
         let height = self.type_height;
         let type_end = self.pos;
         let name = self.ident(msg::expected_declaration_name())?;
-        let ty = self.declared_array(base.clone(), height)?;
+        let ty = if allow_initializers && self.at(&Token::LeftParen) {
+            self.declared_callable(base.clone(), height)?
+        } else {
+            let ty = self.declared_array(base.clone(), height)?;
+            if allow_initializers && self.at(&Token::Assign) {
+                self.retired_function_pointer(&ty, type_start..type_end, &name)?;
+            }
+            ty
+        };
         let tags = if allow_tags { self.tags()? } else { Default::default() };
         let mut end = self.prev().end;
         let mut initializer = None;
@@ -611,9 +632,19 @@ impl<'t> Parser<'t> {
             return self.error(msg::duplicate_declaration_qualifier());
         };
         self.through_semicolon(msg::expected_function_or_global(), |p| {
+            let type_start = p.pos;
             let mut var_type = p.require_ty(msg::expected_global_variable_type())?;
+            let type_end = p.pos;
             let height = p.type_height;
             let name = p.ident(msg::expected_global_variable_name())?;
+            let mut is_const = qualifiers.is_const;
+            if p.at(&Token::LeftParen) {
+                var_type = p.declared_callable(var_type, height)?;
+                // `const T* f(A)` returns a `const T*`, as a function does.
+                is_const = is_const && !const_pointee(&mut var_type);
+            } else if p.at(&Token::Assign) {
+                p.retired_function_pointer(&var_type, type_start..type_end, &name)?;
+            }
             let is_volatile = volatile_binding(&mut var_type, qualifiers.is_volatile);
             if p.at(&Token::LeftBracket) && p.nth(1).is_some() {
                 var_type = p.declared_array(var_type, height)?;
@@ -635,7 +666,7 @@ impl<'t> Parser<'t> {
                 name,
                 var_type,
                 initializer,
-                is_mutable: !qualifiers.is_const,
+                is_mutable: !is_const,
                 is_volatile,
             })
         })

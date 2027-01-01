@@ -697,7 +697,7 @@ bool ws_read_bytes(StreamIo* io, u8* out, i64 len) {
         if (avail <= 0) {
             Result<i64, Error> r;
             if (conn.use_tls) {
-                Result<i64, Error>(void*, u8*, i64) f = g_tls_provider.read;
+                Result<i64, Error> f(void*, u8*, i64) = g_tls_provider.read;
                 r = f(&conn.tls_state[0], &conn.read_buf[0], 1024);
             } else {
                 r = conn.stream.read(&conn.read_buf[0], 1024);

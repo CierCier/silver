@@ -754,12 +754,12 @@ class NativeLsp(unittest.TestCase):
         text = ('i32 outer(i32 value) {\n'
                 ' let first = (i32 value) => value + 1;\n'
                 ' let next = (i32 other) => value + other;\n'
-                ' i32(i32) single = (value) => value;\n'
+                ' i32 single(i32) = (value) => value;\n'
                 ' return value;\n}\n')
         uri = self.open(text)
         outer = text.index("value")
         first = text.index("value", text.index("let first"))
-        untyped = text.index("value", text.index("single ="))
+        untyped = text.index("value", text.index("single("))
         for use, definition in [(text.index("value + 1"), first), (text.index("value + other"), outer),
                                 (text.index("value;", untyped), untyped), (text.index("value;", text.index("return")), outer)]:
             self.assertEqual(self.session.query("definition", uri, position=position(text, use)),
@@ -787,6 +787,30 @@ class NativeLsp(unittest.TestCase):
         formatted = apply_edits(loose, self.session.result("textDocument/formatting", params))
         self.assertEqual(formatted, 'i32 main() {\n    i32 a = 1;\n'
                          '    let f = (i32 x) [copy a, &mut b] => x;\n    return v[0];\n}\n')
+
+    def test_a_declared_lambda_reads_like_a_function(self):
+        text = ('i64 twice(i64 n) { return n * 2; }\ni32 main() {\n i64 step = 5;\n'
+                ' i64 add(i64) = (x) [copy step] => x + step;\n'
+                ' i64 op(i64) = twice;\n'
+                ' return i32.low_bits(add(1) + op(2));\n}\n')
+        uri = self.open(text)
+        for name in ("add", "op"):
+            use, declaration = text.index(f"{name}(1)" if name == "add" else f"{name}(2)"), text.index(f"{name}(i64)")
+            self.assertEqual(self.session.query("definition", uri, position=position(text, use)),
+                             {"uri": uri, "range": location(text, name, declaration)})
+            renamed = self.session.query("rename", uri, position=position(text, use), newName="chosen")
+            self.assertEqual(renamed["changes"][uri],
+                             [{"range": location(text, name, at), "newText": "chosen"} for at in (declaration, use)])
+        hover = self.session.query("hover", uri, position=position(text, text.index("op(2)")))
+        self.assertIn("i64 op(i64)", hover["contents"]["value"])
+        hover = self.session.query("hover", uri, position=position(text, text.index("add(1)")))
+        self.assertIn("i64 add(i64)", hover["contents"]["value"])
+        params = {"textDocument": {"uri": uri}, "options": {"tabSize": 1, "insertSpaces": True}}
+        loose = text.replace("add(i64) = (x) [copy step]", "add (i64)=(x)[copy step]")
+        uri = self.open(loose, "declared.ag")
+        params["textDocument"]["uri"] = uri
+        formatted = apply_edits(loose, self.session.result("textDocument/formatting", params))
+        self.assertIn(" i64 add(i64) = (x) [copy step] => x + step;\n", formatted)
 
     def test_nested_and_incomplete_lambda_parameters_remain_local(self):
         text = ('i32 outer(i32 value) {\n let first = (i32 value) => {\n'
@@ -1834,17 +1858,17 @@ class NativeLsp(unittest.TestCase):
         self.assertTrue(any("lock count { ... }" in message for message in messages), messages)
 
     def test_push_lambda_diagnostics_report_real_errors_and_clear_after_edits(self):
-        original = ('i32 main() {\n i32 value = 4;\n'
+        original = ('type Op = i32(i32);\ni32 main() {\n i32 value = 4;\n'
                     ' let shadow = (i32 value) => value + 1;\n'
                     ' let captured = (i32 argument) [copy value] => argument + value;\n'
-                    ' i32(i32) identity = (argument) => argument;\n'
+                    ' Op identity = (argument) => argument;\n'
                     ' return shadow(captured(identity(2)));\n}\n')
         uri = self.uri("push-lambdas.ag")
         unknown = original.replace("=> argument;", "=> argument + missing_local;")
         capture = original.replace("(argument) => argument;", "(argument) [copy value] => argument + value;")
         cases = [(original, None, None),
                  (unknown, "unknown identifier 'missing_local'", "missing_local"),
-                 (capture, "a capturing lambda cannot be stored in a function pointer; use an inferred binding",
+                 (capture, "a function pointer has no room for what a lambda captures: declare the lambda as a local, as in `i64 add(i64) = (x) [copy n] => x + n;`, or pass it to a parameter with a bound such as `F{i64(i64)}`",
                   "(argument) [copy value] => argument + value"),
                  (original, None, None)]
         for version, (text, message, token) in enumerate(cases, 1):
@@ -1973,7 +1997,7 @@ class NativeLsp(unittest.TestCase):
         session.open(uri, text)
         overlay = "// Unsaved method signature and location.\n" + disk.replace("i32 read", "i64 read")
         broken = overlay.replace("return self.value;", (
-            'i64(i32) compute = (i32 value) => value + missing_method;\n'
+            'i64 compute(i32) = (i32 value) => value + missing_method;\n'
             ' return compute(self.value);')) + 'i32 broken() { return missing_imported; }\n'
         removed = broken.replace("i64 read", "i64 renamed")
         previous = None

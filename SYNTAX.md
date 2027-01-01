@@ -534,12 +534,24 @@ Parentheses group expressions; `(i32, str)` and `(7, "seven")` are not tuple syn
 
 ### Function Types
 
-Function types use `ReturnType(ParamTypes...)` syntax.
+A function pointer type is `ReturnType(ParamTypes...)`, as in a field, a parameter or a
+variable without a value:
 
 ```silver
-bool(i32, f64) predicate;   // function pointer: takes i32, f64 → returns bool
-void() callback;             // function pointer: no params → void
+bool(i32, f64) predicate;   // takes i32, f64 → returns bool
+void() callback;            // no params → void
 ```
+
+A variable with a value has the parameter types after its name, like a function.
+The value is a function, `null` or a lambda ([Lambdas](#lambdas)):
+
+```silver
+i64 op(i64) = double;
+void done() = null;
+&String longer(&String, &String) = pick_longer;
+```
+
+`i64(i64) op = double;` is an error that shows this form.
 
 ---
 
@@ -1365,8 +1377,17 @@ to select the intended trait method.
 
 ### Lambdas
 
-Lambda expressions are supported. Run the
-[lambda example](examples/lambdas.ag):
+A lambda is a function without a name, which can capture locals. Declare it like a
+function, with the types before the `=` and the parameter names after it:
+
+```silver
+i64 step = 5;
+i64 add(i64) = (x) [copy step] => x + step;
+i64 nine = add(4);
+```
+
+As an argument it is only the right side: `v.iter().map((x) [copy step] => x + step)`.
+Run the [lambda example](examples/lambdas.ag):
 
 ```bash
 cargo run -p agc -- run examples/lambdas.ag
@@ -1378,23 +1399,25 @@ explicit `return` to produce a value; a block without a return produces `void`.
 The parameter list is always parenthesized; `() => ...` declares no parameters.
 
 ```silver
-let double = (i32 value) => value * 2;
-let absolute = (i32 value) => {
+i32 double(i32) = (value) => value * 2;
+i32 absolute(i32) = (value) => {
     if (value < 0) { return -value; }
     return value;
 };
-let classify = (i32 value) => match value { 0: "zero", _: "nonzero" };
-let answer = () => 42;
+str classify(i32) = (value) => match value { 0: "zero", _: "nonzero" };
+i32 answer() = () => 42;
 ```
 
-Parameters use type-before-name order. `&T` and `&mut T` parameters borrow;
-`T name` takes its argument by value with Silver's usual copy or move behavior,
-and the caller writes `move` for an owned argument. `(move T name) =>` is an
-error that names `(T name) =>`. An expected function type can supply omitted
-parameter types, including an unambiguous non-generic named callback parameter:
+A `let` takes the types from the lambda, which then writes the types of its
+parameters: `let double = (i32 value) => value * 2;`. A type goes before its name. `&T`
+and `&mut T` parameters borrow; `T name` takes its argument by value with Silver's
+usual copy or move behavior, and the caller writes `move` for an owned argument.
+`(move T name) =>` is an error that names `(T name) =>`. An expected function type
+can supply omitted parameter types, including an unambiguous non-generic named
+callback parameter:
 
 ```silver
-i32(i32, i32) multiply = (a, b) => a * b;
+i32 product = apply((a, b) => a * b, 3, 6);   // i32 apply(i32(i32, i32) f, i32 a, i32 b)
 let length = (&String value) => value.len();
 let consume = (String value) => value.len();
 ```
@@ -1450,7 +1473,7 @@ its parameters and `=>`:
 ```silver
 i64 step = 5;
 i64 seen = 0;
-let add = (i64 x) [copy step, &mut seen] => { seen += x; return x + step; };
+i64 add(i64) = (x) [copy step, &mut seen] => { seen += x; return x + step; };
 ```
 
 Using a local that is not in the list is an error that names the capture to
@@ -1467,16 +1490,18 @@ never called, and one that moves a capture out can be called once.
 
 ```silver
 String text = String.from_str("silver");
-let length = () [&text] => text.len();
+i64 length() = () [&text] => text.len();
 @println("length={}, text={}", length(), text);
 
-let take = () [move text] => move text;
+String take() = () [move text] => move text;
 String received = take();
 ```
 
 A lambda without captures can be stored in a function pointer. A capturing
-lambda has its own generated type; use an inferred `let` binding, or pass it
-where a callable bound is expected. Every std callback takes a callable bound
+lambda has its own generated type, which a local declared as above or with `let` keeps.
+A field, a parameter such as `i64(i64) f`, a `static` and an alias of a function type are
+function pointers and have no room for the captures. Pass the lambda where a callable
+bound is expected. Every std callback takes a callable bound
 (iterator adapters and consumers, `Optional.map`/`and_then`,
 `Result.map`/`map_err`/`and_then`, `Vec.sort_by_key`/`sort_by_keys`), so
 capturing lambdas work there. An adapter that stores the lambda holds its
