@@ -7,8 +7,8 @@ members = [
     "bootstrap/aglsp",
 ]
 
-# The test suites run this compiler hundreds of times. Optimizing it across codegen
-# units as well would double the time of a rebuild after an edit.
+# The test suites run this compiler hundreds of times. `lto = "off"` limits how many
+# codegen units an edit rebuilds.
 [profile.dev]
 opt-level = 1
 lto = "off"
